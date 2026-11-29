@@ -62,4 +62,20 @@ interface StudioDao {
 
     @Query("DELETE FROM saved_poses WHERE id = :id")
     suspend fun deleteSavedPoseById(id: String)
+
+    // --- Saved PBR Material Library ---
+    @Query("SELECT * FROM saved_materials ORDER BY isBuiltIn ASC, createdAt DESC")
+    fun observeSavedMaterials(): Flow<List<SavedMaterialEntity>>
+
+    @Query("SELECT id FROM saved_materials")
+    suspend fun getAllSavedMaterialIds(): List<String>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertSavedMaterial(material: SavedMaterialEntity)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertSavedMaterials(materials: List<SavedMaterialEntity>)
+
+    @Query("DELETE FROM saved_materials WHERE id = :id")
+    suspend fun deleteSavedMaterialById(id: String)
 }

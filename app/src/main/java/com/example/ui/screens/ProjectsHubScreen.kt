@@ -7,6 +7,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -103,234 +104,234 @@ fun ProjectsHubScreen(
     var renameTarget by remember { mutableStateOf<ProjectEntity?>(null) }
     var renameText by remember { mutableStateOf("") }
 
-    LazyVerticalGrid(
-        columns = GridCells.Adaptive(minSize = 168.dp),
+    BoxWithConstraints(
         modifier = modifier
             .fillMaxSize()
-            .background(CharcoalCanvas),
-        contentPadding = PaddingValues(16.dp),
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp)
+            .background(CharcoalCanvas)
     ) {
-        // Quick-Start Hero Banner
-        item(span = { GridItemSpan(maxLineSpan) }) {
-            Surface(
-                shape = RoundedCornerShape(16.dp),
-                color = SurfaceCard,
-                border = BorderStroke(1.dp, ElectricIndigo.copy(alpha = 0.55f))
-            ) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .background(
-                            Brush.linearGradient(
-                                listOf(
-                                    ElectricIndigoDark.copy(alpha = 0.38f),
-                                    PanelNearBlack,
-                                    Color(0xFF0E2530).copy(alpha = 0.45f)
+        val gridColumns = if (maxWidth < 600.dp) {
+            GridCells.Fixed(2)
+        } else {
+            GridCells.Adaptive(minSize = 200.dp)
+        }
+
+        LazyVerticalGrid(
+            columns = gridColumns,
+            modifier = Modifier.fillMaxSize(),
+            contentPadding = PaddingValues(16.dp),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            // Pro Studio Action Header
+            item(span = { GridItemSpan(maxLineSpan) }) {
+                Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    color = SurfaceCard,
+                    border = BorderStroke(1.dp, HairlineBorder)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(
+                                Brush.linearGradient(
+                                    listOf(
+                                        ElectricIndigoDark.copy(alpha = 0.22f),
+                                        PanelNearBlack,
+                                        SurfaceElevated.copy(alpha = 0.65f)
+                                    )
                                 )
                             )
-                        )
-                        .padding(18.dp)
-                ) {
-                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            Surface(
-                                color = StudioCyan.copy(alpha = 0.16f),
-                                shape = RoundedCornerShape(6.dp),
-                                border = BorderStroke(1.dp, StudioCyan.copy(alpha = 0.5f))
+                            .padding(16.dp)
+                    ) {
+                        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
                             ) {
-                                Text(
-                                    text = "PRO OFFLINE • IK RIG • OPENGL ES 3.0",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = StudioCyan,
-                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
-                                )
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = "3D Studio Workspace",
+                                        style = MaterialTheme.typography.headlineSmall,
+                                        color = TextPrimary
+                                    )
+                                    Text(
+                                        text = "Offline OpenGL ES 3.0 • IK Rigging • PBR Export",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = TextSecondary
+                                    )
+                                }
+                                IconButton(
+                                    onClick = onOpenBlenderGuide,
+                                    modifier = Modifier.size(44.dp).testTag("blender_guide_button")
+                                ) {
+                                    Icon(
+                                        Icons.Rounded.HelpOutline,
+                                        contentDescription = "Blender Format Guide",
+                                        tint = TextSecondary
+                                    )
+                                }
                             }
-                            Spacer(Modifier.weight(1f))
-                            IconButton(
-                                onClick = onOpenBlenderGuide,
-                                modifier = Modifier.size(36.dp).testTag("blender_guide_button")
-                            ) {
-                                Icon(Icons.Rounded.HelpOutline, contentDescription = "Blender Format Guide", tint = TextSecondary)
-                            }
-                        }
 
-                        Text(
-                            text = "Start Animating in 3D",
-                            style = MaterialTheme.typography.headlineSmall,
-                            color = TextPrimary
-                        )
-                        Text(
-                            text = "Pose with real-time 3D IK handles, stamp saved poses onto the timeline, switch 3D worlds, or import any Blender model.",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = TextSecondary
-                        )
-
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(10.dp)
-                        ) {
-                            Button(
-                                onClick = onQuickStart,
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .height(48.dp)
-                                    .testTag("quick_start_scene_button"),
-                                shape = RoundedCornerShape(10.dp),
-                                colors = ButtonDefaults.buttonColors(containerColor = ElectricIndigo)
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
                             ) {
-                                Icon(Icons.Rounded.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
-                                Spacer(Modifier.width(6.dp))
-                                Text("Quick-Start Scene", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                // Prominent + New Project primary CTA
+                                Button(
+                                    onClick = { showNewDialog = true },
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .height(48.dp)
+                                        .testTag("new_blank_project_button"),
+                                    shape = RoundedCornerShape(11.dp),
+                                    colors = ButtonDefaults.buttonColors(containerColor = ElectricIndigo)
+                                ) {
+                                    Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(19.dp))
+                                    Spacer(Modifier.width(6.dp))
+                                    Text("New Project", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                }
+
+                                // Quick-Start Stage Button
+                                OutlinedButton(
+                                    onClick = onQuickStart,
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .height(48.dp)
+                                        .testTag("quick_start_scene_button"),
+                                    shape = RoundedCornerShape(11.dp),
+                                    border = BorderStroke(1.dp, ElectricIndigo.copy(alpha = 0.65f))
+                                ) {
+                                    Icon(Icons.Rounded.PlayArrow, contentDescription = null, tint = StudioCyan, modifier = Modifier.size(18.dp))
+                                    Spacer(Modifier.width(5.dp))
+                                    Text("Quick Start", color = TextPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                }
                             }
+
                             OutlinedButton(
-                                onClick = { showNewDialog = true },
+                                onClick = onImportBlenderFile,
                                 modifier = Modifier
-                                    .height(48.dp)
-                                    .testTag("new_blank_project_button"),
+                                    .fillMaxWidth()
+                                    .height(44.dp)
+                                    .testTag("hub_import_blender_button"),
                                 shape = RoundedCornerShape(10.dp),
                                 border = BorderStroke(1.dp, HairlineBorder)
                             ) {
-                                Icon(Icons.Rounded.Add, contentDescription = null, tint = StudioCyan, modifier = Modifier.size(18.dp))
-                                Spacer(Modifier.width(4.dp))
-                                Text("Blank", color = TextPrimary)
+                                Icon(Icons.Rounded.FileUpload, contentDescription = null, tint = StudioCyan, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(8.dp))
+                                Text(
+                                    "Import 3D Model (.glb • .obj • .fbx • .stl • .zip)",
+                                    color = TextPrimary,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
                             }
                         }
+                    }
+                }
+            }
 
-                        OutlinedButton(
-                            onClick = onImportBlenderFile,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(46.dp)
-                                .testTag("hub_import_blender_button"),
-                            shape = RoundedCornerShape(10.dp),
-                            border = BorderStroke(1.dp, StudioCyan.copy(alpha = 0.50f))
-                        ) {
-                            Icon(Icons.Rounded.FileUpload, contentDescription = null, tint = StudioCyan, modifier = Modifier.size(18.dp))
-                            Spacer(Modifier.width(8.dp))
-                            Text(
-                                "Import Blender 3D (.glb • .obj • .fbx • .blend • .fbm.zip • .stl)",
-                                color = TextPrimary,
-                                style = MaterialTheme.typography.labelMedium,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
+            // Offline Starter Templates Strip
+            item(span = { GridItemSpan(maxLineSpan) }) {
+                Column(
+                    modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text(
+                            text = "Starter Templates",
+                            style = MaterialTheme.typography.titleMedium,
+                            color = TextPrimary
+                        )
+                        Text(
+                            text = "3D Stages",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = TextMuted
+                        )
+                    }
+
+                    LazyRow(
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        modifier = Modifier.fillMaxWidth().testTag("starter_templates_carousel")
+                    ) {
+                        items(StudioRepository.STARTER_TEMPLATES, key = { it.id }) { tpl ->
+                            StarterTemplateCard(
+                                template = tpl,
+                                onClick = { onOpenTemplate(tpl.id) }
                             )
                         }
                     }
                 }
             }
-        }
 
-        // Offline Starter Templates Carousel (with 3D Environments, Characters, Lights & Pre-built Timelines)
-        item(span = { GridItemSpan(maxLineSpan) }) {
-            Column(
-                modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
+            // Projects Grid Section Header
+            item(span = { GridItemSpan(maxLineSpan) }) {
                 Row(
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier.fillMaxWidth().padding(top = 6.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
                     Text(
-                        text = "Offline Starter Templates",
+                        text = "Your Projects (${projects.size})",
                         style = MaterialTheme.typography.titleMedium,
                         color = TextPrimary
                     )
+                    Text(
+                        text = "Stored locally",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = TextMuted
+                    )
+                }
+            }
+
+            if (projects.isEmpty()) {
+                item(span = { GridItemSpan(maxLineSpan) }) {
                     Surface(
-                        color = ElectricIndigo.copy(alpha = 0.2f),
-                        shape = RoundedCornerShape(6.dp),
-                        border = BorderStroke(1.dp, ElectricIndigo.copy(alpha = 0.5f))
+                        shape = RoundedCornerShape(14.dp),
+                        color = PanelNearBlack,
+                        border = BorderStroke(1.dp, HairlineBorder)
                     ) {
-                        Text(
-                            text = "3D BACKGROUNDS",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = StudioCyan,
-                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
-                        )
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(28.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.ViewInAr,
+                                contentDescription = null,
+                                tint = ElectricIndigo,
+                                modifier = Modifier.size(38.dp)
+                            )
+                            Text("No 3D scenes yet", style = MaterialTheme.typography.titleMedium, color = TextPrimary)
+                            Text(
+                                "Tap + New Project or pick a starter template to open the 3D viewport.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = TextSecondary
+                            )
+                        }
                     }
                 }
-
-                LazyRow(
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                    modifier = Modifier.fillMaxWidth().testTag("starter_templates_carousel")
-                ) {
-                    items(StudioRepository.STARTER_TEMPLATES, key = { it.id }) { tpl ->
-                        StarterTemplateCard(
-                            template = tpl,
-                            onClick = { onOpenTemplate(tpl.id) }
-                        )
-                    }
+            } else {
+                items(projects, key = { it.id }) { project ->
+                    ProjectCard(
+                        project = project,
+                        onOpen = { onOpenProject(project.id, false) },
+                        onRecover = { onOpenProject(project.id, true) },
+                        onRename = {
+                            renameTarget = project
+                            renameText = project.name
+                        },
+                        onDuplicate = { onDuplicateProject(project.id) },
+                        onDelete = { onDeleteProject(project.id) }
+                    )
                 }
-            }
-        }
-
-        // Local Projects Section Header
-        item(span = { GridItemSpan(maxLineSpan) }) {
-            Row(
-                modifier = Modifier.fillMaxWidth().padding(top = 6.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                Text(
-                    text = "Local Projects (${projects.size})",
-                    style = MaterialTheme.typography.titleMedium,
-                    color = TextPrimary
-                )
-                Text(
-                    text = "Saved on-device",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = TextMuted
-                )
-            }
-        }
-
-        if (projects.isEmpty()) {
-            item(span = { GridItemSpan(maxLineSpan) }) {
-                Surface(
-                    shape = RoundedCornerShape(14.dp),
-                    color = PanelNearBlack,
-                    border = BorderStroke(1.dp, HairlineBorder)
-                ) {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(24.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.ViewInAr,
-                            contentDescription = null,
-                            tint = ElectricIndigo,
-                            modifier = Modifier.size(38.dp)
-                        )
-                        Text("No local 3D scenes yet", style = MaterialTheme.typography.titleMedium, color = TextPrimary)
-                        Text(
-                            "Tap any Offline Starter Template above or Quick-Start Scene to launch a complete 3D stage.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = TextSecondary
-                        )
-                    }
-                }
-            }
-        } else {
-            items(projects, key = { it.id }) { project ->
-                ProjectCard(
-                    project = project,
-                    onOpen = { onOpenProject(project.id, false) },
-                    onRecover = { onOpenProject(project.id, true) },
-                    onRename = {
-                        renameTarget = project
-                        renameText = project.name
-                    },
-                    onDuplicate = { onDuplicateProject(project.id) },
-                    onDelete = { onDeleteProject(project.id) }
-                )
             }
         }
     }
@@ -340,7 +341,7 @@ fun ProjectsHubScreen(
         AlertDialog(
             onDismissRequest = { showNewDialog = false },
             containerColor = PanelNearBlack,
-            title = { Text("New 3D Scene", color = TextPrimary) },
+            title = { Text("New 3D Project", color = TextPrimary) },
             text = {
                 OutlinedTextField(
                     value = newName,
@@ -405,7 +406,7 @@ private fun StarterTemplateCard(
         color = SurfaceCard,
         border = BorderStroke(1.dp, HairlineBorder),
         modifier = Modifier
-            .width(232.dp)
+            .width(216.dp)
             .clickable(onClick = onClick)
             .testTag("starter_template_${template.id}")
     ) {
@@ -413,7 +414,7 @@ private fun StarterTemplateCard(
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(118.dp)
+                    .height(108.dp)
                     .clip(RoundedCornerShape(topStart = 14.dp, topEnd = 14.dp))
             ) {
                 Image(
@@ -427,28 +428,28 @@ private fun StarterTemplateCard(
                         .fillMaxSize()
                         .background(
                             Brush.verticalGradient(
-                                listOf(Color.Transparent, Color.Transparent, PanelNearBlack.copy(alpha = 0.65f))
+                                listOf(Color.Transparent, Color.Transparent, PanelNearBlack.copy(alpha = 0.72f))
                             )
                         )
                 )
                 Surface(
-                    color = CharcoalCanvas.copy(alpha = 0.82f),
-                    shape = RoundedCornerShape(7.dp),
-                    border = BorderStroke(1.dp, StudioCyan.copy(alpha = 0.45f)),
+                    color = CharcoalCanvas.copy(alpha = 0.85f),
+                    shape = RoundedCornerShape(6.dp),
+                    border = BorderStroke(1.dp, HairlineBorder),
                     modifier = Modifier.align(Alignment.TopEnd).padding(8.dp)
                 ) {
                     Text(
                         text = template.aspectLabel,
                         style = MaterialTheme.typography.labelSmall.copy(fontFamily = MonoFontFamily),
-                        color = StudioCyan,
-                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
+                        color = TextPrimary,
+                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
                     )
                 }
             }
 
             Column(
-                modifier = Modifier.padding(12.dp),
-                verticalArrangement = Arrangement.spacedBy(3.dp)
+                modifier = Modifier.padding(10.dp),
+                verticalArrangement = Arrangement.spacedBy(2.dp)
             ) {
                 Text(
                     text = template.title,
@@ -461,7 +462,7 @@ private fun StarterTemplateCard(
                     text = template.subtitle,
                     style = MaterialTheme.typography.bodySmall,
                     color = TextSecondary,
-                    maxLines = 2,
+                    maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
             }
@@ -492,35 +493,39 @@ private fun ProjectCard(
             .clickable(onClick = onOpen)
             .testTag("project_card_${project.id}")
     ) {
-        Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Column {
+            // Stylized 3D Viewport Thumbnail Header
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(82.dp)
-                    .clip(RoundedCornerShape(10.dp))
+                    .height(102.dp)
+                    .clip(RoundedCornerShape(topStart = 14.dp, topEnd = 14.dp))
                     .background(
-                        Brush.linearGradient(
-                            listOf(Color(project.accentHex).copy(alpha = 0.30f), CharcoalCanvas)
+                        Brush.verticalGradient(
+                            listOf(
+                                Color(project.accentHex).copy(alpha = 0.24f),
+                                CharcoalCanvas
+                            )
                         )
                     )
-                    .border(1.dp, HairlineBorder, RoundedCornerShape(10.dp))
                     .padding(10.dp)
             ) {
                 Icon(
                     imageVector = Icons.Rounded.ViewInAr,
                     contentDescription = null,
-                    tint = StudioCyan,
-                    modifier = Modifier.size(30.dp).align(Alignment.Center)
+                    tint = ElectricIndigo,
+                    modifier = Modifier.size(34.dp).align(Alignment.Center)
                 )
                 Surface(
-                    color = PanelNearBlack.copy(alpha = 0.85f),
+                    color = PanelNearBlack.copy(alpha = 0.88f),
                     shape = RoundedCornerShape(6.dp),
+                    border = BorderStroke(1.dp, HairlineBorder),
                     modifier = Modifier.align(Alignment.TopStart)
                 ) {
                     Text(
-                        text = "${project.fps} FPS • ${project.totalFrames}F",
+                        text = "${project.fps}fps • ${project.totalFrames}f",
                         style = MaterialTheme.typography.labelSmall.copy(fontFamily = MonoFontFamily),
-                        color = StudioCyan,
+                        color = TextPrimary,
                         modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
                     )
                 }
@@ -540,8 +545,14 @@ private fun ProjectCard(
                 }
             }
 
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Column(modifier = Modifier.weight(1f)) {
+            // Card Footer with Title, Last Modified Time, and 44dp Quick Menu
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(start = 12.dp, end = 4.dp, top = 8.dp, bottom = 10.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     Text(
                         text = project.name,
                         style = MaterialTheme.typography.titleSmall,
@@ -550,15 +561,25 @@ private fun ProjectCard(
                         overflow = TextOverflow.Ellipsis
                     )
                     Text(
-                        text = "${project.objectCount} objs • ${project.keyframeCount} keys • $dateStr",
-                        style = MaterialTheme.typography.bodySmall,
+                        text = dateStr,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = TextSecondary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        text = "${project.objectCount} objs • ${project.keyframeCount} keys",
+                        style = MaterialTheme.typography.labelSmall.copy(fontFamily = MonoFontFamily),
                         color = TextMuted,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
                 }
                 Box {
-                    IconButton(onClick = { menuExpanded = true }, modifier = Modifier.size(36.dp)) {
+                    IconButton(
+                        onClick = { menuExpanded = true },
+                        modifier = Modifier.size(44.dp)
+                    ) {
                         Icon(Icons.Rounded.MoreVert, contentDescription = "Project options", tint = TextSecondary)
                     }
                     DropdownMenu(
@@ -568,7 +589,7 @@ private fun ProjectCard(
                     ) {
                         DropdownMenuItem(
                             text = { Text("Open Scene", color = TextPrimary) },
-                            leadingIcon = { Icon(Icons.Rounded.FolderOpen, null, tint = StudioCyan) },
+                            leadingIcon = { Icon(Icons.Rounded.FolderOpen, null, tint = ElectricIndigo) },
                             onClick = { menuExpanded = false; onOpen() }
                         )
                         if (project.hasRecoverySnapshot) {

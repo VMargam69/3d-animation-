@@ -7,8 +7,10 @@ import com.example.engine.model.EditorMode
 import com.example.engine.model.ExportFormat
 import com.example.engine.model.ExportResolution
 import com.example.engine.model.IkLimb
+import com.example.engine.model.ImageSequenceCodec
 import com.example.engine.model.ImportInspectionReport
 import com.example.engine.model.Keyframe
+import com.example.engine.model.PbrChannelSlot
 import com.example.engine.model.RenderQuality
 import com.example.engine.model.SceneDocument
 import com.example.engine.model.ShadingMode
@@ -39,9 +41,11 @@ enum class InspectorTab(val label: String) {
 
 enum class EditorModalSheet {
     NONE,
+    ACTION_CONTROL,
     CHARACTER_LIBRARY,
     ANIMATION_LIBRARY,
     POSE_LIBRARY,
+    MATERIAL_LIBRARY,
     ADD_PRIMITIVE,
     EXPORT,
     BLENDER_GUIDE
@@ -49,11 +53,12 @@ enum class EditorModalSheet {
 
 data class ExportUiState(
     val format: ExportFormat = ExportFormat.MP4,
-    val resolution: ExportResolution = ExportResolution.HD_720,
+    val resolution: ExportResolution = ExportResolution.FHD_1080,
     val fps: Int = 30,
     val startFrame: Int = 0,
     val endFrame: Int = 120,
-    val quality: RenderQuality = RenderQuality.MEDIUM,
+    val quality: RenderQuality = RenderQuality.HIGH,
+    val imageCodec: ImageSequenceCodec = ImageSequenceCodec.JPEG,
     val isExporting: Boolean = false,
     val progress: Float = 0f,
     val completedUri: Uri? = null,
@@ -85,7 +90,9 @@ data class StudioUiState(
     val showSafeFrame: Boolean = false,
     val turntableMode: Boolean = false,
     val viewportFps: Int = 60,
+    val activeGestureHint: String? = null,
     val poseBlendWeight: Float = 1.0f,
+    val pendingPbrSlot: PbrChannelSlot = PbrChannelSlot.ALBEDO,
     val inspectorOpen: Boolean = false,
     val inspectorTab: InspectorTab = InspectorTab.TRANSFORM,
     val activeModal: EditorModalSheet = EditorModalSheet.NONE,

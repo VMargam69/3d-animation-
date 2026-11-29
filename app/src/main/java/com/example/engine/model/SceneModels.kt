@@ -163,12 +163,26 @@ enum class AccessoryKind(val label: String) {
 
 enum class ExportFormat(val label: String, val extension: String, val mimeType: String) {
     MP4("MP4 Video", "mp4", "video/mp4"),
+    IMAGE_SEQUENCE("Image Sequence (ZIP)", "zip", "application/zip"),
     GLB("GLB (glTF 2.0)", "glb", "model/gltf-binary"),
     OBJ("OBJ + MTL", "obj", "text/plain"),
     FBX("FBX (Blender)", "fbx", "application/octet-stream"),
     STL("STL (3D Print)", "stl", "model/stl"),
     PLY("PLY Mesh", "ply", "application/octet-stream"),
     DAE("DAE (Collada)", "dae", "model/vnd.collada+xml")
+}
+
+enum class ImageSequenceCodec(val label: String, val extension: String) {
+    JPEG("JPEG", "jpg"),
+    WEBP("WebP", "webp"),
+    PNG("PNG", "png")
+}
+
+enum class PbrChannelSlot(val label: String) {
+    ALBEDO("Albedo"),
+    METALLIC("Metallic"),
+    ROUGHNESS("Roughness"),
+    NORMAL("Normal")
 }
 
 enum class BackdropPreset(
@@ -220,16 +234,19 @@ enum class IkLimb(
     RIGHT_FOOT("Right Foot IK", "R Foot", "r_thigh", "r_shin", Vec3(0.15f, 0f, 1f), 0xFFF59E0B)
 }
 
-enum class RenderQuality(val label: String, val bitrateMbps: Int) {
-    LOW("Low (Fast / Cool)", 3),
-    MEDIUM("Medium (Balanced)", 6),
-    HIGH("High (Sharp)", 12)
+enum class RenderQuality(val label: String, val bitrateMbps: Int, val jpegQuality: Int) {
+    LOW("Draft (4 Mbps)", 4, 78),
+    MEDIUM("Balanced (8 Mbps)", 8, 88),
+    HIGH("High (16 Mbps)", 16, 95),
+    ULTRA("Master (24 Mbps)", 24, 100)
 }
 
 enum class ExportResolution(val label: String, val width: Int, val height: Int) {
     SD_480("480p (854×480)", 854, 480),
     HD_720("720p (1280×720)", 1280, 720),
-    FHD_1080("1080p (1920×1080)", 1920, 1080)
+    FHD_1080("1080p (1920×1080)", 1920, 1080),
+    REEL_1080("9:16 (1080×1920)", 1080, 1920),
+    SQUARE_1080("1:1 (1080×1080)", 1080, 1080)
 }
 
 data class Transform3D(
@@ -249,9 +266,14 @@ data class MaterialData(
     val emissionColor: Long = 0xFF000000,
     val emissionStrength: Float = 0.0f,
     val texturePath: String? = null,
+    val metallicMapPath: String? = null,
+    val roughnessMapPath: String? = null,
+    val normalMapPath: String? = null,
+    val normalStrength: Float = 1.0f,
     val uvScale: Float = 1.0f,
     val subsurface: Float = 0.0f,
-    val skinPreset: String? = null
+    val skinPreset: String? = null,
+    val shaderStyle: String = "PBR"
 )
 
 data class MeshData(
@@ -379,7 +401,9 @@ data class LightData(
     val color: Long = 0xFFFFFFFF,
     val intensity: Float = 1.4f,
     val range: Float = 16f,
-    val castShadows: Boolean = true
+    val castShadows: Boolean = true,
+    val spotInnerDeg: Float = 22f,
+    val spotOuterDeg: Float = 38f
 )
 
 data class CameraData(

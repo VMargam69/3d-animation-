@@ -212,9 +212,14 @@ object SceneSerializer {
             put("emissionColor", node.material.emissionColor)
             put("emissionStrength", node.material.emissionStrength.toDouble())
             if (node.material.texturePath != null) put("texturePath", node.material.texturePath)
+            if (node.material.metallicMapPath != null) put("metallicMapPath", node.material.metallicMapPath)
+            if (node.material.roughnessMapPath != null) put("roughnessMapPath", node.material.roughnessMapPath)
+            if (node.material.normalMapPath != null) put("normalMapPath", node.material.normalMapPath)
+            put("normalStrength", node.material.normalStrength.toDouble())
             put("uvScale", node.material.uvScale.toDouble())
             put("subsurface", node.material.subsurface.toDouble())
             if (node.material.skinPreset != null) put("skinPreset", node.material.skinPreset)
+            put("shaderStyle", node.material.shaderStyle)
         })
         node.mesh?.let { m ->
             put("mesh", JSONObject().apply {
@@ -250,7 +255,9 @@ object SceneSerializer {
                 put("color", l.color)
                 put("intensity", l.intensity.toDouble())
                 put("range", l.range.toDouble())
-                put("castShadows", l.castShadows)
+            put("castShadows", l.castShadows)
+            put("spotInnerDeg", l.spotInnerDeg.toDouble())
+            put("spotOuterDeg", l.spotOuterDeg.toDouble())
             })
         }
         node.camera?.let { c ->
@@ -284,9 +291,14 @@ object SceneSerializer {
                 emissionColor = matObj.optLong("emissionColor", 0xFF000000),
                 emissionStrength = matObj.optDouble("emissionStrength", 0.0).toFloat(),
                 texturePath = if (matObj.has("texturePath")) matObj.optString("texturePath") else null,
+                metallicMapPath = if (matObj.has("metallicMapPath")) matObj.optString("metallicMapPath") else null,
+                roughnessMapPath = if (matObj.has("roughnessMapPath")) matObj.optString("roughnessMapPath") else null,
+                normalMapPath = if (matObj.has("normalMapPath")) matObj.optString("normalMapPath") else null,
+                normalStrength = matObj.optDouble("normalStrength", 1.0).toFloat(),
                 uvScale = matObj.optDouble("uvScale", 1.0).toFloat(),
                 subsurface = matObj.optDouble("subsurface", 0.0).toFloat(),
-                skinPreset = if (matObj.has("skinPreset")) matObj.optString("skinPreset") else null
+                skinPreset = if (matObj.has("skinPreset")) matObj.optString("skinPreset") else null,
+                shaderStyle = matObj.optString("shaderStyle", "PBR")
             )
         } else MaterialData()
 
@@ -331,7 +343,9 @@ object SceneSerializer {
                 color = lightObj.optLong("color", 0xFFFFFFFF),
                 intensity = lightObj.optDouble("intensity", 1.4).toFloat(),
                 range = lightObj.optDouble("range", 16.0).toFloat(),
-                castShadows = lightObj.optBoolean("castShadows", true)
+                castShadows = lightObj.optBoolean("castShadows", true),
+                spotInnerDeg = lightObj.optDouble("spotInnerDeg", 22.0).toFloat(),
+                spotOuterDeg = lightObj.optDouble("spotOuterDeg", 38.0).toFloat()
             )
         } else null
 

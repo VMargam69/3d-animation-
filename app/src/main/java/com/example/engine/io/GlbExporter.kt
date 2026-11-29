@@ -53,7 +53,8 @@ object GlbExporter {
             ExportFormat.STL -> buildStlBinaryBytes(baked)
             ExportFormat.PLY -> buildPlyAsciiBytes(baked)
             ExportFormat.DAE -> buildColladaDaeBytes(scene.projectName, baked)
-            ExportFormat.MP4 -> error("Use VideoExporter for MP4 video export")
+            ExportFormat.MP4,
+            ExportFormat.IMAGE_SEQUENCE -> error("Use VideoExporter for MP4 video or image sequence export")
         }
 
         val safeTitle = scene.projectName.replace(Regex("[^a-zA-Z0-9_-]"), "_").ifBlank { "draftrig_scene" }

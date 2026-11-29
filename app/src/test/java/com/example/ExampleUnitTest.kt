@@ -1,11 +1,21 @@
 package com.example
 
+import com.example.data.SavedMaterialEntity
 import com.example.data.SceneSerializer
 import com.example.engine.animation.AnimationEvaluator
 import com.example.engine.animation.AnimationPresets
+import com.example.engine.animation.EyeblinkMode
 import com.example.engine.animation.IkSolver
+import com.example.engine.animation.ModularActionEngine
+import com.example.engine.animation.ModularChannel
+import com.example.engine.animation.ModularControlSelection
+import com.example.engine.animation.ModularPresetCatalog
+import com.example.engine.animation.SpeakingMode
+import com.example.engine.gl.SkinTextureGenerator
 import com.example.engine.io.GlbExporter
 import com.example.engine.io.ModelImporter
+import com.example.engine.io.VideoExporter
+import com.example.engine.model.AnimationClipTrack
 import com.example.engine.model.BackdropPreset
 import com.example.engine.model.CharacterArchetype
 import com.example.engine.model.CharacterBuildSpec
@@ -238,5 +248,223 @@ class ExampleUnitTest {
         assertEquals(2, eval.nodeStates.size)
         assertTrue(eval.nodeStates["node_a"]!!.worldMatrix.all { it.isFinite() })
         assertTrue(eval.nodeStates["node_b"]!!.worldMatrix.all { it.isFinite() })
+    }
+
+    @Test
+    fun videoExporterPreservesExact1080pAspectRatioAndMaterialLibraryMapsPbrChannels() {
+        val (w1080, h1080) = VideoExporter.computeAspectPreservingDimensions(1920, 1080, 2, 2)
+        assertEquals(1920, w1080)
+        assertEquals(1080, h1080)
+
+        val (wReel, hReel) = VideoExporter.computeAspectPreservingDimensions(1080, 1920, 2, 2)
+        assertEquals(1080, wReel)
+        assertEquals(1920, hReel)
+
+        val (w480, h480) = VideoExporter.computeAspectPreservingDimensions(854, 480, 2, 2)
+        assertEquals(854, w480)
+        assertEquals(480, h480)
+
+        val entity = SavedMaterialEntity(
+            id = "mat_test_pbr",
+            name = "Custom Titanium",
+            category = "Metals",
+            shaderStyle = "PBR",
+            baseColorHex = 0xFFC0C7D0,
+            roughness = 0.22f,
+            metallic = 0.92f,
+            opacity = 0.85f,
+            normalStrength = 1.4f,
+            albedoMapPath = "/tmp/albedo.png",
+            metallicMapPath = "/tmp/metal.png",
+            roughnessMapPath = "/tmp/rough.png",
+            normalMapPath = "/tmp/normal.png"
+        )
+        val mat = entity.toMaterialData()
+        assertEquals("Custom Titanium", mat.name)
+        assertEquals(0.92f, mat.metallic, 0.001f)
+        assertEquals(0.22f, mat.roughness, 0.001f)
+        assertEquals(0.85f, mat.opacity, 0.001f)
+        assertEquals(1.4f, mat.normalStrength, 0.001f)
+        assertEquals("/tmp/albedo.png", mat.texturePath)
+        assertEquals("/tmp/metal.png", mat.metallicMapPath)
+        assertEquals("/tmp/rough.png", mat.roughnessMapPath)
+        assertEquals("/tmp/normal.png", mat.normalMapPath)
+    }
+
+    @Test
+    fun smoothMultiBoneSkinningAndHighResTexturesWorkAcrossAllArchetypes() {
+        assertEquals(512, SkinTextureGenerator.TEXTURE_SIZE)
+
+        val maya = CharacterMeshBuilder.buildRiggedCharacterNode(
+            CharacterBuildSpec(name = "Maya LBS", styleId = "char_streetwear_maya")
+        )
+        val mesh = requireNotNull(maya.mesh)
+        val skel = requireNotNull(maya.skeleton)
+        val boneCount = skel.bones.size
+        assertEquals(mesh.vertexCount * 4, mesh.jointIndices.size)
+        assertEquals(mesh.vertexCount * 4, mesh.jointWeights.size)
+
+        var multiBoneVerts = 0
+        for (v in 0 until mesh.vertexCount) {
+            val base = v * 4
+            var weightSum = 0f
+            var nonZero = 0
+            for (k in 0..3) {
+                val bIdx = mesh.jointIndices[base + k]
+                val w = mesh.jointWeights[base + k]
+                assertTrue("Bone index $bIdx out of range [0, $boneCount)", bIdx in 0 until boneCount)
+                assertTrue("Weight must be finite & non-negative", w.isFinite() && w >= 0f)
+                if (w > 0.01f) nonZero++
+                weightSum += w
+            }
+            assertEquals("Vertex $v bone weights must normalize to 1.0", 1.0f, weightSum, 0.005f)
+            if (nonZero >= 2) multiBoneVerts++
+        }
+        assertTrue(
+            "Expected smooth multi-bone joint blending (>= 80 blended vertices), got $multiBoneVerts",
+            multiBoneVerts >= 80
+        )
+
+        for (arch in CharacterArchetype.entries) {
+            val node = CharacterMeshBuilder.buildRiggedCharacterNode(
+                CharacterBuildSpec(name = arch.name, bodyType = arch)
+            )
+            val m = requireNotNull(node.mesh)
+            for (v in 0 until m.vertexCount) {
+                val nx = m.normals[v * 3]
+                val ny = m.normals[v * 3 + 1]
+                val nz = m.normals[v * 3 + 2]
+                val len = kotlin.math.sqrt(nx * nx + ny * ny + nz * nz)
+                assertTrue("$arch vertex $v normal must be finite unit-length, was $len", len.isFinite() && len in 0.95f..1.05f)
+            }
+        }
+    }
+
+    @Test
+    fun modularControlCatalogHasAll159UniquePresetsAndCleanSearch() {
+        assertTrue("Expected >= 45 expressions, got ${ModularPresetCatalog.expressions.size}", ModularPresetCatalog.expressions.size >= 45)
+        assertTrue("Expected >= 83 hand parts, got ${ModularPresetCatalog.handParts.size}", ModularPresetCatalog.handParts.size >= 83)
+        assertTrue("Expected >= 31 leg parts, got ${ModularPresetCatalog.legParts.size}", ModularPresetCatalog.legParts.size >= 31)
+        assertTrue("Expected >= 159 total presets, got ${ModularPresetCatalog.allPresets.size}", ModularPresetCatalog.allPresets.size >= 159)
+
+        val uniqueIds = ModularPresetCatalog.allPresets.map { it.id }.toSet()
+        assertEquals("All modular preset IDs must be unique", ModularPresetCatalog.allPresets.size, uniqueIds.size)
+
+        for (expr in ModularPresetCatalog.expressions) {
+            assertEquals(ModularChannel.EXPRESSION, expr.channel)
+            assertNotNull("Expression ${expr.id} must define a facial profile", expr.facial)
+        }
+        for (hand in ModularPresetCatalog.handParts) {
+            assertEquals(ModularChannel.HAND_PART, hand.channel)
+            assertTrue("Hand Part ${hand.id} must define upper-body bone curves", hand.boneCurves.isNotEmpty())
+        }
+        for (leg in ModularPresetCatalog.legParts) {
+            assertEquals(ModularChannel.LEG_PART, leg.channel)
+            assertTrue(
+                "Leg Part ${leg.id} must define lower-body curves or hip motion",
+                leg.boneCurves.isNotEmpty() || leg.hipOffsetY != 0f || leg.hipBobAmp != 0f
+            )
+        }
+
+        // Verify live search filtering across Desi/Village/Storytelling pack
+        assertTrue(ModularPresetCatalog.search("bori", ModularChannel.HAND_PART).size >= 3)
+        assertTrue(ModularPresetCatalog.search("namaskar", ModularChannel.HAND_PART).isNotEmpty())
+        assertTrue(ModularPresetCatalog.search("lantern", ModularChannel.EXPRESSION).isNotEmpty())
+        assertTrue(ModularPresetCatalog.search("sitting", ModularChannel.LEG_PART).size >= 3)
+        assertTrue(ModularPresetCatalog.search("chai", ModularChannel.HAND_PART).isNotEmpty())
+    }
+
+    @Test
+    fun modularActionEngineBlendsAllFiveChannelsWithoutOverwritingAndCrossFadesSmoothly() {
+        val mixed = ModularControlSelection(
+            speakingMode = SpeakingMode.YES,
+            eyeblinkMode = EyeblinkMode.EYE_CLOSED,
+            expressionId = "expr_laugh_face",
+            handPartId = "hand_namaskar",
+            legPartId = "leg_walk",
+            durationFrames = 90
+        )
+
+        // Encode / Decode persistence round-trip
+        val encoded = ModularActionEngine.encodeSelection(mixed)
+        assertTrue(ModularActionEngine.isModularClipPresetId(encoded))
+        val decoded = requireNotNull(ModularActionEngine.decodeSelection(encoded, 90))
+        assertEquals(mixed, decoded)
+
+        // Evaluate mixed channels and verify strict bone-mask isolation
+        val handOnly = ModularActionEngine.evaluate(
+            ModularControlSelection(handPartId = "hand_namaskar"),
+            phase = 0.25f,
+            timeSec = 0.75f
+        )
+        val legOnly = ModularActionEngine.evaluate(
+            ModularControlSelection(legPartId = "leg_walk"),
+            phase = 0.25f,
+            timeSec = 0.75f
+        )
+        val combined = ModularActionEngine.evaluate(mixed, phase = 0.25f, timeSec = 0.75f)
+
+        // Hand bones must match handOnly exactly; Leg bones must match legOnly exactly
+        assertEquals(handOnly.boneRotations["l_upper_arm"]!!.x, combined.boneRotations["l_upper_arm"]!!.x, 0.001f)
+        assertEquals(handOnly.boneRotations["r_forearm"]!!.x, combined.boneRotations["r_forearm"]!!.x, 0.001f)
+        assertEquals(legOnly.boneRotations["l_thigh"]!!.x, combined.boneRotations["l_thigh"]!!.x, 0.001f)
+        assertEquals(legOnly.boneRotations["r_shin"]!!.x, combined.boneRotations["r_shin"]!!.x, 0.001f)
+        assertTrue("Expression channel must drive head bone", combined.boneRotations["head"] != null)
+
+        // Speaking = YES and Eyeblink = EYE_CLOSED must both be reflected independently
+        assertTrue("Speaking YES should open mouth", combined.facialState.mouthOpen > 0.1f)
+        assertEquals("EYE_CLOSED should produce blinkAmount = 1f", 1f, combined.facialState.blinkAmount, 0.001f)
+        assertEquals("DISABLE blink should produce 0f", 0f, ModularActionEngine.evaluateEyeblink(EyeblinkMode.DISABLE, 0.05f), 0.001f)
+        assertTrue("ENABLE blink should blink cleanly near start of cycle", ModularActionEngine.evaluateEyeblink(EyeblinkMode.ENABLE, 0.06f) > 0.5f)
+        assertEquals("Speaking NO should produce 0f open", 0f, ModularActionEngine.evaluateSpeaking(SpeakingMode.NO, 1.2f, 0.3f).first, 0.001f)
+
+        // Verify AnimationEvaluator cross-fades cleanly between two consecutive modular clips
+        val hero = CharacterMeshBuilder.buildRiggedCharacterNode(
+            CharacterBuildSpec(name = "Aarav", styleId = "char_desi_hero")
+        )
+        val clip1 = AnimationClipTrack(
+            targetNodeId = hero.id,
+            clipName = "Wave + Walk",
+            presetId = ModularActionEngine.encodeSelection(
+                ModularControlSelection(handPartId = "hand_wave", legPartId = "leg_walk")
+            ),
+            startFrame = 0,
+            durationFrames = 60,
+            loop = true
+        )
+        val clip2 = AnimationClipTrack(
+            targetNodeId = hero.id,
+            clipName = "Namaskar + Sit",
+            presetId = ModularActionEngine.encodeSelection(
+                ModularControlSelection(
+                    speakingMode = SpeakingMode.AUTO_LIP_SYNC,
+                    eyeblinkMode = EyeblinkMode.ENABLE,
+                    expressionId = "expr_happy",
+                    handPartId = "hand_namaskar",
+                    legPartId = "leg_sitting"
+                )
+            ),
+            startFrame = 30,
+            durationFrames = 60,
+            loop = true
+        )
+        val doc = SceneDocument(
+            nodes = listOf(hero),
+            timeline = TimelineState(clips = listOf(clip1, clip2))
+        )
+
+        val beforeSwitch = AnimationEvaluator.evaluate(doc, 29f).nodeStates[hero.id]!!
+        val midCrossfade = AnimationEvaluator.evaluate(doc, 33f).nodeStates[hero.id]!!
+        val afterCrossfade = AnimationEvaluator.evaluate(doc, 40f).nodeStates[hero.id]!!
+
+        assertTrue(beforeSwitch.facialState.active)
+        assertTrue(midCrossfade.facialState.active)
+        assertTrue(afterCrossfade.facialState.active)
+        // Sitting hipOffsetY is negative, walk is near 0 => midCrossfade Y must sit smoothly between them
+        assertTrue(
+            "Expected smooth hip Y cross-fade: before=${beforeSwitch.transform.position.y}, mid=${midCrossfade.transform.position.y}, after=${afterCrossfade.transform.position.y}",
+            midCrossfade.transform.position.y < beforeSwitch.transform.position.y &&
+                midCrossfade.transform.position.y > afterCrossfade.transform.position.y
+        )
     }
 }

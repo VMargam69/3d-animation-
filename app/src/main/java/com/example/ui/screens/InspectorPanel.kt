@@ -33,6 +33,7 @@ import androidx.compose.material.icons.rounded.Image
 import androidx.compose.material.icons.rounded.Key
 import androidx.compose.material.icons.rounded.Landscape
 import androidx.compose.material.icons.rounded.Lightbulb
+import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.rounded.Videocam
 import androidx.compose.material.icons.rounded.ViewInAr
 import androidx.compose.material3.Button
@@ -68,6 +69,7 @@ import com.example.engine.model.LightData
 import com.example.engine.model.LightType
 import com.example.engine.model.MaterialData
 import com.example.engine.model.NodeType
+import com.example.engine.model.PbrChannelSlot
 import com.example.engine.model.PrimitiveKind
 import com.example.engine.model.SceneDocument
 import com.example.engine.model.SceneNode
@@ -118,7 +120,9 @@ fun StudioInspectorPanel(
     onSubdivideMesh: () -> Unit,
     onUpdateMaterial: (MaterialData) -> Unit,
     onApplySkinPreset: (SkinPreset) -> Unit,
-    onPickTextureImage: () -> Unit,
+    onPickPbrTexture: (PbrChannelSlot) -> Unit,
+    onClearPbrTexture: (PbrChannelSlot) -> Unit,
+    onOpenMaterialLibrary: () -> Unit,
     onAddLight: (LightType) -> Unit,
     onUpdateLight: (LightData) -> Unit,
     onAddCamera: () -> Unit,
@@ -157,35 +161,44 @@ fun StudioInspectorPanel(
                 modifier = Modifier
                     .fillMaxWidth()
                     .background(CharcoalCanvas)
-                    .padding(horizontal = 10.dp, vertical = 6.dp),
+                    .padding(horizontal = 12.dp, vertical = 6.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Text(
-                    text = selectedNode?.name ?: "Scene Inspector",
-                    style = MaterialTheme.typography.titleSmall,
-                    color = TextPrimary,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f)
-                )
-                IconButton(onClick = onClose, modifier = Modifier.size(32.dp)) {
-                    Icon(Icons.Rounded.Close, contentDescription = "Close Inspector", tint = TextSecondary, modifier = Modifier.size(18.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = selectedNode?.name ?: "Scene Inspector",
+                        style = MaterialTheme.typography.titleSmall,
+                        color = TextPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        text = state.inspectorTab.label,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = TextMuted
+                    )
+                }
+                IconButton(
+                    onClick = onClose,
+                    modifier = Modifier.size(44.dp).testTag("inspector_close_button")
+                ) {
+                    Icon(Icons.Rounded.Close, contentDescription = "Close Inspector", tint = TextSecondary, modifier = Modifier.size(20.dp))
                 }
             }
 
-            // Inspector Tabs
+            // Inspector Tabs (single clean studio accent)
             LazyRow(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 8.dp, vertical = 6.dp),
-                horizontalArrangement = Arrangement.spacedBy(5.dp)
+                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 items(InspectorTab.entries) { tab ->
                     StudioFilterChip(
                         label = tab.label,
                         selected = state.inspectorTab == tab,
                         onClick = { onSelectTab(tab) },
-                        accentColor = if (tab == InspectorTab.WORLD || tab == InspectorTab.RIG) StudioCyan else ElectricIndigo
+                        accentColor = ElectricIndigo
                     )
                 }
             }
@@ -244,7 +257,9 @@ fun StudioInspectorPanel(
                         node = selectedNode,
                         onUpdateMaterial = onUpdateMaterial,
                         onApplySkinPreset = onApplySkinPreset,
-                        onPickTextureImage = onPickTextureImage
+                        onPickPbrTexture = onPickPbrTexture,
+                        onClearPbrTexture = onClearPbrTexture,
+                        onOpenMaterialLibrary = onOpenMaterialLibrary
                     )
                     InspectorTab.LIGHT_CAM -> LightCameraInspectorContent(
                         node = selectedNode,
@@ -461,19 +476,19 @@ private fun TransformInspectorContent(
     }
     val tr = node.transform
     Text("Position (Meters)", style = MaterialTheme.typography.labelLarge, color = TextPrimary)
-    AxisSliderRow("X", tr.position.x, -8f..8f, { onUpdateTransform(tr.copy(position = tr.position.copy(x = it))) })
-    AxisSliderRow("Y", tr.position.y, -4f..8f, { onUpdateTransform(tr.copy(position = tr.position.copy(y = it))) })
-    AxisSliderRow("Z", tr.position.z, -8f..8f, { onUpdateTransform(tr.copy(position = tr.position.copy(z = it))) })
+    AxisSliderRow("X", tr.position.x, -8f..8f, { onUpdateTransform(tr.copy(position = tr.position.copy(x = it))) }, defaultValue = 0f)
+    AxisSliderRow("Y", tr.position.y, -4f..8f, { onUpdateTransform(tr.copy(position = tr.position.copy(y = it))) }, defaultValue = 0f)
+    AxisSliderRow("Z", tr.position.z, -8f..8f, { onUpdateTransform(tr.copy(position = tr.position.copy(z = it))) }, defaultValue = 0f)
 
     Text("Rotation (Degrees)", style = MaterialTheme.typography.labelLarge, color = TextPrimary)
-    AxisSliderRow("X", tr.rotation.x, -180f..180f, { onUpdateTransform(tr.copy(rotation = tr.rotation.copy(x = it))) }, unit = "°")
-    AxisSliderRow("Y", tr.rotation.y, -180f..180f, { onUpdateTransform(tr.copy(rotation = tr.rotation.copy(y = it))) }, unit = "°")
-    AxisSliderRow("Z", tr.rotation.z, -180f..180f, { onUpdateTransform(tr.copy(rotation = tr.rotation.copy(z = it))) }, unit = "°")
+    AxisSliderRow("X", tr.rotation.x, -180f..180f, { onUpdateTransform(tr.copy(rotation = tr.rotation.copy(x = it))) }, unit = "°", defaultValue = 0f)
+    AxisSliderRow("Y", tr.rotation.y, -180f..180f, { onUpdateTransform(tr.copy(rotation = tr.rotation.copy(y = it))) }, unit = "°", defaultValue = 0f)
+    AxisSliderRow("Z", tr.rotation.z, -180f..180f, { onUpdateTransform(tr.copy(rotation = tr.rotation.copy(z = it))) }, unit = "°", defaultValue = 0f)
 
     Text("Scale", style = MaterialTheme.typography.labelLarge, color = TextPrimary)
-    AxisSliderRow("X", tr.scale.x, 0.1f..4f, { onUpdateTransform(tr.copy(scale = tr.scale.copy(x = it))) })
-    AxisSliderRow("Y", tr.scale.y, 0.1f..4f, { onUpdateTransform(tr.copy(scale = tr.scale.copy(y = it))) })
-    AxisSliderRow("Z", tr.scale.z, 0.1f..4f, { onUpdateTransform(tr.copy(scale = tr.scale.copy(z = it))) })
+    AxisSliderRow("X", tr.scale.x, 0.1f..4f, { onUpdateTransform(tr.copy(scale = tr.scale.copy(x = it))) }, defaultValue = 1f)
+    AxisSliderRow("Y", tr.scale.y, 0.1f..4f, { onUpdateTransform(tr.copy(scale = tr.scale.copy(y = it))) }, defaultValue = 1f)
+    AxisSliderRow("Z", tr.scale.z, 0.1f..4f, { onUpdateTransform(tr.copy(scale = tr.scale.copy(z = it))) }, defaultValue = 1f)
 
     Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
         OutlinedButton(
@@ -577,16 +592,53 @@ private fun MaterialInspectorContent(
     node: SceneNode?,
     onUpdateMaterial: (MaterialData) -> Unit,
     onApplySkinPreset: (SkinPreset) -> Unit,
-    onPickTextureImage: () -> Unit
+    onPickPbrTexture: (PbrChannelSlot) -> Unit,
+    onClearPbrTexture: (PbrChannelSlot) -> Unit,
+    onOpenMaterialLibrary: () -> Unit
 ) {
+    Button(
+        onClick = onOpenMaterialLibrary,
+        modifier = Modifier.fillMaxWidth().height(40.dp).testTag("inspector_open_material_library_button"),
+        colors = ButtonDefaults.buttonColors(containerColor = ElectricIndigo)
+    ) {
+        Icon(Icons.Rounded.Palette, contentDescription = null, tint = StudioCyan, modifier = Modifier.size(16.dp))
+        Spacer(Modifier.width(6.dp))
+        Text("Material Library (Save & Apply)", style = MaterialTheme.typography.labelMedium)
+    }
+
     if (node == null) {
-        Text("Select a 3D mesh or character to edit its Skin shader, PBR material, and texture.", style = MaterialTheme.typography.bodySmall, color = TextSecondary)
+        Text("Select a 3D mesh or character to edit its Skin shader, PBR material, and texture maps.", style = MaterialTheme.typography.bodySmall, color = TextSecondary)
         return
     }
     val mat = node.material
 
+    // Shader Style Selector
+    Text("Shader Model", style = MaterialTheme.typography.titleSmall, color = StudioCyan)
+    Row(horizontalArrangement = Arrangement.spacedBy(5.dp), modifier = Modifier.fillMaxWidth()) {
+        listOf("PBR", "SKIN_SSS", "TOON", "EMISSIVE").forEach { style ->
+            StudioFilterChip(
+                label = if (style == "SKIN_SSS") "Skin" else style,
+                selected = mat.shaderStyle.equals(style, ignoreCase = true),
+                onClick = {
+                    val updated = when (style) {
+                        "SKIN_SSS" -> mat.copy(shaderStyle = style, subsurface = mat.subsurface.coerceAtLeast(0.45f))
+                        "EMISSIVE" -> mat.copy(
+                            shaderStyle = style,
+                            emissionStrength = mat.emissionStrength.coerceAtLeast(0.85f),
+                            emissionColor = if (mat.emissionColor == 0xFF000000L) mat.baseColor else mat.emissionColor
+                        )
+                        else -> mat.copy(shaderStyle = style)
+                    }
+                    onUpdateMaterial(updated)
+                },
+                accentColor = if (style == "TOON") KeyframeAmber else StudioCyan,
+                modifier = Modifier.weight(1f).height(28.dp)
+            )
+        }
+    }
+
     // Pro Skin & Surface Shaders
-    Text("Skin & Surface Presets (GPU)", style = MaterialTheme.typography.titleSmall, color = StudioCyan)
+    Text("Procedural Surface Presets (GPU)", style = MaterialTheme.typography.titleSmall, color = StudioCyan)
     SkinPreset.entries.chunked(2).forEach { pair ->
         Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
             pair.forEach { preset ->
@@ -606,31 +658,74 @@ private fun MaterialInspectorContent(
     Text("Base Color & PBR Shading", style = MaterialTheme.typography.titleSmall, color = TextPrimary)
     ColorSwatchGrid(selectedHex = mat.baseColor, onSelect = { onUpdateMaterial(mat.copy(baseColor = it)) })
 
-    AxisSliderRow("SS", mat.subsurface, 0f..1f, { onUpdateMaterial(mat.copy(subsurface = it)) }, axisColor = KeyframeAmber)
-    AxisSliderRow("Rg", mat.roughness, 0.05f..1f, { onUpdateMaterial(mat.copy(roughness = it)) })
-    AxisSliderRow("Mt", mat.metallic, 0f..1f, { onUpdateMaterial(mat.copy(metallic = it)) })
-    AxisSliderRow("Op", mat.opacity, 0.15f..1f, { onUpdateMaterial(mat.copy(opacity = it)) })
-    AxisSliderRow("Em", mat.emissionStrength, 0f..1.5f, {
+    AxisSliderRow("SS", mat.subsurface, 0f..1f, { onUpdateMaterial(mat.copy(subsurface = it)) }, axisColor = KeyframeAmber, defaultValue = 0f)
+    AxisSliderRow("Rg", mat.roughness, 0.04f..1f, { onUpdateMaterial(mat.copy(roughness = it)) }, defaultValue = 0.45f)
+    AxisSliderRow("Mt", mat.metallic, 0f..1f, { onUpdateMaterial(mat.copy(metallic = it)) }, defaultValue = 0f)
+    AxisSliderRow("Op", mat.opacity, 0.0f..1f, { onUpdateMaterial(mat.copy(opacity = it)) }, defaultValue = 1f)
+    AxisSliderRow("Nm", mat.normalStrength, 0f..2.5f, { onUpdateMaterial(mat.copy(normalStrength = it)) }, axisColor = ElectricIndigo, defaultValue = 1f)
+    AxisSliderRow("Em", mat.emissionStrength, 0f..2.0f, {
         val emCol = if (mat.emissionColor == 0xFF000000L && it > 0.01f) mat.baseColor else mat.emissionColor
         onUpdateMaterial(mat.copy(emissionStrength = it, emissionColor = emCol))
-    })
-    AxisSliderRow("UV", mat.uvScale, 0.25f..6f, { onUpdateMaterial(mat.copy(uvScale = it)) })
+    }, defaultValue = 0f)
+    AxisSliderRow("UV", mat.uvScale, 0.25f..6f, { onUpdateMaterial(mat.copy(uvScale = it)) }, defaultValue = 1f)
 
-    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-        Button(
-            onClick = onPickTextureImage,
-            modifier = Modifier.weight(1f),
-            colors = ButtonDefaults.buttonColors(containerColor = ElectricIndigo)
-        ) {
-            Icon(Icons.Rounded.Image, null, modifier = Modifier.size(16.dp))
-            Spacer(Modifier.width(6.dp))
-            Text("Custom Skin Map")
+    HorizontalDivider(color = HairlineBorder)
+    Text("PBR Texture Maps (Albedo / Metal / Rough / Normal)", style = MaterialTheme.typography.titleSmall, color = StudioCyan)
+
+    PbrChannelSlot.entries.forEach { slot ->
+        val activePath = when (slot) {
+            PbrChannelSlot.ALBEDO -> mat.texturePath
+            PbrChannelSlot.METALLIC -> mat.metallicMapPath
+            PbrChannelSlot.ROUGHNESS -> mat.roughnessMapPath
+            PbrChannelSlot.NORMAL -> mat.normalMapPath
         }
-        if (mat.texturePath != null || mat.skinPreset != null) {
-            OutlinedButton(
-                onClick = { onUpdateMaterial(mat.copy(texturePath = null, skinPreset = null)) },
-                border = BorderStroke(1.dp, DangerRed)
-            ) { Text("Clear", color = DangerRed) }
+        val hasProcedural = (slot == PbrChannelSlot.ALBEDO || slot == PbrChannelSlot.NORMAL) && mat.skinPreset != null
+        val statusText = when {
+            activePath != null -> activePath.substringAfterLast('/')
+            hasProcedural -> "Procedural (${mat.skinPreset})"
+            else -> "None"
+        }
+
+        Surface(
+            color = SurfaceCard,
+            shape = RoundedCornerShape(8.dp),
+            border = BorderStroke(1.dp, if (activePath != null) StudioCyan.copy(alpha = 0.55f) else HairlineBorder),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(slot.label, style = MaterialTheme.typography.labelMedium, color = TextPrimary)
+                    Text(
+                        statusText,
+                        style = MaterialTheme.typography.labelSmall.copy(fontFamily = MonoFontFamily),
+                        color = if (activePath != null) StudioCyan else TextMuted,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                OutlinedButton(
+                    onClick = { onPickPbrTexture(slot) },
+                    border = BorderStroke(1.dp, ElectricIndigo),
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                    modifier = Modifier.height(30.dp).testTag("pbr_pick_${slot.name.lowercase()}")
+                ) {
+                    Icon(Icons.Rounded.Image, contentDescription = null, tint = StudioCyan, modifier = Modifier.size(14.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text("Load", style = MaterialTheme.typography.labelSmall, color = TextPrimary)
+                }
+                if (activePath != null || (slot == PbrChannelSlot.ALBEDO && mat.skinPreset != null)) {
+                    IconButton(
+                        onClick = { onClearPbrTexture(slot) },
+                        modifier = Modifier.size(28.dp).testTag("pbr_clear_${slot.name.lowercase()}")
+                    ) {
+                        Icon(Icons.Rounded.Close, contentDescription = "Clear ${slot.label} map", tint = DangerRed, modifier = Modifier.size(16.dp))
+                    }
+                }
+            }
         }
     }
 }
@@ -673,17 +768,49 @@ private fun LightCameraInspectorContent(
     if (node?.light != null) {
         val l = node.light
         Text("Light Settings (${l.lightType.label})", style = MaterialTheme.typography.titleSmall, color = KeyframeAmber)
+        if (l.lightType == LightType.DIRECTIONAL || l.lightType == LightType.SPOT) {
+            Text(
+                "Tip: Rotate this light in the Transform tab to aim its beam and shadow angle.",
+                style = MaterialTheme.typography.labelSmall,
+                color = StudioCyan
+            )
+        }
         ColorSwatchGrid(selectedHex = l.color, onSelect = { onUpdateLight(l.copy(color = it)) })
-        AxisSliderRow("In", l.intensity, 0.1f..4.0f, { onUpdateLight(l.copy(intensity = it)) })
-        AxisSliderRow("Rn", l.range, 2f..32f, { onUpdateLight(l.copy(range = it)) })
+        AxisSliderRow("In", l.intensity, 0.1f..5.0f, { onUpdateLight(l.copy(intensity = it)) }, defaultValue = 1.4f)
+        AxisSliderRow("Rn", l.range, 2f..36f, { onUpdateLight(l.copy(range = it)) }, defaultValue = 16f)
+        if (l.lightType == LightType.SPOT) {
+            AxisSliderRow(
+                "Ic",
+                l.spotInnerDeg,
+                5f..70f,
+                { inner -> onUpdateLight(l.copy(spotInnerDeg = inner, spotOuterDeg = l.spotOuterDeg.coerceAtLeast(inner + 3f))) },
+                axisColor = ElectricIndigo,
+                unit = "°",
+                defaultValue = 22f
+            )
+            AxisSliderRow(
+                "Oc",
+                l.spotOuterDeg,
+                10f..85f,
+                { outer -> onUpdateLight(l.copy(spotOuterDeg = outer, spotInnerDeg = l.spotInnerDeg.coerceAtMost(outer - 3f))) },
+                axisColor = KeyframeAmber,
+                unit = "°",
+                defaultValue = 38f
+            )
+        }
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth()) {
             Text("Cast Shadows", style = MaterialTheme.typography.bodyMedium, color = TextPrimary)
             Switch(checked = l.castShadows, onCheckedChange = { onUpdateLight(l.copy(castShadows = it)) })
         }
     } else if (node?.camera != null) {
         val c = node.camera
-        Text("Camera Settings", style = MaterialTheme.typography.titleSmall, color = StudioCyan)
-        AxisSliderRow("FV", c.fov, 20f..95f, { onUpdateCamera(c.copy(fov = it)) }, unit = "°")
+        Text("Camera Settings", style = MaterialTheme.typography.titleSmall, color = ElectricIndigo)
+        Text(
+            "Camera view follows this object's Transform Position and Rotation.",
+            style = MaterialTheme.typography.labelSmall,
+            color = TextSecondary
+        )
+        AxisSliderRow("FV", c.fov, 20f..95f, { onUpdateCamera(c.copy(fov = it)) }, unit = "°", defaultValue = 45f)
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth()) {
             Text("Active Render Camera", style = MaterialTheme.typography.bodyMedium, color = TextPrimary)
             Switch(checked = c.isActive, onCheckedChange = { onUpdateCamera(c.copy(isActive = it)) })
@@ -822,7 +949,7 @@ private fun RiggingInspectorContent(
                     }
                 }
 
-                AxisSliderRow("Pl", ikPoleAngle, -90f..90f, onSetIkPoleAngle, axisColor = StudioCyan, unit = "°")
+                AxisSliderRow("Pl", ikPoleAngle, -90f..90f, onSetIkPoleAngle, axisColor = ElectricIndigo, unit = "°", defaultValue = 0f)
 
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth()) {
                     Text("Pin Feet Above Floor", style = MaterialTheme.typography.labelMedium, color = TextSecondary)
@@ -832,7 +959,7 @@ private fun RiggingInspectorContent(
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
                     Button(
                         onClick = onKeyIkLimb,
-                        modifier = Modifier.weight(1f).height(36.dp).testTag("ik_key_limb_button"),
+                        modifier = Modifier.weight(1f).height(40.dp).testTag("ik_key_limb_button"),
                         contentPadding = PaddingValues(horizontal = 8.dp),
                         colors = ButtonDefaults.buttonColors(containerColor = ElectricIndigo)
                     ) {
@@ -842,9 +969,9 @@ private fun RiggingInspectorContent(
                     }
                     OutlinedButton(
                         onClick = onMirrorPose,
-                        modifier = Modifier.weight(1f).height(36.dp),
+                        modifier = Modifier.weight(1f).height(40.dp),
                         contentPadding = PaddingValues(horizontal = 8.dp),
-                        border = BorderStroke(1.dp, StudioCyan)
+                        border = BorderStroke(1.dp, ElectricIndigo)
                     ) {
                         Icon(Icons.Rounded.Flip, null, tint = StudioCyan, modifier = Modifier.size(14.dp))
                         Spacer(Modifier.width(4.dp))
@@ -855,10 +982,10 @@ private fun RiggingInspectorContent(
 
             Button(
                 onClick = onOpenPoseLibrary,
-                modifier = Modifier.fillMaxWidth().height(38.dp).testTag("rig_open_pose_library_button"),
+                modifier = Modifier.fillMaxWidth().height(42.dp).testTag("rig_open_pose_library_button"),
                 colors = ButtonDefaults.buttonColors(containerColor = ElectricIndigo)
             ) {
-                Icon(Icons.Rounded.AccessibilityNew, null, tint = StudioCyan, modifier = Modifier.size(16.dp))
+                Icon(Icons.Rounded.AccessibilityNew, null, tint = TextPrimary, modifier = Modifier.size(16.dp))
                 Spacer(Modifier.width(6.dp))
                 Text("Open Pose Library (Save & Reuse)", style = MaterialTheme.typography.labelMedium)
             }
@@ -869,7 +996,7 @@ private fun RiggingInspectorContent(
     Text("FK Armature Hierarchy (${skel.bones.size} Bones)", style = MaterialTheme.typography.titleSmall, color = StudioCyan)
     LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
         items(skel.bones, key = { it.id }) { b ->
-            StudioFilterChip(b.name, b.id == selectedBoneId, { onSelectBone(b.id) }, accentColor = StudioCyan)
+            StudioFilterChip(b.name, b.id == selectedBoneId, { onSelectBone(b.id) }, accentColor = ElectricIndigo)
         }
     }
 
@@ -888,9 +1015,9 @@ private fun RiggingInspectorContent(
     )
 
     Text("FK Bone Rotation", style = MaterialTheme.typography.labelLarge, color = TextPrimary)
-    AxisSliderRow("X", selBone.poseRotation.x, -160f..160f, { onUpdateBonePose(selBone.poseRotation.copy(x = it), null) }, unit = "°")
-    AxisSliderRow("Y", selBone.poseRotation.y, -160f..160f, { onUpdateBonePose(selBone.poseRotation.copy(y = it), null) }, unit = "°")
-    AxisSliderRow("Z", selBone.poseRotation.z, -160f..160f, { onUpdateBonePose(selBone.poseRotation.copy(z = it), null) }, unit = "°")
+    AxisSliderRow("X", selBone.poseRotation.x, -160f..160f, { onUpdateBonePose(selBone.poseRotation.copy(x = it), null) }, unit = "°", defaultValue = 0f)
+    AxisSliderRow("Y", selBone.poseRotation.y, -160f..160f, { onUpdateBonePose(selBone.poseRotation.copy(y = it), null) }, unit = "°", defaultValue = 0f)
+    AxisSliderRow("Z", selBone.poseRotation.z, -160f..160f, { onUpdateBonePose(selBone.poseRotation.copy(z = it), null) }, unit = "°", defaultValue = 0f)
     AxisSliderRow("Ln", selBone.length, 0.15f..1.2f, { onUpdateBonePose(selBone.poseRotation, it) })
 
     Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {

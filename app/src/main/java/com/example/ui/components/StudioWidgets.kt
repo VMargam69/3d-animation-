@@ -23,6 +23,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Info
+import androidx.compose.material.icons.rounded.RestartAlt
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Warning
 import androidx.compose.material3.AlertDialog
@@ -135,9 +136,9 @@ fun StudioFilterChip(
 ) {
     Surface(
         onClick = onClick,
-        modifier = modifier.height(34.dp),
-        shape = RoundedCornerShape(8.dp),
-        color = if (selected) accentColor.copy(alpha = 0.22f) else SurfaceCard,
+        modifier = modifier.height(36.dp),
+        shape = RoundedCornerShape(9.dp),
+        color = if (selected) accentColor.copy(alpha = 0.22f) else SurfaceElevated,
         border = BorderStroke(1.dp, if (selected) accentColor else HairlineBorder)
     ) {
         Box(
@@ -168,7 +169,7 @@ fun CompactToolButton(
         onClick = onClick,
         modifier = modifier.height(48.dp),
         shape = RoundedCornerShape(10.dp),
-        color = if (selected) accent.copy(alpha = 0.22f) else SurfaceCard,
+        color = if (selected) accent.copy(alpha = 0.22f) else SurfaceElevated,
         border = BorderStroke(1.dp, if (selected) accent else HairlineBorder)
     ) {
         Column(
@@ -179,7 +180,7 @@ fun CompactToolButton(
             Icon(
                 imageVector = icon,
                 contentDescription = label,
-                tint = if (selected) StudioCyan else TextPrimary,
+                tint = if (selected) accent else TextPrimary,
                 modifier = Modifier.size(18.dp)
             )
             Spacer(Modifier.height(2.dp))
@@ -203,10 +204,12 @@ fun AxisSliderRow(
         "X" -> AxisRed
         "Y" -> AxisGreen
         "Z" -> AxisBlue
-        else -> StudioCyan
+        else -> ElectricIndigo
     },
-    unit: String = ""
+    unit: String = "",
+    defaultValue: Float? = null
 ) {
+    val isModified = defaultValue != null && kotlin.math.abs(value - defaultValue) > 0.015f
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -215,10 +218,10 @@ fun AxisSliderRow(
     ) {
         Box(
             modifier = Modifier
-                .size(22.dp)
+                .size(24.dp)
                 .clip(RoundedCornerShape(6.dp))
-                .background(axisColor.copy(alpha = 0.2f))
-                .border(1.dp, axisColor.copy(alpha = 0.7f), RoundedCornerShape(6.dp)),
+                .background(axisColor.copy(alpha = 0.18f))
+                .border(1.dp, axisColor.copy(alpha = 0.65f), RoundedCornerShape(6.dp)),
             contentAlignment = Alignment.Center
         ) {
             Text(
@@ -240,13 +243,27 @@ fun AxisSliderRow(
                 inactiveTrackColor = HairlineBorder
             )
         )
-        Spacer(Modifier.width(8.dp))
+        Spacer(Modifier.width(6.dp))
         Text(
             text = String.format(Locale.US, "%.2f%s", value, unit),
             style = MaterialTheme.typography.labelSmall.copy(fontFamily = MonoFontFamily),
             color = TextPrimary,
-            modifier = Modifier.width(54.dp)
+            modifier = Modifier.width(48.dp)
         )
+        if (defaultValue != null) {
+            IconButton(
+                onClick = { onValueChange(defaultValue) },
+                enabled = isModified,
+                modifier = Modifier.size(32.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.RestartAlt,
+                    contentDescription = "Reset $axisLabel",
+                    tint = if (isModified) TextPrimary else TextMuted.copy(alpha = 0.35f),
+                    modifier = Modifier.size(16.dp)
+                )
+            }
+        }
     }
 }
 

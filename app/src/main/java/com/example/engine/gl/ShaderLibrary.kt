@@ -51,7 +51,6 @@ void main() {
         float t = clamp((horizonLine - h) / horizonLine, 0.0, 1.0);
         col = mix(uHorizonColor * 0.72, uGroundColor, pow(t, 0.62));
     }
-    // Subtle atmospheric horizon band & stylized sun halo
     float band = exp(-pow((h - horizonLine) * 6.5, 2.0));
     col += uSunColor * band * 0.18;
     vec2 sunUv = vec2(0.74, clamp(horizonLine + 0.20, 0.15, 0.90));
@@ -59,6 +58,52 @@ void main() {
     float sunGlow = exp(-dSun * 6.5) * 0.34 + smoothstep(0.065, 0.025, dSun) * 0.38;
     col += uSunColor * sunGlow;
     fragColor = vec4(clamp(col, 0.0, 1.0), 1.0);
+}
+"""
+
+    /**
+     * Lightweight directional shadow-map depth pass supporting skeletal skinning so
+     * animated characters and props cast grounded real-time shadows onto the floor.
+     */
+    const val SHADOW_VERTEX_SHADER = """#version 300 es
+precision highp float;
+
+layout(location = 0) in vec3 aPosition;
+layout(location = 3) in vec4 aJointIndices;
+layout(location = 4) in vec4 aJointWeights;
+
+uniform mat4 uModel;
+uniform mat4 uLightSpaceMatrix;
+uniform int uUseSkinning;
+uniform mat4 uBoneMatrices[32];
+
+void main() {
+    vec4 localPos = vec4(aPosition, 1.0);
+    if (uUseSkinning == 1) {
+        ivec4 jIdx = ivec4(aJointIndices);
+        float wSum = aJointWeights.x + aJointWeights.y + aJointWeights.z + aJointWeights.w;
+        mat4 skinMat;
+        if (wSum > 0.0001) {
+            vec4 w = aJointWeights / wSum;
+            skinMat =
+                w.x * uBoneMatrices[clamp(jIdx.x, 0, 31)] +
+                w.y * uBoneMatrices[clamp(jIdx.y, 0, 31)] +
+                w.z * uBoneMatrices[clamp(jIdx.z, 0, 31)] +
+                w.w * uBoneMatrices[clamp(jIdx.w, 0, 31)];
+        } else {
+            skinMat = uBoneMatrices[clamp(jIdx.x, 0, 31)];
+        }
+        localPos = skinMat * localPos;
+    }
+    gl_Position = uLightSpaceMatrix * uModel * localPos;
+}
+"""
+
+    const val SHADOW_FRAGMENT_SHADER = """#version 300 es
+precision highp float;
+
+void main() {
+    // Depth written automatically to shadow FBO depth attachment
 }
 """
 
@@ -73,8 +118,10 @@ layout(location = 4) in vec4 aJointWeights;
 layout(location = 5) in vec3 aColor;
 
 uniform mat4 uModel;
+uniform mat3 uNormalMatrix;
 uniform mat4 uView;
 uniform mat4 uProjection;
+uniform mat4 uLightSpaceMatrix;
 uniform int uUseSkinning;
 uniform mat4 uBoneMatrices[32];
 
@@ -83,6 +130,7 @@ out vec3 vWorldNormal;
 out vec2 vTexCoord;
 out vec3 vVertexColor;
 out float vLocalHeight;
+out vec4 vLightSpacePos;
 
 void main() {
     vec4 localPos = vec4(aPosition, 1.0);
@@ -90,21 +138,33 @@ void main() {
 
     if (uUseSkinning == 1) {
         ivec4 jIdx = ivec4(aJointIndices);
-        mat4 skinMat =
-            aJointWeights.x * uBoneMatrices[clamp(jIdx.x, 0, 31)] +
-            aJointWeights.y * uBoneMatrices[clamp(jIdx.y, 0, 31)] +
-            aJointWeights.z * uBoneMatrices[clamp(jIdx.z, 0, 31)] +
-            aJointWeights.w * uBoneMatrices[clamp(jIdx.w, 0, 31)];
+        float wSum = aJointWeights.x + aJointWeights.y + aJointWeights.z + aJointWeights.w;
+        mat4 skinMat;
+        if (wSum > 0.0001) {
+            vec4 w = aJointWeights / wSum;
+            skinMat =
+                w.x * uBoneMatrices[clamp(jIdx.x, 0, 31)] +
+                w.y * uBoneMatrices[clamp(jIdx.y, 0, 31)] +
+                w.z * uBoneMatrices[clamp(jIdx.z, 0, 31)] +
+                w.w * uBoneMatrices[clamp(jIdx.w, 0, 31)];
+        } else {
+            skinMat = uBoneMatrices[clamp(jIdx.x, 0, 31)];
+        }
         localPos = skinMat * localPos;
-        localNorm = mat3(skinMat) * localNorm;
+        vec3 skinnedN = mat3(skinMat) * localNorm;
+        float sLen = length(skinnedN);
+        localNorm = (sLen > 0.0001) ? (skinnedN / sLen) : localNorm;
     }
 
     vec4 worldPos = uModel * localPos;
     vWorldPos = worldPos.xyz;
-    vWorldNormal = normalize(mat3(uModel) * localNorm);
+    vec3 nWorld = uNormalMatrix * localNorm;
+    float nLen = length(nWorld);
+    vWorldNormal = (nLen > 0.0001) ? (nWorld / nLen) : vec3(0.0, 1.0, 0.0);
     vTexCoord = aTexCoord;
     vVertexColor = aColor;
     vLocalHeight = localPos.y;
+    vLightSpacePos = uLightSpaceMatrix * worldPos;
     gl_Position = uProjection * uView * worldPos;
 }
 """
@@ -117,6 +177,7 @@ in vec3 vWorldNormal;
 in vec2 vTexCoord;
 in vec3 vVertexColor;
 in float vLocalHeight;
+in vec4 vLightSpacePos;
 
 uniform vec3 uCameraPos;
 uniform vec3 uBaseColor;
@@ -127,9 +188,22 @@ uniform float uSubsurface;
 uniform vec3 uEmissionColor;
 uniform float uEmissionStrength;
 uniform float uUvScale;
+uniform float uNormalStrength;
+
 uniform int uHasTexture;
 uniform sampler2D uTexture;
-uniform int uShadingMode; // 0 = Solid, 1 = Material, 2 = Wireframe, 3 = Toon
+uniform int uHasMetallicMap;
+uniform sampler2D uMetallicMap;
+uniform int uHasRoughnessMap;
+uniform sampler2D uRoughnessMap;
+uniform int uHasNormalMap;
+uniform sampler2D uNormalMap;
+
+uniform int uHasShadowMap;
+uniform sampler2D uShadowMap;
+uniform vec3 uShadowLightDir; // Direction from surface toward primary shadow-casting light
+
+uniform int uShadingMode; // 0 = Solid Clay, 1 = PBR Material, 2 = Wireframe, 3 = Toon
 uniform int uIsSelected;
 uniform int uUseVertexColors;
 uniform vec3 uGhostColor;
@@ -137,11 +211,24 @@ uniform float uGhostAlpha;
 
 uniform int uLightCount;
 uniform vec3 uLightPos[4];
-uniform vec3 uLightColor[4];
+uniform vec3 uLightDir[4];       // Light forward emission direction in world space
+uniform vec3 uLightColor[4];     // sRGB [0..1], converted to linear in shader
 uniform float uLightIntensity[4];
-uniform int uLightType[4]; // 0 = Point, 1 = Directional, 2 = Spot
+uniform float uLightRange[4];
+uniform vec2 uLightSpotCos[4];   // x = cos(innerAngle), y = cos(outerAngle)
+uniform int uLightType[4];       // 0 = Point, 1 = Directional, 2 = Spot
 
 out vec4 fragColor;
+
+const float PI = 3.14159265359;
+
+vec3 srgbToLinear(vec3 c) {
+    return pow(max(c, vec3(0.0)), vec3(2.2));
+}
+
+vec3 linearToSrgb(vec3 c) {
+    return pow(max(c, vec3(0.0)), vec3(1.0 / 2.2));
+}
 
 vec3 acesToneMap(vec3 x) {
     const float a = 2.51;
@@ -152,7 +239,82 @@ vec3 acesToneMap(vec3 x) {
     return clamp((x * (a * x + b)) / (x * (c * x + d) + e), 0.0, 1.0);
 }
 
+// Cook-Torrance GGX PBR functions
+float distributionGGX(vec3 N, vec3 H, float roughness) {
+    float a = roughness * roughness;
+    float a2 = a * a;
+    float NdotH = max(dot(N, H), 0.0);
+    float NdotH2 = NdotH * NdotH;
+    float denom = (NdotH2 * (a2 - 1.0) + 1.0);
+    return a2 / max(PI * denom * denom, 0.0001);
+}
+
+float geometrySchlickGGX(float NdotV, float roughness) {
+    float r = roughness + 1.0;
+    float k = (r * r) / 8.0;
+    return NdotV / max(NdotV * (1.0 - k) + k, 0.0001);
+}
+
+float geometrySmith(float NdotV, float NdotL, float roughness) {
+    return geometrySchlickGGX(NdotV, roughness) * geometrySchlickGGX(NdotL, roughness);
+}
+
+vec3 fresnelSchlick(float cosTheta, vec3 F0) {
+    return F0 + (1.0 - F0) * pow(clamp(1.0 - cosTheta, 0.0, 1.0), 5.0);
+}
+
+vec3 fresnelSchlickRoughness(float cosTheta, vec3 F0, float roughness) {
+    return F0 + (max(vec3(1.0 - roughness), F0) - F0) * pow(clamp(1.0 - cosTheta, 0.0, 1.0), 5.0);
+}
+
+// Tangent-free screen-space normal perturbation using dFdx/dFdy (supports any mesh without extra tangent VBO)
+vec3 perturbNormal(vec3 N, vec3 worldPos, vec2 uv, vec3 mapSample, float strength) {
+    vec3 mapN = mapSample * 2.0 - 1.0;
+    mapN.xy *= strength;
+    vec3 dp1 = dFdx(worldPos);
+    vec3 dp2 = dFdy(worldPos);
+    vec2 duv1 = dFdx(uv);
+    vec2 duv2 = dFdy(uv);
+    vec3 dp2perp = cross(dp2, N);
+    vec3 dp1perp = cross(N, dp1);
+    vec3 T = dp2perp * duv1.x + dp1perp * duv2.x;
+    vec3 B = dp2perp * duv1.y + dp1perp * duv2.y;
+    float invmax = inversesqrt(max(dot(T, T), dot(B, B)) + 1e-6);
+    mat3 tbn = mat3(T * invmax, B * invmax, N);
+    return normalize(tbn * mapN);
+}
+
+// Soft 3x3 PCF Directional Shadow Map sampling with slope-scaled bias
+float computeShadowFactor(vec4 lightSpacePos, vec3 N, vec3 lightDir) {
+    if (uHasShadowMap == 0) return 1.0;
+    vec3 projCoords = lightSpacePos.xyz / max(lightSpacePos.w, 0.0001);
+    projCoords = projCoords * 0.5 + 0.5;
+    if (projCoords.z > 1.0 || projCoords.x < 0.0 || projCoords.x > 1.0 || projCoords.y < 0.0 || projCoords.y > 1.0) {
+        return 1.0;
+    }
+    float ndl = max(dot(N, lightDir), 0.0);
+    float bias = max(0.0038 * (1.0 - ndl), 0.0012);
+    vec2 texelSize = vec2(1.0 / 1024.0);
+    float shadow = 0.0;
+    for (int x = -1; x <= 1; x++) {
+        for (int y = -1; y <= 1; y++) {
+            float pcfDepth = texture(uShadowMap, projCoords.xy + vec2(float(x), float(y)) * texelSize).r;
+            shadow += (projCoords.z - bias > pcfDepth) ? 1.0 : 0.0;
+        }
+    }
+    shadow /= 9.0;
+    // Fade smoothly near shadow frustum edges
+    vec2 edge = smoothstep(vec2(0.0), vec2(0.06), projCoords.xy) * smoothstep(vec2(0.0), vec2(0.06), 1.0 - projCoords.xy);
+    float fade = edge.x * edge.y;
+    return 1.0 - shadow * fade * 0.62;
+}
+
 void main() {
+    float alpha = clamp(uOpacity, 0.0, 1.0);
+    if (uGhostAlpha <= 0.001 && alpha < 0.004) {
+        discard;
+    }
+
     vec3 N = normalize(vWorldNormal);
     if (!gl_FrontFacing) N = -N;
     vec3 V = normalize(uCameraPos - vWorldPos);
@@ -165,102 +327,213 @@ void main() {
         return;
     }
 
-    vec3 albedo = (uUseVertexColors == 1) ? vVertexColor : uBaseColor;
-    if (uShadingMode == 0) {
-        // Blender-style studio clay matcap preserving subtle character part color separation
-        albedo = mix(vec3(0.70, 0.74, 0.82), albedo, 0.38);
-    } else if (uHasTexture == 1) {
-        vec4 texSample = texture(uTexture, vTexCoord * uUvScale);
-        albedo = texSample.rgb * albedo;
+    vec2 tiledUv = vTexCoord * uUvScale;
+
+    // Normal map perturbation (active in Material and Toon modes)
+    if (uShadingMode != 0 && uHasNormalMap == 1 && uNormalStrength > 0.001) {
+        vec3 normalSample = texture(uNormalMap, tiledUv).rgb;
+        N = perturbNormal(N, vWorldPos, tiledUv, normalSample, uNormalStrength);
     }
 
-    // Subtle ground contact ambient occlusion so characters sit grounded on the stage
-    float groundAo = mix(0.76, 1.0, smoothstep(0.0, 0.42, max(vLocalHeight, 0.0)));
+    // 1. Decode sRGB inputs into linear space before lighting
+    vec3 baseLinear = srgbToLinear((uUseVertexColors == 1) ? vVertexColor : uBaseColor);
+    vec3 emissionLinear = srgbToLinear(uEmissionColor) * uEmissionStrength;
 
-    // Pro Toon / Cel Shading mode (uShadingMode == 3)
-    if (uShadingMode == 3) {
-        vec3 keyDir = (uLightCount > 0) ? normalize(uLightPos[0] - vWorldPos) : normalize(vec3(0.45, 0.82, 0.58));
-        float ndl = dot(N, keyDir);
-        float band = (ndl > 0.48) ? 1.12 : ((ndl > 0.05) ? 0.84 : 0.46);
-        vec3 H = normalize(keyDir + V);
-        float toonSpec = smoothstep(0.90, 0.94, max(dot(N, H), 0.0)) * (1.0 - uRoughness * 0.6) * 0.42;
-        float ndv = max(dot(N, V), 0.0);
-        float ink = smoothstep(0.18, 0.30, ndv);
-        vec3 celCol = (albedo * band * groundAo + vec3(toonSpec) + uEmissionColor * uEmissionStrength) * mix(0.16, 1.0, ink);
+    // Subtle ground contact ambient occlusion so characters & props sit grounded on the stage
+    float groundContactAo = mix(0.76, 1.0, smoothstep(0.0, 0.36, max(vLocalHeight, 0.0)));
+    float shadowVis = computeShadowFactor(vLightSpacePos, N, normalize(uShadowLightDir));
+
+    // 2. SOLID Clay Mode (uShadingMode == 0): neutral Blender-style sculpted clay matcap, distinct from Material
+    if (uShadingMode == 0) {
+        vec3 clayLinear = srgbToLinear(vec3(0.68, 0.71, 0.76));
+        vec3 keyL = normalize(vec3(0.45, 0.80, 0.55));
+        vec3 fillL = normalize(vec3(-0.65, 0.25, 0.45));
+        float ndl1 = max(dot(N, keyL), 0.0);
+        float ndl2 = max(dot(N, fillL), 0.0);
+        float hemi = N.y * 0.5 + 0.5;
+        vec3 amb = mix(vec3(0.08, 0.09, 0.12), vec3(0.26, 0.28, 0.32), hemi);
+        vec3 H = normalize(keyL + V);
+        float claySpec = pow(max(dot(N, H), 0.0), 28.0) * 0.06;
+        vec3 clayLit = clayLinear * (amb + ndl1 * 0.88 * shadowVis + ndl2 * 0.24) * groundContactAo + vec3(claySpec);
         if (uIsSelected == 1) {
-            float rim = pow(1.0 - ndv, 2.6);
-            celCol += vec3(0.13, 0.83, 0.93) * rim * 0.70;
+            float rim = pow(1.0 - max(dot(N, V), 0.0), 2.6);
+            clayLit += srgbToLinear(vec3(0.13, 0.83, 0.93)) * rim * 0.55;
         }
-        fragColor = vec4(clamp(celCol, 0.0, 1.0), clamp(uOpacity, 0.1, 1.0));
+        fragColor = vec4(linearToSrgb(acesToneMap(clayLit)), alpha);
         return;
     }
 
-    // Studio three-tone hemisphere ambient (sky bounce + warm horizon + deep charcoal floor)
-    float hemi = N.y * 0.5 + 0.5;
-    vec3 skyBounce = mix(vec3(0.10, 0.12, 0.19), vec3(0.32, 0.36, 0.46), hemi);
-    vec3 lit = skyBounce * albedo * groundAo;
+    // Material / Toon albedo in linear space
+    vec3 albedo = baseLinear;
+    if (uHasTexture == 1) {
+        vec3 texLinear = srgbToLinear(texture(uTexture, tiledUv).rgb);
+        albedo = texLinear * albedo;
+    }
 
-    float rough = clamp(uRoughness, 0.06, 1.0);
+    // Sample PBR Roughness & Metallic channel maps (stored linearly)
+    float rough = clamp(uRoughness, 0.04, 1.0);
+    if (uHasRoughnessMap == 1) {
+        float rSample = texture(uRoughnessMap, tiledUv).g;
+        rough = clamp(rSample * rough, 0.04, 1.0);
+    }
     float metal = clamp(uMetallic, 0.0, 1.0);
+    if (uHasMetallicMap == 1) {
+        float mSample = texture(uMetallicMap, tiledUv).b;
+        metal = clamp(mSample * max(metal, 0.25), 0.0, 1.0);
+    }
     float sss = clamp(uSubsurface, 0.0, 1.0);
-    float shininess = mix(140.0, 10.0, rough);
-    vec3 specTint = mix(vec3(0.28), albedo, metal);
-    vec3 sssTint = vec3(1.0, 0.44, 0.32);
+    float NdotV = max(dot(N, V), 0.001);
 
+    // 3. Pro Toon / Cel Shading Mode (uShadingMode == 3): respects actual light colors, types, intensities & shadows
+    if (uShadingMode == 3) {
+        vec3 celAccum = albedo * vec3(0.16, 0.18, 0.22) * groundContactAo;
+        int count = clamp(uLightCount, 0, 4);
+        if (count == 0) {
+            vec3 L = normalize(vec3(0.45, 0.82, 0.58));
+            float ndl = dot(N, L) * shadowVis;
+            float band = (ndl > 0.50) ? 1.05 : ((ndl > 0.08) ? 0.65 : 0.25);
+            vec3 H = normalize(L + V);
+            float toonSpec = smoothstep(0.91, 0.95, max(dot(N, H), 0.0)) * (1.0 - rough * 0.7) * 0.35;
+            celAccum += (albedo * band + vec3(toonSpec)) * 1.1;
+        } else {
+            for (int i = 0; i < count; i++) {
+                vec3 L;
+                float atten = 1.0;
+                if (uLightType[i] == 1) {
+                    L = normalize(-uLightDir[i]);
+                } else {
+                    vec3 toL = uLightPos[i] - vWorldPos;
+                    float dist = length(toL);
+                    L = toL / max(dist, 0.001);
+                    float rangeFactor = clamp(1.0 - pow(dist / max(uLightRange[i], 1.0), 4.0), 0.0, 1.0);
+                    atten = (rangeFactor * rangeFactor) / (1.0 + 0.08 * dist * dist);
+                    if (uLightType[i] == 2) {
+                        vec3 spotDir = normalize(uLightDir[i]);
+                        float cosAng = dot(-L, spotDir);
+                        atten *= smoothstep(uLightSpotCos[i].y, uLightSpotCos[i].x, cosAng);
+                    }
+                }
+                float sVis = (i == 0) ? shadowVis : 1.0;
+                float ndl = dot(N, L) * sVis;
+                float band = (ndl > 0.48) ? 1.05 : ((ndl > 0.08) ? 0.62 : 0.20);
+                vec3 H = normalize(L + V);
+                float toonSpec = smoothstep(0.90, 0.95, max(dot(N, H), 0.0)) * (1.0 - rough * 0.72) * 0.38;
+                vec3 lCol = srgbToLinear(uLightColor[i]) * uLightIntensity[i] * atten;
+                vec3 specCol = mix(vec3(0.04), albedo, metal) + vec3(0.25) * (1.0 - metal);
+                celAccum += (albedo * (1.0 - metal * 0.5) * band + specCol * toonSpec) * lCol * groundContactAo;
+            }
+        }
+        float ink = smoothstep(0.16, 0.28, NdotV);
+        vec3 celCol = (celAccum + emissionLinear) * mix(0.12, 1.0, ink);
+        if (uIsSelected == 1) {
+            float rim = pow(1.0 - NdotV, 2.6);
+            celCol += srgbToLinear(vec3(0.13, 0.83, 0.93)) * rim * 0.65;
+        }
+        fragColor = vec4(linearToSrgb(acesToneMap(celCol)), alpha);
+        return;
+    }
+
+    // 4. Physically Accurate PBR Metallic-Roughness Shading (uShadingMode == 1)
+    vec3 F0 = mix(vec3(0.04), albedo, metal);
+    vec3 sssTint = vec3(0.95, 0.28, 0.16); // Linear warm skin scatter tint
+
+    // Studio procedural IBL hemisphere diffuse + specular reflection so metals & dielectrics look grounded
+    float hemi = N.y * 0.5 + 0.5;
+    vec3 envDiffuse = mix(vec3(0.045, 0.052, 0.075), vec3(0.22, 0.26, 0.34), hemi);
+    vec3 R = reflect(-V, N);
+    float rHemi = R.y * 0.5 + 0.5;
+    vec3 envSpecColor = mix(vec3(0.05, 0.06, 0.09), vec3(0.42, 0.48, 0.62), smoothstep(0.15, 0.85, rHemi));
+    // Studio softbox overhead highlight in procedural reflection
+    float softbox = smoothstep(0.65, 0.96, max(dot(R, normalize(vec3(0.35, 0.85, 0.40))), 0.0));
+    envSpecColor += vec3(0.55, 0.58, 0.65) * softbox * (1.0 - rough * 0.85);
+
+    vec3 F_env = fresnelSchlickRoughness(NdotV, F0, rough);
+    vec3 kD_env = (vec3(1.0) - F_env) * (1.0 - metal);
+    vec3 ambient = (kD_env * albedo * envDiffuse + F_env * envSpecColor * (1.0 - rough * 0.65)) * groundContactAo;
+
+    vec3 Lo = vec3(0.0);
     int count = clamp(uLightCount, 0, 4);
+
     if (count == 0) {
         vec3 L = normalize(vec3(0.45, 0.82, 0.58));
-        float rawDot = dot(N, L);
-        float ndl = max(rawDot, 0.0);
-        float wrap = max((rawDot + 0.24 + sss * 0.32) / (1.24 + sss * 0.32), 0.0);
-        vec3 H = normalize(L + V);
-        float spec = pow(max(dot(N, H), 0.0), shininess) * (1.0 - rough * 0.72);
-        vec3 sssGlow = sssTint * pow(max(0.0, 1.0 - abs(rawDot)), 2.0) * sss * 0.24;
-        lit += albedo * (mix(ndl, wrap, 0.38) * 0.96 + sssGlow) + specTint * spec * 0.65;
+        vec3 H = normalize(V + L);
+        float NdotL = max(dot(N, L), 0.0);
+        float HdotV = max(dot(H, V), 0.0);
+        float D = distributionGGX(N, H, rough);
+        float G = geometrySmith(NdotV, max(NdotL, 0.001), rough);
+        vec3 F = fresnelSchlick(HdotV, F0);
+        vec3 spec = (D * G * F) / max(4.0 * NdotV * max(NdotL, 0.001), 0.001);
+        vec3 kD = (vec3(1.0) - F) * (1.0 - metal);
+        vec3 radiance = vec3(2.1) * shadowVis;
+        Lo += (kD * albedo / PI + spec) * radiance * NdotL;
+        if (sss > 0.01) {
+            float rawDot = dot(N, L);
+            float wrap = max((rawDot + 0.35 * sss) / (1.0 + 0.35 * sss), 0.0);
+            float scatterBand = pow(max(0.0, 1.0 - abs(rawDot)), 2.2);
+            Lo += albedo * sssTint * (scatterBand * 0.22 + max(wrap - NdotL, 0.0) * 0.45) * sss * (1.0 - metal) * radiance * 0.45;
+        }
     } else {
         for (int i = 0; i < count; i++) {
             vec3 L;
             float atten = 1.0;
             if (uLightType[i] == 1) {
-                L = normalize(uLightPos[i]);
+                // DIRECTIONAL light: direction derived from light's transform.rotation
+                L = normalize(-uLightDir[i]);
             } else {
                 vec3 toL = uLightPos[i] - vWorldPos;
                 float dist = length(toL);
                 L = toL / max(dist, 0.001);
-                atten = 1.0 / (1.0 + 0.038 * dist + 0.006 * dist * dist);
+                float range = max(uLightRange[i], 1.0);
+                float rangeFalloff = clamp(1.0 - pow(dist / range, 4.0), 0.0, 1.0);
+                atten = (rangeFalloff * rangeFalloff) / (1.0 + 0.06 * dist + 0.032 * dist * dist);
                 if (uLightType[i] == 2) {
-                    vec3 spotDir = normalize(-uLightPos[i]);
+                    // SPOT light: uses actual spotlight direction and inner/outer cone cosines
+                    vec3 spotDir = normalize(uLightDir[i]);
                     float cosAng = dot(-L, spotDir);
-                    atten *= smoothstep(0.62, 0.90, cosAng);
+                    atten *= smoothstep(uLightSpotCos[i].y, uLightSpotCos[i].x, cosAng);
                 }
             }
+
+            vec3 H = normalize(V + L);
             float rawDot = dot(N, L);
-            float ndl = max(rawDot, 0.0);
-            float wrap = max((rawDot + 0.20 + sss * 0.34) / (1.20 + sss * 0.34), 0.0);
-            vec3 H = normalize(L + V);
-            float spec = pow(max(dot(N, H), 0.0), shininess) * (1.0 - rough * 0.68);
-            vec3 sssContrib = sssTint * albedo * pow(max(0.0, 1.0 - abs(rawDot)), 2.2) * sss * 0.30;
-            vec3 diffuse = albedo * (1.0 - metal * 0.52) * mix(ndl, wrap, 0.32) + sssContrib;
-            lit += (diffuse + specTint * spec) * uLightColor[i] * uLightIntensity[i] * atten * groundAo;
+            float NdotL = max(rawDot, 0.0);
+            float HdotV = max(dot(H, V), 0.0);
+
+            float D = distributionGGX(N, H, rough);
+            float G = geometrySmith(NdotV, max(NdotL, 0.001), rough);
+            vec3 F = fresnelSchlick(HdotV, F0);
+
+            vec3 specular = (D * G * F) / max(4.0 * NdotV * max(NdotL, 0.001), 0.001);
+            vec3 kD = (vec3(1.0) - F) * (1.0 - metal);
+
+            float sVis = (i == 0) ? shadowVis : 1.0;
+            vec3 radiance = srgbToLinear(uLightColor[i]) * (uLightIntensity[i] * 1.45) * atten * sVis;
+
+            Lo += (kD * albedo / PI + specular) * radiance * NdotL * groundContactAo;
+
+            if (sss > 0.01) {
+                float wrap = max((rawDot + 0.40 * sss) / (1.0 + 0.40 * sss), 0.0);
+                float scatterBand = pow(max(0.0, 1.0 - abs(rawDot)), 2.2);
+                Lo += albedo * sssTint * (scatterBand * 0.24 + max(wrap - NdotL, 0.0) * 0.42) * sss * (1.0 - metal) * radiance * 0.35;
+            }
         }
     }
 
-    // Crisp studio Fresnel rim + skin backlit warmth + emissive accent
-    float fresnel = pow(1.0 - max(dot(N, V), 0.0), 2.8);
-    lit += uEmissionColor * uEmissionStrength;
+    vec3 lit = ambient + Lo + emissionLinear;
+
+    // Subtle selection cyan rim highlight in editor (never overpowers PBR materials)
+    float fresnelRim = pow(1.0 - NdotV, 3.0);
     if (sss > 0.05) {
-        lit += sssTint * albedo * fresnel * sss * 0.28;
+        lit += sssTint * albedo * fresnelRim * sss * 0.14;
     }
-
     if (uIsSelected == 1) {
-        lit += vec3(0.13, 0.83, 0.93) * fresnel * 0.68;
-    } else {
-        lit += vec3(0.39, 0.44, 0.96) * fresnel * 0.12;
+        lit += srgbToLinear(vec3(0.13, 0.83, 0.93)) * fresnelRim * 0.48;
     }
 
-    // ACES filmic tone mapping for vivid highlights & clean darks
-    vec3 mapped = acesToneMap(lit * 1.12);
-    fragColor = vec4(mapped, clamp(uOpacity, 0.1, 1.0));
+    // ACES Filmic tone mapping in linear space -> sRGB gamma encoding
+    vec3 mapped = acesToneMap(lit);
+    vec3 srgbOut = linearToSrgb(mapped);
+    fragColor = vec4(srgbOut, alpha);
 }
 """
 

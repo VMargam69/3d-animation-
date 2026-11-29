@@ -51,3 +51,47 @@ data class SavedPoseEntity(
     val accentHex: Long = 0xFF22D3EE,
     val createdAt: Long = System.currentTimeMillis()
 )
+
+@Entity(tableName = "saved_materials")
+data class SavedMaterialEntity(
+    @PrimaryKey val id: String,
+    val name: String,
+    val category: String,          // Skin, Metals, Fabrics, Organic, Sci-Fi, Glass & FX, Custom
+    val shaderStyle: String = "PBR", // PBR, TOON, SKIN_SSS, EMISSIVE
+    val baseColorHex: Long = 0xFF6366F1,
+    val roughness: Float = 0.45f,
+    val metallic: Float = 0.10f,
+    val opacity: Float = 1.0f,
+    val subsurface: Float = 0.0f,
+    val emissionColorHex: Long = 0xFF000000,
+    val emissionStrength: Float = 0.0f,
+    val uvScale: Float = 1.0f,
+    val normalStrength: Float = 1.0f,
+    val skinPreset: String? = null,
+    val albedoMapPath: String? = null,
+    val metallicMapPath: String? = null,
+    val roughnessMapPath: String? = null,
+    val normalMapPath: String? = null,
+    val isBuiltIn: Boolean = false,
+    val createdAt: Long = System.currentTimeMillis()
+) {
+    fun toMaterialData(): com.example.engine.model.MaterialData =
+        com.example.engine.model.MaterialData(
+            name = name,
+            baseColor = baseColorHex,
+            roughness = roughness,
+            metallic = metallic,
+            opacity = opacity,
+            emissionColor = emissionColorHex,
+            emissionStrength = emissionStrength,
+            texturePath = albedoMapPath,
+            metallicMapPath = metallicMapPath,
+            roughnessMapPath = roughnessMapPath,
+            normalMapPath = normalMapPath,
+            normalStrength = normalStrength,
+            uvScale = uvScale,
+            subsurface = subsurface,
+            skinPreset = skinPreset,
+            shaderStyle = shaderStyle
+        )
+}

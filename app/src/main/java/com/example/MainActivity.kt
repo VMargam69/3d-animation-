@@ -58,6 +58,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.example.engine.model.PbrChannelSlot
 import com.example.ui.components.BlenderWorkflowGuideDialog
 import com.example.ui.components.ImportInspectionDialog
 import com.example.ui.screens.AssetBrowserScreen
@@ -102,6 +103,7 @@ private fun DraftRigStudioRoot(
     val projects by viewModel.projects.collectAsStateWithLifecycle()
     val assets by viewModel.libraryAssets.collectAsStateWithLifecycle()
     val savedPoses by viewModel.savedPoses.collectAsStateWithLifecycle()
+    val savedMaterials by viewModel.savedMaterials.collectAsStateWithLifecycle()
     val snackbarHostState = remember { SnackbarHostState() }
     var showBlenderGuide by remember { mutableStateOf(false) }
 
@@ -132,7 +134,8 @@ private fun DraftRigStudioRoot(
     val launchModelImport = {
         modelPickerLauncher.launch(arrayOf("*/*"))
     }
-    val launchTexturePicker = {
+    val launchPbrTexturePicker: (PbrChannelSlot) -> Unit = { slot ->
+        viewModel.setPendingPbrSlot(slot)
         texturePickerLauncher.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
     }
 
@@ -189,9 +192,10 @@ private fun DraftRigStudioRoot(
                         state = state,
                         libraryAssets = assets,
                         savedPoses = savedPoses,
+                        savedMaterials = savedMaterials,
                         viewModel = viewModel,
                         onImportBlenderModel = launchModelImport,
-                        onPickTextureImage = launchTexturePicker
+                        onPickPbrTexture = launchPbrTexturePicker
                     )
                     SnackbarHost(
                         hostState = snackbarHostState,

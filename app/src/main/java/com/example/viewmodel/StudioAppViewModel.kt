@@ -6,6 +6,7 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.data.LibraryAssetEntity
 import com.example.data.ProjectEntity
+import com.example.data.SavedMaterialEntity
 import com.example.data.SavedPoseEntity
 import com.example.data.SceneSerializer
 import com.example.data.StudioRepository
@@ -31,6 +32,7 @@ import com.example.engine.model.Environment3DFactory
 import com.example.engine.model.ExportFormat
 import com.example.engine.model.ExportResolution
 import com.example.engine.model.IkLimb
+import com.example.engine.model.ImageSequenceCodec
 import com.example.engine.model.InterpolationType
 import com.example.engine.model.Keyframe
 import com.example.engine.model.KeyframeProperty
@@ -39,6 +41,7 @@ import com.example.engine.model.LightType
 import com.example.engine.model.MaterialData
 import com.example.engine.model.MeshEditingOps
 import com.example.engine.model.NodeType
+import com.example.engine.model.PbrChannelSlot
 import com.example.engine.model.PrimitiveKind
 import com.example.engine.model.PrimitiveMeshFactory
 import com.example.engine.model.RenderQuality
@@ -78,6 +81,9 @@ class StudioAppViewModel(application: Application) : AndroidViewModel(applicatio
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     val savedPoses: StateFlow<List<SavedPoseEntity>> = repository.savedPosesFlow
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val savedMaterials: StateFlow<List<SavedMaterialEntity>> = repository.savedMaterialsFlow
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     private val _uiState = MutableStateFlow(StudioUiState())
@@ -359,6 +365,8 @@ class StudioAppViewModel(application: Application) : AndroidViewModel(applicatio
     fun toggleOnionSkin() = _uiState.update { it.copy(showOnionSkin = !it.showOnionSkin) }
     fun toggleSafeFrame() = _uiState.update { it.copy(showSafeFrame = !it.showSafeFrame) }
     fun updateViewportFps(fps: Int) = _uiState.update { if (it.viewportFps == fps) it else it.copy(viewportFps = fps) }
+    fun setActiveGestureHint(hint: String?) = _uiState.update { if (it.activeGestureHint == hint) it else it.copy(activeGestureHint = hint) }
+    fun setPendingPbrSlot(slot: PbrChannelSlot) = _uiState.update { it.copy(pendingPbrSlot = slot) }
     fun openInspector(tab: InspectorTab) = _uiState.update { it.copy(inspectorOpen = true, inspectorTab = tab) }
     fun closeInspector() = _uiState.update { it.copy(inspectorOpen = false) }
     fun openModal(modal: EditorModalSheet) = _uiState.update { it.copy(activeModal = modal) }
@@ -462,10 +470,15 @@ class StudioAppViewModel(application: Application) : AndroidViewModel(applicatio
 
     fun addLight(type: LightType) {
         val count = _uiState.value.scene.nodes.count { it.nodeType == NodeType.LIGHT } + 1
+        val defaultRot = when (type) {
+            LightType.DIRECTIONAL -> Vec3(-48f, 34f, 0f)
+            LightType.SPOT -> Vec3(-42f, 28f, 0f)
+            LightType.POINT -> Vec3.ZERO
+        }
         val node = SceneNode(
             name = "${type.label} Light $count",
             nodeType = NodeType.LIGHT,
-            transform = Transform3D(position = Vec3(2.2f, 3.6f, 2.2f)),
+            transform = Transform3D(position = Vec3(2.4f, 3.8f, 2.6f), rotation = defaultRot),
             light = LightData(lightType = type, color = 0xFFFFF8E7, intensity = 1.6f)
         )
         mutateScene { it.copy(nodes = it.nodes + node) }
@@ -571,12 +584,12 @@ class StudioAppViewModel(application: Application) : AndroidViewModel(applicatio
         }
     }
 
-    fun importTextureForSelectedNode(uri: Uri) {
+    fun importTextureForSelectedNode(uri: Uri, slot: PbrChannelSlot = _uiState.value.pendingPbrSlot) {
         val selId = _uiState.value.selectedNodeId ?: return
         viewModelScope.launch(Dispatchers.IO) {
             val ctx = getApplication<Application>()
             val texDir = File(ctx.filesDir, "textures").apply { mkdirs() }
-            val outFile = File(texDir, "mat_${System.currentTimeMillis()}.png")
+            val outFile = File(texDir, "mat_${slot.name.lowercase()}_${System.currentTimeMillis()}.png")
             val ok = runCatching {
                 ctx.contentResolver.openInputStream(uri)?.use { input ->
                     outFile.outputStream().use { input.copyTo(it) }
@@ -586,13 +599,72 @@ class StudioAppViewModel(application: Application) : AndroidViewModel(applicatio
             if (ok) {
                 mutateScene { doc ->
                     doc.copy(nodes = doc.nodes.map { n ->
-                        if (n.id == selId) n.copy(material = n.material.copy(texturePath = outFile.absolutePath)) else n
+                        if (n.id == selId) {
+                            val updatedMat = when (slot) {
+                                PbrChannelSlot.ALBEDO -> n.material.copy(texturePath = outFile.absolutePath)
+                                PbrChannelSlot.METALLIC -> n.material.copy(metallicMapPath = outFile.absolutePath, metallic = n.material.metallic.coerceAtLeast(0.5f))
+                                PbrChannelSlot.ROUGHNESS -> n.material.copy(roughnessMapPath = outFile.absolutePath)
+                                PbrChannelSlot.NORMAL -> n.material.copy(normalMapPath = outFile.absolutePath, normalStrength = n.material.normalStrength.coerceAtLeast(1.0f))
+                            }
+                            n.copy(material = updatedMat)
+                        } else n
                     })
                 }
-                notify("Applied local texture to material")
+                notify("Applied ${slot.label} map to material")
             } else {
-                notify("Unable to import texture image")
+                notify("Unable to import ${slot.label.lowercase()} map")
             }
+        }
+    }
+
+    fun clearPbrTextureSlot(slot: PbrChannelSlot) {
+        val selId = _uiState.value.selectedNodeId ?: return
+        mutateScene { doc ->
+            doc.copy(nodes = doc.nodes.map { n ->
+                if (n.id == selId) {
+                    val updated = when (slot) {
+                        PbrChannelSlot.ALBEDO -> n.material.copy(texturePath = null, skinPreset = null)
+                        PbrChannelSlot.METALLIC -> n.material.copy(metallicMapPath = null)
+                        PbrChannelSlot.ROUGHNESS -> n.material.copy(roughnessMapPath = null)
+                        PbrChannelSlot.NORMAL -> n.material.copy(normalMapPath = null)
+                    }
+                    n.copy(material = updated)
+                } else n
+            })
+        }
+        notify("Cleared ${slot.label} map")
+    }
+
+    fun applySavedMaterial(entity: SavedMaterialEntity) {
+        val selId = _uiState.value.selectedNodeId ?: run {
+            notify("Select a 3D object to apply material")
+            return
+        }
+        val matData = entity.toMaterialData()
+        mutateScene { doc ->
+            doc.copy(nodes = doc.nodes.map { n ->
+                if (n.id == selId) n.copy(material = matData) else n
+            })
+        }
+        notify("Applied material \"${entity.name}\"")
+    }
+
+    fun saveCurrentMaterialToLibrary(name: String, category: String = "Custom") {
+        val node = selectedNode() ?: run {
+            notify("Select a 3D object first")
+            return
+        }
+        val cleanName = name.trim().ifBlank { "${node.name} Mat" }
+        viewModelScope.launch {
+            repository.saveCustomMaterial(cleanName, category, node.material)
+            notify("Saved \"$cleanName\" to Material Library")
+        }
+    }
+
+    fun deleteSavedMaterial(materialId: String) {
+        viewModelScope.launch {
+            repository.deleteSavedMaterial(materialId)
+            notify("Deleted material from library")
         }
     }
 
@@ -1228,6 +1300,97 @@ class StudioAppViewModel(application: Application) : AndroidViewModel(applicatio
         notify("Applied ${preset.name} to ${node.name}")
     }
 
+    fun getActiveModularSelectionForSelected(): com.example.engine.animation.ModularControlSelection {
+        val state = _uiState.value
+        val node = selectedNode() ?: state.scene.nodes.firstOrNull { it.skeleton != null }
+            ?: return com.example.engine.animation.ModularControlSelection()
+        val frame = state.scene.timeline.currentFrame
+        val modularClips = state.scene.timeline.clips
+            .filter {
+                it.enabled && it.targetNodeId == node.id &&
+                    com.example.engine.animation.ModularActionEngine.isModularClipPresetId(it.presetId)
+            }
+            .sortedBy { it.startFrame }
+        val covering = modularClips.lastOrNull { clip ->
+            val endFrame = clip.startFrame + clip.durationFrames
+            frame >= clip.startFrame && (clip.loop || frame <= endFrame)
+        } ?: modularClips.lastOrNull()
+        return covering?.let {
+            com.example.engine.animation.ModularActionEngine.decodeSelection(it.presetId, it.durationFrames)
+        } ?: com.example.engine.animation.ModularControlSelection()
+    }
+
+    fun applyModularControlSelection(selection: com.example.engine.animation.ModularControlSelection) {
+        val node = selectedNode() ?: _uiState.value.scene.nodes.firstOrNull { it.skeleton != null }
+        if (node == null) {
+            notify("Add a rigged character to apply Action Controls")
+            return
+        }
+        val start = _uiState.value.scene.timeline.currentFrame.toInt()
+        val encoded = com.example.engine.animation.ModularActionEngine.encodeSelection(selection)
+
+        mutateScene { doc ->
+            val ensuredNodes = doc.nodes.map { n ->
+                if (n.id == node.id && n.skeleton == null) {
+                    val sk = CharacterMeshBuilder.createDefaultHumanoidSkeleton(1.0f)
+                    n.copy(skeleton = sk, mesh = n.mesh?.let { MeshEditingOps.autoBindMeshToSkeleton(it, sk) })
+                } else n
+            }
+
+            val existingCovering = doc.timeline.clips.lastOrNull { clip ->
+                clip.targetNodeId == node.id &&
+                    com.example.engine.animation.ModularActionEngine.isModularClipPresetId(clip.presetId) &&
+                    clip.startFrame == start
+            }
+
+            val updatedClips = if (!selection.hasAnySelection()) {
+                // Reset applied at current frame: remove active modular clip covering playhead
+                val activeAtPlayhead = doc.timeline.clips.lastOrNull { clip ->
+                    clip.targetNodeId == node.id &&
+                        com.example.engine.animation.ModularActionEngine.isModularClipPresetId(clip.presetId) &&
+                        start >= clip.startFrame && (clip.loop || start <= clip.startFrame + clip.durationFrames)
+                }
+                if (activeAtPlayhead != null) doc.timeline.clips.filterNot { it.id == activeAtPlayhead.id }
+                else doc.timeline.clips
+            } else if (existingCovering != null) {
+                doc.timeline.clips.map { clip ->
+                    if (clip.id == existingCovering.id) {
+                        clip.copy(
+                            clipName = selection.buildDisplayName(),
+                            presetId = encoded,
+                            durationFrames = selection.durationFrames.coerceAtLeast(15)
+                        )
+                    } else clip
+                }
+            } else {
+                val newClip = AnimationClipTrack(
+                    targetNodeId = node.id,
+                    clipName = selection.buildDisplayName(),
+                    presetId = encoded,
+                    startFrame = start,
+                    durationFrames = selection.durationFrames.coerceAtLeast(15),
+                    speed = 1.0f,
+                    loop = true,
+                    colorHex = 0xFF3B82F6
+                )
+                doc.timeline.clips + newClip
+            }
+
+            doc.copy(
+                nodes = ensuredNodes,
+                timeline = doc.timeline.copy(clips = updatedClips)
+            )
+        }
+        selectNode(node.id)
+        closeModal()
+        val msg = if (selection.hasAnySelection()) {
+            "Applied ${selection.buildDisplayName()} to ${node.name}"
+        } else {
+            "Reset modular controls on ${node.name}"
+        }
+        notify(msg)
+    }
+
     fun updateClip(clip: AnimationClipTrack) = mutateScene { doc ->
         doc.copy(timeline = doc.timeline.copy(clips = doc.timeline.clips.map { if (it.id == clip.id) clip else it }))
     }
@@ -1331,17 +1494,21 @@ class StudioAppViewModel(application: Application) : AndroidViewModel(applicatio
         fps: Int = _uiState.value.exportState.fps,
         startFrame: Int = _uiState.value.exportState.startFrame,
         endFrame: Int = _uiState.value.exportState.endFrame,
-        quality: RenderQuality = _uiState.value.exportState.quality
+        quality: RenderQuality = _uiState.value.exportState.quality,
+        imageCodec: ImageSequenceCodec = _uiState.value.exportState.imageCodec
     ) {
         _uiState.update {
+            val safeStart = startFrame.coerceAtLeast(0)
+            val safeEnd = endFrame.coerceAtLeast(safeStart + 1)
             it.copy(
                 exportState = it.exportState.copy(
                     format = format,
                     resolution = resolution,
                     fps = fps,
-                    startFrame = startFrame.coerceAtLeast(0),
-                    endFrame = endFrame.coerceAtLeast(startFrame + 1),
+                    startFrame = safeStart,
+                    endFrame = safeEnd,
                     quality = quality,
+                    imageCodec = imageCodec,
                     errorMessage = null
                 )
             )
@@ -1353,6 +1520,7 @@ class StudioAppViewModel(application: Application) : AndroidViewModel(applicatio
         stopPlayback()
         val cfg = _uiState.value.exportState
         val doc = _uiState.value.scene
+        val currentShading = _uiState.value.shadingMode
 
         _uiState.update {
             it.copy(exportState = cfg.copy(isExporting = true, progress = 0f, completedUri = null, completedFileName = null, errorMessage = null))
@@ -1363,7 +1531,31 @@ class StudioAppViewModel(application: Application) : AndroidViewModel(applicatio
                 ExportFormat.MP4 -> VideoExporter.exportToMp4(
                     context = getApplication(),
                     scene = doc,
-                    request = VideoExportRequest(cfg.resolution, cfg.fps, cfg.startFrame, cfg.endFrame, cfg.quality),
+                    request = VideoExportRequest(
+                        resolution = cfg.resolution,
+                        fps = cfg.fps,
+                        startFrame = cfg.startFrame,
+                        endFrame = cfg.endFrame,
+                        quality = cfg.quality,
+                        shadingMode = currentShading,
+                        imageCodec = cfg.imageCodec
+                    ),
+                    onProgress = { pct ->
+                        _uiState.update { s -> s.copy(exportState = s.exportState.copy(progress = pct)) }
+                    }
+                )
+                ExportFormat.IMAGE_SEQUENCE -> VideoExporter.exportToImageSequence(
+                    context = getApplication(),
+                    scene = doc,
+                    request = VideoExportRequest(
+                        resolution = cfg.resolution,
+                        fps = cfg.fps,
+                        startFrame = cfg.startFrame,
+                        endFrame = cfg.endFrame,
+                        quality = cfg.quality,
+                        shadingMode = currentShading,
+                        imageCodec = cfg.imageCodec
+                    ),
                     onProgress = { pct ->
                         _uiState.update { s -> s.copy(exportState = s.exportState.copy(progress = pct)) }
                     }

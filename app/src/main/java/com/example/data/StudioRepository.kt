@@ -54,6 +54,7 @@ class StudioRepository(private val context: Context) {
     val projectsFlow: Flow<List<ProjectEntity>> = dao.observeProjects()
     val libraryAssetsFlow: Flow<List<LibraryAssetEntity>> = dao.observeLibraryAssets()
     val savedPosesFlow: Flow<List<SavedPoseEntity>> = dao.observeSavedPoses()
+    val savedMaterialsFlow: Flow<List<SavedMaterialEntity>> = dao.observeSavedMaterials()
 
     suspend fun ensureSeeded() = withContext(Dispatchers.IO) {
         val existingAssetIds = dao.getAllLibraryAssetIds().toHashSet()
@@ -66,6 +67,43 @@ class StudioRepository(private val context: Context) {
         if (missingPoses.isNotEmpty()) {
             dao.upsertSavedPoses(missingPoses)
         }
+        val existingMatIds = dao.getAllSavedMaterialIds().toHashSet()
+        val missingMats = buildBuiltInMaterialCatalog().filter { it.id !in existingMatIds }
+        if (missingMats.isNotEmpty()) {
+            dao.upsertSavedMaterials(missingMats)
+        }
+    }
+
+    suspend fun saveCustomMaterial(name: String, category: String, material: MaterialData): SavedMaterialEntity =
+        withContext(Dispatchers.IO) {
+            val entity = SavedMaterialEntity(
+                id = UUID.randomUUID().toString(),
+                name = name.trim().ifBlank { material.name.ifBlank { "Custom Material" } },
+                category = category.ifBlank { "Custom" },
+                shaderStyle = material.shaderStyle,
+                baseColorHex = material.baseColor,
+                roughness = material.roughness,
+                metallic = material.metallic,
+                opacity = material.opacity,
+                subsurface = material.subsurface,
+                emissionColorHex = material.emissionColor,
+                emissionStrength = material.emissionStrength,
+                uvScale = material.uvScale,
+                normalStrength = material.normalStrength,
+                skinPreset = material.skinPreset,
+                albedoMapPath = material.texturePath,
+                metallicMapPath = material.metallicMapPath,
+                roughnessMapPath = material.roughnessMapPath,
+                normalMapPath = material.normalMapPath,
+                isBuiltIn = false,
+                createdAt = System.currentTimeMillis()
+            )
+            dao.upsertSavedMaterial(entity)
+            entity
+        }
+
+    suspend fun deleteSavedMaterial(materialId: String) = withContext(Dispatchers.IO) {
+        dao.deleteSavedMaterialById(materialId)
     }
 
     suspend fun saveCustomPose(name: String, category: String, pose: Map<String, Vec3>): SavedPoseEntity =
@@ -777,6 +815,72 @@ class StudioRepository(private val context: Context) {
             entry("asset_env_cyber", "3D Cyber Runway Set", AssetCategory.ENVIRONMENTS, CharacterCategory.LATEST, OrientationFilter.ALL, CharacterArchetype.PROP_SHRINE, CostumePreset.ORIGINAL_HERO, 0xFF0A0D18, 0xFF22D3EE, 0),
             entry("asset_light_key", "Warm Studio Key Light", AssetCategory.LIGHTS, CharacterCategory.CUSTOM, OrientationFilter.ALL, CharacterArchetype.PROP_SHRINE, CostumePreset.FORMAL, 0xFFFFF1D0, 0xFFF59E0B, 0),
             entry("asset_cam_cine", "Cinematic 35mm Camera", AssetCategory.CAMERAS, CharacterCategory.CUSTOM, OrientationFilter.ALL, CharacterArchetype.PROP_SHRINE, CostumePreset.FORMAL, 0xFF38BDF8, 0xFF6366F1, 0)
+        )
+    }
+
+    private fun buildBuiltInMaterialCatalog(): List<SavedMaterialEntity> {
+        val now = 1700000000000L
+        return listOf(
+            SavedMaterialEntity(
+                id = "mat_warm_skin", name = "Warm Portrait Skin", category = "Skin", shaderStyle = "SKIN_SSS",
+                baseColorHex = 0xFFE8B99A, roughness = 0.50f, metallic = 0.0f, subsurface = 0.62f,
+                normalStrength = 0.85f, skinPreset = SkinPreset.NATURAL_SKIN.name, isBuiltIn = true, createdAt = now
+            ),
+            SavedMaterialEntity(
+                id = "mat_stylized_skin", name = "Stylized Porcelain", category = "Skin", shaderStyle = "SKIN_SSS",
+                baseColorHex = 0xFFF5D5C4, roughness = 0.38f, metallic = 0.0f, subsurface = 0.52f,
+                normalStrength = 0.6f, skinPreset = SkinPreset.STYLIZED_PORCELAIN.name, isBuiltIn = true, createdAt = now - 1
+            ),
+            SavedMaterialEntity(
+                id = "mat_brushed_titanium", name = "Brushed Titanium", category = "Metals", shaderStyle = "PBR",
+                baseColorHex = 0xFFC5CEDB, roughness = 0.24f, metallic = 0.94f, subsurface = 0.0f,
+                normalStrength = 1.15f, skinPreset = SkinPreset.TITANIUM_ARMOR.name, isBuiltIn = true, createdAt = now - 2
+            ),
+            SavedMaterialEntity(
+                id = "mat_royal_gold", name = "24K Burnished Gold", category = "Metals", shaderStyle = "PBR",
+                baseColorHex = 0xFFF5C451, roughness = 0.20f, metallic = 0.96f, subsurface = 0.0f,
+                normalStrength = 0.9f, skinPreset = SkinPreset.ROYAL_BROCADE.name, isBuiltIn = true, createdAt = now - 3
+            ),
+            SavedMaterialEntity(
+                id = "mat_matte_copper", name = "Satin Copper", category = "Metals", shaderStyle = "PBR",
+                baseColorHex = 0xFFD97B54, roughness = 0.32f, metallic = 0.90f, subsurface = 0.0f,
+                normalStrength = 1.0f, isBuiltIn = true, createdAt = now - 4
+            ),
+            SavedMaterialEntity(
+                id = "mat_street_denim", name = "Streetwear Denim", category = "Fabrics", shaderStyle = "PBR",
+                baseColorHex = 0xFF283548, roughness = 0.82f, metallic = 0.0f, subsurface = 0.04f,
+                uvScale = 2.0f, normalStrength = 1.35f, skinPreset = SkinPreset.DENIM_STREETWEAR.name, isBuiltIn = true, createdAt = now - 5
+            ),
+            SavedMaterialEntity(
+                id = "mat_crimson_silk", name = "Festive Silk Brocade", category = "Fabrics", shaderStyle = "PBR",
+                baseColorHex = 0xFFDC2626, roughness = 0.44f, metallic = 0.22f, subsurface = 0.10f,
+                uvScale = 1.5f, normalStrength = 1.1f, skinPreset = SkinPreset.ROYAL_BROCADE.name, isBuiltIn = true, createdAt = now - 6
+            ),
+            SavedMaterialEntity(
+                id = "mat_carbon_weave", name = "Motorsport Carbon", category = "Sci-Fi", shaderStyle = "PBR",
+                baseColorHex = 0xFF262C38, roughness = 0.28f, metallic = 0.48f, subsurface = 0.0f,
+                uvScale = 2.2f, normalStrength = 1.4f, skinPreset = SkinPreset.CARBON_FIBER.name, isBuiltIn = true, createdAt = now - 7
+            ),
+            SavedMaterialEntity(
+                id = "mat_cyber_grid", name = "Neon Cyber Circuit", category = "Sci-Fi", shaderStyle = "EMISSIVE",
+                baseColorHex = 0xFF1E293B, roughness = 0.26f, metallic = 0.65f, emissionColorHex = 0xFF22D3EE,
+                emissionStrength = 0.55f, uvScale = 1.6f, normalStrength = 1.2f, skinPreset = SkinPreset.CYBER_CIRCUIT.name, isBuiltIn = true, createdAt = now - 8
+            ),
+            SavedMaterialEntity(
+                id = "mat_carved_oak", name = "Carved Studio Oak", category = "Organic", shaderStyle = "PBR",
+                baseColorHex = 0xFFA46A3C, roughness = 0.68f, metallic = 0.0f, subsurface = 0.05f,
+                uvScale = 1.5f, normalStrength = 1.3f, skinPreset = SkinPreset.WARM_WOOD.name, isBuiltIn = true, createdAt = now - 9
+            ),
+            SavedMaterialEntity(
+                id = "mat_clear_glass", name = "Tinted Studio Glass", category = "Glass & FX", shaderStyle = "PBR",
+                baseColorHex = 0xFF8BE9FD, roughness = 0.07f, metallic = 0.08f, opacity = 0.38f,
+                normalStrength = 0.0f, isBuiltIn = true, createdAt = now - 10
+            ),
+            SavedMaterialEntity(
+                id = "mat_anime_cel", name = "Anime Cel Shader", category = "Glass & FX", shaderStyle = "TOON",
+                baseColorHex = 0xFF6366F1, roughness = 0.35f, metallic = 0.05f, opacity = 1.0f,
+                normalStrength = 0.4f, isBuiltIn = true, createdAt = now - 11
+            )
         )
     }
 }

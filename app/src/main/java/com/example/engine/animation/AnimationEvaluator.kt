@@ -15,7 +15,8 @@ data class EvaluatedNodeState(
     val transform: Transform3D,
     val worldMatrix: FloatArray,
     val boneRotations: Map<String, Vec3>,
-    val cameraFov: Float
+    val cameraFov: Float,
+    val facialState: FacialAnimationState = FacialAnimationState.NEUTRAL
 )
 
 data class EvaluatedScene(
@@ -25,6 +26,8 @@ data class EvaluatedScene(
 
 object AnimationEvaluator {
 
+    private const val MODULAR_CROSSFADE_FRAMES = 6f
+
     fun evaluate(scene: SceneDocument, frame: Float = scene.timeline.currentFrame): EvaluatedScene {
         val timeline = scene.timeline
         val nodeMap = scene.nodes.associateBy { it.id }
@@ -32,9 +35,11 @@ object AnimationEvaluator {
         val visibilities = HashMap<String, Boolean>()
         val bonePoseMaps = HashMap<String, Map<String, Vec3>>()
         val fovs = HashMap<String, Float>()
+        val facialStates = HashMap<String, FacialAnimationState>()
 
         val keyframesByNode = timeline.keyframes.groupBy { it.targetNodeId }
         val clipsByNode = timeline.clips.filter { it.enabled }.groupBy { it.targetNodeId }
+        val timeSec = frame / timeline.fps.coerceAtLeast(1).toFloat()
 
         for (node in scene.nodes) {
             val layerHidden = timeline.hiddenTrackNodeIds.contains(node.id)
@@ -52,8 +57,12 @@ object AnimationEvaluator {
             }
 
             // Apply active skeletal animation clips on this node
-            val activeClips = clipsByNode[node.id].orEmpty()
-            for (clip in activeClips) {
+            val nodeClips = clipsByNode[node.id].orEmpty()
+            val (modularClips, legacyClips) = nodeClips.partition {
+                ModularActionEngine.isModularClipPresetId(it.presetId)
+            }
+
+            for (clip in legacyClips) {
                 val endFrame = clip.startFrame + clip.durationFrames
                 if (frame >= clip.startFrame && (clip.loop || frame <= endFrame)) {
                     val localF = (frame - clip.startFrame) * clip.speed
@@ -69,6 +78,51 @@ object AnimationEvaluator {
                         val existing = boneRotations[bId] ?: Vec3.ZERO
                         boneRotations[bId] = existing + bRot
                     }
+                }
+            }
+
+            // Evaluate 5-channel Modular Control clips with smooth cross-fade transitions
+            var nodeFacialState = FacialAnimationState.NEUTRAL
+            val sortedModular = modularClips.sortedBy { it.startFrame }
+            val activeModularIdx = sortedModular.indexOfLast { clip ->
+                val endFrame = clip.startFrame + clip.durationFrames
+                frame >= clip.startFrame && (clip.loop || frame <= endFrame)
+            }
+            if (activeModularIdx >= 0) {
+                val activeClip = sortedModular[activeModularIdx]
+                val activeSel = ModularActionEngine.decodeSelection(activeClip.presetId, activeClip.durationFrames)
+                if (activeSel != null) {
+                    fun evalClip(clip: com.example.engine.model.AnimationClipTrack, sel: ModularControlSelection): ModularEvaluationResult {
+                        val localF = (frame - clip.startFrame) * clip.speed
+                        val cycleLen = clip.durationFrames.coerceAtLeast(1).toFloat()
+                        val phase = if (clip.loop) {
+                            ((localF % cycleLen) + cycleLen) % cycleLen / cycleLen
+                        } else {
+                            (localF / cycleLen).coerceIn(0f, 1f)
+                        }
+                        return ModularActionEngine.evaluate(sel, phase, timeSec)
+                    }
+
+                    var modularRes = evalClip(activeClip, activeSel)
+
+                    // Smooth cross-fade from immediately preceding modular clip when transitioning
+                    val framesSinceStart = frame - activeClip.startFrame
+                    if (activeModularIdx > 0 && framesSinceStart in 0f..MODULAR_CROSSFADE_FRAMES) {
+                        val prevClip = sortedModular[activeModularIdx - 1]
+                        val prevSel = ModularActionEngine.decodeSelection(prevClip.presetId, prevClip.durationFrames)
+                        if (prevSel != null) {
+                            val prevRes = evalClip(prevClip, prevSel)
+                            val blendWeight = (framesSinceStart / MODULAR_CROSSFADE_FRAMES).coerceIn(0f, 1f)
+                            modularRes = ModularActionEngine.blendResults(prevRes, modularRes, blendWeight)
+                        }
+                    }
+
+                    pos += modularRes.hipDelta
+                    modularRes.boneRotations.forEach { (bId, bRot) ->
+                        val existing = boneRotations[bId] ?: Vec3.ZERO
+                        boneRotations[bId] = existing + bRot
+                    }
+                    nodeFacialState = modularRes.facialState
                 }
             }
 
@@ -90,6 +144,7 @@ object AnimationEvaluator {
             visibilities[node.id] = !layerHidden && kfVisible
             bonePoseMaps[node.id] = boneRotations
             fovs[node.id] = fov
+            facialStates[node.id] = nodeFacialState
         }
 
         // Compute world matrices respecting parent-child hierarchy (with cycle guard)
@@ -118,7 +173,8 @@ object AnimationEvaluator {
                 transform = localTransforms[node.id] ?: node.transform,
                 worldMatrix = worldMatrixOf(node),
                 boneRotations = bonePoseMaps[node.id].orEmpty(),
-                cameraFov = fovs[node.id] ?: 45f
+                cameraFov = fovs[node.id] ?: 45f,
+                facialState = facialStates[node.id] ?: FacialAnimationState.NEUTRAL
             )
         }
         return EvaluatedScene(frame, result)
