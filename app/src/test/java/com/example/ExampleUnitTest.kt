@@ -10,13 +10,16 @@ import com.example.engine.animation.ModularActionEngine
 import com.example.engine.animation.ModularChannel
 import com.example.engine.animation.ModularControlSelection
 import com.example.engine.animation.ModularPresetCatalog
+import com.example.engine.animation.ModularPresetCategory
 import com.example.engine.animation.SpeakingMode
+import com.example.engine.animation.UniversalBoneMapper
 import com.example.engine.gl.SkinTextureGenerator
 import com.example.engine.io.GlbExporter
 import com.example.engine.io.ModelImporter
 import com.example.engine.io.VideoExporter
 import com.example.engine.model.AnimationClipTrack
 import com.example.engine.model.BackdropPreset
+import com.example.engine.model.BoneNode
 import com.example.engine.model.CharacterArchetype
 import com.example.engine.model.CharacterBuildSpec
 import com.example.engine.model.CharacterMeshBuilder
@@ -25,6 +28,8 @@ import com.example.engine.model.IkLimb
 import com.example.engine.model.InterpolationType
 import com.example.engine.model.Keyframe
 import com.example.engine.model.KeyframeProperty
+import com.example.engine.model.LightData
+import com.example.engine.model.LightType
 import com.example.engine.model.Math3D
 import com.example.engine.model.MeshEditingOps
 import com.example.engine.model.NodeType
@@ -32,15 +37,20 @@ import com.example.engine.model.PrimitiveKind
 import com.example.engine.model.PrimitiveMeshFactory
 import com.example.engine.model.SceneDocument
 import com.example.engine.model.SceneNode
+import com.example.engine.model.SkeletonData
 import com.example.engine.model.TimelineState
+import com.example.engine.model.Transform3D
 import com.example.engine.model.Vec3
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.ByteArrayOutputStream
 import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
+import kotlin.math.abs
+import kotlin.math.sqrt
 
 class ExampleUnitTest {
 
@@ -466,5 +476,320 @@ class ExampleUnitTest {
             midCrossfade.transform.position.y < beforeSwitch.transform.position.y &&
                 midCrossfade.transform.position.y > afterCrossfade.transform.position.y
         )
+    }
+
+    @Test
+    fun universalBoneMapperHandlesMixamoBlenderUnityVrmArchetypesAndUnriggedFallback() {
+        UniversalBoneMapper.clearCache()
+
+        fun makeSkel(vararg specs: Triple<String, String?, Vec3>): SkeletonData = SkeletonData(
+            bones = specs.map { (id, parent, pos) ->
+                BoneNode(id = id, name = id, parentId = parent, localOffset = pos)
+            }
+        )
+
+        // 1. Mixamo rig
+        val mixamo = makeSkel(
+            Triple("mixamorig:Hips", null, Vec3(0f, 0.9f, 0f)),
+            Triple("mixamorig:Spine1", "mixamorig:Hips", Vec3(0f, 0.25f, 0f)),
+            Triple("mixamorig:Head", "mixamorig:Spine1", Vec3(0f, 0.45f, 0f)),
+            Triple("mixamorig:LeftArm", "mixamorig:Spine1", Vec3(-0.22f, 0.3f, 0f)),
+            Triple("mixamorig:LeftForeArm", "mixamorig:LeftArm", Vec3(-0.25f, 0f, 0f)),
+            Triple("mixamorig:RightArm", "mixamorig:Spine1", Vec3(0.22f, 0.3f, 0f)),
+            Triple("mixamorig:RightForeArm", "mixamorig:RightArm", Vec3(0.25f, 0f, 0f)),
+            Triple("mixamorig:LeftUpLeg", "mixamorig:Hips", Vec3(-0.12f, -0.1f, 0f)),
+            Triple("mixamorig:LeftLeg", "mixamorig:LeftUpLeg", Vec3(0f, -0.4f, 0f)),
+            Triple("mixamorig:RightUpLeg", "mixamorig:Hips", Vec3(0.12f, -0.1f, 0f)),
+            Triple("mixamorig:RightLeg", "mixamorig:RightUpLeg", Vec3(0f, -0.4f, 0f))
+        )
+        val mixMap = UniversalBoneMapper.resolve(mixamo)
+        assertEquals("mixamorig:Hips", mixMap.resolveTarget("hips"))
+        assertEquals("mixamorig:Head", mixMap.resolveTarget("head"))
+        assertEquals("mixamorig:LeftArm", mixMap.resolveTarget("l_upper_arm"))
+        assertEquals("mixamorig:RightForeArm", mixMap.resolveTarget("r_forearm"))
+        assertEquals("mixamorig:LeftUpLeg", mixMap.resolveTarget("l_thigh"))
+        assertEquals("mixamorig:RightLeg", mixMap.resolveTarget("r_shin"))
+
+        // 2. Blender .L/.R + DEF- prefix rig
+        val blender = makeSkel(
+            Triple("pelvis", null, Vec3(0f, 0.9f, 0f)),
+            Triple("DEF-spine.002", "pelvis", Vec3(0f, 0.3f, 0f)),
+            Triple("head", "DEF-spine.002", Vec3(0f, 0.4f, 0f)),
+            Triple("DEF-upper_arm.L", "DEF-spine.002", Vec3(-0.2f, 0.25f, 0f)),
+            Triple("DEF-forearm.L", "DEF-upper_arm.L", Vec3(-0.25f, 0f, 0f)),
+            Triple("DEF-upper_arm.R", "DEF-spine.002", Vec3(0.2f, 0.25f, 0f)),
+            Triple("DEF-forearm.R", "DEF-upper_arm.R", Vec3(0.25f, 0f, 0f)),
+            Triple("thigh.L", "pelvis", Vec3(-0.1f, -0.1f, 0f)),
+            Triple("shin.L", "thigh.L", Vec3(0f, -0.4f, 0f)),
+            Triple("thigh.R", "pelvis", Vec3(0.1f, -0.1f, 0f)),
+            Triple("shin.R", "thigh.R", Vec3(0f, -0.4f, 0f))
+        )
+        val blMap = UniversalBoneMapper.resolve(blender)
+        assertEquals("pelvis", blMap.resolveTarget("hips"))
+        assertEquals("DEF-upper_arm.L", blMap.resolveTarget("l_upper_arm"))
+        assertEquals("DEF-forearm.R", blMap.resolveTarget("r_forearm"))
+        assertEquals("thigh.L", blMap.resolveTarget("l_thigh"))
+        assertEquals("shin.R", blMap.resolveTarget("r_shin"))
+
+        // 3. Unity Humanoid & VRM rigs
+        val vrm = makeSkel(
+            Triple("J_Bip_C_Hips", null, Vec3(0f, 0.9f, 0f)),
+            Triple("J_Bip_C_Chest", "J_Bip_C_Hips", Vec3(0f, 0.3f, 0f)),
+            Triple("J_Bip_C_Head", "J_Bip_C_Chest", Vec3(0f, 0.4f, 0f)),
+            Triple("J_Bip_L_UpperArm", "J_Bip_C_Chest", Vec3(-0.2f, 0.25f, 0f)),
+            Triple("J_Bip_L_LowerArm", "J_Bip_L_UpperArm", Vec3(-0.25f, 0f, 0f)),
+            Triple("J_Bip_R_UpperArm", "J_Bip_C_Chest", Vec3(0.2f, 0.25f, 0f)),
+            Triple("J_Bip_R_LowerArm", "J_Bip_R_UpperArm", Vec3(0.25f, 0f, 0f)),
+            Triple("J_Bip_L_UpperLeg", "J_Bip_C_Hips", Vec3(-0.1f, -0.1f, 0f)),
+            Triple("J_Bip_L_LowerLeg", "J_Bip_L_UpperLeg", Vec3(0f, -0.4f, 0f)),
+            Triple("J_Bip_R_UpperLeg", "J_Bip_C_Hips", Vec3(0.1f, -0.1f, 0f)),
+            Triple("J_Bip_R_LowerLeg", "J_Bip_R_UpperLeg", Vec3(0f, -0.4f, 0f))
+        )
+        val vrmMap = UniversalBoneMapper.resolve(vrm)
+        assertEquals("J_Bip_C_Hips", vrmMap.resolveTarget("hips"))
+        assertEquals("J_Bip_C_Head", vrmMap.resolveTarget("head"))
+        assertEquals("J_Bip_L_UpperArm", vrmMap.resolveTarget("l_upper_arm"))
+        assertEquals("J_Bip_R_LowerLeg", vrmMap.resolveTarget("r_shin"))
+
+        // 4. Unnamed generic spatial hierarchy fallback
+        val unnamed = makeSkel(
+            Triple("bone_0", null, Vec3(0f, 0.9f, 0f)),
+            Triple("bone_1", "bone_0", Vec3(0f, 0.35f, 0f)),
+            Triple("bone_2", "bone_1", Vec3(0f, 0.45f, 0f)),
+            Triple("bone_3", "bone_1", Vec3(-0.3f, 0.2f, 0f)),
+            Triple("bone_4", "bone_1", Vec3(0.3f, 0.2f, 0f)),
+            Triple("bone_5", "bone_0", Vec3(-0.15f, -0.4f, 0f)),
+            Triple("bone_6", "bone_0", Vec3(0.15f, -0.4f, 0f))
+        )
+        val unMap = UniversalBoneMapper.resolve(unnamed)
+        assertNotNull("Generic hierarchy should resolve root/hips", unMap.resolveTarget("hips"))
+        assertNotNull("Generic hierarchy should resolve highest bone as head", unMap.resolveTarget("head"))
+
+        // 5. All built-in archetypes produce finite non-empty remapped bone rotations
+        val canonicalSample = ModularActionEngine.evaluate(
+            ModularControlSelection(
+                expressionId = "expr_laugh_face",
+                handPartId = "hand_namaskar",
+                legPartId = "leg_walk"
+            ),
+            phase = 0.25f,
+            timeSec = 1.0f
+        ).boneRotations
+
+        for (arch in CharacterArchetype.entries) {
+            val node = CharacterMeshBuilder.buildRiggedCharacterNode(CharacterBuildSpec(name = arch.name, bodyType = arch))
+            val sk = node.skeleton ?: continue
+            val remapped = UniversalBoneMapper.remapBoneRotations(sk, canonicalSample)
+            assertTrue("Expected non-empty remapped bones for $arch", remapped.isNotEmpty())
+            assertTrue("All rotations for $arch must be finite", remapped.values.all { it.x.isFinite() && it.y.isFinite() && it.z.isFinite() })
+        }
+
+        // 6. Unrigged static mesh (OBJ/STL) fallback animates via root transform safely
+        val staticCube = SceneNode(
+            id = "static_obj",
+            name = "Imported OBJ",
+            nodeType = NodeType.MESH,
+            mesh = PrimitiveMeshFactory.createCube(),
+            skeleton = null
+        )
+        val clip = AnimationClipTrack(
+            targetNodeId = staticCube.id,
+            clipName = "Walk + Wave",
+            presetId = ModularActionEngine.encodeSelection(
+                ModularControlSelection(handPartId = "hand_bye_bye", legPartId = "leg_walk", expressionId = "expr_laugh_face")
+            ),
+            startFrame = 0,
+            durationFrames = 60,
+            loop = true
+        )
+        val doc = SceneDocument(nodes = listOf(staticCube), timeline = TimelineState(clips = listOf(clip)))
+        val eval0 = AnimationEvaluator.evaluate(doc, 0f).nodeStates[staticCube.id]!!
+        val eval15 = AnimationEvaluator.evaluate(doc, 15f).nodeStates[staticCube.id]!!
+        val moved = abs(eval15.transform.position.y - eval0.transform.position.y) > 0.001f ||
+            abs(eval15.transform.rotation.y - eval0.transform.rotation.y) > 0.1f ||
+            abs(eval15.transform.rotation.z - eval0.transform.rotation.z) > 0.1f
+        assertTrue("Unrigged static mesh must receive procedural fallback motion", moved)
+    }
+
+    @Test
+    fun all159PresetsWrapSeamlesslyWithZeroLoopDiscontinuity() {
+        for (preset in ModularPresetCatalog.allPresets) {
+            val sel = when (preset.channel) {
+                ModularChannel.EXPRESSION -> ModularControlSelection(expressionId = preset.id)
+                ModularChannel.HAND_PART -> ModularControlSelection(handPartId = preset.id)
+                ModularChannel.LEG_PART -> ModularControlSelection(legPartId = preset.id)
+            }
+            val atStart = ModularActionEngine.evaluate(sel, phase = 0.0f, timeSec = 0f)
+            val atEnd = ModularActionEngine.evaluate(sel, phase = 1.0f, timeSec = 0f)
+
+            assertEquals("Hip delta X loop snap in ${preset.id}", atStart.hipDelta.x, atEnd.hipDelta.x, 1e-3f)
+            assertEquals("Hip delta Y loop snap in ${preset.id}", atStart.hipDelta.y, atEnd.hipDelta.y, 1e-3f)
+            assertEquals("Hip delta Z loop snap in ${preset.id}", atStart.hipDelta.z, atEnd.hipDelta.z, 1e-3f)
+
+            assertEquals("Bone set mismatch across loop boundary in ${preset.id}", atStart.boneRotations.keys, atEnd.boneRotations.keys)
+            for ((boneId, r0) in atStart.boneRotations) {
+                val r1 = requireNotNull(atEnd.boneRotations[boneId])
+                assertEquals("${preset.id}:$boneId X loop snap", r0.x, r1.x, 1e-3f)
+                assertEquals("${preset.id}:$boneId Y loop snap", r0.y, r1.y, 1e-3f)
+                assertEquals("${preset.id}:$boneId Z loop snap", r0.z, r1.z, 1e-3f)
+            }
+        }
+
+        // AUTO_LIP_SYNC phase wraparound must also be seamless
+        val (o0, w0) = ModularActionEngine.evaluateSpeaking(SpeakingMode.AUTO_LIP_SYNC, 0f, 0.0f)
+        val (o1, w1) = ModularActionEngine.evaluateSpeaking(SpeakingMode.AUTO_LIP_SYNC, 0f, 1.0f)
+        assertEquals(o0, o1, 1e-3f)
+        assertEquals(w0, w1, 1e-3f)
+    }
+
+    @Test
+    fun continuousEyeblinkHasZeroJumpsOver60SecondsAndEyeWidePropagates() {
+        var prev = ModularActionEngine.evaluateEyeblink(EyeblinkMode.ENABLE, 0f)
+        var inBlink = prev > 0.7f
+        var blinkCount = if (inBlink) 1 else 0
+        var lastBlinkTime = if (inBlink) 0f else -10f
+
+        val dt = 0.005f
+        val steps = (60f / dt).toInt()
+        for (i in 1..steps) {
+            val t = i * dt
+            val v = ModularActionEngine.evaluateEyeblink(EyeblinkMode.ENABLE, t)
+            assertTrue("Blink value out of range at t=$t: $v", v.isFinite() && v in 0f..1f)
+            val jump = abs(v - prev)
+            assertTrue("Eyeblink discontinuity jump=$jump at t=$t", jump <= 0.16f)
+
+            if (!inBlink && v > 0.7f) {
+                val gap = t - lastBlinkTime
+                assertTrue("Double-blink detected at t=$t (gap=$gap)", gap >= 2.0f)
+                blinkCount++
+                lastBlinkTime = t
+                inBlink = true
+            } else if (inBlink && v < 0.2f) {
+                inBlink = false
+            }
+            prev = v
+        }
+        assertTrue("Expected 14..24 natural blinks in 60s, got $blinkCount", blinkCount in 14..24)
+
+        // Verify eyeWide propagates for Fear and Idea expressions
+        val fear = ModularActionEngine.evaluate(
+            ModularControlSelection(expressionId = "expr_fear"),
+            phase = 0.25f,
+            timeSec = 1.0f
+        )
+        assertTrue("Fear expression must drive eyeWide > 0.8", fear.facialState.eyeWide > 0.8f)
+
+        val idea = ModularActionEngine.evaluate(
+            ModularControlSelection(expressionId = "expr_idea_face"),
+            phase = 0.25f,
+            timeSec = 1.0f
+        )
+        assertTrue("Idea expression must drive eyeWide > 0.5", idea.facialState.eyeWide > 0.5f)
+    }
+
+    @Test
+    fun anatomicalJointClampingFineTunePersistenceAndCategoryFilteringWork() {
+        val extremeMix = ModularControlSelection(
+            speakingMode = SpeakingMode.AUTO_LIP_SYNC,
+            eyeblinkMode = EyeblinkMode.ENABLE,
+            expressionId = "expr_angry_face",
+            handPartId = "hand_angry_fight",
+            legPartId = "leg_kick",
+            durationFrames = 75,
+            speed = 1.75f,
+            intensity = 1.5f,
+            crossFadeSec = 0.42f
+        )
+
+        // Encode/decode round-trip with Fine-Tune settings
+        val encoded = ModularActionEngine.encodeSelection(extremeMix)
+        val decoded = requireNotNull(ModularActionEngine.decodeSelection(encoded, 75))
+        assertEquals(extremeMix.speakingMode, decoded.speakingMode)
+        assertEquals(extremeMix.eyeblinkMode, decoded.eyeblinkMode)
+        assertEquals(extremeMix.expressionId, decoded.expressionId)
+        assertEquals(extremeMix.handPartId, decoded.handPartId)
+        assertEquals(extremeMix.legPartId, decoded.legPartId)
+        assertEquals(1.75f, decoded.speed, 0.01f)
+        assertEquals(1.5f, decoded.intensity, 0.01f)
+        assertEquals(0.42f, decoded.crossFadeSec, 0.01f)
+
+        // Legacy encoded string (without spd/int/xfd) decodes cleanly with defaults
+        val legacyDecoded = requireNotNull(
+            ModularActionEngine.decodeSelection(
+                ModularActionEngine.MODULAR_CLIP_PREFIX + "spk=YES|blk=ENABLE|exp=expr_laugh_face|hand=hand_namaskar|leg=leg_walk",
+                90
+            )
+        )
+        assertEquals(1.0f, legacyDecoded.speed, 0.001f)
+        assertEquals(1.0f, legacyDecoded.intensity, 0.001f)
+        assertEquals(0.2f, legacyDecoded.crossFadeSec, 0.001f)
+
+        // Anatomical joint-angle clamping at 150% intensity across full cycle
+        for (i in 0 until 16) {
+            val phase = i / 16f
+            val res = ModularActionEngine.evaluate(extremeMix, phase = phase, timeSec = i * 0.1f)
+            for (elbowId in listOf("l_forearm", "r_forearm")) {
+                val rot = res.boneRotations[elbowId] ?: continue
+                assertTrue("$elbowId X=${rot.x} inverted at 150% intensity", rot.x in -145f..8f)
+            }
+            for (kneeId in listOf("l_shin", "r_shin")) {
+                val rot = res.boneRotations[kneeId] ?: continue
+                assertTrue("$kneeId X=${rot.x} inverted at 150% intensity", rot.x in 0f..145f)
+            }
+            val head = res.boneRotations["head"]
+            if (head != null) {
+                assertTrue("Head X=${head.x} out of range", head.x in -42f..42f)
+                assertTrue("Head Y=${head.y} out of range", head.y in -65f..65f)
+            }
+        }
+
+        // Category filtering covers all 5 non-ALL categories with non-empty results
+        for (cat in ModularPresetCategory.entries) {
+            val hits = ModularPresetCatalog.search("", null, cat)
+            assertTrue("Category $cat should have at least 1 preset", hits.isNotEmpty())
+        }
+        assertEquals(
+            ModularPresetCatalog.allPresets.size,
+            ModularPresetCategory.entries.filter { it != ModularPresetCategory.ALL }
+                .sumOf { ModularPresetCatalog.search("", null, it).size }
+        )
+    }
+
+    @Test
+    fun glbExporterTransformsRotatedNormalsAndImporterSerializerSurviveCorruptData() {
+        // 1. Rotate cube 90 deg around Y -> face normals originally along +X must rotate to -Z (or +/-Z) and stay unit length
+        val rotatedCube = SceneNode(
+            id = "rot_cube",
+            name = "RotatedCube",
+            nodeType = NodeType.MESH,
+            mesh = PrimitiveMeshFactory.createCube(),
+            transform = Transform3D(rotation = Vec3(0f, 90f, 0f))
+        )
+        val unrotatedCube = rotatedCube.copy(id = "flat_cube", transform = Transform3D())
+        val flatObj = GlbExporter.serializeSceneToObjString(SceneDocument(nodes = listOf(unrotatedCube)))
+        val rotObj = GlbExporter.serializeSceneToObjString(SceneDocument(nodes = listOf(rotatedCube)))
+
+        val flatNormals = flatObj.lines().filter { it.startsWith("vn ") }
+        val rotNormals = rotObj.lines().filter { it.startsWith("vn ") }
+        assertTrue(rotNormals.isNotEmpty())
+        assertFalse("Exported normals must transform with node world rotation", flatNormals == rotNormals)
+        for (line in rotNormals) {
+            val p = line.split(" ")
+            val nx = p[1].toFloat(); val ny = p[2].toFloat(); val nz = p[3].toFloat()
+            val len = sqrt(nx * nx + ny * ny + nz * nz)
+            assertEquals("Exported normal must remain unit length", 1.0f, len, 0.02f)
+        }
+
+        // 2. ModelImporter resilience on garbage/empty/NaN OBJ inputs
+        val emptyReport = ModelImporter.importFromBytes(null, "broken.glb", ByteArray(0))
+        assertFalse(emptyReport.supported)
+
+        val garbageReport = ModelImporter.importFromBytes(null, "corrupt.obj", "not a valid obj @@@###".toByteArray())
+        assertFalse(garbageReport.supported)
+
+        val nanObj = "v NaN 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n"
+        val nanReport = ModelImporter.importFromBytes(null, "nan_mesh.obj", nanObj.toByteArray())
+        assertTrue(nanReport.supported)
+        assertTrue("Imported NaN mesh vertices must be sanitized to finite values", nanReport.importedNode!!.mesh!!.vertices.all { it.isFinite() })
     }
 }

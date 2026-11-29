@@ -1,6 +1,5 @@
 package com.example.data
 
-import android.util.Base64
 import com.example.engine.model.AnimationClipTrack
 import com.example.engine.model.BackdropPreset
 import com.example.engine.model.BoneNode
@@ -385,30 +384,86 @@ object SceneSerializer {
         return Vec3(arr.optDouble(0, 0.0).toFloat(), arr.optDouble(1, 0.0).toFloat(), arr.optDouble(2, 0.0).toFloat())
     }
 
+    private val b64Alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+    private val b64DecodeTable = IntArray(128) { -1 }.apply {
+        for (i in b64Alphabet.indices) this[b64Alphabet[i].code] = i
+    }
+
+    private fun base64Encode(bytes: ByteArray): String {
+        if (bytes.isEmpty()) return ""
+        val out = StringBuilder(((bytes.size + 2) / 3) * 4)
+        var i = 0
+        while (i < bytes.size) {
+            val b0 = bytes[i].toInt() and 0xFF
+            val has1 = i + 1 < bytes.size
+            val has2 = i + 2 < bytes.size
+            val b1 = if (has1) bytes[i + 1].toInt() and 0xFF else 0
+            val b2 = if (has2) bytes[i + 2].toInt() and 0xFF else 0
+            val triple = (b0 shl 16) or (b1 shl 8) or b2
+            out.append(b64Alphabet[(triple shr 18) and 0x3F])
+            out.append(b64Alphabet[(triple shr 12) and 0x3F])
+            out.append(if (has1) b64Alphabet[(triple shr 6) and 0x3F] else '=')
+            out.append(if (has2) b64Alphabet[triple and 0x3F] else '=')
+            i += 3
+        }
+        return out.toString()
+    }
+
+    private fun base64Decode(input: String): ByteArray {
+        if (input.isEmpty()) return ByteArray(0)
+        val out = ByteArray((input.length * 3) / 4 + 3)
+        var outLen = 0
+        var acc = 0
+        var bits = 0
+        for (ch in input) {
+            if (ch == '=' ) break
+            val code = ch.code
+            if (code >= 128) continue
+            val v = b64DecodeTable[code]
+            if (v < 0) continue
+            acc = (acc shl 6) or v
+            bits += 6
+            if (bits >= 8) {
+                bits -= 8
+                out[outLen++] = ((acc shr bits) and 0xFF).toByte()
+            }
+        }
+        return out.copyOf(outLen)
+    }
+
     private fun encodeFloats(arr: FloatArray): String {
+        if (arr.isEmpty()) return ""
         val bb = ByteBuffer.allocate(arr.size * 4).order(ByteOrder.LITTLE_ENDIAN)
-        arr.forEach { bb.putFloat(it) }
-        return Base64.encodeToString(bb.array(), Base64.NO_WRAP)
+        arr.forEach { bb.putFloat(if (it.isFinite()) it else 0f) }
+        return base64Encode(bb.array())
     }
 
     private fun decodeFloats(b64: String): FloatArray {
         if (b64.isEmpty()) return FloatArray(0)
-        val raw = Base64.decode(b64, Base64.DEFAULT)
-        val bb = ByteBuffer.wrap(raw).order(ByteOrder.LITTLE_ENDIAN)
-        return FloatArray(raw.size / 4) { bb.float }
+        return runCatching {
+            val raw = base64Decode(b64)
+            val bb = ByteBuffer.wrap(raw).order(ByteOrder.LITTLE_ENDIAN)
+            FloatArray(raw.size / 4) {
+                val f = bb.float
+                if (f.isFinite()) f else 0f
+            }
+        }.getOrElse { FloatArray(0) }
     }
 
     private fun encodeInts(arr: IntArray): String {
+        if (arr.isEmpty()) return ""
         val bb = ByteBuffer.allocate(arr.size * 4).order(ByteOrder.LITTLE_ENDIAN)
         arr.forEach { bb.putInt(it) }
-        return Base64.encodeToString(bb.array(), Base64.NO_WRAP)
+        return base64Encode(bb.array())
     }
 
     private fun decodeInts(b64: String): IntArray {
         if (b64.isEmpty()) return IntArray(0)
-        val raw = Base64.decode(b64, Base64.DEFAULT)
-        val bb = ByteBuffer.wrap(raw).order(ByteOrder.LITTLE_ENDIAN)
-        return IntArray(raw.size / 4) { bb.int }
+        return runCatching {
+            val raw = base64Decode(b64)
+            val bb = ByteBuffer.wrap(raw).order(ByteOrder.LITTLE_ENDIAN)
+            IntArray(raw.size / 4) { bb.int }
+        }.getOrElse { IntArray(0) }
     }
 
     fun serializePoseMap(pose: Map<String, Vec3>): String {

@@ -17,10 +17,12 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.items as lazyRowItems
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
@@ -32,6 +34,8 @@ import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.RecordVoiceOver
 import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.Tune
+import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material.icons.rounded.VoiceOverOff
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -41,6 +45,8 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.RadioButtonDefaults
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -80,12 +86,15 @@ import com.example.engine.animation.ModularChannel
 import com.example.engine.animation.ModularControlSelection
 import com.example.engine.animation.ModularPreset
 import com.example.engine.animation.ModularPresetCatalog
+import com.example.engine.animation.ModularPresetCategory
 import com.example.engine.animation.SpeakingMode
 import com.example.engine.model.Vec3
 import kotlinx.coroutines.delay
+import java.util.Locale
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.cos
+import kotlin.math.roundToInt
 import kotlin.math.sin
 
 private val ControlBg = Color(0xFF111317)
@@ -108,6 +117,9 @@ fun ActionControlSheet(
     initialSelection: ModularControlSelection,
     onApplyChanges: (ModularControlSelection) -> Unit,
     onDismiss: () -> Unit,
+    livePreviewEnabled: Boolean = false,
+    onLivePreviewToggle: (Boolean) -> Unit = {},
+    onPreviewSelection: (ModularControlSelection) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     var speakingMode by remember(initialSelection) { mutableStateOf(initialSelection.speakingMode) }
@@ -115,8 +127,13 @@ fun ActionControlSheet(
     var selectedExprId by remember(initialSelection) { mutableStateOf(initialSelection.expressionId) }
     var selectedHandId by remember(initialSelection) { mutableStateOf(initialSelection.handPartId) }
     var selectedLegId by remember(initialSelection) { mutableStateOf(initialSelection.legPartId) }
+    var speed by remember(initialSelection) { mutableFloatStateOf(initialSelection.speed.coerceIn(0.5f, 2.0f)) }
+    var intensity by remember(initialSelection) { mutableFloatStateOf(initialSelection.intensity.coerceIn(0.5f, 1.5f)) }
+    var crossFadeSec by remember(initialSelection) { mutableFloatStateOf(initialSelection.crossFadeSec.coerceIn(0.0f, 0.5f)) }
 
     var searchQuery by remember { mutableStateOf("") }
+    var selectedCategory by remember { mutableStateOf(ModularPresetCategory.ALL) }
+    var expandFineTune by remember { mutableStateOf(false) }
     var expandExpressions by remember { mutableStateOf(true) }
     var expandHands by remember { mutableStateOf(true) }
     var expandLegs by remember { mutableStateOf(true) }
@@ -131,25 +148,37 @@ fun ActionControlSheet(
         }
     }
 
-    val filteredExpressions = remember(searchQuery) {
-        ModularPresetCatalog.search(searchQuery, ModularChannel.EXPRESSION)
+    val filteredExpressions = remember(searchQuery, selectedCategory) {
+        ModularPresetCatalog.search(searchQuery, ModularChannel.EXPRESSION, selectedCategory)
     }
-    val filteredHands = remember(searchQuery) {
-        ModularPresetCatalog.search(searchQuery, ModularChannel.HAND_PART)
+    val filteredHands = remember(searchQuery, selectedCategory) {
+        ModularPresetCatalog.search(searchQuery, ModularChannel.HAND_PART, selectedCategory)
     }
-    val filteredLegs = remember(searchQuery) {
-        ModularPresetCatalog.search(searchQuery, ModularChannel.LEG_PART)
+    val filteredLegs = remember(searchQuery, selectedCategory) {
+        ModularPresetCatalog.search(searchQuery, ModularChannel.LEG_PART, selectedCategory)
     }
 
-    val currentSelection = remember(speakingMode, eyeblinkMode, selectedExprId, selectedHandId, selectedLegId) {
+    val currentSelection = remember(
+        speakingMode, eyeblinkMode, selectedExprId, selectedHandId, selectedLegId,
+        speed, intensity, crossFadeSec
+    ) {
         ModularControlSelection(
             speakingMode = speakingMode,
             eyeblinkMode = eyeblinkMode,
             expressionId = selectedExprId,
             handPartId = selectedHandId,
             legPartId = selectedLegId,
-            durationFrames = 90
+            durationFrames = initialSelection.durationFrames.coerceAtLeast(15),
+            speed = speed,
+            intensity = intensity,
+            crossFadeSec = crossFadeSec
         )
+    }
+
+    LaunchedEffect(livePreviewEnabled, currentSelection) {
+        if (livePreviewEnabled) {
+            onPreviewSelection(currentSelection)
+        }
     }
 
     Column(
@@ -159,18 +188,21 @@ fun ActionControlSheet(
             .navigationBarsPadding()
             .testTag("action_control_sheet")
     ) {
-        // 1. Header: "Control" left, "Reset" + Close (X) right
+        // 1. Header: "Control" left, "Live 3D" + "Reset" + Close (X) right
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(start = 16.dp, end = 8.dp, top = 8.dp, bottom = 6.dp),
-            verticalAlignment = Alignment.CenterVertically
+                .padding(start = 16.dp, end = 6.dp, top = 8.dp, bottom = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp)
         ) {
             Column(modifier = Modifier.weight(1f)) {
                 Text(
                     text = "Control",
                     style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.SemiBold),
-                    color = ControlTextPrimary
+                    color = ControlTextPrimary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
                 if (!targetCharacterName.isNullOrBlank()) {
                     Text(
@@ -182,6 +214,35 @@ fun ActionControlSheet(
                     )
                 }
             }
+            Surface(
+                onClick = { onLivePreviewToggle(!livePreviewEnabled) },
+                color = if (livePreviewEnabled) ControlAccent.copy(alpha = 0.22f) else ControlSurface,
+                shape = RoundedCornerShape(999.dp),
+                border = BorderStroke(1.dp, if (livePreviewEnabled) ControlAccent else ControlBorder),
+                modifier = Modifier
+                    .height(36.dp)
+                    .testTag("control_live_preview_toggle")
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Visibility,
+                        contentDescription = "Toggle live 3D preview",
+                        tint = if (livePreviewEnabled) ControlAccent else ControlTextSecondary,
+                        modifier = Modifier.size(15.dp)
+                    )
+                    Text(
+                        text = "Live 3D",
+                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                        color = if (livePreviewEnabled) ControlTextPrimary else ControlTextSecondary,
+                        maxLines = 1,
+                        softWrap = false
+                    )
+                }
+            }
             TextButton(
                 onClick = {
                     speakingMode = SpeakingMode.NO
@@ -189,13 +250,19 @@ fun ActionControlSheet(
                     selectedExprId = null
                     selectedHandId = null
                     selectedLegId = null
+                    speed = 1.0f
+                    intensity = 1.0f
+                    crossFadeSec = 0.2f
+                    selectedCategory = ModularPresetCategory.ALL
                 },
                 modifier = Modifier.testTag("control_reset_button")
             ) {
                 Text(
                     text = "Reset",
                     style = MaterialTheme.typography.labelLarge,
-                    color = ControlTextSecondary
+                    color = ControlTextSecondary,
+                    maxLines = 1,
+                    softWrap = false
                 )
             }
             IconButton(
@@ -219,7 +286,7 @@ fun ActionControlSheet(
             border = BorderStroke(1.dp, ControlBorder),
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 14.dp, vertical = 6.dp)
+                .padding(horizontal = 14.dp, vertical = 4.dp)
                 .height(44.dp)
         ) {
             Row(
@@ -238,9 +305,11 @@ fun ActionControlSheet(
                 Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
                     if (searchQuery.isEmpty()) {
                         Text(
-                            text = "Search...",
+                            text = "Search 159 presets (namaskar, fear, walk...)",
                             style = MaterialTheme.typography.bodyMedium,
-                            color = ControlTextMuted
+                            color = ControlTextMuted,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
                     BasicTextField(
@@ -270,7 +339,111 @@ fun ActionControlSheet(
             }
         }
 
-        // 3. Scrollable 2-Column Mix-and-Match Grid (Speaking, Eyeblink, Expressions, Hand Parts, Leg Parts)
+        // 2b. Category Filter Chips
+        LazyRow(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(top = 4.dp, bottom = 2.dp),
+            contentPadding = PaddingValues(horizontal = 14.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            lazyRowItems(ModularPresetCategory.entries, key = { it.name }) { category ->
+                val active = selectedCategory == category
+                Surface(
+                    onClick = { selectedCategory = category },
+                    color = if (active) ControlAccent else ControlSurface,
+                    shape = RoundedCornerShape(999.dp),
+                    border = BorderStroke(1.dp, if (active) ControlAccent else ControlBorder),
+                    modifier = Modifier
+                        .height(34.dp)
+                        .testTag("control_category_${category.name}")
+                ) {
+                    Box(
+                        modifier = Modifier.padding(horizontal = 12.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = category.label,
+                            style = MaterialTheme.typography.labelMedium.copy(
+                                fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium
+                            ),
+                            color = if (active) Color.White else ControlTextSecondary,
+                            maxLines = 1
+                        )
+                    }
+                }
+            }
+        }
+
+        // 2c. Active Mix Summary Chips (quick visibility + single-tap clear per channel)
+        val activeMixChips = remember(currentSelection) {
+            buildList<Triple<String, String, () -> Unit>> {
+                selectedExprId?.let { id ->
+                    ModularPresetCatalog.byId(id)?.let { p ->
+                        add(Triple("expr", "Expr: ${p.name}", { selectedExprId = null }))
+                    }
+                }
+                selectedHandId?.let { id ->
+                    ModularPresetCatalog.byId(id)?.let { p ->
+                        add(Triple("hand", "Hands: ${p.name}", { selectedHandId = null }))
+                    }
+                }
+                selectedLegId?.let { id ->
+                    ModularPresetCatalog.byId(id)?.let { p ->
+                        add(Triple("leg", "Legs: ${p.name}", { selectedLegId = null }))
+                    }
+                }
+                if (speakingMode != SpeakingMode.NO) {
+                    add(Triple("speak", "Speak: ${speakingMode.label}", { speakingMode = SpeakingMode.NO }))
+                }
+                if (eyeblinkMode != EyeblinkMode.ENABLE) {
+                    add(Triple("blink", "Blink: ${eyeblinkMode.label}", { eyeblinkMode = EyeblinkMode.ENABLE }))
+                }
+            }
+        }
+        if (activeMixChips.isNotEmpty()) {
+            LazyRow(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 4.dp, bottom = 2.dp)
+                    .testTag("control_active_mix_bar"),
+                contentPadding = PaddingValues(horizontal = 14.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                lazyRowItems(activeMixChips, key = { it.first }) { (chipKey, label, onClear) ->
+                    Surface(
+                        onClick = onClear,
+                        color = ControlAccent.copy(alpha = 0.16f),
+                        shape = RoundedCornerShape(8.dp),
+                        border = BorderStroke(1.dp, ControlAccent.copy(alpha = 0.55f)),
+                        modifier = Modifier
+                            .height(30.dp)
+                            .testTag("active_mix_chip_$chipKey")
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Text(
+                                text = label,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = ControlTextPrimary,
+                                maxLines = 1
+                            )
+                            Icon(
+                                imageVector = Icons.Rounded.Close,
+                                contentDescription = "Clear $label",
+                                tint = ControlTextSecondary,
+                                modifier = Modifier.size(12.dp)
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        // 3. Scrollable 2-Column Mix-and-Match Grid (Speaking, Eyeblink, Fine-Tune, Expressions, Hand Parts, Leg Parts)
         LazyVerticalGrid(
             columns = GridCells.Fixed(2),
             modifier = Modifier
@@ -280,8 +453,8 @@ fun ActionControlSheet(
             horizontalArrangement = Arrangement.spacedBy(10.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            // Speaking + Eyeblink toggles (shown when not filtering narrowly, or always on top when search is blank)
-            if (searchQuery.isBlank()) {
+            // Speaking + Eyeblink + Fine-Tune (shown when search is blank)
+            if (searchQuery.isBlank() && selectedCategory == ModularPresetCategory.ALL) {
                 item(key = "speaking_section", span = { GridItemSpan(2) }) {
                     SpeakingToggleSection(
                         selected = speakingMode,
@@ -292,6 +465,18 @@ fun ActionControlSheet(
                     EyeblinkToggleSection(
                         selected = eyeblinkMode,
                         onSelect = { eyeblinkMode = it }
+                    )
+                }
+                item(key = "fine_tune_section", span = { GridItemSpan(2) }) {
+                    FineTuneSection(
+                        expanded = expandFineTune,
+                        onToggleExpand = { expandFineTune = !expandFineTune },
+                        speed = speed,
+                        onSpeedChange = { speed = it },
+                        intensity = intensity,
+                        onIntensityChange = { intensity = it },
+                        crossFadeSec = crossFadeSec,
+                        onCrossFadeChange = { crossFadeSec = it }
                     )
                 }
             }
@@ -414,7 +599,7 @@ fun ActionControlSheet(
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             val summaryText = remember(currentSelection) {
-                if (!currentSelection.hasAnySelection()) {
+                val base = if (!currentSelection.hasAnySelection()) {
                     "Default idle • Speaking: No • Blink: Enable"
                 } else {
                     buildList {
@@ -425,6 +610,12 @@ fun ActionControlSheet(
                         if (eyeblinkMode != EyeblinkMode.ENABLE) add("Blink: ${eyeblinkMode.label}")
                     }.joinToString(" • ")
                 }
+                val tuneParts = buildList {
+                    if (abs(speed - 1.0f) > 0.02f) add(String.format(Locale.US, "%.2fx", speed))
+                    if (abs(intensity - 1.0f) > 0.02f) add("${(intensity * 100f).roundToInt()}%")
+                    if (abs(crossFadeSec - 0.2f) > 0.02f) add(String.format(Locale.US, "%.2fs fade", crossFadeSec))
+                }
+                if (tuneParts.isEmpty()) base else "$base • ${tuneParts.joinToString(" • ")}"
             }
             Text(
                 text = summaryText,
@@ -573,6 +764,145 @@ private fun EyeblinkToggleSection(
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun FineTuneSection(
+    expanded: Boolean,
+    onToggleExpand: () -> Unit,
+    speed: Float,
+    onSpeedChange: (Float) -> Unit,
+    intensity: Float,
+    onIntensityChange: (Float) -> Unit,
+    crossFadeSec: Float,
+    onCrossFadeChange: (Float) -> Unit
+) {
+    Surface(
+        color = ControlSurface,
+        shape = RoundedCornerShape(12.dp),
+        border = BorderStroke(1.dp, ControlBorder),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(modifier = Modifier.fillMaxWidth()) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(48.dp)
+                    .clickable { onToggleExpand() }
+                    .padding(horizontal = 12.dp)
+                    .testTag("control_fine_tune_toggle"),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Tune,
+                    contentDescription = "Fine-tune motion",
+                    tint = ControlAccent,
+                    modifier = Modifier.size(18.dp)
+                )
+                Text(
+                    text = "Fine-Tune",
+                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                    color = ControlTextPrimary
+                )
+                Spacer(Modifier.weight(1f))
+                Text(
+                    text = String.format(
+                        Locale.US,
+                        "%.1fx • %d%% • %.2fs",
+                        speed,
+                        (intensity * 100f).roundToInt(),
+                        crossFadeSec
+                    ),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = ControlTextSecondary
+                )
+                Icon(
+                    imageVector = if (expanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                    contentDescription = if (expanded) "Collapse fine-tune" else "Expand fine-tune",
+                    tint = ControlTextSecondary,
+                    modifier = Modifier.size(20.dp)
+                )
+            }
+            if (expanded) {
+                HorizontalDivider(color = ControlBorder.copy(alpha = 0.65f))
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    FineTuneSliderRow(
+                        label = "Speed",
+                        valueText = String.format(Locale.US, "%.2fx", speed),
+                        value = speed,
+                        valueRange = 0.5f..2.0f,
+                        onValueChange = onSpeedChange,
+                        tag = "control_speed_slider"
+                    )
+                    FineTuneSliderRow(
+                        label = "Intensity",
+                        valueText = "${(intensity * 100f).roundToInt()}%",
+                        value = intensity,
+                        valueRange = 0.5f..1.5f,
+                        onValueChange = onIntensityChange,
+                        tag = "control_intensity_slider"
+                    )
+                    FineTuneSliderRow(
+                        label = "Cross-Fade",
+                        valueText = String.format(Locale.US, "%.2fs", crossFadeSec),
+                        value = crossFadeSec,
+                        valueRange = 0.0f..0.5f,
+                        onValueChange = onCrossFadeChange,
+                        tag = "control_crossfade_slider"
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun FineTuneSliderRow(
+    label: String,
+    valueText: String,
+    value: Float,
+    valueRange: ClosedFloatingPointRange<Float>,
+    onValueChange: (Float) -> Unit,
+    tag: String
+) {
+    Column(modifier = Modifier.fillMaxWidth()) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelMedium,
+                color = ControlTextSecondary
+            )
+            Spacer(Modifier.weight(1f))
+            Text(
+                text = valueText,
+                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                color = ControlTextPrimary
+            )
+        }
+        Slider(
+            value = value,
+            onValueChange = onValueChange,
+            valueRange = valueRange,
+            colors = SliderDefaults.colors(
+                thumbColor = Color.White,
+                activeTrackColor = ControlAccent,
+                inactiveTrackColor = ControlBorder
+            ),
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(34.dp)
+                .testTag(tag)
+        )
     }
 }
 
@@ -752,10 +1082,12 @@ private fun DrawScope.drawExpressionSilhouette(
     eyeblinkMode: EyeblinkMode
 ) {
     val tau = (2.0 * PI).toFloat()
-    val ePhase = phase * tau * profile.cycleFreq
-    val nod = profile.headPitchX + sin(ePhase) * profile.headNodAmp
-    val yaw = profile.headYawY + sin(ePhase * 0.5f) * profile.headShakeAmp
-    val roll = profile.headTiltZ + cos(ePhase * 0.7f) * profile.headRollAmp
+    val cycleF = ModularActionEngine.harmonicFreq(profile.cycleFreq)
+    val shakeF = ModularActionEngine.harmonicFreq(profile.cycleFreq * 0.5f)
+    val rollF = ModularActionEngine.harmonicFreq(profile.cycleFreq * 0.7f)
+    val nod = profile.headPitchX + sin(phase * tau * cycleF) * profile.headNodAmp
+    val yaw = profile.headYawY + sin(phase * tau * shakeF) * profile.headShakeAmp
+    val roll = profile.headTiltZ + cos(phase * tau * rollF) * profile.headRollAmp
 
     val cx = size.width * 0.5f
     val cy = size.height * 0.52f
@@ -947,7 +1279,8 @@ private fun DrawScope.drawLegPartSilhouette(
     val rShin = preset.boneCurves["r_shin"]?.let { ModularActionEngine.evaluateCurve(it, phase) } ?: Vec3.ZERO
 
     val tau = (2.0 * PI).toFloat()
-    val bob = preset.hipOffsetY + abs(sin(phase * tau * preset.hipBobFreq * 0.5f)) * preset.hipBobAmp
+    val bobHalfFreq = ModularActionEngine.harmonicFreq(preset.hipBobFreq * 0.5f)
+    val bob = preset.hipOffsetY + abs(sin(phase * tau * bobHalfFreq)) * preset.hipBobAmp
     val sway = sin(phase * tau) * preset.hipSwayX
 
     val cx = size.width * 0.5f + sway * size.width * 0.35f

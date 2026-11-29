@@ -58,7 +58,11 @@ private class StudioEglConfigChooser : GLSurfaceView.EGLConfigChooser {
             intArrayOf(
                 EGL10.EGL_RED_SIZE, 8, EGL10.EGL_GREEN_SIZE, 8, EGL10.EGL_BLUE_SIZE, 8, EGL10.EGL_ALPHA_SIZE, 8,
                 EGL10.EGL_DEPTH_SIZE, 16, EGL10.EGL_RENDERABLE_TYPE, 4, EGL10.EGL_NONE
-            )
+            ),
+            intArrayOf(
+                EGL10.EGL_DEPTH_SIZE, 16, EGL10.EGL_RENDERABLE_TYPE, 4, EGL10.EGL_NONE
+            ),
+            intArrayOf(EGL10.EGL_NONE)
         )
         val numConfig = IntArray(1)
         val configs = arrayOfNulls<EGLConfig>(1)
@@ -139,9 +143,12 @@ fun ViewportSurface(
 
     DisposableEffect(Unit) {
         onDispose {
-            glViewRef?.queueEvent { renderer.releaseGl() }
-            glViewRef?.onPause()
+            val view = glViewRef
             glViewRef = null
+            if (view != null) {
+                runCatching { view.queueEvent { renderer.releaseGl() } }
+                runCatching { view.onPause() }
+            }
         }
     }
 

@@ -32,7 +32,7 @@ import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.DriveFileRenameOutline
 import androidx.compose.material.icons.rounded.FileUpload
 import androidx.compose.material.icons.rounded.FolderOpen
-import androidx.compose.material.icons.rounded.HelpOutline
+import androidx.compose.material.icons.automirrored.rounded.HelpOutline
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Restore
@@ -166,7 +166,7 @@ fun ProjectsHubScreen(
                                     modifier = Modifier.size(44.dp).testTag("blender_guide_button")
                                 ) {
                                     Icon(
-                                        Icons.Rounded.HelpOutline,
+                                        Icons.AutoMirrored.Rounded.HelpOutline,
                                         contentDescription = "Blender Format Guide",
                                         tint = TextSecondary
                                     )

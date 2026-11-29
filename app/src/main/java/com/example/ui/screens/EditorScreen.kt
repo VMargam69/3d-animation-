@@ -52,7 +52,7 @@ import androidx.compose.material.icons.rounded.OpenWith
 import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
-import androidx.compose.material.icons.rounded.RotateRight
+import androidx.compose.material.icons.automirrored.rounded.RotateRight
 import androidx.compose.material.icons.rounded.Save
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.Videocam
@@ -69,6 +69,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -188,130 +189,146 @@ fun EditorScreen(
                 .fillMaxWidth()
                 .statusBarsPadding()
         ) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(52.dp)
-                    .padding(horizontal = 6.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(2.dp)
-            ) {
-                IconButton(
-                    onClick = { viewModel.exitEditorToHub() },
-                    modifier = Modifier.size(44.dp).testTag("editor_back_button")
-                ) {
-                    Icon(
-                        imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
-                        contentDescription = "Back to projects",
-                        tint = TextPrimary,
-                        modifier = Modifier.size(20.dp)
-                    )
-                }
-
-                // Project Title + unsaved dot
+            BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+                val isNarrow = maxWidth < 390.dp
                 Row(
-                    modifier = Modifier.weight(1f).padding(end = 4.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(52.dp)
+                        .padding(horizontal = 6.dp),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    horizontalArrangement = Arrangement.spacedBy(2.dp)
                 ) {
-                    Text(
-                        text = state.scene.projectName,
-                        style = MaterialTheme.typography.titleSmall,
-                        color = TextPrimary,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f, fill = false)
-                    )
-                    if (state.isDirty) {
-                        Box(
-                            modifier = Modifier
-                                .size(7.dp)
-                                .clip(CircleShape)
-                                .background(KeyframeAmber)
-                        )
-                    }
-                }
-
-                IconButton(
-                    onClick = { viewModel.undo() },
-                    enabled = state.canUndo,
-                    modifier = Modifier.size(40.dp).testTag("editor_undo_button")
-                ) {
-                    Icon(
-                        imageVector = Icons.AutoMirrored.Rounded.Undo,
-                        contentDescription = "Undo",
-                        tint = if (state.canUndo) TextPrimary else TextMuted.copy(alpha = 0.45f),
-                        modifier = Modifier.size(19.dp)
-                    )
-                }
-                IconButton(
-                    onClick = { viewModel.redo() },
-                    enabled = state.canRedo,
-                    modifier = Modifier.size(40.dp).testTag("editor_redo_button")
-                ) {
-                    Icon(
-                        imageVector = Icons.AutoMirrored.Rounded.Redo,
-                        contentDescription = "Redo",
-                        tint = if (state.canRedo) TextPrimary else TextMuted.copy(alpha = 0.45f),
-                        modifier = Modifier.size(19.dp)
-                    )
-                }
-
-                // Shading Mode Quick-Toggle Pill (Solid -> Material -> Toon -> Wire)
-                Surface(
-                    onClick = {
-                        val next = ShadingMode.entries[(state.shadingMode.ordinal + 1) % ShadingMode.entries.size]
-                        viewModel.setShadingMode(next)
-                    },
-                    shape = RoundedCornerShape(8.dp),
-                    color = SurfaceElevated,
-                    border = BorderStroke(
-                        1.dp,
-                        if (state.shadingMode == ShadingMode.TOON) KeyframeAmber else HairlineBorder
-                    ),
-                    modifier = Modifier.height(34.dp).testTag("shading_toggle_button")
-                ) {
-                    Box(modifier = Modifier.padding(horizontal = 9.dp), contentAlignment = Alignment.Center) {
-                        Text(
-                            text = state.shadingMode.label,
-                            style = MaterialTheme.typography.labelSmall,
-                            color = if (state.shadingMode == ShadingMode.TOON) KeyframeAmber else TextPrimary
-                        )
-                    }
-                }
-
-                // Quick Play/Pause in Top Bar
-                IconButton(
-                    onClick = viewModel::togglePlayback,
-                    modifier = Modifier.size(40.dp).testTag("editor_top_play_button")
-                ) {
-                    Icon(
-                        imageVector = if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-                        contentDescription = if (isPlaying) "Pause animation" else "Play animation",
-                        tint = if (isPlaying) ElectricIndigo else TextPrimary,
-                        modifier = Modifier.size(21.dp)
-                    )
-                }
-
-                // Primary Export CTA
-                Surface(
-                    onClick = { viewModel.openModal(EditorModalSheet.EXPORT) },
-                    shape = RoundedCornerShape(9.dp),
-                    color = ElectricIndigo,
-                    modifier = Modifier.height(36.dp).testTag("editor_export_button")
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 10.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    IconButton(
+                        onClick = { viewModel.exitEditorToHub() },
+                        modifier = Modifier.size(44.dp).testTag("editor_back_button")
                     ) {
                         Icon(
-                            imageVector = Icons.Rounded.MovieCreation,
-                            contentDescription = "Export",
+                            imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
+                            contentDescription = "Back to projects",
                             tint = TextPrimary,
-                            modifier = Modifier.size(16.dp)
+                            modifier = Modifier.size(20.dp)
                         )
-                        Text("Export", style = MaterialTheme.typography.labelMedium, color = TextPrimary)
+                    }
+
+                    // Project Title + unsaved dot
+                    Row(
+                        modifier = Modifier.weight(1f).padding(end = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Text(
+                            text = state.scene.projectName,
+                            style = MaterialTheme.typography.titleSmall,
+                            color = TextPrimary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false)
+                        )
+                        if (state.isDirty) {
+                            Box(
+                                modifier = Modifier
+                                    .size(7.dp)
+                                    .clip(CircleShape)
+                                    .background(KeyframeAmber)
+                            )
+                        }
+                    }
+
+                    IconButton(
+                        onClick = { viewModel.undo() },
+                        enabled = state.canUndo,
+                        modifier = Modifier.size(40.dp).testTag("editor_undo_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Rounded.Undo,
+                            contentDescription = "Undo",
+                            tint = if (state.canUndo) TextPrimary else TextMuted.copy(alpha = 0.45f),
+                            modifier = Modifier.size(19.dp)
+                        )
+                    }
+                    IconButton(
+                        onClick = { viewModel.redo() },
+                        enabled = state.canRedo,
+                        modifier = Modifier.size(40.dp).testTag("editor_redo_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Rounded.Redo,
+                            contentDescription = "Redo",
+                            tint = if (state.canRedo) TextPrimary else TextMuted.copy(alpha = 0.45f),
+                            modifier = Modifier.size(19.dp)
+                        )
+                    }
+
+                    // Shading Mode Quick-Toggle Pill (Solid -> Material -> Toon -> Wire)
+                    Surface(
+                        onClick = {
+                            val next = ShadingMode.entries[(state.shadingMode.ordinal + 1) % ShadingMode.entries.size]
+                            viewModel.setShadingMode(next)
+                        },
+                        shape = RoundedCornerShape(8.dp),
+                        color = SurfaceElevated,
+                        border = BorderStroke(
+                            1.dp,
+                            if (state.shadingMode == ShadingMode.TOON) KeyframeAmber else HairlineBorder
+                        ),
+                        modifier = Modifier.height(34.dp).testTag("shading_toggle_button")
+                    ) {
+                        Box(
+                            modifier = Modifier.padding(horizontal = if (isNarrow) 7.dp else 9.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = state.shadingMode.label,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (state.shadingMode == ShadingMode.TOON) KeyframeAmber else TextPrimary,
+                                maxLines = 1,
+                                softWrap = false
+                            )
+                        }
+                    }
+
+                    // Quick Play/Pause in Top Bar
+                    IconButton(
+                        onClick = viewModel::togglePlayback,
+                        modifier = Modifier.size(40.dp).testTag("editor_top_play_button")
+                    ) {
+                        Icon(
+                            imageVector = if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                            contentDescription = if (isPlaying) "Pause animation" else "Play animation",
+                            tint = if (isPlaying) ElectricIndigo else TextPrimary,
+                            modifier = Modifier.size(21.dp)
+                        )
+                    }
+
+                    // Primary Export CTA (compact icon-only on narrow phones < 390dp so project title stays legible)
+                    Surface(
+                        onClick = { viewModel.openModal(EditorModalSheet.EXPORT) },
+                        shape = RoundedCornerShape(9.dp),
+                        color = ElectricIndigo,
+                        modifier = Modifier.height(36.dp).testTag("editor_export_button")
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = if (isNarrow) 9.dp else 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.MovieCreation,
+                                contentDescription = "Export",
+                                tint = TextPrimary,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            if (!isNarrow) {
+                                Text(
+                                    text = "Export",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = TextPrimary,
+                                    maxLines = 1,
+                                    softWrap = false
+                                )
+                            }
+                        }
                     }
                 }
             }
@@ -430,7 +447,7 @@ fun EditorScreen(
                         testTag = "rail_tool_move"
                     )
                     FloatingRailToolButton(
-                        icon = Icons.Rounded.RotateRight,
+                        icon = Icons.AutoMirrored.Rounded.RotateRight,
                         contentDescription = "Rotate tool",
                         selected = state.editorMode == EditorMode.OBJECT && state.transformTool == TransformTool.ROTATE,
                         onClick = {
@@ -860,23 +877,41 @@ fun EditorScreen(
     // Editor Modal Sheets
     when (state.activeModal) {
         EditorModalSheet.ACTION_CONTROL -> {
-            val initialControl = remember(state.selectedNodeId, state.scene.timeline.currentFrame, state.scene.timeline.clips) {
+            LaunchedEffect(Unit) {
+                viewModel.beginModularControlPreview()
+            }
+            val initialControl = remember(state.selectedNodeId) {
                 viewModel.getActiveModularSelectionForSelected()
             }
+            var livePreviewEnabled by remember { mutableStateOf(false) }
             val targetName = selectedNode?.name
                 ?: state.scene.nodes.firstOrNull { it.skeleton != null }?.name
+                ?: state.scene.nodes.firstOrNull { it.mesh != null }?.name
             ModalBottomSheet(
-                onDismissRequest = { viewModel.closeModal() },
+                onDismissRequest = { viewModel.cancelModularControlPreview() },
                 sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
                 containerColor = Color(0xFF111317),
+                scrimColor = if (livePreviewEnabled) Color.Transparent else Color(0x99000000),
                 dragHandle = null
             ) {
-                Box(modifier = Modifier.fillMaxWidth().fillMaxHeight(0.92f)) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .fillMaxHeight(if (livePreviewEnabled) 0.54f else 0.92f)
+                ) {
                     ActionControlSheet(
                         targetCharacterName = targetName,
                         initialSelection = initialControl,
                         onApplyChanges = viewModel::applyModularControlSelection,
-                        onDismiss = viewModel::closeModal
+                        onDismiss = viewModel::cancelModularControlPreview,
+                        livePreviewEnabled = livePreviewEnabled,
+                        onLivePreviewToggle = { enabled ->
+                            livePreviewEnabled = enabled
+                            if (!enabled) {
+                                viewModel.revertModularControlPreview()
+                            }
+                        },
+                        onPreviewSelection = viewModel::updateModularControlPreview
                     )
                 }
             }

@@ -84,14 +84,22 @@ object GlbExporter {
 
             val skinPalette = node.skeleton?.takeIf { it.bones.isNotEmpty() }?.computeSkinningPalette(state.boneRotations)
             val matSlice = FloatArray(16)
+            val worldNormalMat = computeNormalMatrix3x3(state.worldMatrix)
             val worldVerts = FloatArray(mesh.vertices.size)
+            val worldNormals = FloatArray(mesh.vertices.size)
             var minX = Float.POSITIVE_INFINITY; var minY = Float.POSITIVE_INFINITY; var minZ = Float.POSITIVE_INFINITY
             var maxX = Float.NEGATIVE_INFINITY; var maxY = Float.NEGATIVE_INFINITY; var maxZ = Float.NEGATIVE_INFINITY
 
             for (i in 0 until mesh.vertexCount) {
                 var localP = Vec3(mesh.vertices[i * 3], mesh.vertices[i * 3 + 1], mesh.vertices[i * 3 + 2])
+                var localN = Vec3(
+                    mesh.normals.getOrElse(i * 3) { 0f },
+                    mesh.normals.getOrElse(i * 3 + 1) { 1f },
+                    mesh.normals.getOrElse(i * 3 + 2) { 0f }
+                )
                 if (skinPalette != null) {
                     var sx = 0f; var sy = 0f; var sz = 0f
+                    var nx = 0f; var ny = 0f; var nz = 0f
                     var totalW = 0f
                     for (k in 0..3) {
                         val w = mesh.jointWeights.getOrElse(i * 4 + k) { 0f }
@@ -100,12 +108,22 @@ object GlbExporter {
                         System.arraycopy(skinPalette, jIdx * 16, matSlice, 0, 16)
                         val tp = Math3D.transformPoint(matSlice, localP)
                         sx += tp.x * w; sy += tp.y * w; sz += tp.z * w
+                        val tn = transformVectorUpper3x3(matSlice, localN)
+                        nx += tn.x * w; ny += tn.y * w; nz += tn.z * w
                         totalW += w
                     }
-                    if (totalW > 0.001f) localP = Vec3(sx / totalW, sy / totalW, sz / totalW)
+                    if (totalW > 0.001f) {
+                        localP = Vec3(sx / totalW, sy / totalW, sz / totalW)
+                        localN = Vec3(nx, ny, nz).let { v -> if (v.length() > 1e-5f) v.normalized() else localN }
+                    }
                 }
                 val p = Math3D.transformPoint(state.worldMatrix, localP)
+                val wn = transformMat3(worldNormalMat, localN).let { v ->
+                    if (v.length() > 1e-5f && v.x.isFinite() && v.y.isFinite() && v.z.isFinite()) v.normalized()
+                    else Vec3(0f, 1f, 0f)
+                }
                 worldVerts[i * 3] = p.x; worldVerts[i * 3 + 1] = p.y; worldVerts[i * 3 + 2] = p.z
+                worldNormals[i * 3] = wn.x; worldNormals[i * 3 + 1] = wn.y; worldNormals[i * 3 + 2] = wn.z
                 if (p.x < minX) minX = p.x; if (p.x > maxX) maxX = p.x
                 if (p.y < minY) minY = p.y; if (p.y > maxY) maxY = p.y
                 if (p.z < minZ) minZ = p.z; if (p.z > maxZ) maxZ = p.z
@@ -121,7 +139,7 @@ object GlbExporter {
             out += BakedNodeMesh(
                 node = node,
                 worldVerts = worldVerts,
-                normals = mesh.normals,
+                normals = worldNormals,
                 uvs = mesh.uvs,
                 colors = cols,
                 indices = mesh.indices,
@@ -131,6 +149,47 @@ object GlbExporter {
         }
         return out
     }
+
+    /** Computes column-major 3x3 inverse-transpose of a column-major 4x4 matrix for accurate normal transforms. */
+    private fun computeNormalMatrix3x3(m: FloatArray): FloatArray {
+        val m00 = m[0]; val m01 = m[4]; val m02 = m[8]
+        val m10 = m[1]; val m11 = m[5]; val m12 = m[9]
+        val m20 = m[2]; val m21 = m[6]; val m22 = m[10]
+
+        val c00 = m11 * m22 - m12 * m21
+        val c01 = -(m10 * m22 - m12 * m20)
+        val c02 = m10 * m21 - m11 * m20
+        val c10 = -(m01 * m22 - m02 * m21)
+        val c11 = m00 * m22 - m02 * m20
+        val c12 = -(m00 * m21 - m01 * m20)
+        val c20 = m01 * m12 - m02 * m11
+        val c21 = -(m00 * m12 - m02 * m10)
+        val c22 = m00 * m11 - m01 * m10
+
+        val det = m00 * c00 + m01 * c01 + m02 * c02
+        if (!det.isFinite() || kotlin.math.abs(det) < 1e-7f) {
+            return floatArrayOf(1f, 0f, 0f, 0f, 1f, 0f, 0f, 0f, 1f)
+        }
+        val invDet = 1f / det
+        // Cofactor matrix divided by det IS the inverse-transpose! Store column-major:
+        return floatArrayOf(
+            c00 * invDet, c10 * invDet, c20 * invDet,
+            c01 * invDet, c11 * invDet, c21 * invDet,
+            c02 * invDet, c12 * invDet, c22 * invDet
+        )
+    }
+
+    private fun transformMat3(m3: FloatArray, v: Vec3): Vec3 = Vec3(
+        m3[0] * v.x + m3[3] * v.y + m3[6] * v.z,
+        m3[1] * v.x + m3[4] * v.y + m3[7] * v.z,
+        m3[2] * v.x + m3[5] * v.y + m3[8] * v.z
+    )
+
+    private fun transformVectorUpper3x3(m4: FloatArray, v: Vec3): Vec3 = Vec3(
+        m4[0] * v.x + m4[4] * v.y + m4[8] * v.z,
+        m4[1] * v.x + m4[5] * v.y + m4[9] * v.z,
+        m4[2] * v.x + m4[6] * v.y + m4[10] * v.z
+    )
 
     private fun buildGlbBytes(baked: List<BakedNodeMesh>): ByteArray {
         val binStream = ByteArrayOutputStream()

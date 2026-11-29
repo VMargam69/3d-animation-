@@ -43,20 +43,47 @@ import kotlin.math.min
 object ModelImporter {
 
     private const val MAX_TRIANGLES_MOBILE = 36_000
+    private const val MAX_IMPORT_BYTES = 64 * 1024 * 1024 // 64 MB safety guard against mobile OOM
 
     fun importFromUri(context: Context, uri: Uri): ImportInspectionReport {
         val fileName = resolveFileName(context, uri)
         val lower = fileName.lowercase()
         val ext = if (lower.endsWith(".fbm.zip")) "zip" else lower.substringAfterLast('.', "")
+        var tooLarge = false
         val bytes = runCatching {
-            context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
+            context.contentResolver.openInputStream(uri)?.use { stream ->
+                val out = ByteArrayOutputStream()
+                val buf = ByteArray(16_384)
+                var total = 0
+                while (true) {
+                    val n = stream.read(buf)
+                    if (n <= 0) break
+                    total += n
+                    if (total > MAX_IMPORT_BYTES) {
+                        tooLarge = true
+                        return@use null
+                    }
+                    out.write(buf, 0, n)
+                }
+                out.toByteArray()
+            }
         }.getOrNull()
-            ?: return ImportInspectionReport(
+        if (tooLarge) {
+            return ImportInspectionReport(
+                fileName = fileName,
+                format = ext.uppercase().ifBlank { "FILE" },
+                supported = false,
+                notes = listOf("File exceeds 64 MB mobile import limit. Decimate or export as compressed .glb in Blender.")
+            )
+        }
+        if (bytes == null || bytes.isEmpty()) {
+            return ImportInspectionReport(
                 fileName = fileName,
                 format = ext.uppercase().ifBlank { "FILE" },
                 supported = false,
                 notes = listOf("Unable to read selected file from storage.")
             )
+        }
         return importFromBytes(context, fileName, bytes)
     }
 
@@ -531,7 +558,21 @@ object ModelImporter {
     private fun parseBlend(fileName: String, rawBytes: ByteArray): ImportInspectionReport {
         // Blender compresses many .blend files with GZIP (0x1F 0x8B)
         val bytes = if (rawBytes.size >= 2 && rawBytes[0] == 0x1F.toByte() && rawBytes[1] == 0x8B.toByte()) {
-            runCatching { GZIPInputStream(ByteArrayInputStream(rawBytes)).use { it.readBytes() } }.getOrElse { rawBytes }
+            runCatching {
+                GZIPInputStream(ByteArrayInputStream(rawBytes)).use { gzis ->
+                    val out = ByteArrayOutputStream()
+                    val buf = ByteArray(16_384)
+                    var total = 0
+                    while (true) {
+                        val n = gzis.read(buf)
+                        if (n <= 0) break
+                        total += n
+                        if (total > MAX_IMPORT_BYTES) break
+                        out.write(buf, 0, n)
+                    }
+                    out.toByteArray()
+                }
+            }.getOrElse { rawBytes }
         } else rawBytes
 
         if (bytes.size < 12 || String(bytes, 0, 7, Charsets.US_ASCII) != "BLENDER") {
@@ -1471,19 +1512,25 @@ object ModelImporter {
 
     private fun inflateZlib(src: ByteArray, offset: Int, length: Int): ByteArray? = runCatching {
         val inflater = Inflater()
-        inflater.setInput(src, offset, length)
-        val out = ByteArrayOutputStream(length * 2)
-        val buf = ByteArray(4096)
-        while (!inflater.finished()) {
-            val n = inflater.inflate(buf)
-            if (n == 0) {
-                if (inflater.needsInput() || inflater.needsDictionary()) break
-            } else {
-                out.write(buf, 0, n)
+        try {
+            inflater.setInput(src, offset, length)
+            val out = ByteArrayOutputStream(min(length * 2, 1024 * 1024))
+            val buf = ByteArray(4096)
+            var total = 0
+            while (!inflater.finished()) {
+                val n = inflater.inflate(buf)
+                if (n == 0) {
+                    if (inflater.needsInput() || inflater.needsDictionary()) break
+                } else {
+                    total += n
+                    if (total > MAX_IMPORT_BYTES) return null
+                    out.write(buf, 0, n)
+                }
             }
+            out.toByteArray()
+        } finally {
+            inflater.end()
         }
-        inflater.end()
-        out.toByteArray()
     }.getOrNull()
 
     private fun readBoundedBytes(zis: ZipInputStream, maxBytes: Int): ByteArray {
@@ -1507,21 +1554,28 @@ object ModelImporter {
         if (verts.isEmpty()) return verts
         var minX = Float.POSITIVE_INFINITY; var minY = Float.POSITIVE_INFINITY; var minZ = Float.POSITIVE_INFINITY
         var maxX = Float.NEGATIVE_INFINITY; var maxY = Float.NEGATIVE_INFINITY; var maxZ = Float.NEGATIVE_INFINITY
-        for (i in verts.indices step 3) {
-            minX = min(minX, verts[i]); maxX = max(maxX, verts[i])
-            minY = min(minY, verts[i + 1]); maxY = max(maxY, verts[i + 1])
-            minZ = min(minZ, verts[i + 2]); maxZ = max(maxZ, verts[i + 2])
+        for (i in 0 until (verts.size - 2) step 3) {
+            val vx = verts[i].takeIf { it.isFinite() } ?: 0f
+            val vy = verts[i + 1].takeIf { it.isFinite() } ?: 0f
+            val vz = verts[i + 2].takeIf { it.isFinite() } ?: 0f
+            minX = min(minX, vx); maxX = max(maxX, vx)
+            minY = min(minY, vy); maxY = max(maxY, vy)
+            minZ = min(minZ, vz); maxZ = max(maxZ, vz)
         }
+        if (!minX.isFinite() || !maxX.isFinite()) return FloatArray(verts.size)
         val cx = (minX + maxX) * 0.5f
         val cz = (minZ + maxZ) * 0.5f
         val maxSpan = max(max(maxX - minX, maxY - minY), maxZ - minZ).coerceAtLeast(0.001f)
         val scale = if (maxSpan > 3.5f || maxSpan < 0.35f) 2.0f / maxSpan else 1.0f
 
         val out = FloatArray(verts.size)
-        for (i in verts.indices step 3) {
-            out[i] = (verts[i] - cx) * scale
-            out[i + 1] = (verts[i + 1] - minY) * scale
-            out[i + 2] = (verts[i + 2] - cz) * scale
+        for (i in 0 until (verts.size - 2) step 3) {
+            val vx = verts[i].takeIf { it.isFinite() } ?: cx
+            val vy = verts[i + 1].takeIf { it.isFinite() } ?: minY
+            val vz = verts[i + 2].takeIf { it.isFinite() } ?: cz
+            out[i] = (vx - cx) * scale
+            out[i + 1] = (vy - minY) * scale
+            out[i + 2] = (vz - cz) * scale
         }
         return out
     }

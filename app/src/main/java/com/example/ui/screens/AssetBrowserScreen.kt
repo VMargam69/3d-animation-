@@ -25,7 +25,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.PushPin
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.FileUpload
-import androidx.compose.material.icons.rounded.HelpOutline
+import androidx.compose.material.icons.automirrored.rounded.HelpOutline
 import androidx.compose.material.icons.rounded.PushPin
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -123,7 +123,7 @@ fun AssetBrowserScreen(
                 modifier = Modifier.size(42.dp)
             ) {
                 Box(contentAlignment = Alignment.Center) {
-                    Icon(Icons.Rounded.HelpOutline, contentDescription = "Blender Guide", tint = StudioCyan, modifier = Modifier.size(18.dp))
+                    Icon(Icons.AutoMirrored.Rounded.HelpOutline, contentDescription = "Blender Guide", tint = StudioCyan, modifier = Modifier.size(18.dp))
                 }
             }
         }

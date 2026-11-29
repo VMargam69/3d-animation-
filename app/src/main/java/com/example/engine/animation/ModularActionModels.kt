@@ -20,6 +20,15 @@ enum class ModularChannel(val label: String, val cardSuffix: String) {
     LEG_PART("Leg Parts", "Leg Part")
 }
 
+enum class ModularPresetCategory(val label: String) {
+    ALL("All"),
+    CORE("Core"),
+    VILLAGE_DESI("Village & Desi"),
+    EVERYDAY("Everyday"),
+    ACTION_WORK("Action & Work"),
+    STORY_DRAMA("Story & Drama")
+}
+
 /**
  * Data-driven periodic/eased motion curve for a single 3D bone (Euler XYZ degrees).
  * Supports seamless looping at normalized phase t in [0, 1).
@@ -37,7 +46,7 @@ data class BoneMotionCurve(
 
 /**
  * Facial & head motion signature for an Expression preset.
- * Drives both the 3D humanoid face (eyelids, brows, mouth, head/chest reaction)
+ * Drives both the 3D humanoid face (eyelids, brows, wide eyes, mouth, head/chest reaction)
  * and the live white silhouette card preview.
  */
 data class FacialExpressionProfile(
@@ -92,7 +101,10 @@ data class ModularControlSelection(
     val expressionId: String? = null,
     val handPartId: String? = null,
     val legPartId: String? = null,
-    val durationFrames: Int = 90
+    val durationFrames: Int = 90,
+    val speed: Float = 1.0f,
+    val intensity: Float = 1.0f,
+    val crossFadeSec: Float = 0.2f
 ) {
     fun hasAnySelection(): Boolean =
         expressionId != null || handPartId != null || legPartId != null ||
@@ -116,7 +128,7 @@ data class ModularControlSelection(
 
 /**
  * Evaluated facial state passed from AnimationEvaluator to GlSceneRenderer
- * to drive procedural 3D eyelid blink, brows, and speaking mouth on built-in humanoid characters.
+ * to drive procedural 3D eyelid blink, wide eyes, brows, and speaking mouth on built-in humanoid characters.
  */
 data class FacialAnimationState(
     val active: Boolean = false,
@@ -128,7 +140,8 @@ data class FacialAnimationState(
     val browRaise: Float = 0f,       // -1 = low furrowed, +1 = high raised
     val eyeLookX: Float = 0f,        // -1..1
     val eyeLookY: Float = 0f,        // -1..1
-    val eyeSquint: Float = 0f        // 0..1
+    val eyeSquint: Float = 0f,       // 0..1
+    val eyeWide: Float = 0f          // 0..1 (fear, idea, surprised)
 ) {
     companion object {
         val NEUTRAL = FacialAnimationState(active = false)
@@ -146,7 +159,8 @@ data class FacialAnimationState(
                 browRaise = f(a.browRaise, b.browRaise),
                 eyeLookX = f(a.eyeLookX, b.eyeLookX),
                 eyeLookY = f(a.eyeLookY, b.eyeLookY),
-                eyeSquint = f(a.eyeSquint, b.eyeSquint)
+                eyeSquint = f(a.eyeSquint, b.eyeSquint),
+                eyeWide = f(a.eyeWide, b.eyeWide)
             )
         }
     }

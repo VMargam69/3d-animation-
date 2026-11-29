@@ -160,7 +160,8 @@ object VideoExporter {
 
                 renderer.initGl()
 
-                muxer = MediaMuxer(tempFile.absolutePath, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
+                val activeMuxer = MediaMuxer(tempFile.absolutePath, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
+                muxer = activeMuxer
                 var trackIndex = -1
                 var muxerStarted = false
                 val bufferInfo = MediaCodec.BufferInfo()
@@ -183,8 +184,8 @@ object VideoExporter {
                             }
                             outIdx == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> {
                                 if (!muxerStarted) {
-                                    trackIndex = muxer!!.addTrack(encoder.outputFormat)
-                                    muxer!!.start()
+                                    trackIndex = activeMuxer.addTrack(encoder.outputFormat)
+                                    activeMuxer.start()
                                     muxerStarted = true
                                 }
                             }
@@ -196,7 +197,7 @@ object VideoExporter {
                                 ) {
                                     encodedData.position(bufferInfo.offset)
                                     encodedData.limit(bufferInfo.offset + bufferInfo.size)
-                                    muxer!!.writeSampleData(trackIndex, encodedData, bufferInfo)
+                                    activeMuxer.writeSampleData(trackIndex, encodedData, bufferInfo)
                                 }
                                 encoder.releaseOutputBuffer(outIdx, false)
                                 if ((bufferInfo.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0) break

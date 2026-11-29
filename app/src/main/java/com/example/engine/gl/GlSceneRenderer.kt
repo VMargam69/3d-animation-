@@ -123,6 +123,8 @@ class GlSceneRenderer : GLSurfaceView.Renderer {
     private val faceMouthCavityMat = MaterialData(baseColor = 0xFF280E14, roughness = 0.85f, metallic = 0.0f)
     private val faceTeethMat = MaterialData(baseColor = 0xFFF8FAFC, roughness = 0.35f, metallic = 0.0f)
     private val faceLipMat = MaterialData(baseColor = 0xFF8C4646, roughness = 0.60f, metallic = 0.0f)
+    private val faceWideScleraMat = MaterialData(baseColor = 0xFFF8FAFC, roughness = 0.25f, metallic = 0.0f)
+    private val faceWidePupilMat = MaterialData(baseColor = 0xFF11141C, roughness = 0.18f, metallic = 0.0f)
 
     // Cached uniform locations for skyProgram
     private var uSkyZenith = -1
@@ -335,6 +337,12 @@ class GlSceneRenderer : GLSurfaceView.Renderer {
         shadowFboReady = tryAttach(GLES30.GL_DEPTH_COMPONENT24, GLES30.GL_UNSIGNED_INT) ||
             tryAttach(GLES30.GL_DEPTH_COMPONENT16, GLES30.GL_UNSIGNED_SHORT)
         GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, 0)
+        if (!shadowFboReady) {
+            if (shadowFbo != 0) GLES30.glDeleteFramebuffers(1, intArrayOf(shadowFbo), 0)
+            if (shadowDepthTex != 0) GLES30.glDeleteTextures(1, intArrayOf(shadowDepthTex), 0)
+            shadowFbo = 0
+            shadowDepthTex = 0
+        }
     }
 
     fun releaseGl() {
@@ -381,6 +389,8 @@ class GlSceneRenderer : GLSurfaceView.Renderer {
         shadowProgram = 0
         meshProgram = 0
         lineProgram = 0
+        fpsWindowStartNs = 0L
+        fpsFrameAcc = 0
         initialized = false
         initGl()
     }
@@ -760,7 +770,7 @@ class GlSceneRenderer : GLSurfaceView.Renderer {
             val useSkinning = skel != null && skel.bones.isNotEmpty()
             GLES30.glUniform1i(uShadowUseSkinning, if (useSkinning) 1 else 0)
             if (useSkinning) {
-                val palette = skel!!.computeSkinningPalette(entry.state.boneRotations)
+                val palette = skel.computeSkinningPalette(entry.state.boneRotations)
                 GLES30.glUniformMatrix4fv(uShadowBoneMatrices, SkeletonData.MAX_BONES, false, palette, 0)
             }
             val gpuMesh = getOrUploadGpuMesh(entry.node.id, entry.mesh)
@@ -932,8 +942,21 @@ class GlSceneRenderer : GLSurfaceView.Renderer {
             )
         }
 
-        // 1. Dynamic 3D Eyelids (blinking & squint)
+        // 1. Dynamic 3D Eyelids (blinking, squint, and wide-eye fear/idea/surprised expansion)
         val lidCover = maxOf(facial.blinkAmount, facial.eyeSquint * 0.45f).coerceIn(0f, 1f)
+        if (facial.eyeWide > 0.08f && lidCover < 0.45f) {
+            val wideBoost = facial.eyeWide.coerceIn(0f, 1f) * (1f - lidCover)
+            val eyeW = (0.064f + 0.024f * wideBoost) * h
+            val eyeH = (0.048f + 0.028f * wideBoost) * h
+            val eyeY = (1.825f + facial.eyeLookY * 0.008f) * h
+            val glanceX = facial.eyeLookX * 0.012f * h
+            val scleraScale = Vec3(eyeW, eyeH, 0.014f * h)
+            val pupilScale = Vec3(eyeW * 0.44f, eyeH * 0.48f, 0.016f * h)
+            drawFaceBox(Vec3(-0.062f * h, eyeY, 0.191f * h), Vec3.ZERO, scleraScale, faceWideScleraMat)
+            drawFaceBox(Vec3(0.062f * h, eyeY, 0.191f * h), Vec3.ZERO, scleraScale, faceWideScleraMat)
+            drawFaceBox(Vec3(-0.062f * h + glanceX, eyeY, 0.195f * h), Vec3.ZERO, pupilScale, faceWidePupilMat)
+            drawFaceBox(Vec3(0.062f * h + glanceX, eyeY, 0.195f * h), Vec3.ZERO, pupilScale, faceWidePupilMat)
+        }
         if (lidCover > 0.04f) {
             val lidH = (0.066f * h * lidCover).coerceAtLeast(0.004f * h)
             val lidY = 1.858f * h - lidH * 0.5f
@@ -942,9 +965,10 @@ class GlSceneRenderer : GLSurfaceView.Renderer {
             drawFaceBox(Vec3(0.062f * h, lidY, 0.193f * h), Vec3.ZERO, lidScale, faceEyelidMat)
         }
 
-        // 2. Dynamic 3D Eyebrows (angry V / sad / surprised raise)
-        if (abs(facial.browTilt) > 0.05f || abs(facial.browRaise) > 0.05f) {
-            val browY = (1.876f + facial.browRaise * 0.022f) * h
+        // 2. Dynamic 3D Eyebrows (angry V / sad / surprised raise + wide-eye lift)
+        val effectiveBrowRaise = (facial.browRaise + facial.eyeWide * 0.35f).coerceIn(-1f, 1.25f)
+        if (abs(facial.browTilt) > 0.05f || abs(effectiveBrowRaise) > 0.05f) {
+            val browY = (1.876f + effectiveBrowRaise * 0.022f) * h
             val tiltDeg = facial.browTilt * 22f
             val browScale = Vec3(0.068f * h, 0.017f * h, 0.020f * h)
             // Negative browTilt = angry V (inner ends down), Positive = sad /\ (inner ends up)
@@ -1311,7 +1335,7 @@ class GlSceneRenderer : GLSurfaceView.Renderer {
         val useSkinning = skeleton != null && skeleton.bones.isNotEmpty()
         GLES30.glUniform1i(uUseSkinning, if (useSkinning) 1 else 0)
         if (useSkinning) {
-            val palette = skeleton!!.computeSkinningPalette(bonePose)
+            val palette = skeleton.computeSkinningPalette(bonePose)
             GLES30.glUniformMatrix4fv(uBoneMatrices, SkeletonData.MAX_BONES, false, palette, 0)
         }
 
@@ -1684,7 +1708,24 @@ class GlSceneRenderer : GLSurfaceView.Renderer {
         textureCache[path]?.let { return it }
         val file = File(path)
         if (!file.exists()) return 0
-        val bmp = BitmapFactory.decodeFile(file.absolutePath) ?: return 0
+        val bmp = try {
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeFile(file.absolutePath, bounds)
+            val maxDim = maxOf(bounds.outWidth, bounds.outHeight)
+            var sampleSize = 1
+            while (maxDim > 0 && (maxDim / sampleSize) > 1024) {
+                sampleSize *= 2
+            }
+            val decodeOpts = BitmapFactory.Options().apply {
+                inSampleSize = sampleSize
+                inPreferredConfig = Bitmap.Config.ARGB_8888
+            }
+            BitmapFactory.decodeFile(file.absolutePath, decodeOpts)
+        } catch (_: OutOfMemoryError) {
+            null
+        } catch (_: Throwable) {
+            null
+        } ?: return 0
         return uploadBitmapTexture(path, bmp)
     }
 

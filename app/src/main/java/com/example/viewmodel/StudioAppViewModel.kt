@@ -54,6 +54,7 @@ import com.example.engine.model.Transform3D
 import com.example.engine.model.TransformAxis
 import com.example.engine.model.TransformTool
 import com.example.engine.model.Vec3
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -95,10 +96,31 @@ class StudioAppViewModel(application: Application) : AndroidViewModel(applicatio
     private var turntableJob: Job? = null
     private var autosaveJob: Job? = null
     private var exportJob: Job? = null
+    private var modularPreviewSnapshot: SceneDocument? = null
 
     init {
-        viewModelScope.launch {
+        safeLaunch("Database initialization failed") {
             repository.ensureSeeded()
+        }
+    }
+
+    override fun onCleared() {
+        playbackJob?.cancel()
+        turntableJob?.cancel()
+        autosaveJob?.cancel()
+        exportJob?.cancel()
+        super.onCleared()
+    }
+
+    private fun safeLaunch(errorMessage: String, block: suspend () -> Unit): Job {
+        return viewModelScope.launch {
+            try {
+                block()
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (t: Throwable) {
+                notify("$errorMessage: ${t.message ?: "unexpected error"}")
+            }
         }
     }
 
@@ -109,7 +131,7 @@ class StudioAppViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     fun openQuickStartScene() {
-        viewModelScope.launch {
+        safeLaunch("Could not create Quick-Start scene") {
             val doc = repository.createQuickStartProject()
             openSceneInEditor(doc)
             notify("Quick-Start Rigged Studio Scene created")
@@ -117,7 +139,7 @@ class StudioAppViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     fun openTemplateProject(templateId: String) {
-        viewModelScope.launch {
+        safeLaunch("Could not load template") {
             val doc = repository.createProjectFromTemplate(templateId)
             openSceneInEditor(doc)
             notify("Loaded template \"${doc.projectName}\"")
@@ -125,7 +147,7 @@ class StudioAppViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     fun createNewBlankProject(name: String) {
-        viewModelScope.launch {
+        safeLaunch("Could not create project") {
             val doc = repository.createBlankProject(name)
             openSceneInEditor(doc)
             notify("Created \"$name\"")
@@ -133,7 +155,7 @@ class StudioAppViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     fun openProject(projectId: String, useRecovery: Boolean = false) {
-        viewModelScope.launch {
+        safeLaunch("Could not open project") {
             val doc = repository.loadProject(projectId, useRecovery)
             if (doc != null) {
                 openSceneInEditor(doc)
@@ -145,7 +167,7 @@ class StudioAppViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     fun renameProject(projectId: String, newName: String) {
-        viewModelScope.launch {
+        safeLaunch("Could not rename project") {
             repository.renameProject(projectId, newName)
             if (_uiState.value.scene.projectId == projectId) {
                 _uiState.update { it.copy(scene = it.scene.copy(projectName = newName.trim())) }
@@ -155,14 +177,14 @@ class StudioAppViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     fun duplicateProject(projectId: String) {
-        viewModelScope.launch {
+        safeLaunch("Could not duplicate project") {
             repository.duplicateProject(projectId)
             notify("Duplicated project")
         }
     }
 
     fun deleteProject(projectId: String) {
-        viewModelScope.launch {
+        safeLaunch("Could not delete project") {
             repository.deleteProject(projectId)
             notify("Project deleted")
         }
@@ -209,7 +231,7 @@ class StudioAppViewModel(application: Application) : AndroidViewModel(applicatio
     fun saveCurrentProject(silent: Boolean = false) {
         val doc = _uiState.value.scene
         if (doc.nodes.isEmpty() && _uiState.value.destination != AppDestination.EDITOR) return
-        viewModelScope.launch {
+        safeLaunch("Could not save project") {
             repository.saveProject(doc, isRecovery = false)
             _uiState.update { it.copy(isDirty = false, lastSavedTime = System.currentTimeMillis()) }
             if (!silent) notify("Project saved locally")
@@ -221,7 +243,7 @@ class StudioAppViewModel(application: Application) : AndroidViewModel(applicatio
         autosaveJob = viewModelScope.launch {
             delay(3500)
             if (_uiState.value.destination == AppDestination.EDITOR && _uiState.value.isDirty) {
-                repository.saveProject(_uiState.value.scene, isRecovery = true)
+                runCatching { repository.saveProject(_uiState.value.scene, isRecovery = true) }
             }
         }
     }
@@ -370,7 +392,16 @@ class StudioAppViewModel(application: Application) : AndroidViewModel(applicatio
     fun openInspector(tab: InspectorTab) = _uiState.update { it.copy(inspectorOpen = true, inspectorTab = tab) }
     fun closeInspector() = _uiState.update { it.copy(inspectorOpen = false) }
     fun openModal(modal: EditorModalSheet) = _uiState.update { it.copy(activeModal = modal) }
-    fun closeModal() = _uiState.update { it.copy(activeModal = EditorModalSheet.NONE) }
+    fun closeModal() {
+        val snap = modularPreviewSnapshot
+        modularPreviewSnapshot = null
+        _uiState.update { state ->
+            state.copy(
+                scene = snap ?: state.scene,
+                activeModal = EditorModalSheet.NONE
+            )
+        }
+    }
     fun dismissImportReport() = _uiState.update { it.copy(importReport = null) }
     fun clearToast() = _uiState.update { it.copy(toastMessage = null) }
 
@@ -1300,12 +1331,69 @@ class StudioAppViewModel(application: Application) : AndroidViewModel(applicatio
         notify("Applied ${preset.name} to ${node.name}")
     }
 
+    private fun resolveModularTargetNode(doc: SceneDocument, preferredNodeId: String?): SceneNode? {
+        val preferred = preferredNodeId?.let { id -> doc.nodes.firstOrNull { it.id == id } }
+        if (preferred != null && (preferred.skeleton != null || preferred.mesh != null)) return preferred
+        return doc.nodes.firstOrNull { it.skeleton != null }
+            ?: doc.nodes.firstOrNull { it.mesh != null }
+    }
+
+    private fun buildSceneWithModularSelection(
+        doc: SceneDocument,
+        node: SceneNode,
+        selection: com.example.engine.animation.ModularControlSelection,
+        start: Int
+    ): SceneDocument {
+        val encoded = com.example.engine.animation.ModularActionEngine.encodeSelection(selection)
+        val existingCovering = doc.timeline.clips.lastOrNull { clip ->
+            clip.targetNodeId == node.id &&
+                com.example.engine.animation.ModularActionEngine.isModularClipPresetId(clip.presetId) &&
+                clip.startFrame == start
+        }
+
+        val updatedClips = if (!selection.hasAnySelection()) {
+            val activeAtPlayhead = doc.timeline.clips.lastOrNull { clip ->
+                clip.targetNodeId == node.id &&
+                    com.example.engine.animation.ModularActionEngine.isModularClipPresetId(clip.presetId) &&
+                    start >= clip.startFrame && (clip.loop || start <= clip.startFrame + clip.durationFrames)
+            }
+            if (activeAtPlayhead != null) doc.timeline.clips.filterNot { it.id == activeAtPlayhead.id }
+            else doc.timeline.clips
+        } else if (existingCovering != null) {
+            doc.timeline.clips.map { clip ->
+                if (clip.id == existingCovering.id) {
+                    clip.copy(
+                        clipName = selection.buildDisplayName(),
+                        presetId = encoded,
+                        durationFrames = selection.durationFrames.coerceAtLeast(15),
+                        speed = 1.0f
+                    )
+                } else clip
+            }
+        } else {
+            val newClip = AnimationClipTrack(
+                targetNodeId = node.id,
+                clipName = selection.buildDisplayName(),
+                presetId = encoded,
+                startFrame = start,
+                durationFrames = selection.durationFrames.coerceAtLeast(15),
+                speed = 1.0f,
+                loop = true,
+                colorHex = 0xFF3B82F6
+            )
+            doc.timeline.clips + newClip
+        }
+
+        return doc.copy(timeline = doc.timeline.copy(clips = updatedClips))
+    }
+
     fun getActiveModularSelectionForSelected(): com.example.engine.animation.ModularControlSelection {
         val state = _uiState.value
-        val node = selectedNode() ?: state.scene.nodes.firstOrNull { it.skeleton != null }
+        val baseDoc = modularPreviewSnapshot ?: state.scene
+        val node = resolveModularTargetNode(baseDoc, state.selectedNodeId)
             ?: return com.example.engine.animation.ModularControlSelection()
-        val frame = state.scene.timeline.currentFrame
-        val modularClips = state.scene.timeline.clips
+        val frame = baseDoc.timeline.currentFrame
+        val modularClips = baseDoc.timeline.clips
             .filter {
                 it.enabled && it.targetNodeId == node.id &&
                     com.example.engine.animation.ModularActionEngine.isModularClipPresetId(it.presetId)
@@ -1320,69 +1408,62 @@ class StudioAppViewModel(application: Application) : AndroidViewModel(applicatio
         } ?: com.example.engine.animation.ModularControlSelection()
     }
 
-    fun applyModularControlSelection(selection: com.example.engine.animation.ModularControlSelection) {
-        val node = selectedNode() ?: _uiState.value.scene.nodes.firstOrNull { it.skeleton != null }
-        if (node == null) {
-            notify("Add a rigged character to apply Action Controls")
-            return
+    fun beginModularControlPreview() {
+        if (modularPreviewSnapshot == null) {
+            modularPreviewSnapshot = _uiState.value.scene
         }
-        val start = _uiState.value.scene.timeline.currentFrame.toInt()
-        val encoded = com.example.engine.animation.ModularActionEngine.encodeSelection(selection)
+    }
 
-        mutateScene { doc ->
-            val ensuredNodes = doc.nodes.map { n ->
-                if (n.id == node.id && n.skeleton == null) {
-                    val sk = CharacterMeshBuilder.createDefaultHumanoidSkeleton(1.0f)
-                    n.copy(skeleton = sk, mesh = n.mesh?.let { MeshEditingOps.autoBindMeshToSkeleton(it, sk) })
-                } else n
-            }
+    fun updateModularControlPreview(selection: com.example.engine.animation.ModularControlSelection) {
+        val baseDoc = modularPreviewSnapshot ?: _uiState.value.scene.also { modularPreviewSnapshot = it }
+        val node = resolveModularTargetNode(baseDoc, _uiState.value.selectedNodeId) ?: return
+        val start = baseDoc.timeline.currentFrame.toInt()
+        val previewDoc = buildSceneWithModularSelection(baseDoc, node, selection, start)
+        _uiState.update { it.copy(scene = previewDoc, selectedNodeId = node.id) }
+    }
 
-            val existingCovering = doc.timeline.clips.lastOrNull { clip ->
-                clip.targetNodeId == node.id &&
-                    com.example.engine.animation.ModularActionEngine.isModularClipPresetId(clip.presetId) &&
-                    clip.startFrame == start
-            }
+    fun revertModularControlPreview() {
+        val snap = modularPreviewSnapshot ?: return
+        _uiState.update { it.copy(scene = snap) }
+    }
 
-            val updatedClips = if (!selection.hasAnySelection()) {
-                // Reset applied at current frame: remove active modular clip covering playhead
-                val activeAtPlayhead = doc.timeline.clips.lastOrNull { clip ->
-                    clip.targetNodeId == node.id &&
-                        com.example.engine.animation.ModularActionEngine.isModularClipPresetId(clip.presetId) &&
-                        start >= clip.startFrame && (clip.loop || start <= clip.startFrame + clip.durationFrames)
-                }
-                if (activeAtPlayhead != null) doc.timeline.clips.filterNot { it.id == activeAtPlayhead.id }
-                else doc.timeline.clips
-            } else if (existingCovering != null) {
-                doc.timeline.clips.map { clip ->
-                    if (clip.id == existingCovering.id) {
-                        clip.copy(
-                            clipName = selection.buildDisplayName(),
-                            presetId = encoded,
-                            durationFrames = selection.durationFrames.coerceAtLeast(15)
-                        )
-                    } else clip
-                }
-            } else {
-                val newClip = AnimationClipTrack(
-                    targetNodeId = node.id,
-                    clipName = selection.buildDisplayName(),
-                    presetId = encoded,
-                    startFrame = start,
-                    durationFrames = selection.durationFrames.coerceAtLeast(15),
-                    speed = 1.0f,
-                    loop = true,
-                    colorHex = 0xFF3B82F6
-                )
-                doc.timeline.clips + newClip
-            }
-
-            doc.copy(
-                nodes = ensuredNodes,
-                timeline = doc.timeline.copy(clips = updatedClips)
+    fun cancelModularControlPreview() {
+        val snap = modularPreviewSnapshot
+        modularPreviewSnapshot = null
+        _uiState.update { state ->
+            state.copy(
+                scene = snap ?: state.scene,
+                activeModal = EditorModalSheet.NONE
             )
         }
-        selectNode(node.id)
-        closeModal()
+    }
+
+    fun applyModularControlSelection(selection: com.example.engine.animation.ModularControlSelection) {
+        val baseDoc = modularPreviewSnapshot ?: _uiState.value.scene
+        modularPreviewSnapshot = null
+        val node = resolveModularTargetNode(baseDoc, _uiState.value.selectedNodeId)
+        if (node == null) {
+            _uiState.update { it.copy(scene = baseDoc, activeModal = EditorModalSheet.NONE) }
+            notify("Add a character or 3D mesh to apply Action Controls")
+            return
+        }
+        val start = baseDoc.timeline.currentFrame.toInt()
+        val finalDoc = buildSceneWithModularSelection(baseDoc, node, selection, start)
+
+        _uiState.update { state ->
+            undoStack.addLast(baseDoc)
+            if (undoStack.size > 30) undoStack.removeFirst()
+            redoStack.clear()
+            state.copy(
+                scene = finalDoc,
+                selectedNodeId = node.id,
+                activeModal = EditorModalSheet.NONE,
+                canUndo = undoStack.isNotEmpty(),
+                canRedo = false,
+                isDirty = true
+            )
+        }
+        scheduleRecoveryAutosave()
         val msg = if (selection.hasAnySelection()) {
             "Applied ${selection.buildDisplayName()} to ${node.name}"
         } else {
@@ -1402,7 +1483,7 @@ class StudioAppViewModel(application: Application) : AndroidViewModel(applicatio
     // --- Library, Custom Character Creator & Blender Model Import ---
 
     fun addLibraryAssetToScene(asset: LibraryAssetEntity) {
-        viewModelScope.launch {
+        safeLaunch("Could not add asset") {
             val node = repository.instantiateAssetNode(asset)
             if (_uiState.value.destination == AppDestination.HUB) {
                 val doc = repository.createBlankProject("${asset.name} Scene")
@@ -1421,24 +1502,35 @@ class StudioAppViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     fun togglePinAsset(asset: LibraryAssetEntity) {
-        viewModelScope.launch { repository.togglePinAsset(asset) }
+        safeLaunch("Could not update pin") { repository.togglePinAsset(asset) }
     }
 
     fun renameAsset(assetId: String, newName: String) {
-        viewModelScope.launch { repository.renameAsset(assetId, newName) }
+        safeLaunch("Could not rename asset") { repository.renameAsset(assetId, newName) }
     }
 
     fun deleteAsset(asset: LibraryAssetEntity) {
-        viewModelScope.launch {
+        safeLaunch("Could not delete asset") {
             repository.deleteAsset(asset)
             notify("Removed ${asset.name}")
         }
     }
 
     fun importExternalModel(uri: Uri, addToCurrentScene: Boolean) {
-        viewModelScope.launch {
+        safeLaunch("Import failed") {
             val report = withContext(Dispatchers.IO) {
-                ModelImporter.importFromUri(getApplication(), uri)
+                try {
+                    ModelImporter.importFromUri(getApplication(), uri)
+                } catch (ce: CancellationException) {
+                    throw ce
+                } catch (t: Throwable) {
+                    com.example.engine.model.ImportInspectionReport(
+                        fileName = uri.lastPathSegment ?: "model",
+                        format = "UNKNOWN",
+                        supported = false,
+                        notes = listOf("Could not import model: ${t.message ?: "unsupported or corrupted file"}")
+                    )
+                }
             }
             if (report.supported && report.importedNode != null) {
                 repository.saveCustomNodeToLibrary(
@@ -1460,9 +1552,11 @@ class StudioAppViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     fun saveCustomCharacterFromCreator(openInScene: Boolean) {
-        viewModelScope.launch {
+        safeLaunch("Could not save character") {
             val spec = _uiState.value.creatorSpec
-            val node = CharacterMeshBuilder.buildRiggedCharacterNode(spec)
+            val node = withContext(Dispatchers.Default) {
+                CharacterMeshBuilder.buildRiggedCharacterNode(spec)
+            }
             repository.saveCustomNodeToLibrary(
                 node = node,
                 assetCategory = AssetCategory.CHARACTERS,
@@ -1527,48 +1621,54 @@ class StudioAppViewModel(application: Application) : AndroidViewModel(applicatio
         }
 
         exportJob = viewModelScope.launch {
-            val result = when (cfg.format) {
-                ExportFormat.MP4 -> VideoExporter.exportToMp4(
-                    context = getApplication(),
-                    scene = doc,
-                    request = VideoExportRequest(
-                        resolution = cfg.resolution,
-                        fps = cfg.fps,
-                        startFrame = cfg.startFrame,
-                        endFrame = cfg.endFrame,
-                        quality = cfg.quality,
-                        shadingMode = currentShading,
-                        imageCodec = cfg.imageCodec
-                    ),
-                    onProgress = { pct ->
-                        _uiState.update { s -> s.copy(exportState = s.exportState.copy(progress = pct)) }
+            val result = try {
+                when (cfg.format) {
+                    ExportFormat.MP4 -> VideoExporter.exportToMp4(
+                        context = getApplication(),
+                        scene = doc,
+                        request = VideoExportRequest(
+                            resolution = cfg.resolution,
+                            fps = cfg.fps,
+                            startFrame = cfg.startFrame,
+                            endFrame = cfg.endFrame,
+                            quality = cfg.quality,
+                            shadingMode = currentShading,
+                            imageCodec = cfg.imageCodec
+                        ),
+                        onProgress = { pct ->
+                            _uiState.update { s -> s.copy(exportState = s.exportState.copy(progress = pct)) }
+                        }
+                    )
+                    ExportFormat.IMAGE_SEQUENCE -> VideoExporter.exportToImageSequence(
+                        context = getApplication(),
+                        scene = doc,
+                        request = VideoExportRequest(
+                            resolution = cfg.resolution,
+                            fps = cfg.fps,
+                            startFrame = cfg.startFrame,
+                            endFrame = cfg.endFrame,
+                            quality = cfg.quality,
+                            shadingMode = currentShading,
+                            imageCodec = cfg.imageCodec
+                        ),
+                        onProgress = { pct ->
+                            _uiState.update { s -> s.copy(exportState = s.exportState.copy(progress = pct)) }
+                        }
+                    )
+                    ExportFormat.GLB,
+                    ExportFormat.OBJ,
+                    ExportFormat.FBX,
+                    ExportFormat.STL,
+                    ExportFormat.PLY,
+                    ExportFormat.DAE -> withContext(Dispatchers.IO) {
+                        _uiState.update { s -> s.copy(exportState = s.exportState.copy(progress = 0.5f)) }
+                        GlbExporter.exportScene(getApplication(), doc, cfg.format)
                     }
-                )
-                ExportFormat.IMAGE_SEQUENCE -> VideoExporter.exportToImageSequence(
-                    context = getApplication(),
-                    scene = doc,
-                    request = VideoExportRequest(
-                        resolution = cfg.resolution,
-                        fps = cfg.fps,
-                        startFrame = cfg.startFrame,
-                        endFrame = cfg.endFrame,
-                        quality = cfg.quality,
-                        shadingMode = currentShading,
-                        imageCodec = cfg.imageCodec
-                    ),
-                    onProgress = { pct ->
-                        _uiState.update { s -> s.copy(exportState = s.exportState.copy(progress = pct)) }
-                    }
-                )
-                ExportFormat.GLB,
-                ExportFormat.OBJ,
-                ExportFormat.FBX,
-                ExportFormat.STL,
-                ExportFormat.PLY,
-                ExportFormat.DAE -> withContext(Dispatchers.IO) {
-                    _uiState.update { s -> s.copy(exportState = s.exportState.copy(progress = 0.5f)) }
-                    GlbExporter.exportScene(getApplication(), doc, cfg.format)
                 }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (t: Throwable) {
+                Result.failure(t)
             }
             result.fold(
                 onSuccess = { (uri, name) ->

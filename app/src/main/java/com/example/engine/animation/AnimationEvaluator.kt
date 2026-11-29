@@ -46,7 +46,7 @@ object AnimationEvaluator {
             val nodeKfs = keyframesByNode[node.id].orEmpty()
 
             var pos = interpolateVec3(nodeKfs, KeyframeProperty.POSITION, null, frame, node.transform.position)
-            val rot = interpolateVec3(nodeKfs, KeyframeProperty.ROTATION, null, frame, node.transform.rotation)
+            var rot = interpolateVec3(nodeKfs, KeyframeProperty.ROTATION, null, frame, node.transform.rotation)
             val scl = interpolateVec3(nodeKfs, KeyframeProperty.SCALE, null, frame, node.transform.scale)
             val kfVisible = interpolateBool(nodeKfs, frame, node.visible)
             val fov = interpolateFloat(nodeKfs, frame, node.camera?.fov ?: 45f)
@@ -74,14 +74,23 @@ object AnimationEvaluator {
                     }
                     val (hipDelta, presetBones) = AnimationPresets.evaluatePreset(clip.presetId, phase)
                     pos += hipDelta
-                    presetBones.forEach { (bId, bRot) ->
-                        val existing = boneRotations[bId] ?: Vec3.ZERO
-                        boneRotations[bId] = existing + bRot
+                    val skel = node.skeleton
+                    if (skel != null && skel.bones.isNotEmpty()) {
+                        val remapped = UniversalBoneMapper.remapBoneRotations(skel, presetBones)
+                        remapped.forEach { (bId, bRot) ->
+                            val existing = boneRotations[bId] ?: Vec3.ZERO
+                            boneRotations[bId] = existing + bRot
+                        }
+                    } else {
+                        presetBones.forEach { (bId, bRot) ->
+                            val existing = boneRotations[bId] ?: Vec3.ZERO
+                            boneRotations[bId] = existing + bRot
+                        }
                     }
                 }
             }
 
-            // Evaluate 5-channel Modular Control clips with smooth cross-fade transitions
+            // Evaluate 5-channel Modular Control clips with smooth cross-fade transitions & universal rig mapping
             var nodeFacialState = FacialAnimationState.NEUTRAL
             val sortedModular = modularClips.sortedBy { it.startFrame }
             val activeModularIdx = sortedModular.indexOfLast { clip ->
@@ -92,35 +101,55 @@ object AnimationEvaluator {
                 val activeClip = sortedModular[activeModularIdx]
                 val activeSel = ModularActionEngine.decodeSelection(activeClip.presetId, activeClip.durationFrames)
                 if (activeSel != null) {
-                    fun evalClip(clip: com.example.engine.model.AnimationClipTrack, sel: ModularControlSelection): ModularEvaluationResult {
-                        val localF = (frame - clip.startFrame) * clip.speed
+                    fun evalPhase(clip: com.example.engine.model.AnimationClipTrack, sel: ModularControlSelection): Float {
+                        val effectiveSpeed = (clip.speed * sel.speed).coerceIn(0.25f, 4.0f)
+                        val localF = (frame - clip.startFrame) * effectiveSpeed
                         val cycleLen = clip.durationFrames.coerceAtLeast(1).toFloat()
-                        val phase = if (clip.loop) {
+                        return if (clip.loop) {
                             ((localF % cycleLen) + cycleLen) % cycleLen / cycleLen
                         } else {
                             (localF / cycleLen).coerceIn(0f, 1f)
                         }
+                    }
+
+                    fun evalClip(clip: com.example.engine.model.AnimationClipTrack, sel: ModularControlSelection): ModularEvaluationResult {
+                        val phase = evalPhase(clip, sel)
                         return ModularActionEngine.evaluate(sel, phase, timeSec)
                     }
 
                     var modularRes = evalClip(activeClip, activeSel)
 
-                    // Smooth cross-fade from immediately preceding modular clip when transitioning
+                    // Smooth cross-fade from immediately preceding modular clip using user-configured crossFadeSec
+                    val crossFadeFrames = (activeSel.crossFadeSec * timeline.fps.coerceAtLeast(1))
+                        .coerceIn(0f, 30f)
                     val framesSinceStart = frame - activeClip.startFrame
-                    if (activeModularIdx > 0 && framesSinceStart in 0f..MODULAR_CROSSFADE_FRAMES) {
+                    if (activeModularIdx > 0 && crossFadeFrames > 0.01f && framesSinceStart in 0f..crossFadeFrames) {
                         val prevClip = sortedModular[activeModularIdx - 1]
                         val prevSel = ModularActionEngine.decodeSelection(prevClip.presetId, prevClip.durationFrames)
                         if (prevSel != null) {
                             val prevRes = evalClip(prevClip, prevSel)
-                            val blendWeight = (framesSinceStart / MODULAR_CROSSFADE_FRAMES).coerceIn(0f, 1f)
+                            val blendWeight = (framesSinceStart / crossFadeFrames).coerceIn(0f, 1f)
                             modularRes = ModularActionEngine.blendResults(prevRes, modularRes, blendWeight)
                         }
                     }
 
-                    pos += modularRes.hipDelta
-                    modularRes.boneRotations.forEach { (bId, bRot) ->
-                        val existing = boneRotations[bId] ?: Vec3.ZERO
-                        boneRotations[bId] = existing + bRot
+                    val skel = node.skeleton
+                    if (skel != null && skel.bones.isNotEmpty()) {
+                        pos += modularRes.hipDelta
+                        val remapped = UniversalBoneMapper.remapBoneRotations(skel, modularRes.boneRotations)
+                        remapped.forEach { (bId, bRot) ->
+                            val existing = boneRotations[bId] ?: Vec3.ZERO
+                            boneRotations[bId] = existing + bRot
+                        }
+                    } else {
+                        // Graceful procedural root-transform fallback for unrigged static meshes (OBJ/STL/PLY)
+                        val fallback = UniversalBoneMapper.evaluateUnriggedFallbackMotion(
+                            activeSel,
+                            evalPhase(activeClip, activeSel),
+                            timeSec
+                        )
+                        pos += fallback.positionDelta
+                        rot += fallback.rotationDeltaDeg
                     }
                     nodeFacialState = modularRes.facialState
                 }

@@ -431,6 +431,44 @@ object ModularPresetCatalog {
         )
     )
 
+    private val corePresetIds: Set<String> by lazy {
+        (coreExpressions + coreHandParts + coreLegParts).map { it.id }.toSet()
+    }
+
+    private val villageDesiKeywords = listOf(
+        "village", "desi", "indian", "kisan", "farmer", "bail", "thela", "bori",
+        "roti", "chapati", "chai", "thali", "kulhadi", "lathi", "mashaal", "laltain",
+        "bhagwan", "divine", "ashirwaad", "namaskar", "pranam", "puja", "tokri",
+        "shepherd", "cattle", "plough", "belan", "talwar", "gadi", "boat"
+    )
+
+    private val actionWorkKeywords = listOf(
+        "hammer", "axe", "sword", "gun", "fire", "fight", "punch", "kick",
+        "jump", "jog", "run", "drive", "driving", "carry", "dig", "chop",
+        "carpenter", "blacksmith", "craft", "salute", "police", "army", "warrior",
+        "guard", "climb", "push", "pull", "throw", "catch", "bonk", "whack",
+        "torch", "flashlight", "lantern", "kick", "martial", "boxing"
+    )
+
+    private val storyDramaKeywords = listOf(
+        "fear", "horror", "ghost", "scared", "cry", "sob", "angry", "rage",
+        "sad", "fed up", "doubt", "idea", "eureka", "shock", "gasp", "hide",
+        "hiding", "sneak", "stealth", "thief", "hug", "love", "laugh", "comedy",
+        "facepalm", "forehead", "stress", "cough", "sick", "sneeze", "yawn",
+        "bored", "surpris", "beg", "pray", "bless", "look behind", "search"
+    )
+
+    fun categoryFor(preset: ModularPreset): ModularPresetCategory {
+        if (preset.id in corePresetIds) return ModularPresetCategory.CORE
+        val hay = "${preset.name} ${preset.tags}".lowercase()
+        return when {
+            villageDesiKeywords.any { hay.contains(it) } -> ModularPresetCategory.VILLAGE_DESI
+            actionWorkKeywords.any { hay.contains(it) } -> ModularPresetCategory.ACTION_WORK
+            storyDramaKeywords.any { hay.contains(it) } -> ModularPresetCategory.STORY_DRAMA
+            else -> ModularPresetCategory.EVERYDAY
+        }
+    }
+
     // Combined Phase 4A + Phase 4B Full Catalog (159 distinct presets)
     val expressions: List<ModularPreset> by lazy {
         (coreExpressions + ModularDesiExpressions.desiExpressions).sortedBy { it.name.lowercase() }
@@ -454,12 +492,21 @@ object ModularPresetCatalog {
 
     fun byId(id: String): ModularPreset? = byIdMap[id]
 
-    fun search(query: String, channel: ModularChannel? = null): List<ModularPreset> {
-        val base = when (channel) {
+    fun search(
+        query: String,
+        channel: ModularChannel? = null,
+        category: ModularPresetCategory = ModularPresetCategory.ALL
+    ): List<ModularPreset> {
+        val channelBase = when (channel) {
             ModularChannel.EXPRESSION -> expressions
             ModularChannel.HAND_PART -> handParts
             ModularChannel.LEG_PART -> legParts
             null -> allPresets
+        }
+        val base = if (category == ModularPresetCategory.ALL) {
+            channelBase
+        } else {
+            channelBase.filter { categoryFor(it) == category }
         }
         val q = query.trim().lowercase()
         if (q.isEmpty()) return base

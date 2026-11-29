@@ -112,6 +112,10 @@ object CharacterThumbnailRenderer {
         )
         canvas.drawRect(0f, 0f, wf, hf, glowPaint)
 
+        if (mesh.vertexCount == 0 || mesh.indices.size < 3) {
+            return bmp
+        }
+
         // Subtle perspective studio floor lines & soft contact shadow
         val floorY = hf * 0.87f
         val gridPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
