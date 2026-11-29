@@ -67,13 +67,20 @@ object FullBodySilhouetteProjector {
 
         // Projected forward-facing score for head [+1 = facing camera (FRONT), -1 = facing away (BACK)]
         var headFacingZ: Float = 1f
-        var headRadiusNorm: Float = 0.12f
+        // Projected horizontal facing direction [-1 = looking left, +1 = looking right] for 3/4 & side profile
+        var headRightX: Float = 0f
+        // Screen-space roll angle of head's up vector (degrees) for lying/tilting poses
+        var headTiltDeg: Float = 0f
+        var headRadiusNorm: Float = 0.11f
 
         // Facial state cached for crisp subtle cutouts on front/3-4 front angles
         var blinkAmount: Float = 0f
         var mouthOpen: Float = 0f
         var mouthSmile: Float = 0f
         var browTilt: Float = 0f
+        var browRaise: Float = 0f
+        var eyeWide: Float = 0f
+        var eyeSquint: Float = 0f
 
         // Reusable 3x3 rotation matrices for FK chain (row-major 9 floats each)
         internal val mRoot = FloatArray(9)
@@ -223,12 +230,24 @@ object FullBodySilhouetteProjector {
         val camDist = 3.4f
         val focal = 2.95f
 
-        // Compute head forward vector (+Z in head space) rotated into view space to detect FRONT vs BACK
+        // Compute head forward (+Z) and up (+Y) vectors rotated into view space for FRONT/3-4/SIDE/BACK rendering
         val headFwdX = out.mHead[2]
         val headFwdY = out.mHead[5]
         val headFwdZ = out.mHead[8]
+        val hfRotX = headFwdX * cy + headFwdZ * sy
         val hfRotZ = -headFwdX * sy + headFwdZ * cy
         out.headFacingZ = (headFwdY * sp + hfRotZ * cp).coerceIn(-1f, 1f)
+        out.headRightX = hfRotX.coerceIn(-1f, 1f)
+
+        val headUpX = out.mHead[1]
+        val headUpY = out.mHead[4]
+        val headUpZ = out.mHead[7]
+        val huRotX = headUpX * cy + headUpZ * sy
+        val huRotZ = -headUpX * sy + headUpZ * cy
+        val huRotY = headUpY * cp - huRotZ * sp
+        val tiltRad = kotlin.math.atan2(huRotX.toDouble(), huRotY.toDouble())
+        val tiltDeg = Math.toDegrees(tiltRad).toFloat()
+        out.headTiltDeg = if (tiltDeg.isFinite()) tiltDeg else 0f
 
         for (i in 0 until JOINT_COUNT) {
             val dx = out.wx[i] - centerX
@@ -252,9 +271,9 @@ object FullBodySilhouetteProjector {
             out.sz[i] = if (rz.isFinite()) rz else 0f
         }
 
-        // Dynamic head radius scaled smoothly with head depth
+        // Dynamic head radius scaled smoothly with head depth (~1:6.5 human head-to-body ratio)
         val headDepth = (camDist - out.sz[J_HEAD]).coerceAtLeast(1.2f)
-        out.headRadiusNorm = (0.145f * (focal / headDepth)).coerceIn(0.08f, 0.22f)
+        out.headRadiusNorm = (0.122f * (focal / headDepth)).coerceIn(0.075f, 0.175f)
 
         // 4. Depth-sort segments back-to-front (smaller sz = further back, larger sz = closer to viewer)
         out.segDepth[SEG_L_THIGH] = (out.sz[J_L_HIP] + out.sz[J_L_KNEE]) * 0.5f
@@ -288,6 +307,9 @@ object FullBodySilhouetteProjector {
         out.mouthOpen = sample.facialState.mouthOpen
         out.mouthSmile = sample.facialState.mouthSmile
         out.browTilt = sample.facialState.browTilt
+        out.browRaise = sample.facialState.browRaise
+        out.eyeWide = sample.facialState.eyeWide
+        out.eyeSquint = sample.facialState.eyeSquint
     }
 
     private fun addTransformed(

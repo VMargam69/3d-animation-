@@ -60,18 +60,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.geometry.CornerRadius
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.SolidColor
-import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.graphics.StrokeJoin
-import androidx.compose.ui.graphics.drawscope.DrawScope
-import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.graphics.drawscope.rotate
-import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
@@ -81,28 +71,28 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.engine.animation.EyeblinkMode
 import com.example.engine.animation.FacialExpressionProfile
-import com.example.engine.animation.ModularActionEngine
 import com.example.engine.animation.ModularChannel
 import com.example.engine.animation.ModularControlSelection
 import com.example.engine.animation.ModularPreset
 import com.example.engine.animation.ModularPresetCatalog
 import com.example.engine.animation.ModularPresetCategory
 import com.example.engine.animation.SpeakingMode
-import com.example.engine.model.Vec3
+import com.example.ui.components.SilhouettePalette
+import com.example.ui.components.SilhouettePathPool
+import com.example.ui.components.drawSculptedExpressionHead
+import com.example.ui.components.drawSculptedHandPart
+import com.example.ui.components.drawSculptedLegPart
 import kotlinx.coroutines.delay
 import java.util.Locale
-import kotlin.math.PI
 import kotlin.math.abs
-import kotlin.math.cos
 import kotlin.math.roundToInt
-import kotlin.math.sin
 
-private val ControlBg = Color(0xFF111317)
-private val ControlSurface = Color(0xFF181B21)
-private val ControlCardBg = Color(0xFF16191F)
-private val ControlBorder = Color(0xFF262B35)
-private val ControlAccent = Color(0xFF3B82F6)
-private val ControlTextPrimary = Color(0xFFF3F4F6)
+private val ControlBg = Color(0xFF0E1015)
+private val ControlSurface = Color(0xFF171B24)
+private val ControlCardBg = SilhouettePalette.CardSurface
+private val ControlBorder = SilhouettePalette.CardBorder
+private val ControlAccent = SilhouettePalette.CardActiveBorder
+private val ControlTextPrimary = Color(0xFFF8FAFC)
 private val ControlTextSecondary = Color(0xFF9CA3AF)
 private val ControlTextMuted = Color(0xFF6B7280)
 
@@ -989,17 +979,20 @@ private fun ModularSilhouetteCard(
     timeSecProvider: () -> Float,
     onClick: () -> Unit
 ) {
+    // Pre-allocated zero-GC Path pool scoped to this visible card
+    val pathPool = remember { SilhouettePathPool() }
+
     Surface(
         onClick = onClick,
         shape = RoundedCornerShape(10.dp),
-        color = if (selected) ControlAccent.copy(alpha = 0.14f) else ControlCardBg,
+        color = if (selected) Color(0xFF161D2B) else ControlCardBg,
         border = BorderStroke(
             width = if (selected) 1.75.dp else 1.dp,
             color = if (selected) ControlAccent else ControlBorder
         ),
         modifier = Modifier
             .fillMaxWidth()
-            .height(106.dp)
+            .height(110.dp)
             .testTag("control_card_${preset.id}")
     ) {
         Box(modifier = Modifier.fillMaxSize()) {
@@ -1010,28 +1003,29 @@ private fun ModularSilhouetteCard(
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.SpaceBetween
             ) {
-                // Live White Silhouette Preview Canvas (lazy: only draws when composed on screen)
+                // Live Sculpted White Silhouette Preview Canvas (lazy: only draws when visible on screen)
                 Canvas(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(58.dp)
+                        .height(62.dp)
                 ) {
                     val tSec = timeSecProvider()
                     val phase = (tSec / 2.2f) % 1f
                     when (preset.channel) {
-                        ModularChannel.EXPRESSION -> drawExpressionSilhouette(
+                        ModularChannel.EXPRESSION -> drawSculptedExpressionHead(
                             profile = preset.facial ?: FacialExpressionProfile(),
                             phase = phase,
                             timeSec = tSec,
                             speakingMode = speakingMode,
-                            eyeblinkMode = eyeblinkMode
+                            eyeblinkMode = eyeblinkMode,
+                            pool = pathPool
                         )
-                        ModularChannel.HAND_PART -> drawHandPartSilhouette(preset, phase)
-                        ModularChannel.LEG_PART -> drawLegPartSilhouette(preset, phase)
+                        ModularChannel.HAND_PART -> drawSculptedHandPart(preset, phase, pathPool)
+                        ModularChannel.LEG_PART -> drawSculptedLegPart(preset, phase, pathPool)
                     }
                 }
 
-                // Clean Preset Title matching reference cards ("<Name> Expression" / "<Name> Hand Part" / "<Name> Leg Part")
+                // Clean Preset Title ("<Name> Expression" / "<Name> Hand Part" / "<Name> Leg Part")
                 val cardTitle = remember(preset.id) {
                     val suffix = preset.channel.cardSuffix
                     if (preset.name.endsWith(suffix, ignoreCase = true)) preset.name
@@ -1040,7 +1034,7 @@ private fun ModularSilhouetteCard(
                 Text(
                     text = cardTitle,
                     style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
-                    color = if (selected) Color.White else ControlTextSecondary,
+                    color = if (selected) ControlTextPrimary else ControlTextSecondary,
                     textAlign = TextAlign.Center,
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
@@ -1068,295 +1062,4 @@ private fun ModularSilhouetteCard(
             }
         }
     }
-}
-
-/**
- * Draws a crisp live-animated pure-white stylized cartoon head silhouette with dark facial features,
- * faithfully matching the reference Control sheet expression thumbnails.
- */
-private fun DrawScope.drawExpressionSilhouette(
-    profile: FacialExpressionProfile,
-    phase: Float,
-    timeSec: Float,
-    speakingMode: SpeakingMode,
-    eyeblinkMode: EyeblinkMode
-) {
-    val tau = (2.0 * PI).toFloat()
-    val cycleF = ModularActionEngine.harmonicFreq(profile.cycleFreq)
-    val shakeF = ModularActionEngine.harmonicFreq(profile.cycleFreq * 0.5f)
-    val rollF = ModularActionEngine.harmonicFreq(profile.cycleFreq * 0.7f)
-    val nod = profile.headPitchX + sin(phase * tau * cycleF) * profile.headNodAmp
-    val yaw = profile.headYawY + sin(phase * tau * shakeF) * profile.headShakeAmp
-    val roll = profile.headTiltZ + cos(phase * tau * rollF) * profile.headRollAmp
-
-    val cx = size.width * 0.5f
-    val cy = size.height * 0.52f
-    val r = minOf(size.width, size.height) * 0.36f
-    val shiftX = (yaw / 45f).coerceIn(-0.45f, 0.45f) * r * 0.42f
-    val shiftY = (nod / 35f).coerceIn(-0.45f, 0.45f) * r * 0.34f
-    val faceInk = Color(0xFF171A21)
-
-    val blink = ModularActionEngine.evaluateEyeblink(eyeblinkMode, timeSec)
-    val (spkOpen, spkWidth) = ModularActionEngine.evaluateSpeaking(speakingMode, timeSec, phase)
-    val exprPulse = if (profile.talkingPulse > 0.01f) (0.5f + 0.5f * sin(phase * tau * 3f)) * profile.talkingPulse else 0f
-    val mouthOpen = when (speakingMode) {
-        SpeakingMode.NO -> (profile.mouthOpenBase + exprPulse).coerceIn(0f, 1f)
-        SpeakingMode.YES -> (profile.mouthOpenBase * 0.25f + spkOpen * 0.85f).coerceIn(0f, 1f)
-        SpeakingMode.AUTO_LIP_SYNC -> (profile.mouthOpenBase * 0.3f + spkOpen * 0.78f).coerceIn(0f, 1f)
-    }
-    val mouthW = (profile.mouthWidth * spkWidth).coerceIn(0.5f, 1.35f)
-
-    translate(left = shiftX * 0.35f, top = shiftY * 0.45f) {
-        rotate(degrees = roll.coerceIn(-22f, 22f), pivot = Offset(cx, cy)) {
-            // Stylized white head + sculpted hair crown silhouette
-            drawOval(
-                color = Color(0xFFF5F6F8),
-                topLeft = Offset(cx - r * 0.90f, cy - r * 0.88f),
-                size = Size(r * 1.80f, r * 1.90f)
-            )
-            // Soft hair wave top silhouette
-            drawRoundRect(
-                color = Color.White,
-                topLeft = Offset(cx - r * 0.96f, cy - r * 1.06f),
-                size = Size(r * 1.92f, r * 0.62f),
-                cornerRadius = CornerRadius(r * 0.42f, r * 0.42f)
-            )
-            // Subtle ear nubs
-            drawCircle(Color(0xFFF2F4F7), radius = r * 0.22f, center = Offset(cx - r * 0.90f, cy + r * 0.08f))
-            drawCircle(Color(0xFFF2F4F7), radius = r * 0.22f, center = Offset(cx + r * 0.90f, cy + r * 0.08f))
-
-            val fx = cx + shiftX * 0.7f
-            val fy = cy + shiftY * 0.6f
-            val eyeSpacing = r * 0.34f
-            val eyeY = fy + r * 0.04f
-
-            // Eyebrows
-            val browY = eyeY - r * (0.28f + profile.browRaise * 0.11f)
-            val browHalf = r * 0.18f
-            val browTiltDy = profile.browTilt * r * 0.10f
-            // Left brow (inner end at right side)
-            drawLine(
-                color = faceInk,
-                start = Offset(fx - eyeSpacing - browHalf, browY + browTiltDy),
-                end = Offset(fx - eyeSpacing + browHalf, browY - browTiltDy),
-                strokeWidth = (r * 0.11f).coerceAtLeast(2f),
-                cap = StrokeCap.Round
-            )
-            // Right brow (inner end at left side)
-            drawLine(
-                color = faceInk,
-                start = Offset(fx + eyeSpacing - browHalf, browY - browTiltDy),
-                end = Offset(fx + eyeSpacing + browHalf, browY + browTiltDy),
-                strokeWidth = (r * 0.11f).coerceAtLeast(2f),
-                cap = StrokeCap.Round
-            )
-
-            // Eyes (respecting blink, squint, wide, glance)
-            val glanceX = profile.eyeLookX * r * 0.09f
-            val glanceY = -profile.eyeLookY * r * 0.06f
-            val eyeRadius = r * (0.11f + profile.eyeWide * 0.045f)
-            val closedFactor = maxOf(blink, profile.eyeSquint * 0.72f).coerceIn(0f, 1f)
-
-            for (side in listOf(-1f, 1f)) {
-                val ex = fx + side * eyeSpacing + glanceX
-                val ey = eyeY + glanceY
-                if (closedFactor > 0.62f) {
-                    // Closed / happy squinted arc
-                    val arcDir = if (profile.mouthSmile > 0.25f) -1f else 1f
-                    val p = Path().apply {
-                        moveTo(ex - eyeRadius * 1.25f, ey)
-                        quadraticTo(ex, ey + arcDir * eyeRadius * 0.8f, ex + eyeRadius * 1.25f, ey)
-                    }
-                    drawPath(p, color = faceInk, style = Stroke(width = (r * 0.10f).coerceAtLeast(1.8f), cap = StrokeCap.Round))
-                } else {
-                    val squashY = (1f - closedFactor * 0.75f).coerceIn(0.25f, 1f)
-                    drawOval(
-                        color = faceInk,
-                        topLeft = Offset(ex - eyeRadius, ey - eyeRadius * squashY),
-                        size = Size(eyeRadius * 2f, eyeRadius * 2f * squashY)
-                    )
-                }
-            }
-
-            // Animated Mouth (smile, frown, open speaking/laughing)
-            val my = fy + r * 0.48f
-            val mHalfW = r * 0.26f * mouthW
-            if (mouthOpen > 0.12f) {
-                val mh = r * (0.12f + mouthOpen * 0.34f)
-                drawOval(
-                    color = faceInk,
-                    topLeft = Offset(fx - mHalfW, my - mh * 0.45f),
-                    size = Size(mHalfW * 2f, mh)
-                )
-                if (mouthOpen > 0.30f && profile.mouthSmile > 0.15f) {
-                    // Warm tongue/smile accent inside laughing/open mouth
-                    drawOval(
-                        color = Color(0xFFE06D7A),
-                        topLeft = Offset(fx - mHalfW * 0.55f, my + mh * 0.08f),
-                        size = Size(mHalfW * 1.1f, mh * 0.36f)
-                    )
-                }
-            } else {
-                val curveOffset = profile.mouthSmile * r * 0.24f
-                val mouthPath = Path().apply {
-                    moveTo(fx - mHalfW, my - curveOffset * 0.2f)
-                    quadraticTo(fx, my + curveOffset, fx + mHalfW, my - curveOffset * 0.2f)
-                }
-                drawPath(
-                    path = mouthPath,
-                    color = faceInk,
-                    style = Stroke(width = (r * 0.11f).coerceAtLeast(2f), cap = StrokeCap.Round)
-                )
-            }
-        }
-    }
-}
-
-/**
- * Draws crisp pure-white paired stylized 2.5D arms/hands projected directly from the preset's
- * 3D bone curves (l_upper_arm, l_forearm, r_upper_arm, r_forearm) so every Hand Part silhouette
- * accurately previews its exact 3D animation!
- */
-private fun DrawScope.drawHandPartSilhouette(
-    preset: ModularPreset,
-    phase: Float
-) {
-    val lUpper = preset.boneCurves["l_upper_arm"]?.let { ModularActionEngine.evaluateCurve(it, phase) } ?: Vec3.ZERO
-    val lFore = preset.boneCurves["l_forearm"]?.let { ModularActionEngine.evaluateCurve(it, phase) } ?: Vec3.ZERO
-    val rUpper = preset.boneCurves["r_upper_arm"]?.let { ModularActionEngine.evaluateCurve(it, phase) } ?: Vec3.ZERO
-    val rFore = preset.boneCurves["r_forearm"]?.let { ModularActionEngine.evaluateCurve(it, phase) } ?: Vec3.ZERO
-
-    val cx = size.width * 0.5f
-    val cy = size.height * 0.44f
-    val unit = minOf(size.width, size.height) * 0.32f
-    val shoulderSpan = unit * 0.62f
-    val upperLen = unit * 0.96f
-    val foreLen = unit * 0.88f
-    val armStroke = (unit * 0.32f).coerceIn(4.5f, 8.5f)
-    val foreStroke = armStroke * 0.84f
-
-    fun drawArm(side: Float, upperRot: Vec3, foreRot: Vec3) {
-        val shoulder = Offset(cx + side * shoulderSpan, cy - unit * 0.12f)
-        // Project 3D bone local downward vector (0, -1, 0) rotated by Euler XYZ into clean 3/4 silhouette view
-        val uDir = rotateDownVector(upperRot)
-        val fDir = rotateDownVector(upperRot + foreRot)
-
-        // Subtle 3/4 perspective factor (0.58 on Z gives clear forward reach without overlapping)
-        val elbow = Offset(
-            x = shoulder.x + (uDir.x * 0.92f + uDir.z * 0.42f * -side) * upperLen,
-            y = shoulder.y - (uDir.y * 0.95f - uDir.z * 0.14f) * upperLen
-        )
-        val wrist = Offset(
-            x = elbow.x + (fDir.x * 0.92f + fDir.z * 0.46f * -side) * foreLen,
-            y = elbow.y - (fDir.y * 0.95f - fDir.z * 0.16f) * foreLen
-        )
-
-        // Soft ambient contrast shadow behind white arm
-        drawLine(Color(0xFF0B0D11), shoulder, elbow, strokeWidth = armStroke + 2.5f, cap = StrokeCap.Round)
-        drawLine(Color(0xFF0B0D11), elbow, wrist, strokeWidth = foreStroke + 2.5f, cap = StrokeCap.Round)
-
-        // Pure white upper arm + forearm + rounded palm/hand tip
-        drawLine(Color(0xFFE9ECF2), shoulder, elbow, strokeWidth = armStroke, cap = StrokeCap.Round)
-        drawLine(Color.White, elbow, wrist, strokeWidth = foreStroke, cap = StrokeCap.Round)
-        drawCircle(Color.White, radius = foreStroke * 0.62f, center = wrist)
-    }
-
-    drawArm(-1f, lUpper, lFore)
-    drawArm(1f, rUpper, rFore)
-}
-
-/**
- * Draws crisp pure-white paired stylized 2.5D legs/feet projected directly from the preset's
- * 3D bone curves (l_thigh, l_shin, r_thigh, r_shin + hip bob/offset) with subtle ground reference line.
- */
-private fun DrawScope.drawLegPartSilhouette(
-    preset: ModularPreset,
-    phase: Float
-) {
-    val lThigh = preset.boneCurves["l_thigh"]?.let { ModularActionEngine.evaluateCurve(it, phase) } ?: Vec3.ZERO
-    val lShin = preset.boneCurves["l_shin"]?.let { ModularActionEngine.evaluateCurve(it, phase) } ?: Vec3.ZERO
-    val rThigh = preset.boneCurves["r_thigh"]?.let { ModularActionEngine.evaluateCurve(it, phase) } ?: Vec3.ZERO
-    val rShin = preset.boneCurves["r_shin"]?.let { ModularActionEngine.evaluateCurve(it, phase) } ?: Vec3.ZERO
-
-    val tau = (2.0 * PI).toFloat()
-    val bobHalfFreq = ModularActionEngine.harmonicFreq(preset.hipBobFreq * 0.5f)
-    val bob = preset.hipOffsetY + abs(sin(phase * tau * bobHalfFreq)) * preset.hipBobAmp
-    val sway = sin(phase * tau) * preset.hipSwayX
-
-    val cx = size.width * 0.5f + sway * size.width * 0.35f
-    val unit = minOf(size.width, size.height) * 0.30f
-    val hipY = size.height * 0.22f - (bob.coerceIn(-0.42f, 0.42f)) * unit * 1.1f
-    val hipSpan = unit * 0.34f
-    val thighLen = unit * 1.05f
-    val shinLen = unit * 1.00f
-    val legStroke = (unit * 0.34f).coerceIn(4.8f, 8.8f)
-
-    // Subtle ground reference rail
-    drawLine(
-        color = Color(0xFF2B313E),
-        start = Offset(size.width * 0.24f, size.height * 0.90f),
-        end = Offset(size.width * 0.76f, size.height * 0.90f),
-        strokeWidth = 1.5f,
-        cap = StrokeCap.Round
-    )
-
-    fun drawLeg(side: Float, thighRot: Vec3, shinRot: Vec3, tint: Color) {
-        val hip = Offset(cx + side * hipSpan, hipY)
-        val tDir = rotateDownVector(thighRot)
-        val sDir = rotateDownVector(thighRot + shinRot)
-
-        // Side-3/4 stride projection so forward/back leg swing reads crisply
-        val knee = Offset(
-            x = hip.x + (tDir.z * 0.85f + tDir.x * 0.45f) * thighLen,
-            y = hip.y - tDir.y * thighLen
-        )
-        val ankle = Offset(
-            x = knee.x + (sDir.z * 0.85f + sDir.x * 0.45f) * shinLen,
-            y = knee.y - sDir.y * shinLen
-        )
-        val toe = Offset(x = ankle.x + unit * 0.34f, y = ankle.y + unit * 0.06f)
-
-        drawLine(Color(0xFF0B0D11), hip, knee, strokeWidth = legStroke + 2.4f, cap = StrokeCap.Round)
-        drawLine(Color(0xFF0B0D11), knee, ankle, strokeWidth = legStroke * 0.86f + 2.4f, cap = StrokeCap.Round)
-
-        drawLine(tint, hip, knee, strokeWidth = legStroke, cap = StrokeCap.Round)
-        drawLine(tint, knee, ankle, strokeWidth = legStroke * 0.84f, cap = StrokeCap.Round)
-        drawLine(tint, ankle, toe, strokeWidth = legStroke * 0.72f, cap = StrokeCap.Round)
-    }
-
-    // Back leg slightly softer gray-white for instant depth separation, front leg pure white
-    drawLeg(-1f, lThigh, lShin, Color(0xFFD5DAE3))
-    drawLeg(1f, rThigh, rShin, Color.White)
-}
-
-/**
- * Rotates a bone's rest downward direction (0, -1, 0) by Euler XYZ degrees to project 3D limb motion cleanly.
- */
-private fun rotateDownVector(eulerDeg: Vec3): Vec3 {
-    val rx = Math.toRadians(eulerDeg.x.toDouble()).toFloat()
-    val ry = Math.toRadians(eulerDeg.y.toDouble()).toFloat()
-    val rz = Math.toRadians(eulerDeg.z.toDouble()).toFloat()
-
-    // Start with downward bone vector (0, -1, 0)
-    var x = 0f
-    var y = -1f
-    var z = 0f
-
-    // Rotate X
-    val cx = cos(rx); val sx = sin(rx)
-    val y1 = y * cx - z * sx
-    val z1 = y * sx + z * cx
-    y = y1; z = z1
-
-    // Rotate Y
-    val cy = cos(ry); val sy = sin(ry)
-    val x2 = x * cy + z * sy
-    val z2 = -x * sy + z * cy
-    x = x2; z = z2
-
-    // Rotate Z
-    val cz = cos(rz); val sz = sin(rz)
-    val x3 = x * cz - y * sz
-    val y3 = x * sz + y * cz
-    return Vec3(x3, y3, z)
 }

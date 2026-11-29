@@ -51,15 +51,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.SolidColor
-import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.graphics.StrokeJoin
-import androidx.compose.ui.graphics.drawscope.DrawScope
-import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -71,20 +64,20 @@ import com.example.engine.animation.FullBodyAnimationSpec
 import com.example.engine.animation.FullBodyCategory
 import com.example.engine.animation.FullBodySilhouetteProjector
 import com.example.engine.animation.PreviewAngleTab
+import com.example.ui.components.SilhouettePalette
+import com.example.ui.components.SilhouettePathPool
+import com.example.ui.components.drawSculptedFullBodySilhouette
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 
-private val SheetBg = Color(0xFF111317)
-private val CardBg = Color(0xFF141820)
-private val CardBorder = Color(0xFF232A38)
-private val AccentBlue = Color(0xFF3B82F6)
+private val SheetBg = Color(0xFF0E1015)
+private val CardBg = SilhouettePalette.CardSurface
+private val CardBorder = SilhouettePalette.CardBorder
+private val AccentBlue = SilhouettePalette.CardActiveBorder
 private val AccentCyan = Color(0xFF22D3EE)
-private val SurfacePill = Color(0xFF1A202B)
+private val SurfacePill = Color(0xFF171B24)
 private val TextWhite = Color(0xFFF8FAFC)
 private val TextMutedStudio = Color(0xFF94A3B8)
-private val SilhouetteFront = Color(0xFFFFFFFF)
-private val SilhouetteBack = Color(0xFFC8D1E0)
-private val SilhouetteFaceInk = Color(0xFF141820)
 
 /**
  * 100% Offline 100+ Full-Body 3D Animation Library with 5-Angle Live-Animated White Silhouette Cards,
@@ -560,9 +553,9 @@ private fun FullBodySilhouetteCard(
     timeSecProvider: () -> Float,
     onClick: () -> Unit
 ) {
-    // Reusable zero-allocation scratch buffers scoped to this visible grid item
+    // Reusable zero-allocation scratch buffers & Path pool scoped to this visible grid item
     val buffer = remember { FullBodySilhouetteProjector.SilhouetteBuffer() }
-    val torsoPath = remember { Path() }
+    val pathPool = remember { SilhouettePathPool() }
     val cycleDurationSec = remember(spec.defaultDurationFrames) {
         (spec.defaultDurationFrames.coerceAtLeast(24) / 30f)
     }
@@ -576,7 +569,7 @@ private fun FullBodySilhouetteCard(
         ),
         modifier = Modifier
             .fillMaxWidth()
-            .height(152.dp)
+            .height(154.dp)
             .clip(RoundedCornerShape(14.dp))
             .clickable(onClick = onClick)
             .testTag("fullbody_card_${spec.id}")
@@ -609,7 +602,7 @@ private fun FullBodySilhouetteCard(
                         viewYawDeg = yaw,
                         out = buffer
                     )
-                    drawProjectedWhiteSilhouette(buffer, torsoPath)
+                    drawSculptedFullBodySilhouette(buffer, spec, pathPool)
                 }
 
                 Spacer(Modifier.height(4.dp))
@@ -665,231 +658,6 @@ private fun FullBodySilhouetteCard(
                         modifier = Modifier.size(13.dp)
                     )
                 }
-            }
-        }
-    }
-}
-
-/**
- * Renders the depth-sorted 3D projected humanoid pose as a clean, crisp white full-body silhouette
- * with subtle depth shading for far limbs and minimal front-angle facial expression cues.
- * Zero object allocations per frame.
- */
-private fun DrawScope.drawProjectedWhiteSilhouette(
-    b: FullBodySilhouetteProjector.SilhouetteBuffer,
-    torsoPath: Path
-) {
-    val cx = size.width * 0.5f
-    val cy = size.height * 0.52f
-    val scale = minOf(size.width, size.height) * 0.44f
-
-    fun px(idx: Int): Float = cx + b.sx[idx] * scale
-    fun py(idx: Int): Float = cy + b.sy[idx] * scale
-
-    // Soft grounded shadow ellipse under figure
-    var maxFootY = py(FullBodySilhouetteProjector.J_L_ANKLE)
-    val rAnkY = py(FullBodySilhouetteProjector.J_R_ANKLE)
-    if (rAnkY > maxFootY) maxFootY = rAnkY
-    val pelY = py(FullBodySilhouetteProjector.J_PELVIS)
-    if (pelY + scale * 0.2f > maxFootY) maxFootY = pelY + scale * 0.2f
-    val groundY = maxFootY.coerceIn(cy + scale * 0.35f, size.height - 4f)
-    drawOval(
-        color = Color(0x38000000),
-        topLeft = Offset(cx - scale * 0.48f, groundY - 4f),
-        size = Size(scale * 0.96f, 9f)
-    )
-
-    val thighStroke = (scale * 0.175f).coerceIn(4.5f, 13f)
-    val shinStroke = (scale * 0.145f).coerceIn(3.8f, 11f)
-    val footStroke = (scale * 0.125f).coerceIn(3.5f, 9.5f)
-    val upperArmStroke = (scale * 0.140f).coerceIn(3.8f, 10.5f)
-    val forearmStroke = (scale * 0.118f).coerceIn(3.2f, 9f)
-
-    // Draw all 12 body segments back-to-front using painter's order
-    for (k in 0 until FullBodySilhouetteProjector.SEGMENT_COUNT) {
-        val seg = b.segOrder[k]
-        val depth = b.segDepth[seg]
-        val segColor = if (depth < -0.04f) SilhouetteBack else SilhouetteFront
-
-        when (seg) {
-            FullBodySilhouetteProjector.SEG_L_THIGH -> drawLine(
-                color = segColor,
-                start = Offset(px(FullBodySilhouetteProjector.J_L_HIP), py(FullBodySilhouetteProjector.J_L_HIP)),
-                end = Offset(px(FullBodySilhouetteProjector.J_L_KNEE), py(FullBodySilhouetteProjector.J_L_KNEE)),
-                strokeWidth = thighStroke,
-                cap = StrokeCap.Round
-            )
-            FullBodySilhouetteProjector.SEG_L_SHIN -> drawLine(
-                color = segColor,
-                start = Offset(px(FullBodySilhouetteProjector.J_L_KNEE), py(FullBodySilhouetteProjector.J_L_KNEE)),
-                end = Offset(px(FullBodySilhouetteProjector.J_L_ANKLE), py(FullBodySilhouetteProjector.J_L_ANKLE)),
-                strokeWidth = shinStroke,
-                cap = StrokeCap.Round
-            )
-            FullBodySilhouetteProjector.SEG_L_FOOT -> drawLine(
-                color = segColor,
-                start = Offset(px(FullBodySilhouetteProjector.J_L_ANKLE), py(FullBodySilhouetteProjector.J_L_ANKLE)),
-                end = Offset(px(FullBodySilhouetteProjector.J_L_TOE), py(FullBodySilhouetteProjector.J_L_TOE)),
-                strokeWidth = footStroke,
-                cap = StrokeCap.Round
-            )
-            FullBodySilhouetteProjector.SEG_R_THIGH -> drawLine(
-                color = segColor,
-                start = Offset(px(FullBodySilhouetteProjector.J_R_HIP), py(FullBodySilhouetteProjector.J_R_HIP)),
-                end = Offset(px(FullBodySilhouetteProjector.J_R_KNEE), py(FullBodySilhouetteProjector.J_R_KNEE)),
-                strokeWidth = thighStroke,
-                cap = StrokeCap.Round
-            )
-            FullBodySilhouetteProjector.SEG_R_SHIN -> drawLine(
-                color = segColor,
-                start = Offset(px(FullBodySilhouetteProjector.J_R_KNEE), py(FullBodySilhouetteProjector.J_R_KNEE)),
-                end = Offset(px(FullBodySilhouetteProjector.J_R_ANKLE), py(FullBodySilhouetteProjector.J_R_ANKLE)),
-                strokeWidth = shinStroke,
-                cap = StrokeCap.Round
-            )
-            FullBodySilhouetteProjector.SEG_R_FOOT -> drawLine(
-                color = segColor,
-                start = Offset(px(FullBodySilhouetteProjector.J_R_ANKLE), py(FullBodySilhouetteProjector.J_R_ANKLE)),
-                end = Offset(px(FullBodySilhouetteProjector.J_R_TOE), py(FullBodySilhouetteProjector.J_R_TOE)),
-                strokeWidth = footStroke,
-                cap = StrokeCap.Round
-            )
-            FullBodySilhouetteProjector.SEG_TORSO -> {
-                // Sculpted torso polygon from shoulders -> hips (fills cleanly at FRONT, 3/4, SIDE, BACK)
-                val lShX = px(FullBodySilhouetteProjector.J_L_SHOULDER)
-                val lShY = py(FullBodySilhouetteProjector.J_L_SHOULDER)
-                val rShX = px(FullBodySilhouetteProjector.J_R_SHOULDER)
-                val rShY = py(FullBodySilhouetteProjector.J_R_SHOULDER)
-                val lHpX = px(FullBodySilhouetteProjector.J_L_HIP)
-                val lHpY = py(FullBodySilhouetteProjector.J_L_HIP)
-                val rHpX = px(FullBodySilhouetteProjector.J_R_HIP)
-                val rHpY = py(FullBodySilhouetteProjector.J_R_HIP)
-                val pelCenterX = px(FullBodySilhouetteProjector.J_PELVIS)
-                val pelCenterY = py(FullBodySilhouetteProjector.J_PELVIS)
-                val neckX = px(FullBodySilhouetteProjector.J_NECK)
-                val neckY = py(FullBodySilhouetteProjector.J_NECK)
-
-                torsoPath.reset()
-                torsoPath.moveTo(lShX, lShY)
-                torsoPath.lineTo(rShX, rShY)
-                torsoPath.lineTo(rHpX, rHpY)
-                torsoPath.lineTo(lHpX, lHpY)
-                torsoPath.close()
-                drawPath(path = torsoPath, color = SilhouetteFront)
-                drawPath(
-                    path = torsoPath,
-                    color = SilhouetteFront,
-                    style = Stroke(width = scale * 0.14f, join = StrokeJoin.Round)
-                )
-                // Core spine thickness ensures solid torso volume in pure SIDE (90°) view
-                drawLine(
-                    color = SilhouetteFront,
-                    start = Offset(pelCenterX, pelCenterY),
-                    end = Offset(neckX, neckY),
-                    strokeWidth = (scale * 0.24f).coerceIn(6f, 18f),
-                    cap = StrokeCap.Round
-                )
-                // Neck bridge to head
-                drawLine(
-                    color = SilhouetteFront,
-                    start = Offset(neckX, neckY),
-                    end = Offset(px(FullBodySilhouetteProjector.J_HEAD), py(FullBodySilhouetteProjector.J_HEAD)),
-                    strokeWidth = (scale * 0.11f).coerceIn(3f, 8f),
-                    cap = StrokeCap.Round
-                )
-            }
-            FullBodySilhouetteProjector.SEG_HEAD -> {
-                val hx = px(FullBodySilhouetteProjector.J_HEAD)
-                val hy = py(FullBodySilhouetteProjector.J_HEAD)
-                val hr = (b.headRadiusNorm * scale * 1.15f).coerceIn(5.5f, 15f)
-                drawCircle(
-                    color = SilhouetteFront,
-                    radius = hr,
-                    center = Offset(hx, hy)
-                )
-                // Subtle clean dark expression cues only when head faces toward camera (FRONT / 3/4 FRONT)
-                if (b.headFacingZ > 0.28f && hr >= 6.5f) {
-                    val eyeY = hy - hr * 0.12f
-                    val eyeSpread = hr * 0.34f * b.headFacingZ
-                    val eyeR = (hr * 0.13f).coerceAtLeast(1.1f)
-                    if (b.blinkAmount > 0.55f) {
-                        // Closed blink lines
-                        drawLine(
-                            color = SilhouetteFaceInk,
-                            start = Offset(hx - eyeSpread - eyeR, eyeY),
-                            end = Offset(hx - eyeSpread + eyeR, eyeY),
-                            strokeWidth = 1.4f,
-                            cap = StrokeCap.Round
-                        )
-                        drawLine(
-                            color = SilhouetteFaceInk,
-                            start = Offset(hx + eyeSpread - eyeR, eyeY),
-                            end = Offset(hx + eyeSpread + eyeR, eyeY),
-                            strokeWidth = 1.4f,
-                            cap = StrokeCap.Round
-                        )
-                    } else {
-                        drawCircle(SilhouetteFaceInk, radius = eyeR, center = Offset(hx - eyeSpread, eyeY))
-                        drawCircle(SilhouetteFaceInk, radius = eyeR, center = Offset(hx + eyeSpread, eyeY))
-                    }
-                    // Subtle mouth cue
-                    val mouthY = hy + hr * 0.34f
-                    val mouthW = hr * 0.36f * b.headFacingZ
-                    if (b.mouthOpen > 0.22f) {
-                        val mouthH = (hr * 0.34f * b.mouthOpen).coerceAtLeast(1.8f)
-                        drawOval(
-                            color = SilhouetteFaceInk,
-                            topLeft = Offset(hx - mouthW * 0.55f, mouthY - mouthH * 0.5f),
-                            size = Size(mouthW * 1.1f, mouthH)
-                        )
-                    } else {
-                        drawLine(
-                            color = SilhouetteFaceInk,
-                            start = Offset(hx - mouthW * 0.5f, mouthY),
-                            end = Offset(hx + mouthW * 0.5f, mouthY),
-                            strokeWidth = 1.3f,
-                            cap = StrokeCap.Round
-                        )
-                    }
-                }
-            }
-            FullBodySilhouetteProjector.SEG_L_UPPER_ARM -> drawLine(
-                color = segColor,
-                start = Offset(px(FullBodySilhouetteProjector.J_L_SHOULDER), py(FullBodySilhouetteProjector.J_L_SHOULDER)),
-                end = Offset(px(FullBodySilhouetteProjector.J_L_ELBOW), py(FullBodySilhouetteProjector.J_L_ELBOW)),
-                strokeWidth = upperArmStroke,
-                cap = StrokeCap.Round
-            )
-            FullBodySilhouetteProjector.SEG_L_FOREARM -> {
-                val wx = px(FullBodySilhouetteProjector.J_L_WRIST)
-                val wy = py(FullBodySilhouetteProjector.J_L_WRIST)
-                drawLine(
-                    color = segColor,
-                    start = Offset(px(FullBodySilhouetteProjector.J_L_ELBOW), py(FullBodySilhouetteProjector.J_L_ELBOW)),
-                    end = Offset(wx, wy),
-                    strokeWidth = forearmStroke,
-                    cap = StrokeCap.Round
-                )
-                drawCircle(color = segColor, radius = forearmStroke * 0.55f, center = Offset(wx, wy))
-            }
-            FullBodySilhouetteProjector.SEG_R_UPPER_ARM -> drawLine(
-                color = segColor,
-                start = Offset(px(FullBodySilhouetteProjector.J_R_SHOULDER), py(FullBodySilhouetteProjector.J_R_SHOULDER)),
-                end = Offset(px(FullBodySilhouetteProjector.J_R_ELBOW), py(FullBodySilhouetteProjector.J_R_ELBOW)),
-                strokeWidth = upperArmStroke,
-                cap = StrokeCap.Round
-            )
-            FullBodySilhouetteProjector.SEG_R_FOREARM -> {
-                val wx = px(FullBodySilhouetteProjector.J_R_WRIST)
-                val wy = py(FullBodySilhouetteProjector.J_R_WRIST)
-                drawLine(
-                    color = segColor,
-                    start = Offset(px(FullBodySilhouetteProjector.J_R_ELBOW), py(FullBodySilhouetteProjector.J_R_ELBOW)),
-                    end = Offset(wx, wy),
-                    strokeWidth = forearmStroke,
-                    cap = StrokeCap.Round
-                )
-                drawCircle(color = segColor, radius = forearmStroke * 0.55f, center = Offset(wx, wy))
             }
         }
     }
