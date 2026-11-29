@@ -113,13 +113,17 @@ object UniversalBoneMapper {
                 val lThigh = canonicalRotations["l_thigh"]
                 val rThigh = canonicalRotations["r_thigh"]
                 if (lThigh != null) {
-                    mapping.resolveTarget("l_thigh")?.let { out[it] = Vec3(lThigh.x * 0.75f, 0f, lThigh.z * 0.35f) }
+                    val swingX = (lThigh.x * 0.75f).coerceIn(-68f, 68f)
+                    val splayZ = (lThigh.z * 0.35f).coerceIn(-28f, 28f)
+                    mapping.resolveTarget("l_thigh")?.let { out[it] = Vec3(swingX, 0f, splayZ) }
                     // Back-right leg moves in sync with front-left in natural quadruped gait
-                    mapping.resolveTarget("r_shin")?.let { out[it] = Vec3(lThigh.x * 0.75f, 0f, -lThigh.z * 0.35f) }
+                    mapping.resolveTarget("r_shin")?.let { out[it] = Vec3(swingX, 0f, -splayZ) }
                 }
                 if (rThigh != null) {
-                    mapping.resolveTarget("r_thigh")?.let { out[it] = Vec3(rThigh.x * 0.75f, 0f, rThigh.z * 0.35f) }
-                    mapping.resolveTarget("l_shin")?.let { out[it] = Vec3(rThigh.x * 0.75f, 0f, -rThigh.z * 0.35f) }
+                    val swingX = (rThigh.x * 0.75f).coerceIn(-68f, 68f)
+                    val splayZ = (rThigh.z * 0.35f).coerceIn(-28f, 28f)
+                    mapping.resolveTarget("r_thigh")?.let { out[it] = Vec3(swingX, 0f, splayZ) }
+                    mapping.resolveTarget("l_shin")?.let { out[it] = Vec3(swingX, 0f, -splayZ) }
                 }
             }
 
@@ -141,8 +145,19 @@ object UniversalBoneMapper {
                 for ((canonicalId, rot) in canonicalRotations) {
                     val targetId = mapping.resolveTarget(canonicalId) ?: continue
                     val prev = out[targetId]
-                    out[targetId] = if (prev != null) prev + rot * 0.5f else rot
+                    val combined = if (prev != null) prev + rot * 0.5f else rot
+                    out[targetId] = ModularActionEngine.clampAnatomicalBoneRotation(canonicalId, combined)
                 }
+            }
+        }
+        // Final finite-value guard across all archetypes
+        for ((k, v) in out) {
+            if (!v.x.isFinite() || !v.y.isFinite() || !v.z.isFinite()) {
+                out[k] = Vec3(
+                    if (v.x.isFinite()) v.x else 0f,
+                    if (v.y.isFinite()) v.y else 0f,
+                    if (v.z.isFinite()) v.z else 0f
+                )
             }
         }
         return out

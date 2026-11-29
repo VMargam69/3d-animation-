@@ -29,6 +29,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AccessibilityNew
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.Animation
 import androidx.compose.material.icons.rounded.ChevronLeft
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.ContentCopy
@@ -113,6 +114,7 @@ fun BottomTimelinePanel(
     onUpdateKeyframeInterpolation: (InterpolationType) -> Unit,
     onOpenPoseLibrary: () -> Unit,
     onOpenControl: () -> Unit = {},
+    onOpenAnimations: () -> Unit = {},
     onToggleTrackVisibility: (String) -> Unit,
     onToggleTrackLock: (String) -> Unit,
     onSelectNode: (String) -> Unit,
@@ -273,6 +275,35 @@ fun BottomTimelinePanel(
                         )
                     }
 
+                    // Quick 100+ Full-Body 3D Animations trigger (right next to Control, 44dp touch target)
+                    Surface(
+                        onClick = onOpenAnimations,
+                        shape = RoundedCornerShape(10.dp),
+                        color = StudioCyan.copy(alpha = 0.16f),
+                        border = BorderStroke(1.dp, StudioCyan.copy(alpha = 0.78f)),
+                        modifier = Modifier.height(44.dp).testTag("timeline_animations_button")
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = if (isCompactWidth) 6.dp else 9.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Animation,
+                                contentDescription = "Full-Body 3D Animations",
+                                tint = StudioCyan,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Text(
+                                text = if (isCompactWidth) "Anims" else "Animations",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = TextPrimary,
+                                maxLines = 1,
+                                softWrap = false
+                            )
+                        }
+                    }
+
                     // Quick Modular Character Control trigger (44dp touch target)
                     Surface(
                         onClick = onOpenControl,
@@ -282,7 +313,7 @@ fun BottomTimelinePanel(
                         modifier = Modifier.height(44.dp).testTag("timeline_control_button")
                     ) {
                         Row(
-                            modifier = Modifier.padding(horizontal = if (isCompactWidth) 7.dp else 9.dp),
+                            modifier = Modifier.padding(horizontal = if (isCompactWidth) 6.dp else 9.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(4.dp)
                         ) {
@@ -432,6 +463,24 @@ fun BottomTimelinePanel(
                         )
                     }
 
+                    // 100+ Full-Body 3D Animations quick trigger
+                    Surface(
+                        onClick = onOpenAnimations,
+                        shape = RoundedCornerShape(8.dp),
+                        color = StudioCyan.copy(alpha = 0.16f),
+                        border = BorderStroke(1.dp, StudioCyan.copy(alpha = 0.72f)),
+                        modifier = Modifier.height(34.dp).testTag("timeline_expanded_animations_button")
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(3.dp)
+                        ) {
+                            Icon(Icons.Rounded.Animation, contentDescription = "Full-Body Animations", tint = StudioCyan, modifier = Modifier.size(15.dp))
+                            Text("Animations", style = MaterialTheme.typography.labelSmall, color = TextPrimary, maxLines = 1, softWrap = false)
+                        }
+                    }
+
                     // Modular Action Control quick trigger
                     Surface(
                         onClick = onOpenControl,
@@ -446,7 +495,7 @@ fun BottomTimelinePanel(
                             horizontalArrangement = Arrangement.spacedBy(3.dp)
                         ) {
                             Icon(Icons.Rounded.FaceRetouchingNatural, contentDescription = "Character Control", tint = StudioCyan, modifier = Modifier.size(15.dp))
-                            Text("Control", style = MaterialTheme.typography.labelSmall, color = TextPrimary)
+                            Text("Control", style = MaterialTheme.typography.labelSmall, color = TextPrimary, maxLines = 1, softWrap = false)
                         }
                     }
 

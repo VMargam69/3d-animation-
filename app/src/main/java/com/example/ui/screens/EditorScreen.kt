@@ -490,6 +490,15 @@ fun EditorScreen(
                     )
 
                     FloatingRailToolButton(
+                        icon = Icons.Rounded.Animation,
+                        contentDescription = "Full-Body 3D Animations Library",
+                        selected = state.activeModal == EditorModalSheet.ANIMATION_LIBRARY,
+                        accentColor = StudioCyan,
+                        onClick = { viewModel.openModal(EditorModalSheet.ANIMATION_LIBRARY) },
+                        testTag = "rail_tool_animations"
+                    )
+
+                    FloatingRailToolButton(
                         icon = Icons.Rounded.FaceRetouchingNatural,
                         contentDescription = "Character Control Actions",
                         selected = state.activeModal == EditorModalSheet.ACTION_CONTROL,
@@ -865,6 +874,7 @@ fun EditorScreen(
             onUpdateKeyframeInterpolation = viewModel::updateSelectedKeyframeInterpolation,
             onOpenPoseLibrary = { viewModel.openModal(EditorModalSheet.POSE_LIBRARY) },
             onOpenControl = { viewModel.openModal(EditorModalSheet.ACTION_CONTROL) },
+            onOpenAnimations = { viewModel.openModal(EditorModalSheet.ANIMATION_LIBRARY) },
             onToggleTrackVisibility = viewModel::toggleTrackVisibility,
             onToggleTrackLock = viewModel::toggleTrackLock,
             onSelectNode = { viewModel.selectNode(it) },
@@ -940,12 +950,43 @@ fun EditorScreen(
             }
         }
         EditorModalSheet.ANIMATION_LIBRARY -> {
+            LaunchedEffect(Unit) {
+                viewModel.beginFullBodyPreview()
+            }
+            val initialActiveAnimId = remember(state.selectedNodeId) {
+                viewModel.getActiveFullBodyAnimIdForSelected()
+            }
+            var livePreviewEnabled by remember { mutableStateOf(false) }
+            val targetName = selectedNode?.name
+                ?: state.scene.nodes.firstOrNull { it.skeleton != null }?.name
+                ?: state.scene.nodes.firstOrNull { it.mesh != null }?.name
             ModalBottomSheet(
-                onDismissRequest = { viewModel.closeModal() },
+                onDismissRequest = { viewModel.cancelFullBodyPreview() },
                 sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-                containerColor = CharcoalCanvas
+                containerColor = Color(0xFF111317),
+                scrimColor = if (livePreviewEnabled) Color.Transparent else Color(0x99000000),
+                dragHandle = null
             ) {
-                AnimationLibraryPanel(onApplyPreset = viewModel::applyAnimationPresetToSelected)
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .fillMaxHeight(if (livePreviewEnabled) 0.54f else 0.92f)
+                ) {
+                    FullBodyAnimationLibrarySheet(
+                        targetCharacterName = targetName,
+                        initialActiveAnimId = initialActiveAnimId,
+                        livePreviewEnabled = livePreviewEnabled,
+                        onLivePreviewToggle = { enabled ->
+                            livePreviewEnabled = enabled
+                            if (!enabled) {
+                                viewModel.revertFullBodyPreview()
+                            }
+                        },
+                        onPreviewAnimation = viewModel::updateFullBodyPreview,
+                        onApplyAnimation = viewModel::applyFullBodyAnimation,
+                        onDismiss = viewModel::cancelFullBodyPreview
+                    )
+                }
             }
         }
         EditorModalSheet.POSE_LIBRARY -> {

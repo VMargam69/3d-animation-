@@ -6,8 +6,10 @@ import androidx.test.core.app.ApplicationProvider
 import com.example.data.SceneSerializer
 import com.example.engine.animation.AnimationEvaluator
 import com.example.engine.animation.EyeblinkMode
+import com.example.engine.animation.FullBodyAnimationCatalog
 import com.example.engine.animation.ModularActionEngine
 import com.example.engine.animation.ModularControlSelection
+import com.example.engine.animation.PreviewAngleTab
 import com.example.engine.animation.SpeakingMode
 import com.example.engine.model.AnimationClipTrack
 import com.example.engine.model.CharacterBuildSpec
@@ -194,5 +196,89 @@ class ExampleRobolectricTest {
         vm.redo()
         assertEquals(baselineClips.size + 1, vm.uiState.value.scene.timeline.clips.size)
         assertFalse(vm.uiState.value.canRedo)
+    }
+
+    @Test
+    fun fullBodyLibraryPreviewAutoFaceUndoSerializerAndActionControlInterop() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val vm = StudioAppViewModel(context.applicationContext as Application)
+
+        // Add a character/mesh target with initial Y rotation = 15 deg
+        vm.addPrimitive(PrimitiveKind.CUBE)
+        val targetId = vm.uiState.value.selectedNodeId!!
+        val initialNode = vm.uiState.value.scene.nodes.first { it.id == targetId }
+        val initialRotY = initialNode.transform.rotation.y
+        val baselineClips = vm.uiState.value.scene.timeline.clips
+
+        // 1. Live Preview with Auto-Face SIDE (90 deg) + Cancel must restore BOTH clips and original Y rotation
+        vm.openModal(EditorModalSheet.ANIMATION_LIBRARY)
+        vm.beginFullBodyPreview()
+        vm.updateFullBodyPreview("fb_namaskar", autoFaceAngleDeg = PreviewAngleTab.SIDE.yawDeg)
+
+        val previewNode = vm.uiState.value.scene.nodes.first { it.id == targetId }
+        assertEquals(90f, previewNode.transform.rotation.y, 0.01f)
+        assertEquals(baselineClips.size + 1, vm.uiState.value.scene.timeline.clips.size)
+
+        vm.cancelFullBodyPreview()
+        val restoredNode = vm.uiState.value.scene.nodes.first { it.id == targetId }
+        assertEquals("Cancel must restore original Y rotation", initialRotY, restoredNode.transform.rotation.y, 0.01f)
+        assertEquals("Cancel must restore original clips", baselineClips, vm.uiState.value.scene.timeline.clips)
+        assertEquals(EditorModalSheet.NONE, vm.uiState.value.activeModal)
+
+        // 2. Preview multiple full-body clips + Apply 3/4 FRONT (45 deg) -> single Undo step
+        vm.openModal(EditorModalSheet.ANIMATION_LIBRARY)
+        vm.beginFullBodyPreview()
+        vm.updateFullBodyPreview("fb_walk", autoFaceAngleDeg = PreviewAngleTab.FRONT.yawDeg)
+        vm.updateFullBodyPreview("fb_sleeping_on_back", autoFaceAngleDeg = PreviewAngleTab.BACK.yawDeg)
+        vm.applyFullBodyAnimation("fb_talking", autoFaceAngleDeg = PreviewAngleTab.THREE_QUARTER_FRONT.yawDeg)
+
+        assertEquals(EditorModalSheet.NONE, vm.uiState.value.activeModal)
+        assertEquals("fb_talking", vm.getActiveFullBodyAnimIdForSelected())
+        val appliedNode = vm.uiState.value.scene.nodes.first { it.id == targetId }
+        assertEquals(45f, appliedNode.transform.rotation.y, 0.01f)
+
+        // 3. ActionControlSheet seamlessly pre-populates from active Full-Body clip
+        val linkedModular = vm.getActiveModularSelectionForSelected()
+        assertEquals(SpeakingMode.AUTO_LIP_SYNC, linkedModular.speakingMode)
+        assertEquals("hand_talking", linkedModular.handPartId)
+
+        // 4. SceneSerializer round-trip preserves Full-Body clip and character Y angle
+        val json = SceneSerializer.serializeScene(vm.uiState.value.scene)
+        val reloaded = SceneSerializer.deserializeScene(json)
+        val reloadedClip = reloaded.timeline.clips.last()
+        assertEquals(FullBodyAnimationCatalog.encodeClipId("fb_talking"), reloadedClip.presetId)
+        assertEquals(45f, reloaded.nodes.first { it.id == targetId }.transform.rotation.y, 0.01f)
+
+        // 5. Single Undo reverts BOTH the clip and the Auto-Face rotation back to exact pre-modal state
+        vm.undo()
+        assertEquals(baselineClips, vm.uiState.value.scene.timeline.clips)
+        assertEquals(initialRotY, vm.uiState.value.scene.nodes.first { it.id == targetId }.transform.rotation.y, 0.01f)
+
+        vm.redo()
+        assertEquals("fb_talking", vm.getActiveFullBodyAnimIdForSelected())
+        assertEquals(45f, vm.uiState.value.scene.nodes.first { it.id == targetId }.transform.rotation.y, 0.01f)
+    }
+
+    @Test
+    fun fullBodyOneShotClipsPersistLoopFalseAndLoopingClipsPersistLoopTrue() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val vm = StudioAppViewModel(context.applicationContext as Application)
+        vm.addPrimitive(PrimitiveKind.CUBE)
+
+        // Apply one-shot animation -> clip.loop must be false
+        vm.applyFullBodyAnimation("fb_fainting_collapse", autoFaceAngleDeg = PreviewAngleTab.FRONT.yawDeg)
+        val faintClip = vm.uiState.value.scene.timeline.clips.last()
+        assertEquals(FullBodyAnimationCatalog.encodeClipId("fb_fainting_collapse"), faintClip.presetId)
+        assertFalse("One-shot fb_fainting_collapse must set loop=false on timeline track", faintClip.loop)
+
+        // Round-trip through SceneSerializer
+        val restored = SceneSerializer.deserializeScene(SceneSerializer.serializeScene(vm.uiState.value.scene))
+        assertFalse("Deserialized one-shot clip must preserve loop=false", restored.timeline.clips.last().loop)
+
+        // Apply looping expansion animation -> clip.loop must be true
+        vm.applyFullBodyAnimation("fb_sprinting", autoFaceAngleDeg = PreviewAngleTab.SIDE.yawDeg)
+        val sprintClip = vm.uiState.value.scene.timeline.clips.last()
+        assertEquals(FullBodyAnimationCatalog.encodeClipId("fb_sprinting"), sprintClip.presetId)
+        assertTrue("Looping fb_sprinting must set loop=true on timeline track", sprintClip.loop)
     }
 }

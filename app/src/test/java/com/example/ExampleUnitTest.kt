@@ -5,12 +5,16 @@ import com.example.data.SceneSerializer
 import com.example.engine.animation.AnimationEvaluator
 import com.example.engine.animation.AnimationPresets
 import com.example.engine.animation.EyeblinkMode
+import com.example.engine.animation.FullBodyAnimationCatalog
+import com.example.engine.animation.FullBodyCategory
+import com.example.engine.animation.FullBodySilhouetteProjector
 import com.example.engine.animation.IkSolver
 import com.example.engine.animation.ModularActionEngine
 import com.example.engine.animation.ModularChannel
 import com.example.engine.animation.ModularControlSelection
 import com.example.engine.animation.ModularPresetCatalog
 import com.example.engine.animation.ModularPresetCategory
+import com.example.engine.animation.PreviewAngleTab
 import com.example.engine.animation.SpeakingMode
 import com.example.engine.animation.UniversalBoneMapper
 import com.example.engine.gl.SkinTextureGenerator
@@ -791,5 +795,328 @@ class ExampleUnitTest {
         val nanReport = ModelImporter.importFromBytes(null, "nan_mesh.obj", nanObj.toByteArray())
         assertTrue(nanReport.supported)
         assertTrue("Imported NaN mesh vertices must be sanitized to finite values", nanReport.importedNode!!.mesh!!.vertices.all { it.isFinite() })
+    }
+
+    @Test
+    fun fullBodyCatalogHas166UniqueFloorSafeAnimationsWithSeamlessLoopsAndOneShotHold() {
+        val all = FullBodyAnimationCatalog.allAnimations
+        assertEquals("Expected 166 Full-Body animations (70 core + 47 desi + 49 expansion)", 166, all.size)
+        assertEquals("All Full-Body animation IDs must be unique", all.size, all.map { it.id }.toSet().size)
+
+        // Verify every category filter has items and sums to full catalog
+        val nonAllCategories = FullBodyCategory.entries.filter { it != FullBodyCategory.ALL }
+        assertEquals(6, nonAllCategories.size)
+        var categorySum = 0
+        for (cat in nonAllCategories) {
+            val matches = FullBodyAnimationCatalog.search("", cat)
+            assertTrue("Category ${cat.label} should have animations", matches.isNotEmpty())
+            categorySum += matches.size
+        }
+        assertEquals(all.size, categorySum)
+
+        // Verify live search finds core Desi + new Stage 2 storytelling & action animations
+        assertTrue(FullBodyAnimationCatalog.search("Namaskar").any { it.id == "fb_namaskar" })
+        assertTrue(FullBodyAnimationCatalog.search("Sleeping").any { it.id == "fb_sleeping_on_back" })
+        assertTrue(FullBodyAnimationCatalog.search("Matka").size >= 2)
+        assertTrue(FullBodyAnimationCatalog.search("Bail Gadi").any { it.id == "fb_bail_gadi" })
+        assertTrue(FullBodyAnimationCatalog.search("Sprinting").any { it.id == "fb_sprinting" })
+        assertTrue(FullBodyAnimationCatalog.search("Sword Slash").any { it.id == "fb_sword_slash" })
+        assertTrue(FullBodyAnimationCatalog.search("Bow").any { it.id == "fb_bow_arrow_shoot" })
+        assertTrue(FullBodyAnimationCatalog.search("Pranam").any { it.id == "fb_touching_elders_feet" })
+        assertTrue(FullBodyAnimationCatalog.search("Jhadu").any { it.id == "fb_sweeping_jhadu" })
+        assertTrue(FullBodyAnimationCatalog.search("Bicycle").any { it.id == "fb_riding_bicycle" })
+        assertTrue(FullBodyAnimationCatalog.search("Fainting").any { it.id == "fb_fainting_collapse" })
+        assertTrue(FullBodyAnimationCatalog.search("Umbrella").any { it.id == "fb_opening_umbrella" })
+        assertTrue(FullBodyAnimationCatalog.search("Shrugging").any { it.id == "fb_shrug_confused" })
+
+        val samplePhases = floatArrayOf(0f, 0.25f, 0.5f, 0.75f, 0.9999f)
+        val motionSignatures = LinkedHashMap<String, String>()
+        var loopingCount = 0
+        var oneShotCount = 0
+
+        for (spec in all) {
+            // Every linked modular preset ID must exist in ModularPresetCatalog
+            spec.expressionId?.let { assertNotNull("Invalid expressionId $it on ${spec.id}", ModularPresetCatalog.byId(it)) }
+            spec.handPartId?.let { assertNotNull("Invalid handPartId $it on ${spec.id}", ModularPresetCatalog.byId(it)) }
+            spec.legPartId?.let { assertNotNull("Invalid legPartId $it on ${spec.id}", ModularPresetCatalog.byId(it)) }
+
+            val sigBuilder = StringBuilder()
+
+            // Finite transforms, anatomical joint clamping, and floor-plane safety across all phases
+            for (phase in samplePhases) {
+                val res = FullBodyAnimationCatalog.evaluate(spec.id, phase, timeSec = 1.25f)
+                assertTrue("${spec.id} rootPos finite", res.rootPositionDelta.x.isFinite() && res.rootPositionDelta.y.isFinite() && res.rootPositionDelta.z.isFinite())
+                assertTrue("${spec.id} rootRot finite", res.rootRotationDelta.x.isFinite() && res.rootRotationDelta.y.isFinite() && res.rootRotationDelta.z.isFinite())
+
+                if (spec.enforceFloorContact) {
+                    val lowestY = FullBodyAnimationCatalog.computeLowestBodyPointY(
+                        res.rootPositionDelta,
+                        res.rootRotationDelta,
+                        res.boneRotations
+                    )
+                    assertTrue(
+                        "${spec.id} sunk below floor at phase=$phase (lowestY=$lowestY)",
+                        lowestY >= -0.015f
+                    )
+                }
+
+                for ((bId, rot) in res.boneRotations) {
+                    assertTrue("${spec.id} bone $bId finite", rot.x.isFinite() && rot.y.isFinite() && rot.z.isFinite())
+                    if (bId == "l_shin" || bId == "r_shin") {
+                        assertTrue("${spec.id} knee $bId must not hyper-extend: ${rot.x}", rot.x in 0f..145f)
+                    }
+                    if (bId == "l_forearm" || bId == "r_forearm") {
+                        assertTrue("${spec.id} elbow $bId clamped: ${rot.x}", rot.x in -145f..8f)
+                    }
+                }
+
+                // Accumulate rounded motion + facial signature to catch any accidental duplicate animation curves
+                if (phase < 0.9f) {
+                    sigBuilder.append(
+                        "p=%.2f|r=%.2f,%.2f,%.2f|rr=%.1f,%.1f,%.1f|f=%.2f,%.2f,%.2f|".format(
+                            phase,
+                            res.rootPositionDelta.x, res.rootPositionDelta.y, res.rootPositionDelta.z,
+                            res.rootRotationDelta.x, res.rootRotationDelta.y, res.rootRotationDelta.z,
+                            res.facialState.browTilt, res.facialState.mouthSmile, res.facialState.blinkAmount
+                        )
+                    )
+                    res.boneRotations.entries.sortedBy { it.key }.forEach { (k, v) ->
+                        sigBuilder.append("$k:${(v.x * 10f).toInt()},${(v.y * 10f).toInt()},${(v.z * 10f).toInt()};")
+                    }
+                }
+            }
+
+            val signature = sigBuilder.toString()
+            val collidedWith = motionSignatures.putIfAbsent(signature, spec.id)
+            assertTrue(
+                "Duplicate/identical motion curve detected between ${spec.id} and $collidedWith",
+                collidedWith == null
+            )
+
+            // Seamless loop continuity for looping clips; distinct start->end transition for one-shot hold clips
+            val startRes = FullBodyAnimationCatalog.evaluate(spec.id, 0.0f, timeSec = 1.0f)
+            val endRes = FullBodyAnimationCatalog.evaluate(spec.id, 1.0f, timeSec = 1.0f)
+            if (spec.isLooping) {
+                loopingCount++
+                assertEquals("${spec.id} seamless rootPos.x", startRes.rootPositionDelta.x, endRes.rootPositionDelta.x, 1e-3f)
+                assertEquals("${spec.id} seamless rootPos.y", startRes.rootPositionDelta.y, endRes.rootPositionDelta.y, 1e-3f)
+                assertEquals("${spec.id} seamless rootRot.x", startRes.rootRotationDelta.x, endRes.rootRotationDelta.x, 1e-3f)
+                assertEquals("${spec.id} seamless rootRot.y", startRes.rootRotationDelta.y, endRes.rootRotationDelta.y, 1e-3f)
+                for ((bId, sRot) in startRes.boneRotations) {
+                    val eRot = endRes.boneRotations[bId] ?: Vec3.ZERO
+                    assertEquals("${spec.id} $bId.x loop", sRot.x, eRot.x, 1e-3f)
+                    assertEquals("${spec.id} $bId.y loop", sRot.y, eRot.y, 1e-3f)
+                    assertEquals("${spec.id} $bId.z loop", sRot.z, eRot.z, 1e-3f)
+                }
+            } else {
+                oneShotCount++
+                val rootDiff = abs(startRes.rootPositionDelta.y - endRes.rootPositionDelta.y) +
+                    abs(startRes.rootRotationDelta.x - endRes.rootRotationDelta.x) +
+                    abs(startRes.rootRotationDelta.y - endRes.rootRotationDelta.y)
+                val boneDiff = (startRes.boneRotations.keys + endRes.boneRotations.keys).sumOf { bId ->
+                    val a = startRes.boneRotations[bId] ?: Vec3.ZERO
+                    val b = endRes.boneRotations[bId] ?: Vec3.ZERO
+                    (abs(a.x - b.x) + abs(a.y - b.y) + abs(a.z - b.z)).toDouble()
+                }
+                assertTrue(
+                    "One-shot ${spec.id} should transition to a distinct held end pose (rootDiff=$rootDiff, boneDiff=$boneDiff)",
+                    rootDiff > 0.5f || boneDiff > 8.0
+                )
+            }
+        }
+        assertTrue("Expected looping animations >= 140, got $loopingCount", loopingCount >= 140)
+        assertTrue("Expected one-shot hold animations >= 8, got $oneShotCount", oneShotCount >= 8)
+    }
+
+    @Test
+    fun fullBodyRealismCounterRotationBreathingOneShotHoldLayeringAndRiggedExport() {
+        // 1. Torso counter-rotation on Sprinting / Walk (spine Y twists opposite to hips Y)
+        val sprintMid = FullBodyAnimationCatalog.evaluate("fb_sprinting", phase = 0.25f, timeSec = 0.5f)
+        val hipsY = sprintMid.boneRotations["hips"]?.y ?: 0f
+        val spineY = sprintMid.boneRotations["spine"]?.y ?: 0f
+        assertTrue(
+            "Expected counter-rotation in sprinting (hipsY=$hipsY, spineY=$spineY)",
+            abs(hipsY) > 1.5f && abs(spineY) > 1.5f && (hipsY * spineY) < 0f
+        )
+
+        // 2. Living breathing micro-motion on Idle Breathing vs strictly frozen Idle No Movement
+        val breath0 = FullBodyAnimationCatalog.evaluate("fb_idle_breathing", phase = 0.0f, timeSec = 0.0f)
+        val breathMid = FullBodyAnimationCatalog.evaluate("fb_idle_breathing", phase = 0.25f, timeSec = 0.7f)
+        val breathSpineDelta = abs((breathMid.boneRotations["spine"]?.x ?: 0f) - (breath0.boneRotations["spine"]?.x ?: 0f))
+        assertTrue("Idle Breathing must have subtle living chest motion, got $breathSpineDelta", breathSpineDelta > 0.4f)
+
+        val frozen0 = FullBodyAnimationCatalog.evaluate("fb_idle_no_movement", phase = 0.0f, timeSec = 0.0f)
+        val frozenMid = FullBodyAnimationCatalog.evaluate("fb_idle_no_movement", phase = 0.5f, timeSec = 1.8f)
+        assertEquals(frozen0.boneRotations["spine"]?.x ?: 0f, frozenMid.boneRotations["spine"]?.x ?: 0f, 1e-4f)
+
+        // 3. One-shot hold in AnimationEvaluator (fb_fainting_collapse stays collapsed after clip duration)
+        val hero = CharacterMeshBuilder.buildRiggedCharacterNode(CharacterBuildSpec(name = "Raju", styleId = "char_desi_hero"))
+        val faintClip = AnimationClipTrack(
+            targetNodeId = hero.id,
+            clipName = "Fainting / Collapse",
+            presetId = FullBodyAnimationCatalog.encodeClipId("fb_fainting_collapse"),
+            startFrame = 0,
+            durationFrames = 48,
+            loop = false
+        )
+        val faintDoc = SceneDocument(nodes = listOf(hero), timeline = TimelineState(clips = listOf(faintClip)))
+        val faintAtEnd = AnimationEvaluator.evaluate(faintDoc, 48f).nodeStates[hero.id]!!
+        val faintHeldLater = AnimationEvaluator.evaluate(faintDoc, 96f).nodeStates[hero.id]!!
+        assertTrue("Fainting must pitch character onto floor (< -65 deg, was ${faintAtEnd.transform.rotation.x})", faintAtEnd.transform.rotation.x < -65f)
+        assertEquals("One-shot fainting must hold collapsed pose past clip end", faintAtEnd.transform.rotation.x, faintHeldLater.transform.rotation.x, 2.0f)
+
+        // 4. Non-destructive ActionControlSheet layering on top of Full-Body clip (preserves lower body)
+        val sitClip = AnimationClipTrack(
+            targetNodeId = hero.id,
+            clipName = "Sitting",
+            presetId = FullBodyAnimationCatalog.encodeClipId("fb_sitting"),
+            startFrame = 0,
+            durationFrames = 120,
+            loop = true
+        )
+        val waveOverrideClip = AnimationClipTrack(
+            targetNodeId = hero.id,
+            clipName = "Wave Override",
+            presetId = ModularActionEngine.encodeSelection(
+                ModularControlSelection(
+                    speakingMode = SpeakingMode.YES,
+                    eyeblinkMode = EyeblinkMode.ENABLE,
+                    expressionId = "expr_happy",
+                    handPartId = "hand_bye_bye",
+                    legPartId = "leg_sitting" // Same leg part as fb_sitting -> must preserve full-body lower body!
+                )
+            ),
+            startFrame = 10,
+            durationFrames = 90,
+            loop = true
+        )
+        val baseSitDoc = SceneDocument(nodes = listOf(hero), timeline = TimelineState(clips = listOf(sitClip)))
+        val layeredDoc = SceneDocument(nodes = listOf(hero), timeline = TimelineState(clips = listOf(sitClip, waveOverrideClip)))
+
+        val baseSitEval = AnimationEvaluator.evaluate(baseSitDoc, 40f).nodeStates[hero.id]!!
+        val layeredEval = AnimationEvaluator.evaluate(layeredDoc, 40f).nodeStates[hero.id]!!
+        assertEquals(
+            "Non-destructive hand/speech override must preserve Full-Body seated thigh pose",
+            baseSitEval.boneRotations["l_thigh"]!!.x,
+            layeredEval.boneRotations["l_thigh"]!!.x,
+            0.05f
+        )
+        assertTrue(
+            "Layered hand_bye_bye override must raise right arm above base sitting pose",
+            abs((layeredEval.boneRotations["r_upper_arm"]?.x ?: 0f) - (baseSitEval.boneRotations["r_upper_arm"]?.x ?: 0f)) > 20f
+        )
+        assertTrue("Layered Speaking YES must open mouth", layeredEval.facialState.mouthOpen > 0.05f)
+
+        // 5. UniversalBoneMapper clamping at 150% intensity across all built-in archetypes
+        val highIntensityPose = ModularActionEngine.evaluate(
+            ModularControlSelection(
+                expressionId = "expr_angry_face",
+                handPartId = "hand_angry_fight",
+                legPartId = "leg_kick",
+                intensity = 1.5f
+            ),
+            phase = 0.35f,
+            timeSec = 0.8f
+        ).boneRotations
+        for (arch in CharacterArchetype.entries) {
+            val node = CharacterMeshBuilder.buildRiggedCharacterNode(CharacterBuildSpec(name = arch.name, bodyType = arch))
+            val sk = node.skeleton ?: continue
+            val remapped = UniversalBoneMapper.remapBoneRotations(sk, highIntensityPose)
+            assertTrue("$arch remapped rotations must all be finite at 150%", remapped.values.all { it.x.isFinite() && it.y.isFinite() && it.z.isFinite() })
+            if (arch == CharacterArchetype.HUMANOID) {
+                remapped["l_shin"]?.let { assertTrue("Clamped HUMANOID l_shin.x in 0..145 (was ${it.x})", it.x in 0f..145f) }
+                remapped["r_shin"]?.let { assertTrue("Clamped HUMANOID r_shin.x in 0..145 (was ${it.x})", it.x in 0f..145f) }
+            } else if (arch == CharacterArchetype.QUADRUPED) {
+                remapped["l_shin"]?.let { assertTrue("Clamped QUADRUPED back-leg swing in -68..68 (was ${it.x})", it.x in -68f..68f) }
+            }
+        }
+
+        // 6. GlbExporter skinned world normals on a posed rigged character remain finite and unit length
+        val heroSkel = requireNotNull(hero.skeleton)
+        val posedHero = hero.copy(
+            skeleton = heroSkel.copy(
+                bones = heroSkel.bones.map { b ->
+                    when (b.id) {
+                        "r_upper_arm" -> b.copy(poseRotation = Vec3(-85f, 15f, 30f))
+                        "l_thigh" -> b.copy(poseRotation = Vec3(-55f, 0f, 0f))
+                        "l_shin" -> b.copy(poseRotation = Vec3(65f, 0f, 0f))
+                        else -> b
+                    }
+                }
+            )
+        )
+        val skinnedObj = GlbExporter.serializeSceneToObjString(SceneDocument(nodes = listOf(posedHero)))
+        val skinnedNormals = skinnedObj.lines().filter { it.startsWith("vn ") }
+        assertTrue("Expected skinned normals in exported posed character", skinnedNormals.size > 100)
+        for (line in skinnedNormals) {
+            val p = line.split(" ")
+            val nx = p[1].toFloat(); val ny = p[2].toFloat(); val nz = p[3].toFloat()
+            val len = sqrt(nx * nx + ny * ny + nz * nz)
+            assertTrue("Skinned normal must be finite unit-length (was $len)", len.isFinite() && len in 0.96f..1.04f)
+        }
+    }
+
+    @Test
+    fun fullBodySilhouetteProjectorProducesFinite5AngleProjectionsAndUniversalRigCompatibility() {
+        val bufFront = FullBodySilhouetteProjector.SilhouetteBuffer()
+        val bufSide = FullBodySilhouetteProjector.SilhouetteBuffer()
+        val bufBack = FullBodySilhouetteProjector.SilhouetteBuffer()
+
+        // Test every animation across all 5 PreviewAngleTabs
+        val scratch = FullBodySilhouetteProjector.SilhouetteBuffer()
+        for (spec in FullBodyAnimationCatalog.allAnimations) {
+            for (tab in PreviewAngleTab.entries) {
+                FullBodySilhouetteProjector.project(spec.id, phase = 0.3f, timeSec = 1.1f, viewYawDeg = tab.yawDeg, out = scratch)
+                for (j in 0 until FullBodySilhouetteProjector.JOINT_COUNT) {
+                    assertTrue("${spec.id} ${tab.name} sx[$j] finite", scratch.sx[j].isFinite())
+                    assertTrue("${spec.id} ${tab.name} sy[$j] finite", scratch.sy[j].isFinite())
+                    assertTrue("${spec.id} ${tab.name} sz[$j] finite", scratch.sz[j].isFinite())
+                }
+            }
+        }
+
+        // Verify 3D perspective angle separation on Walk: FRONT faces camera (+Z), BACK faces away (-Z), SIDE rotates shoulder width
+        FullBodySilhouetteProjector.project("fb_walk", phase = 0.25f, timeSec = 0.5f, viewYawDeg = PreviewAngleTab.FRONT.yawDeg, out = bufFront)
+        FullBodySilhouetteProjector.project("fb_walk", phase = 0.25f, timeSec = 0.5f, viewYawDeg = PreviewAngleTab.SIDE.yawDeg, out = bufSide)
+        FullBodySilhouetteProjector.project("fb_walk", phase = 0.25f, timeSec = 0.5f, viewYawDeg = PreviewAngleTab.BACK.yawDeg, out = bufBack)
+
+        assertTrue("FRONT headFacingZ should face camera (> 0.5)", bufFront.headFacingZ > 0.5f)
+        assertTrue("BACK headFacingZ should face away (< -0.5)", bufBack.headFacingZ < -0.5f)
+        val frontShoulderSpan = abs(bufFront.sx[FullBodySilhouetteProjector.J_R_SHOULDER] - bufFront.sx[FullBodySilhouetteProjector.J_L_SHOULDER])
+        val sideShoulderSpan = abs(bufSide.sx[FullBodySilhouetteProjector.J_R_SHOULDER] - bufSide.sx[FullBodySilhouetteProjector.J_L_SHOULDER])
+        assertTrue("SIDE view should foreshorten shoulder X span vs FRONT ($sideShoulderSpan < $frontShoulderSpan)", sideShoulderSpan < frontShoulderSpan * 0.5f)
+
+        // Verify AnimationEvaluator applies Full-Body clips via UniversalBoneMapper across built-in rigged AND unrigged static nodes
+        val hero = CharacterMeshBuilder.buildRiggedCharacterNode(CharacterBuildSpec(name = "Raju", styleId = "char_desi_hero"))
+        val staticProp = SceneNode(id = "static_prop", name = "Imported Static", nodeType = NodeType.MESH, mesh = PrimitiveMeshFactory.createCube(), skeleton = null)
+
+        val sleepClip = AnimationClipTrack(
+            targetNodeId = hero.id,
+            clipName = "Sleeping On Back",
+            presetId = FullBodyAnimationCatalog.encodeClipId("fb_sleeping_on_back"),
+            startFrame = 0,
+            durationFrames = 90,
+            loop = true
+        )
+        val walkClipStatic = AnimationClipTrack(
+            targetNodeId = staticProp.id,
+            clipName = "Walk",
+            presetId = FullBodyAnimationCatalog.encodeClipId("fb_walk"),
+            startFrame = 0,
+            durationFrames = 44,
+            loop = true
+        )
+        val doc = SceneDocument(
+            nodes = listOf(hero, staticProp),
+            timeline = TimelineState(clips = listOf(sleepClip, walkClipStatic))
+        )
+        val eval = AnimationEvaluator.evaluate(doc, frame = 15f)
+        val heroState = eval.nodeStates[hero.id]!!
+        assertTrue("Sleeping On Back must pitch character root onto back (~-88 deg)", heroState.transform.rotation.x < -70f)
+        assertEquals("Sleeping On Back must close eyes", 1f, heroState.facialState.blinkAmount, 0.01f)
+        assertTrue("Rigged character must receive mapped bone rotations", heroState.boneRotations.isNotEmpty())
+
+        val propState = eval.nodeStates[staticProp.id]!!
+        assertTrue("Unrigged static mesh must receive finite root-transform fallback", propState.transform.position.y.isFinite())
     }
 }

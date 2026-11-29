@@ -100,15 +100,16 @@ object VideoExporter {
             val totalFrames = (endF - startF + 1).coerceAtLeast(1)
 
             val tempFile = File(context.cacheDir, "export_${System.currentTimeMillis()}.mp4")
-            val encoder = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_VIDEO_AVC)
-            var inputSurface: Surface? = null
-            var muxer: MediaMuxer? = null
-            var eglDisplay: EGLDisplay = EGL14.EGL_NO_DISPLAY
-            var eglContext: EGLContext = EGL14.EGL_NO_CONTEXT
-            var eglSurface: EGLSurface = EGL14.EGL_NO_SURFACE
-            val renderer = GlSceneRenderer()
-
             try {
+                val encoder = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_VIDEO_AVC)
+                var inputSurface: Surface? = null
+                var muxer: MediaMuxer? = null
+                var eglDisplay: EGLDisplay = EGL14.EGL_NO_DISPLAY
+                var eglContext: EGLContext = EGL14.EGL_NO_CONTEXT
+                var eglSurface: EGLSurface = EGL14.EGL_NO_SURFACE
+                val renderer = GlSceneRenderer()
+
+                try {
                 // Query hardware codec alignment (usually 2x2) to preserve exact 1920x1080 without 1072 cropping
                 val caps = runCatching {
                     encoder.codecInfo.getCapabilitiesForType(MediaFormat.MIMETYPE_VIDEO_AVC)?.videoCapabilities
@@ -241,11 +242,13 @@ object VideoExporter {
                 runCatching { muxer?.release() }
             }
 
-            val safeTitle = scene.projectName.replace(Regex("[^a-zA-Z0-9_-]"), "_").ifBlank { "draftrig_anim" }
-            val fileName = "${safeTitle}_${System.currentTimeMillis()}.mp4"
-            val outUri = publishVideoToMediaStore(context, tempFile, fileName)
-            tempFile.delete()
-            outUri to fileName
+                val safeTitle = scene.projectName.replace(Regex("[^a-zA-Z0-9_-]"), "_").ifBlank { "draftrig_anim" }
+                val fileName = "${safeTitle}_${System.currentTimeMillis()}.mp4"
+                val outUri = publishVideoToMediaStore(context, tempFile, fileName)
+                outUri to fileName
+            } finally {
+                runCatching { if (tempFile.exists()) tempFile.delete() }
+            }
         }
     }
 
@@ -267,12 +270,13 @@ object VideoExporter {
             val totalFrames = (endF - startF + 1).coerceAtLeast(1)
 
             val tempZip = File(context.cacheDir, "seq_${System.currentTimeMillis()}.zip")
-            var eglDisplay: EGLDisplay = EGL14.EGL_NO_DISPLAY
-            var eglContext: EGLContext = EGL14.EGL_NO_CONTEXT
-            var eglSurface: EGLSurface = EGL14.EGL_NO_SURFACE
-            val renderer = GlSceneRenderer()
-
             try {
+                var eglDisplay: EGLDisplay = EGL14.EGL_NO_DISPLAY
+                var eglContext: EGLContext = EGL14.EGL_NO_CONTEXT
+                var eglSurface: EGLSurface = EGL14.EGL_NO_SURFACE
+                val renderer = GlSceneRenderer()
+
+                try {
                 eglDisplay = EGL14.eglGetDisplay(EGL14.EGL_DEFAULT_DISPLAY)
                 val version = IntArray(2)
                 if (!EGL14.eglInitialize(eglDisplay, version, 0, version, 1)) {
@@ -372,11 +376,13 @@ object VideoExporter {
                 }
             }
 
-            val safeTitle = scene.projectName.replace(Regex("[^a-zA-Z0-9_-]"), "_").ifBlank { "draftrig_seq" }
-            val fileName = "${safeTitle}_frames_${System.currentTimeMillis()}.zip"
-            val outUri = publishZipToDownloads(context, tempZip, fileName)
-            tempZip.delete()
-            outUri to fileName
+                val safeTitle = scene.projectName.replace(Regex("[^a-zA-Z0-9_-]"), "_").ifBlank { "draftrig_seq" }
+                val fileName = "${safeTitle}_frames_${System.currentTimeMillis()}.zip"
+                val outUri = publishZipToDownloads(context, tempZip, fileName)
+                outUri to fileName
+            } finally {
+                runCatching { if (tempZip.exists()) tempZip.delete() }
+            }
         }
     }
 

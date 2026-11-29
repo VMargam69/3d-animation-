@@ -97,6 +97,7 @@ class StudioAppViewModel(application: Application) : AndroidViewModel(applicatio
     private var autosaveJob: Job? = null
     private var exportJob: Job? = null
     private var modularPreviewSnapshot: SceneDocument? = null
+    private var fullBodyPreviewSnapshot: SceneDocument? = null
 
     init {
         safeLaunch("Database initialization failed") {
@@ -393,8 +394,9 @@ class StudioAppViewModel(application: Application) : AndroidViewModel(applicatio
     fun closeInspector() = _uiState.update { it.copy(inspectorOpen = false) }
     fun openModal(modal: EditorModalSheet) = _uiState.update { it.copy(activeModal = modal) }
     fun closeModal() {
-        val snap = modularPreviewSnapshot
+        val snap = modularPreviewSnapshot ?: fullBodyPreviewSnapshot
         modularPreviewSnapshot = null
+        fullBodyPreviewSnapshot = null
         _uiState.update { state ->
             state.copy(
                 scene = snap ?: state.scene,
@@ -1403,9 +1405,32 @@ class StudioAppViewModel(application: Application) : AndroidViewModel(applicatio
             val endFrame = clip.startFrame + clip.durationFrames
             frame >= clip.startFrame && (clip.loop || frame <= endFrame)
         } ?: modularClips.lastOrNull()
-        return covering?.let {
+        covering?.let {
             com.example.engine.animation.ModularActionEngine.decodeSelection(it.presetId, it.durationFrames)
-        } ?: com.example.engine.animation.ModularControlSelection()
+        }?.let { return it }
+
+        // If a Full-Body animation clip is active on this character, pre-populate its linked channels
+        val fullBodyClips = baseDoc.timeline.clips
+            .filter {
+                it.enabled && it.targetNodeId == node.id &&
+                    com.example.engine.animation.FullBodyAnimationCatalog.isFullBodyClipPresetId(it.presetId)
+            }
+            .sortedBy { it.startFrame }
+        val activeFullBody = fullBodyClips.lastOrNull { clip ->
+            val endFrame = clip.startFrame + clip.durationFrames
+            frame >= clip.startFrame && (clip.loop || frame <= endFrame)
+        } ?: fullBodyClips.lastOrNull()
+        val animId = activeFullBody?.let {
+            com.example.engine.animation.FullBodyAnimationCatalog.decodeClipId(it.presetId)
+        }
+        return if (animId != null) {
+            com.example.engine.animation.FullBodyAnimationCatalog.toLinkedModularSelection(
+                animId = animId,
+                durationFrames = activeFullBody.durationFrames
+            )
+        } else {
+            com.example.engine.animation.ModularControlSelection()
+        }
     }
 
     fun beginModularControlPreview() {
@@ -1470,6 +1495,158 @@ class StudioAppViewModel(application: Application) : AndroidViewModel(applicatio
             "Reset modular controls on ${node.name}"
         }
         notify(msg)
+    }
+
+    // --- 100+ Full-Body 3D Animation Library (5-Angle Preview, Auto-Face & 1-Tap Apply) ---
+
+    private fun buildSceneWithFullBodyAnimation(
+        doc: SceneDocument,
+        node: SceneNode,
+        animId: String,
+        start: Int,
+        autoFaceAngleDeg: Float?
+    ): SceneDocument {
+        val spec = com.example.engine.animation.FullBodyAnimationCatalog.byId(animId) ?: return doc
+        val encoded = com.example.engine.animation.FullBodyAnimationCatalog.encodeClipId(spec.id)
+
+        // Remove any previous modular override at the exact same start frame so the newly chosen full-body clip plays cleanly
+        val cleanedClips = doc.timeline.clips.filterNot { clip ->
+            clip.targetNodeId == node.id &&
+                com.example.engine.animation.ModularActionEngine.isModularClipPresetId(clip.presetId) &&
+                clip.startFrame == start
+        }
+
+        val existingCovering = cleanedClips.lastOrNull { clip ->
+            clip.targetNodeId == node.id &&
+                com.example.engine.animation.FullBodyAnimationCatalog.isFullBodyClipPresetId(clip.presetId) &&
+                clip.startFrame == start
+        }
+
+        val updatedClips = if (existingCovering != null) {
+            cleanedClips.map { clip ->
+                if (clip.id == existingCovering.id) {
+                    clip.copy(
+                        clipName = spec.name,
+                        presetId = encoded,
+                        durationFrames = spec.defaultDurationFrames.coerceAtLeast(15),
+                        speed = 1.0f,
+                        loop = spec.isLooping
+                    )
+                } else clip
+            }
+        } else {
+            val newClip = AnimationClipTrack(
+                targetNodeId = node.id,
+                clipName = spec.name,
+                presetId = encoded,
+                startFrame = start,
+                durationFrames = spec.defaultDurationFrames.coerceAtLeast(15),
+                speed = 1.0f,
+                loop = spec.isLooping,
+                colorHex = if (spec.isLooping) 0xFF3B82F6 else 0xFF06B6D4
+            )
+            cleanedClips + newClip
+        }
+
+        val updatedNodes = if (autoFaceAngleDeg != null && autoFaceAngleDeg.isFinite()) {
+            doc.nodes.map { n ->
+                if (n.id == node.id) {
+                    n.copy(
+                        transform = n.transform.copy(
+                            rotation = n.transform.rotation.copy(y = autoFaceAngleDeg)
+                        )
+                    )
+                } else n
+            }
+        } else {
+            doc.nodes
+        }
+
+        return doc.copy(
+            nodes = updatedNodes,
+            timeline = doc.timeline.copy(clips = updatedClips)
+        )
+    }
+
+    fun getActiveFullBodyAnimIdForSelected(): String? {
+        val state = _uiState.value
+        val baseDoc = fullBodyPreviewSnapshot ?: state.scene
+        val node = resolveModularTargetNode(baseDoc, state.selectedNodeId) ?: return null
+        val frame = baseDoc.timeline.currentFrame
+        val fullBodyClips = baseDoc.timeline.clips
+            .filter {
+                it.enabled && it.targetNodeId == node.id &&
+                    com.example.engine.animation.FullBodyAnimationCatalog.isFullBodyClipPresetId(it.presetId)
+            }
+            .sortedBy { it.startFrame }
+        val covering = fullBodyClips.lastOrNull { clip ->
+            val endFrame = clip.startFrame + clip.durationFrames
+            frame >= clip.startFrame && (clip.loop || frame <= endFrame)
+        } ?: fullBodyClips.lastOrNull()
+        return covering?.let {
+            com.example.engine.animation.FullBodyAnimationCatalog.decodeClipId(it.presetId)
+        }
+    }
+
+    fun beginFullBodyPreview() {
+        if (fullBodyPreviewSnapshot == null) {
+            fullBodyPreviewSnapshot = _uiState.value.scene
+        }
+    }
+
+    fun updateFullBodyPreview(animId: String, autoFaceAngleDeg: Float?) {
+        val baseDoc = fullBodyPreviewSnapshot ?: _uiState.value.scene.also { fullBodyPreviewSnapshot = it }
+        val node = resolveModularTargetNode(baseDoc, _uiState.value.selectedNodeId) ?: return
+        val start = baseDoc.timeline.currentFrame.toInt()
+        val previewDoc = buildSceneWithFullBodyAnimation(baseDoc, node, animId, start, autoFaceAngleDeg)
+        _uiState.update { it.copy(scene = previewDoc, selectedNodeId = node.id) }
+    }
+
+    fun revertFullBodyPreview() {
+        val snap = fullBodyPreviewSnapshot ?: return
+        _uiState.update { it.copy(scene = snap) }
+    }
+
+    fun cancelFullBodyPreview() {
+        val snap = fullBodyPreviewSnapshot
+        fullBodyPreviewSnapshot = null
+        _uiState.update { state ->
+            state.copy(
+                scene = snap ?: state.scene,
+                activeModal = EditorModalSheet.NONE
+            )
+        }
+    }
+
+    fun applyFullBodyAnimation(animId: String, autoFaceAngleDeg: Float?) {
+        val baseDoc = fullBodyPreviewSnapshot ?: _uiState.value.scene
+        fullBodyPreviewSnapshot = null
+        val node = resolveModularTargetNode(baseDoc, _uiState.value.selectedNodeId)
+        if (node == null) {
+            _uiState.update { it.copy(scene = baseDoc, activeModal = EditorModalSheet.NONE) }
+            notify("Add a character or 3D mesh to apply Animations")
+            return
+        }
+        val spec = com.example.engine.animation.FullBodyAnimationCatalog.byId(animId) ?: return
+        val start = baseDoc.timeline.currentFrame.toInt()
+        val finalDoc = buildSceneWithFullBodyAnimation(baseDoc, node, spec.id, start, autoFaceAngleDeg)
+
+        _uiState.update { state ->
+            undoStack.addLast(baseDoc)
+            if (undoStack.size > 30) undoStack.removeFirst()
+            redoStack.clear()
+            state.copy(
+                scene = finalDoc,
+                selectedNodeId = node.id,
+                activeModal = EditorModalSheet.NONE,
+                canUndo = undoStack.isNotEmpty(),
+                canRedo = false,
+                isDirty = true
+            )
+        }
+        scheduleRecoveryAutosave()
+        val angleSuffix = if (autoFaceAngleDeg != null) " (${autoFaceAngleDeg.toInt()}°)" else ""
+        notify("Applied ${spec.name}$angleSuffix to ${node.name}")
     }
 
     fun updateClip(clip: AnimationClipTrack) = mutateScene { doc ->

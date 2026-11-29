@@ -58,8 +58,11 @@ object AnimationEvaluator {
 
             // Apply active skeletal animation clips on this node
             val nodeClips = clipsByNode[node.id].orEmpty()
-            val (modularClips, legacyClips) = nodeClips.partition {
-                ModularActionEngine.isModularClipPresetId(it.presetId)
+            val fullBodyClips = nodeClips.filter { FullBodyAnimationCatalog.isFullBodyClipPresetId(it.presetId) }
+            val modularClips = nodeClips.filter { ModularActionEngine.isModularClipPresetId(it.presetId) }
+            val legacyClips = nodeClips.filter {
+                !FullBodyAnimationCatalog.isFullBodyClipPresetId(it.presetId) &&
+                    !ModularActionEngine.isModularClipPresetId(it.presetId)
             }
 
             for (clip in legacyClips) {
@@ -90,8 +93,73 @@ object AnimationEvaluator {
                 }
             }
 
-            // Evaluate 5-channel Modular Control clips with smooth cross-fade transitions & universal rig mapping
             var nodeFacialState = FacialAnimationState.NEUTRAL
+            var hasActiveFullBody = false
+            var activeFullBodySpec: FullBodyAnimationSpec? = null
+            var fullBodyRootPosApplied = Vec3.ZERO
+
+            // Evaluate 166+ Full-Body 3D Animation clips with smooth cross-fade, one-shot hold & UniversalBoneMapper
+            val sortedFullBody = fullBodyClips.sortedBy { it.startFrame }
+            val activeFullBodyIdx = sortedFullBody.indexOfLast { clip ->
+                val spec = FullBodyAnimationCatalog.decodeClipId(clip.presetId)?.let { FullBodyAnimationCatalog.byId(it) }
+                val holdsAfterEnd = !clip.loop && spec?.motionShape == FullBodyMotionShape.ONE_SHOT_HOLD
+                val endFrame = clip.startFrame + clip.durationFrames
+                frame >= clip.startFrame && (clip.loop || holdsAfterEnd || frame <= endFrame)
+            }
+            if (activeFullBodyIdx >= 0) {
+                val activeClip = sortedFullBody[activeFullBodyIdx]
+                val animId = FullBodyAnimationCatalog.decodeClipId(activeClip.presetId)
+                if (animId != null) {
+                    val spec = FullBodyAnimationCatalog.byId(animId)
+                    fun evalFullBodyPhase(clip: com.example.engine.model.AnimationClipTrack): Float {
+                        val effectiveSpeed = clip.speed.coerceIn(0.25f, 4.0f)
+                        val localF = (frame - clip.startFrame) * effectiveSpeed
+                        val cycleLen = clip.durationFrames.coerceAtLeast(1).toFloat()
+                        return if (clip.loop) {
+                            ((localF % cycleLen) + cycleLen) % cycleLen / cycleLen
+                        } else {
+                            (localF / cycleLen).coerceIn(0f, 1f)
+                        }
+                    }
+
+                    val activePhase = evalFullBodyPhase(activeClip)
+                    var fullBodyRes = FullBodyAnimationCatalog.evaluate(animId, activePhase, timeSec)
+
+                    val framesSinceStart = frame - activeClip.startFrame
+                    if (activeFullBodyIdx > 0 && framesSinceStart in 0f..MODULAR_CROSSFADE_FRAMES) {
+                        val prevClip = sortedFullBody[activeFullBodyIdx - 1]
+                        val prevId = FullBodyAnimationCatalog.decodeClipId(prevClip.presetId)
+                        if (prevId != null) {
+                            val prevRes = FullBodyAnimationCatalog.evaluate(prevId, evalFullBodyPhase(prevClip), timeSec)
+                            val blendWeight = (framesSinceStart / MODULAR_CROSSFADE_FRAMES).coerceIn(0f, 1f)
+                            fullBodyRes = FullBodyAnimationCatalog.blendResults(prevRes, fullBodyRes, blendWeight)
+                        }
+                    }
+
+                    val skel = node.skeleton
+                    if (skel != null && skel.bones.isNotEmpty()) {
+                        pos += fullBodyRes.rootPositionDelta
+                        rot += fullBodyRes.rootRotationDelta
+                        fullBodyRootPosApplied = fullBodyRes.rootPositionDelta
+                        val remapped = UniversalBoneMapper.remapBoneRotations(skel, fullBodyRes.boneRotations)
+                        remapped.forEach { (bId, bRot) ->
+                            val existing = boneRotations[bId] ?: Vec3.ZERO
+                            boneRotations[bId] = existing + bRot
+                        }
+                    } else {
+                        val linkedSel = FullBodyAnimationCatalog.toLinkedModularSelection(animId, activeClip.durationFrames)
+                        val fallback = UniversalBoneMapper.evaluateUnriggedFallbackMotion(linkedSel, activePhase, timeSec)
+                        pos += fullBodyRes.rootPositionDelta + fallback.positionDelta
+                        rot += fullBodyRes.rootRotationDelta + fallback.rotationDeltaDeg
+                        fullBodyRootPosApplied = fullBodyRes.rootPositionDelta + fallback.positionDelta
+                    }
+                    nodeFacialState = fullBodyRes.facialState
+                    hasActiveFullBody = true
+                    activeFullBodySpec = spec
+                }
+            }
+
+            // Evaluate 5-channel Modular Control clips with smooth cross-fade transitions & universal rig mapping
             val sortedModular = modularClips.sortedBy { it.startFrame }
             val activeModularIdx = sortedModular.indexOfLast { clip ->
                 val endFrame = clip.startFrame + clip.durationFrames
@@ -135,13 +203,40 @@ object AnimationEvaluator {
 
                     val skel = node.skeleton
                     if (skel != null && skel.bones.isNotEmpty()) {
-                        pos += modularRes.hipDelta
-                        val remapped = UniversalBoneMapper.remapBoneRotations(skel, modularRes.boneRotations)
-                        remapped.forEach { (bId, bRot) ->
-                            val existing = boneRotations[bId] ?: Vec3.ZERO
-                            boneRotations[bId] = existing + bRot
+                        if (hasActiveFullBody) {
+                            // Non-destructive channel-selective override on top of active Full-Body clip:
+                            // Only replace leg/root channels if user explicitly switched to a different Leg Part.
+                            val overrideLegs = activeSel.legPartId != null && activeSel.legPartId != activeFullBodySpec?.legPartId
+                            val overrideHands = activeSel.handPartId != null && activeSel.handPartId != activeFullBodySpec?.handPartId
+                            val overrideExpr = activeSel.expressionId != null && activeSel.expressionId != activeFullBodySpec?.expressionId
+
+                            val filteredBones = LinkedHashMap<String, Vec3>()
+                            for ((canonId, bRot) in modularRes.boneRotations) {
+                                val allow = when (canonId) {
+                                    in ModularActionEngine.LEG_MASK -> overrideLegs
+                                    in ModularActionEngine.HAND_MASK -> overrideHands
+                                    in ModularActionEngine.EXPRESSION_MASK -> overrideExpr
+                                    else -> false
+                                }
+                                if (allow) filteredBones[canonId] = bRot
+                            }
+                            if (overrideLegs) {
+                                pos = pos - fullBodyRootPosApplied + modularRes.hipDelta
+                            }
+                            val remapped = UniversalBoneMapper.remapBoneRotations(skel, filteredBones)
+                            remapped.forEach { (bId, bRot) ->
+                                val restPose = skel.bones.firstOrNull { it.id == bId }?.poseRotation ?: Vec3.ZERO
+                                boneRotations[bId] = restPose + bRot
+                            }
+                        } else {
+                            pos += modularRes.hipDelta
+                            val remapped = UniversalBoneMapper.remapBoneRotations(skel, modularRes.boneRotations)
+                            remapped.forEach { (bId, bRot) ->
+                                val existing = boneRotations[bId] ?: Vec3.ZERO
+                                boneRotations[bId] = existing + bRot
+                            }
                         }
-                    } else {
+                    } else if (!hasActiveFullBody) {
                         // Graceful procedural root-transform fallback for unrigged static meshes (OBJ/STL/PLY)
                         val fallback = UniversalBoneMapper.evaluateUnriggedFallbackMotion(
                             activeSel,
