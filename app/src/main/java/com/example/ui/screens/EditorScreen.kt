@@ -25,11 +25,14 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.Redo
+import androidx.compose.material.icons.automirrored.rounded.RotateRight
 import androidx.compose.material.icons.automirrored.rounded.Undo
 import androidx.compose.material.icons.rounded.AccessibilityNew
 import androidx.compose.material.icons.rounded.AccountTree
@@ -37,26 +40,40 @@ import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.AddBox
 import androidx.compose.material.icons.rounded.Animation
 import androidx.compose.material.icons.rounded.AspectRatio
+import androidx.compose.material.icons.rounded.AudioFile
+import androidx.compose.material.icons.rounded.AutoFixHigh
 import androidx.compose.material.icons.rounded.Bookmarks
 import androidx.compose.material.icons.rounded.CenterFocusStrong
+import androidx.compose.material.icons.rounded.ChevronLeft
+import androidx.compose.material.icons.rounded.ContentCopy
+import androidx.compose.material.icons.rounded.CropSquare
+import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.FaceRetouchingNatural
 import androidx.compose.material.icons.rounded.FileUpload
+import androidx.compose.material.icons.rounded.FolderOpen
+import androidx.compose.material.icons.rounded.Grain
 import androidx.compose.material.icons.rounded.GridOn
 import androidx.compose.material.icons.rounded.Groups
+import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material.icons.rounded.Landscape
 import androidx.compose.material.icons.rounded.Layers
 import androidx.compose.material.icons.rounded.Lightbulb
+import androidx.compose.material.icons.rounded.LinearScale
 import androidx.compose.material.icons.rounded.MovieCreation
+import androidx.compose.material.icons.rounded.MovieFilter
 import androidx.compose.material.icons.rounded.NearMe
 import androidx.compose.material.icons.rounded.OpenWith
 import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
-import androidx.compose.material.icons.automirrored.rounded.RotateRight
 import androidx.compose.material.icons.rounded.Save
+import androidx.compose.material.icons.rounded.Title
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.Videocam
 import androidx.compose.material.icons.rounded.ViewInAr
+import androidx.compose.material.icons.rounded.Visibility
+import androidx.compose.material.icons.rounded.VisibilityOff
+import androidx.compose.material.icons.rounded.WbSunny
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -91,12 +108,15 @@ import com.example.data.SavedPoseEntity
 import com.example.engine.gl.RenderConfig
 import com.example.engine.gl.ViewportSurface
 import com.example.engine.model.CameraPreset
+import com.example.engine.model.EditSubMode
 import com.example.engine.model.EditorMode
+import com.example.engine.model.LightType
 import com.example.engine.model.PbrChannelSlot
 import com.example.engine.model.PrimitiveKind
 import com.example.engine.model.ShadingMode
 import com.example.engine.model.TransformTool
 import com.example.ui.theme.CharcoalCanvas
+import com.example.ui.theme.DangerRed
 import com.example.ui.theme.ElectricIndigo
 import com.example.ui.theme.HairlineBorder
 import com.example.ui.theme.KeyframeAmber
@@ -124,12 +144,17 @@ fun EditorScreen(
     viewModel: StudioAppViewModel,
     onImportBlenderModel: () -> Unit,
     onPickPbrTexture: (PbrChannelSlot) -> Unit,
+    onPickMediaVfx: () -> Unit = {},
+    onImportAudioTrack: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     BackHandler {
         when {
             state.activeModal != EditorModalSheet.NONE -> viewModel.closeModal()
+            state.materialStripOpen -> viewModel.toggleMaterialStrip()
+            state.outlinerOpen -> viewModel.toggleOutliner()
             state.inspectorOpen -> viewModel.closeInspector()
+            state.selectedNodeId != null -> viewModel.deselectAll()
             else -> viewModel.exitEditorToHub()
         }
     }
@@ -342,7 +367,7 @@ fun EditorScreen(
         ) {
             val isWide = maxWidth >= 720.dp
 
-            // Full-bleed OpenGL ES 3.0 Viewport
+            // Full-bleed Google Filament PBR Viewport (with automatic OpenGL ES 3.0 fallback)
             ViewportSurface(
                 renderConfig = renderConfig,
                 isPlaying = isPlaying || state.turntableMode,
@@ -352,6 +377,7 @@ fun EditorScreen(
                 onSelectNodeOrBone = { nId, bId -> viewModel.selectNode(nId, bId) },
                 onSelectIkLimb = { nId, limb -> viewModel.selectIkLimb(nId, limb) },
                 onDragIkHandle = { nId, limb, worldPos -> viewModel.solveIkHandleTarget(nId, limb, worldPos) },
+                onDragGizmo = viewModel::applyGizmoDrag,
                 onDoubleTapFocus = viewModel::focusSelectedObject,
                 onGestureHintChanged = viewModel::setActiveGestureHint
             )
@@ -411,116 +437,348 @@ fun EditorScreen(
                 }
             }
 
-            // Floating Left Vertical Tool Rail (Select, Move, Rotate, Scale, IK/Bone, Reset Camera)
+            // Dual-Mode Left Vertical Tool Rail (Scene Mode vs Object Selected Mode)
             Surface(
                 color = PanelNearBlack.copy(alpha = 0.90f),
                 shape = RoundedCornerShape(14.dp),
                 border = BorderStroke(1.dp, HairlineBorder),
                 modifier = Modifier
                     .align(Alignment.CenterStart)
-                    .padding(start = 10.dp)
+                    .padding(start = 10.dp, top = 50.dp, bottom = 58.dp)
                     .testTag("floating_left_tool_rail")
             ) {
                 Column(
-                    modifier = Modifier.padding(5.dp),
+                    modifier = Modifier
+                        .verticalScroll(rememberScrollState())
+                        .padding(5.dp),
                     verticalArrangement = Arrangement.spacedBy(4.dp),
                     horizontalAlignment = Alignment.CenterHorizontally
                 ) {
-                    FloatingRailToolButton(
-                        icon = Icons.Rounded.NearMe,
-                        contentDescription = "Select tool",
-                        selected = state.editorMode == EditorMode.OBJECT && state.transformTool == TransformTool.SELECT,
-                        onClick = {
-                            viewModel.setEditorMode(EditorMode.OBJECT)
-                            viewModel.setTransformTool(TransformTool.SELECT)
-                        },
-                        testTag = "rail_tool_select"
-                    )
-                    FloatingRailToolButton(
-                        icon = Icons.Rounded.OpenWith,
-                        contentDescription = "Move tool",
-                        selected = state.editorMode == EditorMode.OBJECT && state.transformTool == TransformTool.MOVE,
-                        onClick = {
-                            viewModel.setEditorMode(EditorMode.OBJECT)
-                            viewModel.setTransformTool(TransformTool.MOVE)
-                        },
-                        testTag = "rail_tool_move"
-                    )
-                    FloatingRailToolButton(
-                        icon = Icons.AutoMirrored.Rounded.RotateRight,
-                        contentDescription = "Rotate tool",
-                        selected = state.editorMode == EditorMode.OBJECT && state.transformTool == TransformTool.ROTATE,
-                        onClick = {
-                            viewModel.setEditorMode(EditorMode.OBJECT)
-                            viewModel.setTransformTool(TransformTool.ROTATE)
-                        },
-                        testTag = "rail_tool_rotate"
-                    )
-                    FloatingRailToolButton(
-                        icon = Icons.Rounded.AspectRatio,
-                        contentDescription = "Scale tool",
-                        selected = state.editorMode == EditorMode.OBJECT && state.transformTool == TransformTool.SCALE,
-                        onClick = {
-                            viewModel.setEditorMode(EditorMode.OBJECT)
-                            viewModel.setTransformTool(TransformTool.SCALE)
-                        },
-                        testTag = "rail_tool_scale"
-                    )
-
-                    HorizontalDivider(
-                        color = HairlineBorder,
-                        modifier = Modifier.width(28.dp).padding(vertical = 2.dp)
-                    )
-
-                    FloatingRailToolButton(
-                        icon = Icons.Rounded.AccessibilityNew,
-                        contentDescription = "IK and Bone Pose mode",
-                        selected = state.editorMode == EditorMode.POSE || state.ikEnabled,
-                        accentColor = if (state.ikEnabled) KeyframeAmber else ElectricIndigo,
-                        onClick = {
-                            if (state.editorMode != EditorMode.POSE) {
-                                viewModel.setEditorMode(EditorMode.POSE)
-                                if (!state.ikEnabled) viewModel.toggleIkMode()
-                                viewModel.openInspector(InspectorTab.RIG)
-                            } else {
-                                viewModel.toggleIkMode()
-                            }
-                        },
-                        testTag = "rail_tool_ik_bone"
-                    )
-
-                    FloatingRailToolButton(
-                        icon = Icons.Rounded.Animation,
-                        contentDescription = "Full-Body 3D Animations Library",
-                        selected = state.activeModal == EditorModalSheet.ANIMATION_LIBRARY,
-                        accentColor = StudioCyan,
-                        onClick = { viewModel.openModal(EditorModalSheet.ANIMATION_LIBRARY) },
-                        testTag = "rail_tool_animations"
-                    )
-
-                    FloatingRailToolButton(
-                        icon = Icons.Rounded.FaceRetouchingNatural,
-                        contentDescription = "Character Control Actions",
-                        selected = state.activeModal == EditorModalSheet.ACTION_CONTROL,
-                        accentColor = StudioCyan,
-                        onClick = { viewModel.openModal(EditorModalSheet.ACTION_CONTROL) },
-                        testTag = "rail_tool_control"
-                    )
-
-                    FloatingRailToolButton(
-                        icon = Icons.Rounded.CenterFocusStrong,
-                        contentDescription = "Reset Camera",
-                        selected = false,
-                        onClick = {
-                            viewModel.setCameraPreset(CameraPreset.FREE)
-                            viewModel.focusSelectedObject()
-                        },
-                        testTag = "rail_tool_reset_camera"
-                    )
+                    if (selectedNode == null) {
+                        // SCENE MODE: Home, Models, Sky, Camera, Light, Media, Text, Audio + Quick Animations/Control
+                        FloatingRailToolButton(
+                            icon = Icons.Rounded.Home,
+                            contentDescription = "Projects Home",
+                            selected = false,
+                            onClick = { viewModel.exitEditorToHub() },
+                            testTag = "rail_scene_home"
+                        )
+                        FloatingRailToolButton(
+                            icon = Icons.Rounded.Groups,
+                            contentDescription = "Models & Characters",
+                            selected = state.activeModal == EditorModalSheet.CHARACTER_LIBRARY,
+                            accentColor = StudioCyan,
+                            onClick = { viewModel.openModal(EditorModalSheet.CHARACTER_LIBRARY) },
+                            testTag = "rail_scene_models"
+                        )
+                        FloatingRailToolButton(
+                            icon = Icons.Rounded.WbSunny,
+                            contentDescription = "Sky & Sun Environment",
+                            selected = state.activeModal == EditorModalSheet.SKY_ENVIRONMENT,
+                            accentColor = KeyframeAmber,
+                            onClick = { viewModel.openModal(EditorModalSheet.SKY_ENVIRONMENT) },
+                            testTag = "rail_scene_sky"
+                        )
+                        FloatingRailToolButton(
+                            icon = Icons.Rounded.Videocam,
+                            contentDescription = "Add Camera",
+                            selected = false,
+                            onClick = { viewModel.addCamera() },
+                            testTag = "rail_scene_camera"
+                        )
+                        FloatingRailToolButton(
+                            icon = Icons.Rounded.Lightbulb,
+                            contentDescription = "Add Light",
+                            selected = false,
+                            accentColor = KeyframeAmber,
+                            onClick = { viewModel.addLight(LightType.POINT) },
+                            testTag = "rail_scene_light"
+                        )
+                        FloatingRailToolButton(
+                            icon = Icons.Rounded.MovieFilter,
+                            contentDescription = "Media & 3D VFX Planes",
+                            selected = state.activeModal == EditorModalSheet.MEDIA_VFX,
+                            accentColor = StudioCyan,
+                            onClick = { viewModel.openModal(EditorModalSheet.MEDIA_VFX) },
+                            testTag = "rail_scene_media"
+                        )
+                        FloatingRailToolButton(
+                            icon = Icons.Rounded.Title,
+                            contentDescription = "Extruded 3D Text",
+                            selected = state.activeModal == EditorModalSheet.TEXT_3D,
+                            onClick = { viewModel.openModal(EditorModalSheet.TEXT_3D) },
+                            testTag = "rail_scene_text3d"
+                        )
+                        FloatingRailToolButton(
+                            icon = Icons.Rounded.AudioFile,
+                            contentDescription = "Timeline Audio Track",
+                            selected = state.activeModal == EditorModalSheet.AUDIO_TRACK,
+                            accentColor = StudioCyan,
+                            onClick = { viewModel.openModal(EditorModalSheet.AUDIO_TRACK) },
+                            testTag = "rail_scene_audio"
+                        )
+                        HorizontalDivider(color = HairlineBorder, modifier = Modifier.width(28.dp).padding(vertical = 2.dp))
+                        FloatingRailToolButton(
+                            icon = Icons.Rounded.Animation,
+                            contentDescription = "Full-Body 3D Animations (166)",
+                            selected = state.activeModal == EditorModalSheet.ANIMATION_LIBRARY,
+                            accentColor = StudioCyan,
+                            onClick = { viewModel.openModal(EditorModalSheet.ANIMATION_LIBRARY) },
+                            testTag = "rail_tool_animations"
+                        )
+                        FloatingRailToolButton(
+                            icon = Icons.Rounded.FaceRetouchingNatural,
+                            contentDescription = "Character Control (159)",
+                            selected = state.activeModal == EditorModalSheet.ACTION_CONTROL,
+                            accentColor = StudioCyan,
+                            onClick = { viewModel.openModal(EditorModalSheet.ACTION_CONTROL) },
+                            testTag = "rail_tool_control"
+                        )
+                    } else {
+                        // OBJECT SELECTED MODE: Back (<), Move, Rotate, Scale, Material, Copy, Hide, Delete, Modeling, Group, Physics, Rigging, Animations, Control, Reset Cam
+                        FloatingRailToolButton(
+                            icon = Icons.Rounded.ChevronLeft,
+                            contentDescription = "Deselect object (Scene Mode)",
+                            selected = false,
+                            onClick = { viewModel.deselectAll() },
+                            testTag = "rail_tool_deselect"
+                        )
+                        FloatingRailToolButton(
+                            icon = Icons.Rounded.NearMe,
+                            contentDescription = "Select tool",
+                            selected = state.editorMode == EditorMode.OBJECT && state.transformTool == TransformTool.SELECT,
+                            onClick = {
+                                viewModel.setEditorMode(EditorMode.OBJECT)
+                                viewModel.setTransformTool(TransformTool.SELECT)
+                            },
+                            testTag = "rail_tool_select"
+                        )
+                        FloatingRailToolButton(
+                            icon = Icons.Rounded.OpenWith,
+                            contentDescription = "Move tool",
+                            selected = state.editorMode == EditorMode.OBJECT && state.transformTool == TransformTool.MOVE,
+                            onClick = {
+                                viewModel.setEditorMode(EditorMode.OBJECT)
+                                viewModel.setTransformTool(TransformTool.MOVE)
+                            },
+                            testTag = "rail_tool_move"
+                        )
+                        FloatingRailToolButton(
+                            icon = Icons.AutoMirrored.Rounded.RotateRight,
+                            contentDescription = "Rotate tool",
+                            selected = state.editorMode == EditorMode.OBJECT && state.transformTool == TransformTool.ROTATE,
+                            onClick = {
+                                viewModel.setEditorMode(EditorMode.OBJECT)
+                                viewModel.setTransformTool(TransformTool.ROTATE)
+                            },
+                            testTag = "rail_tool_rotate"
+                        )
+                        FloatingRailToolButton(
+                            icon = Icons.Rounded.AspectRatio,
+                            contentDescription = "Scale tool",
+                            selected = state.editorMode == EditorMode.OBJECT && state.transformTool == TransformTool.SCALE,
+                            onClick = {
+                                viewModel.setEditorMode(EditorMode.OBJECT)
+                                viewModel.setTransformTool(TransformTool.SCALE)
+                            },
+                            testTag = "rail_tool_scale"
+                        )
+                        FloatingRailToolButton(
+                            icon = Icons.Rounded.Palette,
+                            contentDescription = "Material Swatch Strip",
+                            selected = state.materialStripOpen,
+                            accentColor = StudioCyan,
+                            onClick = { viewModel.toggleMaterialStrip() },
+                            testTag = "rail_tool_material"
+                        )
+                        FloatingRailToolButton(
+                            icon = Icons.Rounded.ContentCopy,
+                            contentDescription = "Duplicate selected",
+                            selected = false,
+                            onClick = { viewModel.duplicateSelectedNode() },
+                            testTag = "rail_tool_copy"
+                        )
+                        FloatingRailToolButton(
+                            icon = if (selectedNode.visible) Icons.Rounded.Visibility else Icons.Rounded.VisibilityOff,
+                            contentDescription = "Toggle visibility",
+                            selected = !selectedNode.visible,
+                            accentColor = KeyframeAmber,
+                            onClick = { viewModel.toggleNodeVisibility(selectedNode.id) },
+                            testTag = "rail_tool_hide"
+                        )
+                        FloatingRailToolButton(
+                            icon = Icons.Rounded.DeleteOutline,
+                            contentDescription = "Delete selected",
+                            selected = false,
+                            accentColor = DangerRed,
+                            onClick = { viewModel.deleteSelectedNode() },
+                            testTag = "rail_tool_delete"
+                        )
+                        HorizontalDivider(color = HairlineBorder, modifier = Modifier.width(28.dp).padding(vertical = 2.dp))
+                        FloatingRailToolButton(
+                            icon = Icons.Rounded.ViewInAr,
+                            contentDescription = "Modeling Edit Mode",
+                            selected = state.editorMode == EditorMode.EDIT,
+                            onClick = {
+                                viewModel.setEditorMode(
+                                    if (state.editorMode == EditorMode.EDIT) EditorMode.OBJECT else EditorMode.EDIT
+                                )
+                            },
+                            testTag = "rail_tool_modeling"
+                        )
+                        FloatingRailToolButton(
+                            icon = Icons.Rounded.FolderOpen,
+                            contentDescription = "Group & Pivot",
+                            selected = state.activeModal == EditorModalSheet.GROUP_PIVOT,
+                            onClick = { viewModel.openModal(EditorModalSheet.GROUP_PIVOT) },
+                            testTag = "rail_tool_group"
+                        )
+                        FloatingRailToolButton(
+                            icon = Icons.Rounded.AutoFixHigh,
+                            contentDescription = "Rigid-Body Physics",
+                            selected = state.activeModal == EditorModalSheet.PHYSICS || selectedNode.physics?.enabled == true,
+                            accentColor = KeyframeAmber,
+                            onClick = { viewModel.openModal(EditorModalSheet.PHYSICS) },
+                            testTag = "rail_tool_physics"
+                        )
+                        FloatingRailToolButton(
+                            icon = Icons.Rounded.AccessibilityNew,
+                            contentDescription = "IK and Bone Pose mode",
+                            selected = state.editorMode == EditorMode.POSE || state.ikEnabled,
+                            accentColor = if (state.ikEnabled) KeyframeAmber else ElectricIndigo,
+                            onClick = {
+                                if (state.editorMode != EditorMode.POSE) {
+                                    viewModel.setEditorMode(EditorMode.POSE)
+                                    if (!state.ikEnabled) viewModel.toggleIkMode()
+                                    viewModel.openInspector(InspectorTab.RIG)
+                                } else {
+                                    viewModel.toggleIkMode()
+                                }
+                            },
+                            testTag = "rail_tool_ik_bone"
+                        )
+                        FloatingRailToolButton(
+                            icon = Icons.Rounded.Animation,
+                            contentDescription = "Full-Body 3D Animations (166)",
+                            selected = state.activeModal == EditorModalSheet.ANIMATION_LIBRARY,
+                            accentColor = StudioCyan,
+                            onClick = { viewModel.openModal(EditorModalSheet.ANIMATION_LIBRARY) },
+                            testTag = "rail_tool_animations"
+                        )
+                        FloatingRailToolButton(
+                            icon = Icons.Rounded.FaceRetouchingNatural,
+                            contentDescription = "Character Control (159)",
+                            selected = state.activeModal == EditorModalSheet.ACTION_CONTROL,
+                            accentColor = StudioCyan,
+                            onClick = { viewModel.openModal(EditorModalSheet.ACTION_CONTROL) },
+                            testTag = "rail_tool_control"
+                        )
+                        FloatingRailToolButton(
+                            icon = Icons.Rounded.CenterFocusStrong,
+                            contentDescription = "Reset Camera",
+                            selected = false,
+                            onClick = {
+                                viewModel.setCameraPreset(CameraPreset.FREE)
+                                viewModel.focusSelectedObject()
+                            },
+                            testTag = "rail_tool_reset_camera"
+                        )
+                    }
                 }
             }
 
-            // Floating Top-Right Studio Controls (Inspector Drawer Toggle, Add/Studio Menu, Camera & Viewports Menu)
+            // Modeling 4-Icon Sub-Mode Rail (Object / Face / Edge / Vertex) when in Edit Mode
+            if (state.editorMode == EditorMode.EDIT) {
+                Surface(
+                    color = PanelNearBlack.copy(alpha = 0.92f),
+                    shape = RoundedCornerShape(12.dp),
+                    border = BorderStroke(1.dp, ElectricIndigo.copy(alpha = 0.7f)),
+                    modifier = Modifier
+                        .align(Alignment.TopCenter)
+                        .padding(top = 10.dp)
+                        .testTag("modeling_submode_rail")
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 4.dp),
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        FloatingRailToolButton(
+                            icon = Icons.Rounded.ViewInAr,
+                            contentDescription = "Object Mode",
+                            selected = false,
+                            onClick = { viewModel.setEditorMode(EditorMode.OBJECT) },
+                            testTag = "submode_object"
+                        )
+                        FloatingRailToolButton(
+                            icon = Icons.Rounded.CropSquare,
+                            contentDescription = "Face Selection Mode",
+                            selected = state.editSubMode == EditSubMode.FACE,
+                            onClick = { viewModel.setEditSubMode(EditSubMode.FACE) },
+                            testTag = "submode_face"
+                        )
+                        FloatingRailToolButton(
+                            icon = Icons.Rounded.LinearScale,
+                            contentDescription = "Edge Selection Mode",
+                            selected = state.editSubMode == EditSubMode.EDGE,
+                            onClick = { viewModel.setEditSubMode(EditSubMode.EDGE) },
+                            testTag = "submode_edge"
+                        )
+                        FloatingRailToolButton(
+                            icon = Icons.Rounded.Grain,
+                            contentDescription = "Vertex Selection Mode",
+                            selected = state.editSubMode == EditSubMode.VERTEX,
+                            onClick = { viewModel.setEditSubMode(EditSubMode.VERTEX) },
+                            testTag = "submode_vertex"
+                        )
+                    }
+                }
+            }
+
+            // Floating Undo / Redo Pill above the bottom-left edge of the Timeline
+            Row(
+                modifier = Modifier
+                    .align(Alignment.BottomStart)
+                    .padding(start = 10.dp, bottom = if (state.materialStripOpen && selectedNode != null) 210.dp else 10.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Surface(
+                    onClick = { viewModel.undo() },
+                    enabled = state.canUndo,
+                    shape = RoundedCornerShape(10.dp),
+                    color = PanelNearBlack.copy(alpha = 0.88f),
+                    border = BorderStroke(1.dp, HairlineBorder),
+                    modifier = Modifier.size(38.dp).testTag("floating_undo_button")
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Rounded.Undo,
+                            contentDescription = "Undo",
+                            tint = if (state.canUndo) TextPrimary else TextMuted.copy(alpha = 0.4f),
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                }
+                Surface(
+                    onClick = { viewModel.redo() },
+                    enabled = state.canRedo,
+                    shape = RoundedCornerShape(10.dp),
+                    color = PanelNearBlack.copy(alpha = 0.88f),
+                    border = BorderStroke(1.dp, HairlineBorder),
+                    modifier = Modifier.size(38.dp).testTag("floating_redo_button")
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Rounded.Redo,
+                            contentDescription = "Redo",
+                            tint = if (state.canRedo) TextPrimary else TextMuted.copy(alpha = 0.4f),
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                }
+            }
+
+            // Floating Top-Right Studio Controls (Outliner Toggle, Inspector Toggle, Add/Studio Menu, Camera Menu)
             Column(
                 modifier = Modifier
                     .align(Alignment.TopEnd)
@@ -528,6 +786,24 @@ fun EditorScreen(
                 horizontalAlignment = Alignment.End,
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
+                // Collapsible Right Scene Outliner Toggle Button
+                Surface(
+                    onClick = { viewModel.toggleOutliner() },
+                    shape = RoundedCornerShape(12.dp),
+                    color = if (state.outlinerOpen) StudioCyan.copy(alpha = 0.25f) else PanelNearBlack.copy(alpha = 0.90f),
+                    border = BorderStroke(1.dp, if (state.outlinerOpen) StudioCyan else HairlineBorder),
+                    modifier = Modifier.size(44.dp).testTag("editor_outliner_toggle")
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = Icons.Rounded.AccountTree,
+                            contentDescription = "Toggle Scene Outliner",
+                            tint = if (state.outlinerOpen) StudioCyan else TextPrimary,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
+                }
+
                 // Inspector Toggle Button (opens collapsible Inspector drawer)
                 Surface(
                     onClick = {
@@ -623,6 +899,46 @@ fun EditorScreen(
                         )
                         HorizontalDivider(color = HairlineBorder)
                         DropdownMenuItem(
+                            text = { Text("Sky & Atmospheric IBL", color = TextPrimary) },
+                            leadingIcon = { Icon(Icons.Rounded.WbSunny, null, tint = KeyframeAmber) },
+                            onClick = {
+                                addMenuExpanded = false
+                                viewModel.openModal(EditorModalSheet.SKY_ENVIRONMENT)
+                            }
+                        )
+                        DropdownMenuItem(
+                            text = { Text("Extruded 3D Text", color = TextPrimary) },
+                            leadingIcon = { Icon(Icons.Rounded.Title, null, tint = TextPrimary) },
+                            onClick = {
+                                addMenuExpanded = false
+                                viewModel.openModal(EditorModalSheet.TEXT_3D)
+                            }
+                        )
+                        DropdownMenuItem(
+                            text = { Text("Media / 3D VFX Plane", color = TextPrimary) },
+                            leadingIcon = { Icon(Icons.Rounded.MovieFilter, null, tint = StudioCyan) },
+                            onClick = {
+                                addMenuExpanded = false
+                                viewModel.openModal(EditorModalSheet.MEDIA_VFX)
+                            }
+                        )
+                        DropdownMenuItem(
+                            text = { Text("Timeline Audio & Lip-Sync", color = TextPrimary) },
+                            leadingIcon = { Icon(Icons.Rounded.AudioFile, null, tint = StudioCyan) },
+                            onClick = {
+                                addMenuExpanded = false
+                                viewModel.openModal(EditorModalSheet.AUDIO_TRACK)
+                            }
+                        )
+                        DropdownMenuItem(
+                            text = { Text("Rigid-Body Physics", color = TextPrimary) },
+                            leadingIcon = { Icon(Icons.Rounded.AutoFixHigh, null, tint = KeyframeAmber) },
+                            onClick = {
+                                addMenuExpanded = false
+                                viewModel.openModal(EditorModalSheet.PHYSICS)
+                            }
+                        )
+                        DropdownMenuItem(
                             text = { Text("3D Background World", color = TextPrimary) },
                             leadingIcon = { Icon(Icons.Rounded.Landscape, null, tint = TextSecondary) },
                             onClick = {
@@ -652,7 +968,7 @@ fun EditorScreen(
                             leadingIcon = { Icon(Icons.Rounded.AccountTree, null, tint = TextSecondary) },
                             onClick = {
                                 addMenuExpanded = false
-                                viewModel.openInspector(InspectorTab.OUTLINER)
+                                viewModel.toggleOutliner()
                             }
                         )
                         HorizontalDivider(color = HairlineBorder)
@@ -775,6 +1091,45 @@ fun EditorScreen(
                         modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp)
                     )
                 }
+            }
+
+            // Floating Bottom Material Swatch Strip (when Material tool is active)
+            if (state.materialStripOpen && selectedNode != null) {
+                MaterialStripPanel(
+                    material = selectedNode.material,
+                    nodeName = selectedNode.name,
+                    onUpdateMaterial = viewModel::updateSelectedMaterial,
+                    onPickTextureSlot = onPickPbrTexture,
+                    onOpenMaterialLibrary = { viewModel.openModal(EditorModalSheet.MATERIAL_LIBRARY) },
+                    onClose = viewModel::toggleMaterialStrip,
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .padding(horizontal = 10.dp, vertical = 8.dp)
+                )
+            }
+
+            // Floating Collapsible Right Scene Outliner Drawer (separate from full Inspector)
+            androidx.compose.animation.AnimatedVisibility(
+                visible = state.outlinerOpen && !state.inspectorOpen,
+                enter = slideInHorizontally { it },
+                exit = slideOutHorizontally { it },
+                modifier = Modifier
+                    .align(Alignment.CenterEnd)
+                    .padding(end = 8.dp, top = 58.dp, bottom = 10.dp)
+            ) {
+                SceneOutlinerPanel(
+                    scene = state.scene,
+                    selectedNodeId = state.selectedNodeId,
+                    multiSelectedNodeIds = state.multiSelectedNodeIds,
+                    onSelectNode = { nId, bId -> viewModel.selectNode(nId, bId) },
+                    onToggleMultiSelect = viewModel::toggleNodeMultiSelect,
+                    onToggleVisibility = viewModel::toggleNodeVisibility,
+                    onRenameNode = viewModel::renameNode,
+                    onAttachToBone = viewModel::attachNodeToBone,
+                    onDetachFromParent = viewModel::detachNodeFromParent,
+                    onGroupSelected = { viewModel.openModal(EditorModalSheet.GROUP_PIVOT) },
+                    onClose = viewModel::toggleOutliner
+                )
             }
 
             // Scrim for dismissing overlay Inspector on compact screens
@@ -1054,6 +1409,88 @@ fun EditorScreen(
                     }
                     Spacer(Modifier.height(12.dp))
                 }
+            }
+        }
+        EditorModalSheet.SKY_ENVIRONMENT -> {
+            ModalBottomSheet(
+                onDismissRequest = { viewModel.closeModal() },
+                sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+                containerColor = PanelNearBlack
+            ) {
+                SkyEnvironmentSheet(
+                    config = state.scene.skyConfig,
+                    onSelectPreset = viewModel::applySkyEnvironmentPreset,
+                    onUpdateConfig = viewModel::updateSkyEnvironmentConfig
+                )
+            }
+        }
+        EditorModalSheet.TEXT_3D -> {
+            ModalBottomSheet(
+                onDismissRequest = { viewModel.closeModal() },
+                sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+                containerColor = PanelNearBlack
+            ) {
+                Text3DToolSheet(
+                    selectedNode = selectedNode,
+                    onAddText3D = viewModel::add3DTextNode,
+                    onUpdateSelectedText3D = viewModel::updateSelectedText3D
+                )
+            }
+        }
+        EditorModalSheet.MEDIA_VFX -> {
+            ModalBottomSheet(
+                onDismissRequest = { viewModel.closeModal() },
+                sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+                containerColor = PanelNearBlack
+            ) {
+                MediaVfxSheet(
+                    selectedNode = selectedNode,
+                    onPickImageOrVideo = onPickMediaVfx,
+                    onAddProceduralVfx = viewModel::addProceduralVfxPlane,
+                    onUpdateMediaPlane = viewModel::updateSelectedMediaPlane
+                )
+            }
+        }
+        EditorModalSheet.AUDIO_TRACK -> {
+            ModalBottomSheet(
+                onDismissRequest = { viewModel.closeModal() },
+                sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+                containerColor = PanelNearBlack
+            ) {
+                AudioTrackSheet(
+                    audioTrack = state.scene.audioTrack,
+                    onImportAudio = onImportAudioTrack,
+                    onUpdateAudio = viewModel::updateAudioTrack,
+                    onRemoveAudio = viewModel::removeAudioTrack
+                )
+            }
+        }
+        EditorModalSheet.GROUP_PIVOT -> {
+            ModalBottomSheet(
+                onDismissRequest = { viewModel.closeModal() },
+                sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+                containerColor = PanelNearBlack
+            ) {
+                GroupAndPivotSheet(
+                    selectedNode = selectedNode,
+                    multiSelectedCount = state.multiSelectedNodeIds.size,
+                    onGroupSelected = viewModel::groupSelectedNodes,
+                    onUngroupSelected = viewModel::ungroupSelectedNode,
+                    onRecenterPivot = viewModel::recenterSelectedPivot
+                )
+            }
+        }
+        EditorModalSheet.PHYSICS -> {
+            ModalBottomSheet(
+                onDismissRequest = { viewModel.closeModal() },
+                sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+                containerColor = PanelNearBlack
+            ) {
+                PhysicsToolSheet(
+                    selectedNode = selectedNode,
+                    onUpdatePhysics = viewModel::updateSelectedPhysics,
+                    onBakePhysics = viewModel::bakePhysicsSimulationToTimeline
+                )
             }
         }
         EditorModalSheet.EXPORT -> {

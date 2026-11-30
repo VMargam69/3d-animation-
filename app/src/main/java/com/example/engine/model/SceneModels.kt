@@ -50,8 +50,168 @@ enum class NodeType {
     MESH,
     CHARACTER,
     LIGHT,
-    CAMERA
+    CAMERA,
+    TEXT_3D,
+    MEDIA_PLANE,
+    GROUP
 }
+
+enum class CullMode(val label: String) {
+    AUTO("Auto"),
+    FRONT("Front"),
+    BACK("Back"),
+    NONE("Double-Sided")
+}
+
+enum class PivotMode(val label: String) {
+    CENTER("Center"),
+    BOTTOM("Bottom"),
+    CUSTOM("Custom")
+}
+
+enum class ChromaKeyMode(val label: String) {
+    NONE("Opaque"),
+    BLACK("Black Key"),
+    GREEN("Green Screen")
+}
+
+enum class PhysicsBodyType(val label: String) {
+    STATIC("Static Floor"),
+    DYNAMIC("Dynamic Body")
+}
+
+enum class SkyEnvironmentPreset(
+    val label: String,
+    val backdrop: BackdropPreset,
+    val sunElevationDeg: Float,
+    val sunAzimuthDeg: Float,
+    val sunIntensity: Float,
+    val iblIntensity: Float,
+    val fogDistance: Float,
+    val fogOpacity: Float,
+    val fogColorHex: Long,
+    val showHorizonHills: Boolean = false,
+    val showStudioGrid: Boolean = true
+) {
+    STUDIO_DARK_GRID(
+        label = "Studio Dark Grid",
+        backdrop = BackdropPreset.STUDIO_DARK,
+        sunElevationDeg = 48f,
+        sunAzimuthDeg = 35f,
+        sunIntensity = 88_000f,
+        iblIntensity = 24_000f,
+        fogDistance = 42f,
+        fogOpacity = 0.0f,
+        fogColorHex = 0xFF232B3D,
+        showHorizonHills = false,
+        showStudioGrid = true
+    ),
+    VILLAGE_SUNSET(
+        label = "Village Sunset",
+        backdrop = BackdropPreset.VILLAGE_SUNSET,
+        sunElevationDeg = 26f,
+        sunAzimuthDeg = -35f,
+        sunIntensity = 96_000f,
+        iblIntensity = 26_000f,
+        fogDistance = 30f,
+        fogOpacity = 0.35f,
+        fogColorHex = 0xFFE69B5C,
+        showHorizonHills = true,
+        showStudioGrid = false
+    ),
+    BRIGHT_DAYLIGHT(
+        label = "Bright Daylight",
+        backdrop = BackdropPreset.FOREST_MEADOW,
+        sunElevationDeg = 54f,
+        sunAzimuthDeg = 32f,
+        sunIntensity = 105_000f,
+        iblIntensity = 28_000f,
+        fogDistance = 42f,
+        fogOpacity = 0.25f,
+        fogColorHex = 0xFFB8E1FF,
+        showHorizonHills = true,
+        showStudioGrid = false
+    ),
+    NIGHT_MOON(
+        label = "Night Moon",
+        backdrop = BackdropPreset.SPACE_ARENA,
+        sunElevationDeg = 42f,
+        sunAzimuthDeg = -45f,
+        sunIntensity = 52_000f,
+        iblIntensity = 18_000f,
+        fogDistance = 32f,
+        fogOpacity = 0.32f,
+        fogColorHex = 0xFF1D2D52,
+        showHorizonHills = true,
+        showStudioGrid = false
+    ),
+    OCEAN_HORIZON(
+        label = "Ocean Horizon",
+        backdrop = BackdropPreset.TWILIGHT_CITY,
+        sunElevationDeg = 36f,
+        sunAzimuthDeg = 42f,
+        sunIntensity = 94_000f,
+        iblIntensity = 26_000f,
+        fogDistance = 34f,
+        fogOpacity = 0.28f,
+        fogColorHex = 0xFF7DD3FC,
+        showHorizonHills = false,
+        showStudioGrid = false
+    )
+}
+
+data class SkyEnvironmentConfig(
+    val preset: SkyEnvironmentPreset = SkyEnvironmentPreset.STUDIO_DARK_GRID,
+    val sunElevationDeg: Float = preset.sunElevationDeg,
+    val sunAzimuthDeg: Float = preset.sunAzimuthDeg,
+    val sunIntensity: Float = preset.sunIntensity,
+    val iblIntensity: Float = preset.iblIntensity,
+    val fogEnabled: Boolean = preset != SkyEnvironmentPreset.STUDIO_DARK_GRID,
+    val fogDistance: Float = preset.fogDistance,
+    val fogOpacity: Float = preset.fogOpacity,
+    val bloomStrength: Float = if (preset == SkyEnvironmentPreset.STUDIO_DARK_GRID) 0.0f else 0.12f,
+    val exposure: Float = 1.0f
+)
+
+data class Text3DData(
+    val text: String = "YOUR TEXT",
+    val depth: Float = 0.24f,
+    val fontSize: Float = 0.65f,
+    val bevel: Float = 0.03f,
+    val bold: Boolean = true
+)
+
+data class MediaPlaneData(
+    val mediaUri: String? = null,
+    val localCachePath: String? = null,
+    val isVideo: Boolean = false,
+    val chromaKeyMode: ChromaKeyMode = ChromaKeyMode.NONE,
+    val chromaThreshold: Float = 0.18f,
+    val billboard: Boolean = false,
+    val emissiveBoost: Float = 1.0f,
+    val aspectRatio: Float = 16f / 9f
+)
+
+data class PhysicsBodyData(
+    val enabled: Boolean = false,
+    val bodyType: PhysicsBodyType = PhysicsBodyType.DYNAMIC,
+    val mass: Float = 1.0f,
+    val bounciness: Float = 0.45f,
+    val friction: Float = 0.35f,
+    val gravityScale: Float = 1.0f,
+    val initialVelocity: Vec3 = Vec3.ZERO
+)
+
+data class AudioTrackData(
+    val uri: String? = null,
+    val localCachePath: String? = null,
+    val displayName: String = "Audio Track",
+    val durationMs: Long = 0L,
+    val volume: Float = 1.0f,
+    val muted: Boolean = false,
+    val driveAutoLipSync: Boolean = true,
+    val waveformPeaks: List<Float> = emptyList()
+)
 
 enum class PrimitiveKind(val label: String) {
     CUBE("Cube"),
@@ -182,7 +342,8 @@ enum class PbrChannelSlot(val label: String) {
     ALBEDO("Albedo"),
     METALLIC("Metallic"),
     ROUGHNESS("Roughness"),
-    NORMAL("Normal")
+    NORMAL("Normal"),
+    REFLECTION("Reflection")
 }
 
 enum class BackdropPreset(
@@ -192,14 +353,14 @@ enum class BackdropPreset(
     val groundHex: Long,
     val sunColorHex: Long
 ) {
-    STUDIO_DARK("Studio Dark", 0xFF0B0E17, 0xFF171E30, 0xFF0A0C12, 0xFF6366F1),
+    STUDIO_DARK("Studio Dark", 0xFF1E2433, 0xFF2B3448, 0xFF181E2B, 0xFFFFFBF2),
     VILLAGE_SUNSET("Village Sunset", 0xFF432357, 0xFFF59E0B, 0xFF5C3A21, 0xFFFDE68A),
-    TWILIGHT_CITY("Twilight City", 0xFF0D1433, 0xFF312E81, 0xFF0F172A, 0xFF22D3EE),
-    FOREST_MEADOW("Forest Meadow", 0xFF2563EB, 0xFF93C5FD, 0xFF1E3A24, 0xFFFEF08A),
-    CYBER_NEON("Cyber Runway", 0xFF09051A, 0xFF3B0764, 0xFF070A14, 0xFF22D3EE),
-    ROYAL_COURTYARD("Royal Castle", 0xFF1E1B4B, 0xFF7C2D12, 0xFF27272A, 0xFFFB923C),
+    TWILIGHT_CITY("Twilight City", 0xFF182952, 0xFF3B66A8, 0xFF1B2A44, 0xFFE0F2FE),
+    FOREST_MEADOW("Forest Meadow", 0xFF2563EB, 0xFF93C5FD, 0xFF2D5A36, 0xFFFFFBE0),
+    CYBER_NEON("Cyber Runway", 0xFF110A2E, 0xFF4C1D95, 0xFF14182E, 0xFFCFFAFE),
+    ROYAL_COURTYARD("Royal Castle", 0xFF26235C, 0xFF9A3E1D, 0xFF36363D, 0xFFFED7AA),
     DESERT_DUNES("Desert Dunes", 0xFF1D4ED8, 0xFFFDBA74, 0xFFB45309, 0xFFFEF3C7),
-    SPACE_ARENA("Starlight Space", 0xFF02040A, 0xFF1E1B4B, 0xFF050816, 0xFF38BDF8)
+    SPACE_ARENA("Starlight Space", 0xFF0E1733, 0xFF243B6B, 0xFF131D38, 0xFFE0F2FE)
 }
 
 enum class SkinPreset(
@@ -269,11 +430,15 @@ data class MaterialData(
     val metallicMapPath: String? = null,
     val roughnessMapPath: String? = null,
     val normalMapPath: String? = null,
+    val reflectionMapPath: String? = null,
     val normalStrength: Float = 1.0f,
     val uvScale: Float = 1.0f,
     val subsurface: Float = 0.0f,
     val skinPreset: String? = null,
-    val shaderStyle: String = "PBR"
+    val shaderStyle: String = "PBR",
+    val pixelBlend: Boolean = true,
+    val cullMode: CullMode = CullMode.AUTO,
+    val unlit: Boolean = false
 )
 
 data class MeshData(
@@ -416,10 +581,12 @@ data class CameraData(
 data class SceneNode(
     val id: String = UUID.randomUUID().toString(),
     val parentId: String? = null,
+    val parentBoneId: String? = null,
     val name: String,
     val nodeType: NodeType,
     val primitiveKind: PrimitiveKind = PrimitiveKind.CUSTOM,
     val transform: Transform3D = Transform3D(),
+    val pivotOffset: Vec3 = Vec3.ZERO,
     val visible: Boolean = true,
     val locked: Boolean = false,
     val mesh: MeshData? = null,
@@ -427,6 +594,9 @@ data class SceneNode(
     val skeleton: SkeletonData? = null,
     val light: LightData? = null,
     val camera: CameraData? = null,
+    val textData: Text3DData? = null,
+    val mediaPlane: MediaPlaneData? = null,
+    val physics: PhysicsBodyData? = null,
     val categoryTag: String = CharacterCategory.CUSTOM.name,
     val sourceFormat: String? = null
 )
@@ -486,6 +656,8 @@ data class SceneDocument(
     val timeline: TimelineState = TimelineState(),
     val viewportCamera: ViewportCameraState = ViewportCameraState(),
     val backdropPreset: BackdropPreset = BackdropPreset.STUDIO_DARK,
+    val skyConfig: SkyEnvironmentConfig = SkyEnvironmentConfig(),
+    val audioTrack: AudioTrackData? = null,
     val ambientColor: Long = 0xFF1A2035,
     val ambientIntensity: Float = 0.35f,
     val updatedAt: Long = System.currentTimeMillis()

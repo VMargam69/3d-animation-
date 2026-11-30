@@ -47,6 +47,12 @@ enum class EditorModalSheet {
     POSE_LIBRARY,
     MATERIAL_LIBRARY,
     ADD_PRIMITIVE,
+    SKY_ENVIRONMENT,
+    TEXT_3D,
+    MEDIA_VFX,
+    AUDIO_TRACK,
+    GROUP_PIVOT,
+    PHYSICS,
     EXPORT,
     BLENDER_GUIDE
 }
@@ -95,6 +101,9 @@ data class StudioUiState(
     val pendingPbrSlot: PbrChannelSlot = PbrChannelSlot.ALBEDO,
     val inspectorOpen: Boolean = false,
     val inspectorTab: InspectorTab = InspectorTab.TRANSFORM,
+    val outlinerOpen: Boolean = false,
+    val materialStripOpen: Boolean = false,
+    val multiSelectedNodeIds: Set<String> = emptySet(),
     val activeModal: EditorModalSheet = EditorModalSheet.NONE,
     val canUndo: Boolean = false,
     val canRedo: Boolean = false,

@@ -1,22 +1,31 @@
 package com.example.data
 
 import com.example.engine.model.AnimationClipTrack
+import com.example.engine.model.AudioTrackData
 import com.example.engine.model.BackdropPreset
 import com.example.engine.model.BoneNode
 import com.example.engine.model.CameraData
 import com.example.engine.model.CameraPreset
+import com.example.engine.model.ChromaKeyMode
+import com.example.engine.model.CullMode
 import com.example.engine.model.InterpolationType
 import com.example.engine.model.Keyframe
 import com.example.engine.model.KeyframeProperty
 import com.example.engine.model.LightData
 import com.example.engine.model.LightType
 import com.example.engine.model.MaterialData
+import com.example.engine.model.MediaPlaneData
 import com.example.engine.model.MeshData
 import com.example.engine.model.NodeType
+import com.example.engine.model.PhysicsBodyData
+import com.example.engine.model.PhysicsBodyType
 import com.example.engine.model.PrimitiveKind
 import com.example.engine.model.SceneDocument
 import com.example.engine.model.SceneNode
 import com.example.engine.model.SkeletonData
+import com.example.engine.model.SkyEnvironmentConfig
+import com.example.engine.model.SkyEnvironmentPreset
+import com.example.engine.model.Text3DData
 import com.example.engine.model.TimelineState
 import com.example.engine.model.Transform3D
 import com.example.engine.model.Vec3
@@ -33,6 +42,30 @@ object SceneSerializer {
             put("projectId", doc.projectId)
             put("projectName", doc.projectName)
             put("backdropPreset", doc.backdropPreset.name)
+            put("skyConfig", JSONObject().apply {
+                put("preset", doc.skyConfig.preset.name)
+                put("sunElevationDeg", doc.skyConfig.sunElevationDeg.toDouble())
+                put("sunAzimuthDeg", doc.skyConfig.sunAzimuthDeg.toDouble())
+                put("sunIntensity", doc.skyConfig.sunIntensity.toDouble())
+                put("iblIntensity", doc.skyConfig.iblIntensity.toDouble())
+                put("fogEnabled", doc.skyConfig.fogEnabled)
+                put("fogDistance", doc.skyConfig.fogDistance.toDouble())
+                put("fogOpacity", doc.skyConfig.fogOpacity.toDouble())
+                put("bloomStrength", doc.skyConfig.bloomStrength.toDouble())
+                put("exposure", doc.skyConfig.exposure.toDouble())
+            })
+            doc.audioTrack?.let { audio ->
+                put("audioTrack", JSONObject().apply {
+                    if (audio.uri != null) put("uri", audio.uri)
+                    if (audio.localCachePath != null) put("localCachePath", audio.localCachePath)
+                    put("displayName", audio.displayName)
+                    put("durationMs", audio.durationMs)
+                    put("volume", audio.volume.toDouble())
+                    put("muted", audio.muted)
+                    put("driveAutoLipSync", audio.driveAutoLipSync)
+                    put("waveformPeaks", JSONArray(audio.waveformPeaks.map { it.toDouble() }))
+                })
+            }
             put("ambientColor", doc.ambientColor)
             put("ambientIntensity", doc.ambientIntensity.toDouble())
             put("updatedAt", doc.updatedAt)
@@ -174,13 +207,56 @@ object SceneSerializer {
             )
         } else TimelineState()
 
+        val backdropPreset = runCatching {
+            BackdropPreset.valueOf(root.optString("backdropPreset", "STUDIO_DARK"))
+        }.getOrDefault(BackdropPreset.STUDIO_DARK)
+
+        val skyObj = root.optJSONObject("skyConfig")
+        val skyConfig = if (skyObj != null) {
+            val preset = runCatching {
+                SkyEnvironmentPreset.valueOf(skyObj.optString("preset", SkyEnvironmentPreset.STUDIO_DARK_GRID.name))
+            }.getOrDefault(SkyEnvironmentPreset.STUDIO_DARK_GRID)
+            SkyEnvironmentConfig(
+                preset = preset,
+                sunElevationDeg = skyObj.optDouble("sunElevationDeg", preset.sunElevationDeg.toDouble()).toFloat(),
+                sunAzimuthDeg = skyObj.optDouble("sunAzimuthDeg", preset.sunAzimuthDeg.toDouble()).toFloat(),
+                sunIntensity = skyObj.optDouble("sunIntensity", preset.sunIntensity.toDouble()).toFloat(),
+                iblIntensity = skyObj.optDouble("iblIntensity", preset.iblIntensity.toDouble()).toFloat(),
+                fogEnabled = skyObj.optBoolean("fogEnabled", true),
+                fogDistance = skyObj.optDouble("fogDistance", preset.fogDistance.toDouble()).toFloat(),
+                fogOpacity = skyObj.optDouble("fogOpacity", preset.fogOpacity.toDouble()).toFloat(),
+                bloomStrength = skyObj.optDouble("bloomStrength", 0.14).toFloat(),
+                exposure = skyObj.optDouble("exposure", 1.0).toFloat()
+            )
+        } else SkyEnvironmentConfig()
+
+        val audioObj = root.optJSONObject("audioTrack")
+        val audioTrack = if (audioObj != null) {
+            val peaks = mutableListOf<Float>()
+            audioObj.optJSONArray("waveformPeaks")?.let { arr ->
+                for (i in 0 until arr.length()) peaks += arr.optDouble(i, 0.0).toFloat()
+            }
+            AudioTrackData(
+                uri = if (audioObj.has("uri")) audioObj.optString("uri") else null,
+                localCachePath = if (audioObj.has("localCachePath")) audioObj.optString("localCachePath") else null,
+                displayName = audioObj.optString("displayName", "Audio Track"),
+                durationMs = audioObj.optLong("durationMs", 0L),
+                volume = audioObj.optDouble("volume", 1.0).toFloat(),
+                muted = audioObj.optBoolean("muted", false),
+                driveAutoLipSync = audioObj.optBoolean("driveAutoLipSync", true),
+                waveformPeaks = peaks
+            )
+        } else null
+
         return SceneDocument(
             projectId = root.optString("projectId"),
             projectName = root.optString("projectName", "Untitled Scene"),
             nodes = nodes,
             timeline = timeline,
             viewportCamera = cam,
-            backdropPreset = runCatching { BackdropPreset.valueOf(root.optString("backdropPreset", "STUDIO_DARK")) }.getOrDefault(BackdropPreset.STUDIO_DARK),
+            backdropPreset = backdropPreset,
+            skyConfig = skyConfig,
+            audioTrack = audioTrack,
             ambientColor = root.optLong("ambientColor", 0xFF1A2035),
             ambientIntensity = root.optDouble("ambientIntensity", 0.35).toFloat(),
             updatedAt = root.optLong("updatedAt", System.currentTimeMillis())
@@ -190,6 +266,7 @@ object SceneSerializer {
     fun serializeNode(node: SceneNode): JSONObject = JSONObject().apply {
         put("id", node.id)
         if (node.parentId != null) put("parentId", node.parentId)
+        if (node.parentBoneId != null) put("parentBoneId", node.parentBoneId)
         put("name", node.name)
         put("nodeType", node.nodeType.name)
         put("primitiveKind", node.primitiveKind.name)
@@ -197,6 +274,7 @@ object SceneSerializer {
         put("locked", node.locked)
         put("categoryTag", node.categoryTag)
         if (node.sourceFormat != null) put("sourceFormat", node.sourceFormat)
+        if (node.pivotOffset != Vec3.ZERO) put("pivotOffset", vec3ToJson(node.pivotOffset))
         put("transform", JSONObject().apply {
             put("position", vec3ToJson(node.transform.position))
             put("rotation", vec3ToJson(node.transform.rotation))
@@ -214,11 +292,15 @@ object SceneSerializer {
             if (node.material.metallicMapPath != null) put("metallicMapPath", node.material.metallicMapPath)
             if (node.material.roughnessMapPath != null) put("roughnessMapPath", node.material.roughnessMapPath)
             if (node.material.normalMapPath != null) put("normalMapPath", node.material.normalMapPath)
+            if (node.material.reflectionMapPath != null) put("reflectionMapPath", node.material.reflectionMapPath)
             put("normalStrength", node.material.normalStrength.toDouble())
             put("uvScale", node.material.uvScale.toDouble())
             put("subsurface", node.material.subsurface.toDouble())
             if (node.material.skinPreset != null) put("skinPreset", node.material.skinPreset)
             put("shaderStyle", node.material.shaderStyle)
+            put("pixelBlend", node.material.pixelBlend)
+            put("cullMode", node.material.cullMode.name)
+            put("unlit", node.material.unlit)
         })
         node.mesh?.let { m ->
             put("mesh", JSONObject().apply {
@@ -267,6 +349,38 @@ object SceneSerializer {
                 put("isActive", c.isActive)
             })
         }
+        node.textData?.let { td ->
+            put("textData", JSONObject().apply {
+                put("text", td.text)
+                put("depth", td.depth.toDouble())
+                put("fontSize", td.fontSize.toDouble())
+                put("bevel", td.bevel.toDouble())
+                put("bold", td.bold)
+            })
+        }
+        node.mediaPlane?.let { mp ->
+            put("mediaPlane", JSONObject().apply {
+                if (mp.mediaUri != null) put("mediaUri", mp.mediaUri)
+                if (mp.localCachePath != null) put("localCachePath", mp.localCachePath)
+                put("isVideo", mp.isVideo)
+                put("chromaKeyMode", mp.chromaKeyMode.name)
+                put("chromaThreshold", mp.chromaThreshold.toDouble())
+                put("billboard", mp.billboard)
+                put("emissiveBoost", mp.emissiveBoost.toDouble())
+                put("aspectRatio", mp.aspectRatio.toDouble())
+            })
+        }
+        node.physics?.let { ph ->
+            put("physics", JSONObject().apply {
+                put("enabled", ph.enabled)
+                put("bodyType", ph.bodyType.name)
+                put("mass", ph.mass.toDouble())
+                put("bounciness", ph.bounciness.toDouble())
+                put("friction", ph.friction.toDouble())
+                put("gravityScale", ph.gravityScale.toDouble())
+                put("initialVelocity", vec3ToJson(ph.initialVelocity))
+            })
+        }
     }
 
     fun deserializeNode(o: JSONObject): SceneNode {
@@ -293,11 +407,15 @@ object SceneSerializer {
                 metallicMapPath = if (matObj.has("metallicMapPath")) matObj.optString("metallicMapPath") else null,
                 roughnessMapPath = if (matObj.has("roughnessMapPath")) matObj.optString("roughnessMapPath") else null,
                 normalMapPath = if (matObj.has("normalMapPath")) matObj.optString("normalMapPath") else null,
+                reflectionMapPath = if (matObj.has("reflectionMapPath")) matObj.optString("reflectionMapPath") else null,
                 normalStrength = matObj.optDouble("normalStrength", 1.0).toFloat(),
                 uvScale = matObj.optDouble("uvScale", 1.0).toFloat(),
                 subsurface = matObj.optDouble("subsurface", 0.0).toFloat(),
                 skinPreset = if (matObj.has("skinPreset")) matObj.optString("skinPreset") else null,
-                shaderStyle = matObj.optString("shaderStyle", "PBR")
+                shaderStyle = matObj.optString("shaderStyle", "PBR"),
+                pixelBlend = matObj.optBoolean("pixelBlend", true),
+                cullMode = runCatching { CullMode.valueOf(matObj.optString("cullMode", "AUTO")) }.getOrDefault(CullMode.AUTO),
+                unlit = matObj.optBoolean("unlit", false)
             )
         } else MaterialData()
 
@@ -358,13 +476,53 @@ object SceneSerializer {
             )
         } else null
 
+        val textObj = o.optJSONObject("textData")
+        val textData = if (textObj != null) {
+            Text3DData(
+                text = textObj.optString("text", "YOUR TEXT"),
+                depth = textObj.optDouble("depth", 0.24).toFloat(),
+                fontSize = textObj.optDouble("fontSize", 0.65).toFloat(),
+                bevel = textObj.optDouble("bevel", 0.03).toFloat(),
+                bold = textObj.optBoolean("bold", true)
+            )
+        } else null
+
+        val mediaObj = o.optJSONObject("mediaPlane")
+        val mediaPlane = if (mediaObj != null) {
+            MediaPlaneData(
+                mediaUri = if (mediaObj.has("mediaUri")) mediaObj.optString("mediaUri") else null,
+                localCachePath = if (mediaObj.has("localCachePath")) mediaObj.optString("localCachePath") else null,
+                isVideo = mediaObj.optBoolean("isVideo", false),
+                chromaKeyMode = runCatching { ChromaKeyMode.valueOf(mediaObj.optString("chromaKeyMode", "NONE")) }.getOrDefault(ChromaKeyMode.NONE),
+                chromaThreshold = mediaObj.optDouble("chromaThreshold", 0.18).toFloat(),
+                billboard = mediaObj.optBoolean("billboard", false),
+                emissiveBoost = mediaObj.optDouble("emissiveBoost", 1.0).toFloat(),
+                aspectRatio = mediaObj.optDouble("aspectRatio", 16.0 / 9.0).toFloat()
+            )
+        } else null
+
+        val physObj = o.optJSONObject("physics")
+        val physics = if (physObj != null) {
+            PhysicsBodyData(
+                enabled = physObj.optBoolean("enabled", false),
+                bodyType = runCatching { PhysicsBodyType.valueOf(physObj.optString("bodyType", "DYNAMIC")) }.getOrDefault(PhysicsBodyType.DYNAMIC),
+                mass = physObj.optDouble("mass", 1.0).toFloat(),
+                bounciness = physObj.optDouble("bounciness", 0.45).toFloat(),
+                friction = physObj.optDouble("friction", 0.35).toFloat(),
+                gravityScale = physObj.optDouble("gravityScale", 1.0).toFloat(),
+                initialVelocity = jsonToVec3(physObj.optJSONArray("initialVelocity"), Vec3.ZERO)
+            )
+        } else null
+
         return SceneNode(
             id = o.optString("id"),
             parentId = if (o.has("parentId")) o.optString("parentId") else null,
+            parentBoneId = if (o.has("parentBoneId")) o.optString("parentBoneId") else null,
             name = o.optString("name", "Object"),
             nodeType = runCatching { NodeType.valueOf(o.optString("nodeType")) }.getOrDefault(NodeType.MESH),
             primitiveKind = runCatching { PrimitiveKind.valueOf(o.optString("primitiveKind")) }.getOrDefault(PrimitiveKind.CUSTOM),
             transform = transform,
+            pivotOffset = jsonToVec3(o.optJSONArray("pivotOffset"), Vec3.ZERO),
             visible = o.optBoolean("visible", true),
             locked = o.optBoolean("locked", false),
             mesh = mesh,
@@ -372,6 +530,9 @@ object SceneSerializer {
             skeleton = skeleton,
             light = light,
             camera = camera,
+            textData = textData,
+            mediaPlane = mediaPlane,
+            physics = physics,
             categoryTag = o.optString("categoryTag", "CUSTOM"),
             sourceFormat = if (o.has("sourceFormat")) o.optString("sourceFormat") else null
         )

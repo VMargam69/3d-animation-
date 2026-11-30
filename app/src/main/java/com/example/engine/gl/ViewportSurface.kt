@@ -1,304 +1,428 @@
 package com.example.engine.gl
 
+import android.annotation.SuppressLint
 import android.opengl.GLSurfaceView
-import androidx.compose.foundation.gestures.awaitEachGesture
-import androidx.compose.foundation.gestures.awaitFirstDown
-import androidx.compose.foundation.gestures.calculateCentroid
-import androidx.compose.foundation.gestures.calculatePan
-import androidx.compose.foundation.gestures.calculateRotation
-import androidx.compose.foundation.gestures.calculateZoom
-import androidx.compose.foundation.layout.Box
+import android.view.Choreographer
+import android.view.MotionEvent
+import android.view.ScaleGestureDetector
+import android.view.SurfaceView
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.input.pointer.positionChanged
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
-import com.example.engine.model.EditorMode
+import com.example.engine.animation.AnimationEvaluator
+import com.example.engine.filament.FilamentSceneRenderer
+import com.example.engine.filament.GizmoAxisHit
 import com.example.engine.model.IkLimb
+import com.example.engine.model.TransformTool
 import com.example.engine.model.Vec3
-import javax.microedition.khronos.egl.EGL10
-import javax.microedition.khronos.egl.EGLConfig
-import javax.microedition.khronos.egl.EGLDisplay
-import kotlin.math.abs
+import kotlin.math.hypot
 
 /**
- * Custom EGLConfigChooser requesting 24-bit depth + 4x MSAA for anti-aliased live 3D rendering,
- * gracefully falling back to 2x MSAA / 24-bit depth / 16-bit depth across all Android GPUs.
+ * High-performance Google Filament PBR 3D Viewport Surface (with automatic graceful OpenGL ES 3.0
+ * fallback on headless/Robolectric or legacy devices lacking native Filament `.so` support).
+ *
+ * Touch gesture contract:
+ * - 1-finger tap: Pick object / bone / IK handle
+ * - 1-finger drag on 3D Move/Rotate/Scale Gizmo axis: Smooth axis-constrained transform
+ * - 1-finger drag on IK Handle / Ground Root Ring / Eye Look-At: Live 3D pose manipulation
+ * - 1-finger drag on empty space: Orbit camera
+ * - 2-finger pinch + drag: Zoom & Pan simultaneously
+ * - 3-finger drag: Pan camera
+ * - Double-tap: Frame selected object
  */
-private class StudioEglConfigChooser : GLSurfaceView.EGLConfigChooser {
-    override fun chooseConfig(egl: EGL10, display: EGLDisplay): EGLConfig {
-        val attempts = listOf(
-            intArrayOf(
-                EGL10.EGL_RED_SIZE, 8, EGL10.EGL_GREEN_SIZE, 8, EGL10.EGL_BLUE_SIZE, 8, EGL10.EGL_ALPHA_SIZE, 8,
-                EGL10.EGL_DEPTH_SIZE, 24, EGL10.EGL_RENDERABLE_TYPE, 4,
-                EGL10.EGL_SAMPLE_BUFFERS, 1, EGL10.EGL_SAMPLES, 4, EGL10.EGL_NONE
-            ),
-            intArrayOf(
-                EGL10.EGL_RED_SIZE, 8, EGL10.EGL_GREEN_SIZE, 8, EGL10.EGL_BLUE_SIZE, 8, EGL10.EGL_ALPHA_SIZE, 8,
-                EGL10.EGL_DEPTH_SIZE, 24, EGL10.EGL_RENDERABLE_TYPE, 4,
-                EGL10.EGL_SAMPLE_BUFFERS, 1, EGL10.EGL_SAMPLES, 2, EGL10.EGL_NONE
-            ),
-            intArrayOf(
-                EGL10.EGL_RED_SIZE, 8, EGL10.EGL_GREEN_SIZE, 8, EGL10.EGL_BLUE_SIZE, 8, EGL10.EGL_ALPHA_SIZE, 8,
-                EGL10.EGL_DEPTH_SIZE, 24, EGL10.EGL_RENDERABLE_TYPE, 4, EGL10.EGL_NONE
-            ),
-            intArrayOf(
-                EGL10.EGL_RED_SIZE, 8, EGL10.EGL_GREEN_SIZE, 8, EGL10.EGL_BLUE_SIZE, 8, EGL10.EGL_ALPHA_SIZE, 8,
-                EGL10.EGL_DEPTH_SIZE, 16, EGL10.EGL_RENDERABLE_TYPE, 4, EGL10.EGL_NONE
-            ),
-            intArrayOf(
-                EGL10.EGL_DEPTH_SIZE, 16, EGL10.EGL_RENDERABLE_TYPE, 4, EGL10.EGL_NONE
-            ),
-            intArrayOf(EGL10.EGL_NONE)
-        )
-        val numConfig = IntArray(1)
-        val configs = arrayOfNulls<EGLConfig>(1)
-        for (spec in attempts) {
-            if (egl.eglChooseConfig(display, spec, configs, 1, numConfig) && numConfig[0] > 0 && configs[0] != null) {
-                return configs[0]!!
-            }
-        }
-        error("No compatible OpenGL ES 3.0 EGLConfig found for 3D viewport")
-    }
-}
-
-/**
- * Fluid gesture-based 3D Viewport Navigation Surface:
- * - 1-Finger Drag: Direct 3D IK diamond handle manipulation (when touching handle) or smooth camera orbit
- * - 1-Finger Tap / Double-Tap: Raycast object/bone selection or auto-focus selected object
- * - 2-Finger Pinch: Smooth pinch-to-zoom camera dolly
- * - 2-Finger Rotate: Two-finger twist and arc-rotate camera around subject
- * - 3-Finger Pan: Smooth three-finger screen-plane camera pan
- */
+@SuppressLint("ClickableViewAccessibility")
 @Composable
 fun ViewportSurface(
     renderConfig: RenderConfig,
     isPlaying: Boolean,
     onOrbit: (deltaYaw: Float, deltaPitch: Float) -> Unit,
     onPan: (deltaX: Float, deltaY: Float) -> Unit,
-    onZoom: (zoomFactor: Float) -> Unit,
+    onZoom: (factor: Float) -> Unit,
     onSelectNodeOrBone: (nodeId: String?, boneId: String?) -> Unit,
-    onSelectIkLimb: ((nodeId: String, limb: IkLimb) -> Unit)? = null,
-    onDragIkHandle: ((nodeId: String, limb: IkLimb, targetWorldPos: Vec3) -> Unit)? = null,
-    onDoubleTapFocus: (() -> Unit)? = null,
-    onGestureHintChanged: ((String?) -> Unit)? = null,
+    onSelectIkLimb: (nodeId: String, limb: IkLimb) -> Unit = { _, _ -> },
+    onDragIkHandle: (nodeId: String, limb: IkLimb, worldTarget: Vec3) -> Unit = { _, _, _ -> },
+    onDragGizmo: (axis: GizmoAxisHit, tool: TransformTool, worldDelta: Vec3, screenDx: Float, screenDy: Float) -> Unit = { _, _, _, _, _ -> },
+    onDoubleTapFocus: () -> Unit,
+    onGestureHintChanged: (String?) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
-    val renderer = remember { GlSceneRenderer() }
-    var glViewRef by remember { mutableStateOf<GLSurfaceView?>(null) }
-    val lifecycleOwner = LocalLifecycleOwner.current
-
-    val latestConfig by rememberUpdatedState(renderConfig)
     val latestOrbit by rememberUpdatedState(onOrbit)
     val latestPan by rememberUpdatedState(onPan)
     val latestZoom by rememberUpdatedState(onZoom)
     val latestSelect by rememberUpdatedState(onSelectNodeOrBone)
     val latestSelectIk by rememberUpdatedState(onSelectIkLimb)
     val latestDragIk by rememberUpdatedState(onDragIkHandle)
-    val latestFocus by rememberUpdatedState(onDoubleTapFocus)
-    val latestHint by rememberUpdatedState(onGestureHintChanged)
+    val latestDragGizmo by rememberUpdatedState(onDragGizmo)
+    val latestDoubleTap by rememberUpdatedState(onDoubleTapFocus)
+    val latestGestureHint by rememberUpdatedState(onGestureHintChanged)
+    val latestConfig by rememberUpdatedState(renderConfig)
+    val lifecycleOwner = LocalLifecycleOwner.current
 
-    LaunchedEffect(renderConfig, isPlaying) {
-        renderer.config = renderConfig
-        glViewRef?.let { view ->
-            view.renderMode = if (isPlaying) {
-                GLSurfaceView.RENDERMODE_CONTINUOUSLY
-            } else {
-                GLSurfaceView.RENDERMODE_WHEN_DIRTY
-            }
-            view.requestRender()
-        }
-    }
+    val useFilament = remember { FilamentSceneRenderer.isNativeFilamentAvailable() }
 
-    DisposableEffect(lifecycleOwner, glViewRef) {
-        val view = glViewRef
-        val observer = LifecycleEventObserver { _, event ->
-            when (event) {
-                Lifecycle.Event.ON_RESUME -> {
-                    view?.onResume()
-                    view?.requestRender()
-                }
-                Lifecycle.Event.ON_PAUSE -> view?.onPause()
-                else -> Unit
-            }
-        }
-        lifecycleOwner.lifecycle.addObserver(observer)
-        onDispose {
-            lifecycleOwner.lifecycle.removeObserver(observer)
-        }
-    }
+    if (useFilament) {
+        val filamentRenderer = remember { FilamentSceneRenderer() }
+        var surfaceViewRef by remember { mutableStateOf<SurfaceView?>(null) }
+        var isResumed by remember { mutableStateOf(true) }
 
-    DisposableEffect(Unit) {
-        onDispose {
-            val view = glViewRef
-            glViewRef = null
-            if (view != null) {
-                runCatching { view.queueEvent { renderer.releaseGl() } }
-                runCatching { view.onPause() }
-            }
-        }
-    }
+        filamentRenderer.config = renderConfig
 
-    var lastTapMs by remember { mutableStateOf(0L) }
-
-    Box(
-        modifier = modifier
-            .fillMaxSize()
-            .testTag("gl_3d_viewport")
-            .pointerInput(Unit) {
-                awaitEachGesture {
-                    val down = awaitFirstDown(requireUnconsumed = false)
-                    val downPos = down.position
-                    val cfg = latestConfig
-
-                    // Check if touch landed directly on a 3D IK diamond handle
-                    val ikHit = if (cfg.ikEnabled && (cfg.editorMode == EditorMode.POSE || cfg.showSkeleton)) {
-                        renderer.pickIkHandleAtScreenPoint(downPos.x, downPos.y)
-                    } else null
-
-                    var ikAnchorWorld: Vec3? = null
-                    if (ikHit != null) {
-                        latestSelectIk?.invoke(ikHit.first, ikHit.second)
-                        ikAnchorWorld = renderer.getIkHandleWorldPos(ikHit.first, ikHit.second)
-                    }
-
-                    var totalMove = 0f
-                    var prevSinglePos = downPos
-                    var prevMultiCentroid: Offset? = null
-                    var prevPointerCount = 1
-                    var multiTouchUsed = false
-
-                    try {
-                        while (true) {
-                            val event = awaitPointerEvent()
-                            val pressed = event.changes.filter { it.pressed }
-                            if (pressed.isEmpty()) break
-
-                            val count = pressed.size
-                            if (count != prevPointerCount) {
-                                // Reset delta baseline smoothly on finger count transitions (no jump!)
-                                prevPointerCount = count
-                                prevMultiCentroid = if (count >= 2) event.calculateCentroid(useCurrent = true) else null
-                                if (count == 1) prevSinglePos = pressed.first().position
-                            }
-
-                            when {
-                                count >= 3 -> {
-                                    // Dedicated 3-Finger Pan across the camera screen plane
-                                    multiTouchUsed = true
-                                    val centroid = event.calculateCentroid(useCurrent = true)
-                                    val prev = prevMultiCentroid
-                                    prevMultiCentroid = centroid
-                                    if (prev != null) {
-                                        val delta = centroid - prev
-                                        if (delta.getDistance() > 0.5f) {
-                                            latestHint?.invoke("3-Finger Pan")
-                                            latestPan(delta.x * 0.0065f, delta.y * 0.0065f)
-                                        }
-                                    }
-                                    event.changes.forEach { if (it.positionChanged()) it.consume() }
-                                }
-
-                                count == 2 -> {
-                                    // Simultaneous 2-Finger Pinch-to-Zoom + 2-Finger Rotate (twist & orbital arc)
-                                    multiTouchUsed = true
-                                    val zoom = event.calculateZoom()
-                                    val twistDeg = event.calculateRotation()
-                                    val move = event.calculatePan()
-                                    prevMultiCentroid = event.calculateCentroid(useCurrent = true)
-
-                                    val didZoom = abs(zoom - 1f) > 0.005f
-                                    val didTwist = abs(twistDeg) > 0.28f
-                                    val didArcRotate = move.getDistance() > 1.2f
-
-                                    if (didZoom) {
-                                        latestZoom(zoom)
-                                    }
-                                    if (didTwist || didArcRotate) {
-                                        val yawDelta = (-twistDeg * 0.95f) + (-move.x * 0.26f)
-                                        val pitchDelta = move.y * 0.24f
-                                        latestOrbit(yawDelta, pitchDelta)
-                                    }
-                                    when {
-                                        didZoom && (didTwist || didArcRotate) -> latestHint?.invoke("Pinch Zoom & Rotate")
-                                        didZoom -> latestHint?.invoke("Pinch Zoom")
-                                        didTwist || didArcRotate -> latestHint?.invoke("2-Finger Rotate")
-                                    }
-                                    event.changes.forEach { if (it.positionChanged()) it.consume() }
-                                }
-
-                                !multiTouchUsed -> {
-                                    // 1-Finger: Direct 3D IK Handle Drag OR Smooth Single-Finger Orbit
-                                    val change = pressed.first()
-                                    val delta = change.position - prevSinglePos
-                                    prevSinglePos = change.position
-                                    totalMove += delta.getDistance()
-
-                                    if (delta != Offset.Zero) {
-                                        if (ikHit != null && ikAnchorWorld != null && latestDragIk != null) {
-                                            latestHint?.invoke("IK Drag: ${ikHit.second.shortLabel}")
-                                            val nextWorld = renderer.projectScreenDragToWorldPoint(ikAnchorWorld, delta.x, delta.y)
-                                            ikAnchorWorld = nextWorld
-                                            latestDragIk?.invoke(ikHit.first, ikHit.second, nextWorld)
-                                            change.consume()
-                                        } else if (totalMove > 6f) {
-                                            latestHint?.invoke("Orbit")
-                                            latestOrbit(-delta.x * 0.34f, delta.y * 0.34f)
-                                            change.consume()
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    } finally {
-                        latestHint?.invoke(null)
-                    }
-
-                    // Handle tap / double-tap if the user didn't drag or multi-touch
-                    if (!multiTouchUsed && totalMove <= 10f && ikHit == null) {
-                        val now = System.currentTimeMillis()
-                        if (now - lastTapMs < 290L) {
-                            lastTapMs = 0L
-                            latestFocus?.invoke()
-                        } else {
-                            lastTapMs = now
-                            val (hitNode, hitBone) = renderer.pickAtScreenPoint(downPos.x, downPos.y)
-                            latestSelect(hitNode, hitBone)
-                        }
+        DisposableEffect(lifecycleOwner, filamentRenderer) {
+            val choreographer = Choreographer.getInstance()
+            val frameCallback = object : Choreographer.FrameCallback {
+                override fun doFrame(frameTimeNanos: Long) {
+                    if (isResumed) {
+                        filamentRenderer.renderLiveFrame(frameTimeNanos)
+                        choreographer.postFrameCallback(this)
                     }
                 }
             }
-    ) {
+            val observer = LifecycleEventObserver { _, event ->
+                when (event) {
+                    Lifecycle.Event.ON_RESUME -> {
+                        isResumed = true
+                        choreographer.removeFrameCallback(frameCallback)
+                        choreographer.postFrameCallback(frameCallback)
+                    }
+                    Lifecycle.Event.ON_PAUSE -> {
+                        isResumed = false
+                        choreographer.removeFrameCallback(frameCallback)
+                    }
+                    else -> Unit
+                }
+            }
+            lifecycleOwner.lifecycle.addObserver(observer)
+            choreographer.postFrameCallback(frameCallback)
+            onDispose {
+                isResumed = false
+                choreographer.removeFrameCallback(frameCallback)
+                lifecycleOwner.lifecycle.removeObserver(observer)
+                filamentRenderer.release()
+                surfaceViewRef = null
+            }
+        }
+
         AndroidView(
-            modifier = Modifier.fillMaxSize(),
+            modifier = modifier
+                .fillMaxSize()
+                .testTag("viewport_3d_surface"),
+            factory = { ctx ->
+                SurfaceView(ctx).apply {
+                    filamentRenderer.attachToSurfaceView(this)
+                    attachTouchController(
+                        view = this,
+                        getConfig = { latestConfig },
+                        pickGizmoAxis = { x, y -> filamentRenderer.pickGizmoAxisAtScreenPoint(x, y) },
+                        pickIk = { x, y -> filamentRenderer.pickIkHandleAtScreenPoint(x, y) },
+                        getIkWorldPos = { nId, limb -> filamentRenderer.getIkHandleWorldPos(nId, limb) },
+                        pickObject = { x, y -> filamentRenderer.pickAtScreenPoint(x, y) },
+                        projectScreenDrag = { anchor, dx, dy -> filamentRenderer.projectScreenDragToWorldPoint(anchor, dx, dy) },
+                        projectAxisDrag = { anchor, axis, dx, dy -> filamentRenderer.projectAxisDragDelta(anchor, axis, dx, dy) },
+                        onOrbit = { dy, dp -> latestOrbit(dy, dp) },
+                        onPan = { dx, dy -> latestPan(dx, dy) },
+                        onZoom = { z -> latestZoom(z) },
+                        onSelect = { nId, bId -> latestSelect(nId, bId) },
+                        onSelectIk = { nId, limb -> latestSelectIk(nId, limb) },
+                        onDragIk = { nId, limb, target -> latestDragIk(nId, limb, target) },
+                        onDragGizmo = { axis, tool, wDelta, dx, dy -> latestDragGizmo(axis, tool, wDelta, dx, dy) },
+                        onDoubleTap = { latestDoubleTap() },
+                        onHint = { latestGestureHint(it) },
+                        requestRender = {}
+                    )
+                    surfaceViewRef = this
+                }
+            },
+            update = {
+                filamentRenderer.config = renderConfig
+            }
+        )
+    } else {
+        // Headless / Robolectric / Legacy OpenGL ES 3.0 Fallback
+        val glRenderer = remember { GlSceneRenderer() }
+        var glSurfaceRef by remember { mutableStateOf<GLSurfaceView?>(null) }
+
+        DisposableEffect(lifecycleOwner, glSurfaceRef) {
+            val observer = LifecycleEventObserver { _, event ->
+                when (event) {
+                    Lifecycle.Event.ON_RESUME -> glSurfaceRef?.onResume()
+                    Lifecycle.Event.ON_PAUSE -> glSurfaceRef?.onPause()
+                    else -> Unit
+                }
+            }
+            lifecycleOwner.lifecycle.addObserver(observer)
+            onDispose {
+                lifecycleOwner.lifecycle.removeObserver(observer)
+                glSurfaceRef?.queueEvent { glRenderer.releaseGl() }
+                glSurfaceRef?.onPause()
+                glSurfaceRef = null
+            }
+        }
+
+        AndroidView(
+            modifier = modifier
+                .fillMaxSize()
+                .testTag("viewport_3d_surface"),
             factory = { ctx ->
                 GLSurfaceView(ctx).apply {
                     setEGLContextClientVersion(3)
-                    setEGLConfigChooser(StudioEglConfigChooser())
+                    setEGLConfigChooser(8, 8, 8, 8, 24, 0)
                     preserveEGLContextOnPause = true
-                    setRenderer(renderer)
+                    setRenderer(glRenderer)
                     renderMode = GLSurfaceView.RENDERMODE_WHEN_DIRTY
-                    renderer.config = renderConfig
-                    glViewRef = this
+                    attachTouchController(
+                        view = this,
+                        getConfig = { latestConfig },
+                        pickGizmoAxis = { _, _ -> GizmoAxisHit.NONE },
+                        pickIk = { x, y -> glRenderer.pickIkHandleAtScreenPoint(x, y) },
+                        getIkWorldPos = { nId, limb -> glRenderer.getIkHandleWorldPos(nId, limb) },
+                        pickObject = { x, y -> glRenderer.pickAtScreenPoint(x, y) },
+                        projectScreenDrag = { anchor, dx, dy -> glRenderer.projectScreenDragToWorldPoint(anchor, dx, dy) },
+                        projectAxisDrag = { _, _, _, _ -> Vec3.ZERO },
+                        onOrbit = { dy, dp -> latestOrbit(dy, dp) },
+                        onPan = { dx, dy -> latestPan(dx, dy) },
+                        onZoom = { z -> latestZoom(z) },
+                        onSelect = { nId, bId -> latestSelect(nId, bId) },
+                        onSelectIk = { nId, limb -> latestSelectIk(nId, limb) },
+                        onDragIk = { nId, limb, target -> latestDragIk(nId, limb, target) },
+                        onDragGizmo = { axis, tool, wDelta, dx, dy -> latestDragGizmo(axis, tool, wDelta, dx, dy) },
+                        onDoubleTap = { latestDoubleTap() },
+                        onHint = { latestGestureHint(it) },
+                        requestRender = { requestRender() }
+                    )
+                    glSurfaceRef = this
                 }
             },
             update = { view ->
-                renderer.config = renderConfig
+                glRenderer.config = renderConfig
+                view.renderMode = if (isPlaying) {
+                    GLSurfaceView.RENDERMODE_CONTINUOUSLY
+                } else {
+                    GLSurfaceView.RENDERMODE_WHEN_DIRTY
+                }
                 view.requestRender()
             }
         )
     }
+}
+
+@SuppressLint("ClickableViewAccessibility")
+private fun attachTouchController(
+    view: android.view.View,
+    getConfig: () -> RenderConfig,
+    pickGizmoAxis: (Float, Float) -> GizmoAxisHit,
+    pickIk: (Float, Float) -> Pair<String, IkLimb>?,
+    getIkWorldPos: (String, IkLimb) -> Vec3?,
+    pickObject: (Float, Float) -> Pair<String?, String?>,
+    projectScreenDrag: (Vec3, Float, Float) -> Vec3,
+    projectAxisDrag: (Vec3, GizmoAxisHit, Float, Float) -> Vec3,
+    onOrbit: (Float, Float) -> Unit,
+    onPan: (Float, Float) -> Unit,
+    onZoom: (Float) -> Unit,
+    onSelect: (String?, String?) -> Unit,
+    onSelectIk: (String, IkLimb) -> Unit,
+    onDragIk: (String, IkLimb, Vec3) -> Unit,
+    onDragGizmo: (GizmoAxisHit, TransformTool, Vec3, Float, Float) -> Unit,
+    onDoubleTap: () -> Unit,
+    onHint: (String?) -> Unit,
+    requestRender: () -> Unit
+) {
+    var lastX = 0f
+    var lastY = 0f
+    var downX = 0f
+    var downY = 0f
+    var lastMultiX = 0f
+    var lastMultiY = 0f
+    var moved = false
+    var maxPointersInGesture = 1
+    var lastTapTime = 0L
+    var lastTapX = 0f
+    var lastTapY = 0f
+
+    var activeIkDragNodeId: String? = null
+    var activeIkDragLimb: IkLimb? = null
+    var activeIkAnchorWorld: Vec3? = null
+
+    var activeGizmoAxis: GizmoAxisHit = GizmoAxisHit.NONE
+    var activeGizmoAnchorWorld: Vec3? = null
+
+    val scaleDetector = ScaleGestureDetector(
+        view.context,
+        object : ScaleGestureDetector.SimpleOnScaleGestureListener() {
+            override fun onScale(detector: ScaleGestureDetector): Boolean {
+                val factor = detector.scaleFactor
+                if (factor.isFinite() && factor in 0.5f..2.0f) {
+                    onZoom(factor)
+                    onHint("Zoom • Pinch")
+                    requestRender()
+                }
+                return true
+            }
+        }
+    )
+
+    view.setOnTouchListener { _, ev ->
+        scaleDetector.onTouchEvent(ev)
+        val pointerCount = ev.pointerCount
+
+        when (ev.actionMasked) {
+            MotionEvent.ACTION_DOWN -> {
+                lastX = ev.x
+                lastY = ev.y
+                downX = ev.x
+                downY = ev.y
+                moved = false
+                maxPointersInGesture = 1
+
+                val ikHit = pickIk(ev.x, ev.y)
+                if (ikHit != null) {
+                    activeIkDragNodeId = ikHit.first
+                    activeIkDragLimb = ikHit.second
+                    activeIkAnchorWorld = getIkWorldPos(ikHit.first, ikHit.second)
+                    activeGizmoAxis = GizmoAxisHit.NONE
+                    onSelectIk(ikHit.first, ikHit.second)
+                    onHint("Dragging ${ikHit.second.shortLabel} IK")
+                    requestRender()
+                } else {
+                    activeIkDragNodeId = null
+                    activeIkDragLimb = null
+                    activeIkAnchorWorld = null
+                    val gizmoHit = pickGizmoAxis(ev.x, ev.y)
+                    if (gizmoHit != GizmoAxisHit.NONE) {
+                        val cfg = getConfig()
+                        val selId = cfg.selectedNodeId
+                        val evaluated = AnimationEvaluator.evaluate(cfg.scene, cfg.scene.timeline.currentFrame)
+                        val st = selId?.let { evaluated.nodeStates[it] }
+                        activeGizmoAxis = gizmoHit
+                        activeGizmoAnchorWorld = st?.let { Vec3(it.worldMatrix[12], it.worldMatrix[13], it.worldMatrix[14]) }
+                        onHint("${cfg.transformTool.label} • ${gizmoHit.name}")
+                    } else {
+                        activeGizmoAxis = GizmoAxisHit.NONE
+                        activeGizmoAnchorWorld = null
+                    }
+                }
+            }
+
+            MotionEvent.ACTION_POINTER_DOWN -> {
+                maxPointersInGesture = maxOf(maxPointersInGesture, pointerCount)
+                activeIkDragNodeId = null
+                activeIkDragLimb = null
+                activeIkAnchorWorld = null
+                activeGizmoAxis = GizmoAxisHit.NONE
+                activeGizmoAnchorWorld = null
+                val (cx, cy) = pointerCentroid(ev)
+                lastMultiX = cx
+                lastMultiY = cy
+                moved = true
+                onHint(if (pointerCount >= 3) "Pan • 3-Finger Drag" else "Zoom / Pan • 2 Fingers")
+            }
+
+            MotionEvent.ACTION_MOVE -> {
+                if (pointerCount >= 2) {
+                    maxPointersInGesture = maxOf(maxPointersInGesture, pointerCount)
+                    val (cx, cy) = pointerCentroid(ev)
+                    val dx = cx - lastMultiX
+                    val dy = cy - lastMultiY
+                    if (hypot(dx, dy) > 1.5f) {
+                        onPan(dx, dy)
+                        requestRender()
+                    }
+                    lastMultiX = cx
+                    lastMultiY = cy
+                    moved = true
+                } else if (pointerCount == 1 && !scaleDetector.isInProgress && maxPointersInGesture == 1) {
+                    val dx = ev.x - lastX
+                    val dy = ev.y - lastY
+                    val totalDist = hypot(ev.x - downX, ev.y - downY)
+                    if (totalDist > 7f) moved = true
+
+                    val ikNode = activeIkDragNodeId
+                    val ikLimb = activeIkDragLimb
+                    val ikAnchor = activeIkAnchorWorld
+                    val gAnchor = activeGizmoAnchorWorld
+
+                    when {
+                        ikNode != null && ikLimb != null && ikAnchor != null -> {
+                            if (moved) {
+                                val targetWorld = projectScreenDrag(ikAnchor, ev.x - downX, ev.y - downY)
+                                onDragIk(ikNode, ikLimb, targetWorld)
+                                requestRender()
+                            }
+                        }
+                        activeGizmoAxis != GizmoAxisHit.NONE && gAnchor != null -> {
+                            if (moved) {
+                                val worldDelta = projectAxisDrag(gAnchor, activeGizmoAxis, dx, dy)
+                                onDragGizmo(activeGizmoAxis, getConfig().transformTool, worldDelta, dx, dy)
+                                activeGizmoAnchorWorld = gAnchor + worldDelta
+                                requestRender()
+                            }
+                        }
+                        moved -> {
+                            onOrbit(-dx * 0.34f, dy * 0.28f)
+                            onHint("Orbit • 1-Finger Drag")
+                            requestRender()
+                        }
+                    }
+                    lastX = ev.x
+                    lastY = ev.y
+                }
+            }
+
+            MotionEvent.ACTION_POINTER_UP -> {
+                if (ev.pointerCount - 1 == 1) {
+                    val remainingIdx = if (ev.actionIndex == 0) 1 else 0
+                    lastX = ev.getX(remainingIdx)
+                    lastY = ev.getY(remainingIdx)
+                }
+            }
+
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                val wasIk = activeIkDragNodeId != null
+                val wasGizmo = activeGizmoAxis != GizmoAxisHit.NONE
+                activeIkDragNodeId = null
+                activeIkDragLimb = null
+                activeIkAnchorWorld = null
+                activeGizmoAxis = GizmoAxisHit.NONE
+                activeGizmoAnchorWorld = null
+                onHint(null)
+
+                if (ev.actionMasked == MotionEvent.ACTION_UP && !moved && maxPointersInGesture == 1 && !wasIk && !wasGizmo) {
+                    val now = System.currentTimeMillis()
+                    if (now - lastTapTime < 280L && hypot(ev.x - lastTapX, ev.y - lastTapY) < 60f) {
+                        onDoubleTap()
+                        lastTapTime = 0L
+                    } else {
+                        val (pickedNode, pickedBone) = pickObject(ev.x, ev.y)
+                        onSelect(pickedNode, pickedBone)
+                        lastTapTime = now
+                        lastTapX = ev.x
+                        lastTapY = ev.y
+                    }
+                    requestRender()
+                }
+            }
+        }
+        true
+    }
+}
+
+private fun pointerCentroid(ev: MotionEvent): Pair<Float, Float> {
+    var sx = 0f
+    var sy = 0f
+    val count = ev.pointerCount.coerceAtLeast(1)
+    for (i in 0 until count) {
+        sx += ev.getX(i)
+        sy += ev.getY(i)
+    }
+    return (sx / count) to (sy / count)
 }

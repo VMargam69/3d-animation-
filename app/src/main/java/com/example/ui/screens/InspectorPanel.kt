@@ -418,7 +418,7 @@ private fun OutlinerInspectorContent(
                         NodeType.CHARACTER -> Icons.Rounded.AccessibilityNew
                         NodeType.LIGHT -> Icons.Rounded.Lightbulb
                         NodeType.CAMERA -> Icons.Rounded.Videocam
-                        NodeType.MESH -> Icons.Rounded.ViewInAr
+                        NodeType.MESH, NodeType.TEXT_3D, NodeType.MEDIA_PLANE, NodeType.GROUP -> Icons.Rounded.ViewInAr
                     },
                     contentDescription = null,
                     tint = if (isSel) StudioCyan else TextSecondary,
@@ -678,6 +678,7 @@ private fun MaterialInspectorContent(
             PbrChannelSlot.METALLIC -> mat.metallicMapPath
             PbrChannelSlot.ROUGHNESS -> mat.roughnessMapPath
             PbrChannelSlot.NORMAL -> mat.normalMapPath
+            PbrChannelSlot.REFLECTION -> mat.reflectionMapPath
         }
         val hasProcedural = (slot == PbrChannelSlot.ALBEDO || slot == PbrChannelSlot.NORMAL) && mat.skinPreset != null
         val statusText = when {

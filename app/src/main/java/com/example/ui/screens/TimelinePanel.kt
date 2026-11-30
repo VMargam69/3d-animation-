@@ -134,13 +134,15 @@ fun BottomTimelinePanel(
     val trackWidthDp = ((tl.totalFrames + 12) * 7.5f * tl.zoom).dp
 
     val currentFrameInt = tl.currentFrame.roundToInt()
-    val compactFrameBadge = String.format(Locale.US, "F%03d • %dfps", currentFrameInt, tl.fps)
-    val ultraCompactFrameBadge = String.format(Locale.US, "F%03d", currentFrameInt)
     val sec = tl.currentFrame / tl.fps.coerceAtLeast(1)
     val mins = (sec / 60f).toInt()
     val remSec = sec - mins * 60f
+    val shortClock = String.format(Locale.US, "%02d:%02d", mins, remSec.toInt())
+    val compactFrameBadge = String.format(Locale.US, "%s • F%03d", shortClock, currentFrameInt)
+    val ultraCompactFrameBadge = shortClock
     val timecode = String.format(Locale.US, "%02d:%04.1f • F%03d/%d", mins, remSec, currentFrameInt, tl.totalFrames)
     val diamondPath = remember { androidx.compose.ui.graphics.Path() }
+    val audioTrack = scene.audioTrack
 
     Surface(
         color = PanelNearBlack,
@@ -215,6 +217,23 @@ fun BottomTimelinePanel(
                             val centerY = size.height * 0.56f
                             val total = tl.totalFrames.coerceAtLeast(1).toFloat()
                             val playX = (tl.currentFrame / total).coerceIn(0f, 1f) * size.width
+
+                            // Optional live audio waveform backdrop when an audio track is imported
+                            val peaks = audioTrack?.waveformPeaks
+                            if (peaks != null && peaks.isNotEmpty()) {
+                                val step = size.width / peaks.size.toFloat()
+                                val barColor = if (audioTrack.muted) TextMuted.copy(alpha = 0.25f) else StudioCyan.copy(alpha = 0.34f)
+                                peaks.forEachIndexed { idx, amp ->
+                                    val bx = idx * step + step * 0.5f
+                                    val bh = (amp * size.height * 0.36f).coerceAtLeast(1.5f)
+                                    drawLine(
+                                        color = barColor,
+                                        start = Offset(bx, centerY - bh),
+                                        end = Offset(bx, centerY + bh),
+                                        strokeWidth = (step * 0.55f).coerceAtLeast(1.5f)
+                                    )
+                                }
+                            }
 
                             // Base rail
                             drawLine(
@@ -333,30 +352,30 @@ fun BottomTimelinePanel(
                         }
                     }
 
-                    // Quick Add Keyframe button (44dp touch target; icon-only on ultra-narrow screens)
+                    // Prominent Blue (+) Add Keyframe button (44dp touch target)
                     Surface(
                         onClick = onInsertKeyframe,
                         shape = RoundedCornerShape(10.dp),
-                        color = KeyframeAmber.copy(alpha = 0.16f),
-                        border = BorderStroke(1.dp, KeyframeAmber.copy(alpha = 0.7f)),
+                        color = ElectricIndigo,
+                        border = BorderStroke(1.dp, StudioCyan.copy(alpha = 0.65f)),
                         modifier = Modifier.height(44.dp).testTag("timeline_add_keyframe_button")
                     ) {
                         Row(
-                            modifier = Modifier.padding(horizontal = if (isCompactWidth) 10.dp else 8.dp),
+                            modifier = Modifier.padding(horizontal = if (isCompactWidth) 10.dp else 9.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(2.dp)
                         ) {
                             Icon(
                                 Icons.Rounded.Add,
                                 contentDescription = "Add Keyframe",
-                                tint = KeyframeAmber,
-                                modifier = Modifier.size(16.dp)
+                                tint = TextPrimary,
+                                modifier = Modifier.size(18.dp)
                             )
                             if (!isCompactWidth) {
                                 Text(
                                     text = "Key",
                                     style = MaterialTheme.typography.labelMedium,
-                                    color = KeyframeAmber,
+                                    color = TextPrimary,
                                     maxLines = 1,
                                     softWrap = false
                                 )
@@ -790,6 +809,26 @@ fun BottomTimelinePanel(
                             .background(PanelNearBlack)
                             .border(0.5.dp, HairlineBorder)
                     ) {
+                        if (audioTrack != null) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(30.dp)
+                                    .background(StudioCyan.copy(alpha = 0.10f))
+                                    .padding(horizontal = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = "Audio: ${audioTrack.displayName}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = StudioCyan,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f)
+                                )
+                            }
+                            HorizontalDivider(color = HairlineBorder.copy(alpha = 0.6f))
+                        }
                         scene.nodes.forEach { node ->
                             val isSel = node.id == selectedNodeId
                             val isHidden = tl.hiddenTrackNodeIds.contains(node.id)
@@ -845,6 +884,34 @@ fun BottomTimelinePanel(
                             .horizontalScroll(horizontalScrollState)
                     ) {
                         Column(modifier = Modifier.width(trackWidthDp)) {
+                            if (audioTrack != null) {
+                                Canvas(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(30.dp)
+                                        .background(StudioCyan.copy(alpha = 0.06f))
+                                ) {
+                                    val peaks = audioTrack.waveformPeaks
+                                    if (peaks.isNotEmpty()) {
+                                        val audioFrames = ((audioTrack.durationMs / 1000f) * tl.fps).coerceAtLeast(15f)
+                                        val audioPx = (audioFrames * pxPerFrame).coerceAtMost(size.width)
+                                        val step = audioPx / peaks.size.toFloat()
+                                        val midY = size.height * 0.5f
+                                        val waveColor = if (audioTrack.muted) TextMuted else StudioCyan
+                                        peaks.forEachIndexed { idx, amp ->
+                                            val x = idx * step + step * 0.5f
+                                            val h = (amp * size.height * 0.42f).coerceAtLeast(2f)
+                                            drawLine(
+                                                color = waveColor,
+                                                start = Offset(x, midY - h),
+                                                end = Offset(x, midY + h),
+                                                strokeWidth = (step * 0.6f).coerceAtLeast(1.5f)
+                                            )
+                                        }
+                                    }
+                                }
+                                HorizontalDivider(color = HairlineBorder.copy(alpha = 0.6f))
+                            }
                             scene.nodes.forEach { node ->
                                 TimelineTrackRow(
                                     node = node,
@@ -869,7 +936,7 @@ fun BottomTimelinePanel(
                         }
 
                         // Continuous Vertical Studio Cyan Playhead Needle across all tracks
-                        val contentHeightDp = (scene.nodes.size * 35).coerceAtLeast(126).dp
+                        val contentHeightDp = ((scene.nodes.size * 35) + if (audioTrack != null) 31 else 0).coerceAtLeast(126).dp
                         Box(
                             modifier = Modifier
                                 .offset { IntOffset(playheadX - 1, 0) }

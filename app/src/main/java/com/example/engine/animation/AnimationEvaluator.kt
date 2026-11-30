@@ -264,6 +264,28 @@ object AnimationEvaluator {
                 }
             }
 
+            // Drive real audio-amplitude AUTO_LIP_SYNC when a timeline audio track is loaded & active
+            val audio = scene.audioTrack
+            if (audio != null && !audio.muted && audio.driveAutoLipSync && audio.waveformPeaks.isNotEmpty() && audio.durationMs > 0L) {
+                val activeModular = modularClips.lastOrNull { clip ->
+                    val endFrame = clip.startFrame + clip.durationFrames
+                    frame >= clip.startFrame && (clip.loop || frame <= endFrame)
+                }
+                val sel = activeModular?.let { ModularActionEngine.decodeSelection(it.presetId, it.durationFrames) }
+                if (sel == null || sel.speakingMode == SpeakingMode.AUTO_LIP_SYNC) {
+                    val audioSec = (audio.durationMs / 1000f).coerceAtLeast(0.05f)
+                    val normT = (timeSec / audioSec).coerceIn(0f, 1f)
+                    val peakIdx = (normT * (audio.waveformPeaks.size - 1)).toInt().coerceIn(0, audio.waveformPeaks.lastIndex)
+                    val amp = (audio.waveformPeaks[peakIdx] * audio.volume).coerceIn(0f, 1f)
+                    if (timeSec <= audioSec && amp > 0.04f) {
+                        nodeFacialState = nodeFacialState.copy(
+                            mouthOpen = maxOf(nodeFacialState.mouthOpen, (amp * 1.15f).coerceIn(0f, 1f)),
+                            mouthWidth = (0.35f + amp * 0.45f).coerceIn(0f, 1f)
+                        )
+                    }
+                }
+            }
+
             localTransforms[node.id] = Transform3D(pos, rot, scl)
             visibilities[node.id] = !layerHidden && kfVisible
             bonePoseMaps[node.id] = boneRotations
@@ -271,16 +293,41 @@ object AnimationEvaluator {
             facialStates[node.id] = nodeFacialState
         }
 
-        // Compute world matrices respecting parent-child hierarchy (with cycle guard)
+        // Compute world matrices respecting parent-child hierarchy, pivotOffset, and parentBoneId attachments (with cycle guard)
         val worldCache = HashMap<String, FloatArray>()
+        val boneWorldCache = HashMap<String, Map<String, FloatArray>>()
         val visiting = HashSet<String>()
+        fun localMatrixWithPivot(node: SceneNode): FloatArray {
+            val tr = (localTransforms[node.id] ?: node.transform)
+            val base = tr.toMatrix()
+            val pv = node.pivotOffset
+            if (pv.x == 0f && pv.y == 0f && pv.z == 0f) return base
+            val negPivot = Math3D.createTrsMatrix(Vec3(-pv.x, -pv.y, -pv.z), Vec3.ZERO, Vec3.ONE)
+            val posPivot = Math3D.createTrsMatrix(pv, Vec3.ZERO, Vec3.ONE)
+            return Math3D.multiply(Math3D.multiply(posPivot, base), negPivot)
+        }
         fun worldMatrixOf(node: SceneNode): FloatArray {
             worldCache[node.id]?.let { return it }
-            val local = (localTransforms[node.id] ?: node.transform).toMatrix()
+            val local = localMatrixWithPivot(node)
             if (!visiting.add(node.id)) return local
             val parent = node.parentId?.let { nodeMap[it] }
             val world = if (parent != null && parent.id != node.id) {
-                Math3D.multiply(worldMatrixOf(parent), local)
+                val parentWorld = worldMatrixOf(parent)
+                val attachBoneId = node.parentBoneId
+                val skel = parent.skeleton
+                if (!attachBoneId.isNullOrBlank() && skel != null) {
+                    val parentBones = boneWorldCache.getOrPut(parent.id) {
+                        skel.computeBoneWorldMatrices(bonePoseMaps[parent.id].orEmpty())
+                    }
+                    val boneMat = parentBones[attachBoneId]
+                    if (boneMat != null) {
+                        Math3D.multiply(Math3D.multiply(parentWorld, boneMat), local)
+                    } else {
+                        Math3D.multiply(parentWorld, local)
+                    }
+                } else {
+                    Math3D.multiply(parentWorld, local)
+                }
             } else {
                 local
             }

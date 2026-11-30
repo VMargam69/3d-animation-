@@ -1,0 +1,411 @@
+package com.example.ui.screens
+
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.AccessibilityNew
+import androidx.compose.material.icons.rounded.ChevronRight
+import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material.icons.rounded.FolderOpen
+import androidx.compose.material.icons.rounded.KeyboardArrowDown
+import androidx.compose.material.icons.rounded.Lightbulb
+import androidx.compose.material.icons.rounded.Link
+import androidx.compose.material.icons.rounded.LinkOff
+import androidx.compose.material.icons.rounded.MovieFilter
+import androidx.compose.material.icons.rounded.Title
+import androidx.compose.material.icons.rounded.Videocam
+import androidx.compose.material.icons.rounded.ViewInAr
+import androidx.compose.material.icons.rounded.Visibility
+import androidx.compose.material.icons.rounded.VisibilityOff
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.CheckboxDefaults
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateMapOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import com.example.engine.model.Environment3DFactory
+import com.example.engine.model.NodeType
+import com.example.engine.model.SceneDocument
+import com.example.engine.model.SceneNode
+import com.example.ui.theme.ElectricIndigo
+import com.example.ui.theme.HairlineBorder
+import com.example.ui.theme.KeyframeAmber
+import com.example.ui.theme.PanelNearBlack
+import com.example.ui.theme.StudioCyan
+import com.example.ui.theme.SurfaceCard
+import com.example.ui.theme.SurfaceElevated
+import com.example.ui.theme.TextMuted
+import com.example.ui.theme.TextPrimary
+import com.example.ui.theme.TextSecondary
+
+private val CHARACTER_VIRTUAL_SUBPARTS = listOf(
+    "Body" to "spine",
+    "Eyebrow" to "head",
+    "Eyes" to "head",
+    "Hair" to "head",
+    "Clothing" to "hips",
+    "Sneakers" to "r_shin"
+)
+
+@Composable
+fun SceneOutlinerPanel(
+    scene: SceneDocument,
+    selectedNodeId: String?,
+    multiSelectedNodeIds: Set<String>,
+    onSelectNode: (String, String?) -> Unit,
+    onToggleMultiSelect: (String) -> Unit,
+    onToggleVisibility: (String) -> Unit,
+    onRenameNode: (String, String) -> Unit,
+    onAttachToBone: (nodeId: String, targetCharId: String, boneId: String) -> Unit,
+    onDetachFromParent: (String) -> Unit,
+    onGroupSelected: () -> Unit,
+    onClose: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val visibleNodes = remember(scene.nodes) {
+        scene.nodes.filter { it.categoryTag != Environment3DFactory.ENV_NODE_TAG }
+    }
+    val characters = remember(visibleNodes) {
+        visibleNodes.filter { it.skeleton != null && it.skeleton.bones.isNotEmpty() }
+    }
+    val childrenByParent = remember(visibleNodes) {
+        visibleNodes.groupBy { it.parentId }
+    }
+    val expandedMap = remember { mutableStateMapOf<String, Boolean>() }
+    var renameTarget by remember { mutableStateOf<SceneNode?>(null) }
+    var renameDraft by remember { mutableStateOf("") }
+
+    Surface(
+        color = PanelNearBlack.copy(alpha = 0.94f),
+        shape = RoundedCornerShape(topStart = 16.dp, bottomStart = 16.dp),
+        border = BorderStroke(1.dp, HairlineBorder),
+        modifier = modifier
+            .fillMaxHeight()
+            .width(276.dp)
+            .testTag("scene_outliner_panel")
+    ) {
+        Column(modifier = Modifier.fillMaxHeight()) {
+            // Header
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(SurfaceElevated)
+                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "Scene Outliner (${visibleNodes.size})",
+                    style = MaterialTheme.typography.titleSmall,
+                    color = TextPrimary,
+                    modifier = Modifier.weight(1f)
+                )
+                if (multiSelectedNodeIds.size >= 2) {
+                    Surface(
+                        onClick = onGroupSelected,
+                        shape = RoundedCornerShape(8.dp),
+                        color = ElectricIndigo,
+                        modifier = Modifier.padding(end = 4.dp).testTag("outliner_group_selected_button")
+                    ) {
+                        Text(
+                            text = "Group (${multiSelectedNodeIds.size})",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = TextPrimary,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp)
+                        )
+                    }
+                }
+                IconButton(
+                    onClick = onClose,
+                    modifier = Modifier.size(36.dp).testTag("outliner_close_button")
+                ) {
+                    Icon(Icons.Rounded.ChevronRight, contentDescription = "Collapse Outliner", tint = TextSecondary)
+                }
+            }
+
+            HorizontalDivider(color = HairlineBorder)
+
+            // Hierarchical Tree List
+            val rootNodes = childrenByParent[null].orEmpty()
+            LazyColumn(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+                    .padding(vertical = 4.dp)
+            ) {
+                fun emitTree(nodes: List<SceneNode>, depth: Int) {
+                    nodes.forEach { node ->
+                        val childNodes = childrenByParent[node.id].orEmpty()
+                        val hasVirtualParts = node.nodeType == NodeType.CHARACTER && node.skeleton != null
+                        val hasChildren = childNodes.isNotEmpty() || hasVirtualParts
+                        val isExpanded = expandedMap[node.id] ?: (depth == 0 && node.nodeType == NodeType.GROUP)
+
+                        item(key = "node_${node.id}") {
+                            OutlinerNodeRow(
+                                node = node,
+                                depth = depth,
+                                isSelected = node.id == selectedNodeId,
+                                isMultiChecked = node.id in multiSelectedNodeIds,
+                                hasChildren = hasChildren,
+                                isExpanded = isExpanded,
+                                characters = characters,
+                                onToggleExpand = { expandedMap[node.id] = !isExpanded },
+                                onSelect = { onSelectNode(node.id, null) },
+                                onToggleMulti = { onToggleMultiSelect(node.id) },
+                                onToggleVisibility = { onToggleVisibility(node.id) },
+                                onStartRename = {
+                                    renameTarget = node
+                                    renameDraft = node.name
+                                },
+                                onAttachToBone = { charId, boneId -> onAttachToBone(node.id, charId, boneId) },
+                                onDetach = { onDetachFromParent(node.id) }
+                            )
+                        }
+
+                        if (isExpanded) {
+                            if (hasVirtualParts) {
+                                CHARACTER_VIRTUAL_SUBPARTS.forEach { (partLabel, boneId) ->
+                                    item(key = "sub_${node.id}_$partLabel") {
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .height(34.dp)
+                                                .clickable { onSelectNode(node.id, boneId) }
+                                                .padding(start = ((depth + 1) * 16 + 24).dp, end = 10.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.ViewInAr,
+                                                contentDescription = null,
+                                                tint = TextMuted,
+                                                modifier = Modifier.size(13.dp)
+                                            )
+                                            Text(
+                                                text = partLabel,
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = TextSecondary,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                            emitTree(childNodes, depth + 1)
+                        }
+                    }
+                }
+                emitTree(rootNodes, 0)
+            }
+        }
+    }
+
+    renameTarget?.let { target ->
+        AlertDialog(
+            onDismissRequest = { renameTarget = null },
+            containerColor = SurfaceElevated,
+            title = { Text("Rename Object", color = TextPrimary) },
+            text = {
+                OutlinedTextField(
+                    value = renameDraft,
+                    onValueChange = { renameDraft = it },
+                    singleLine = true,
+                    label = { Text("Object name") }
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        onRenameNode(target.id, renameDraft)
+                        renameTarget = null
+                    }
+                ) { Text("Save", color = StudioCyan) }
+            },
+            dismissButton = {
+                TextButton(onClick = { renameTarget = null }) { Text("Cancel", color = TextSecondary) }
+            }
+        )
+    }
+}
+
+@Composable
+private fun OutlinerNodeRow(
+    node: SceneNode,
+    depth: Int,
+    isSelected: Boolean,
+    isMultiChecked: Boolean,
+    hasChildren: Boolean,
+    isExpanded: Boolean,
+    characters: List<SceneNode>,
+    onToggleExpand: () -> Unit,
+    onSelect: () -> Unit,
+    onToggleMulti: () -> Unit,
+    onToggleVisibility: () -> Unit,
+    onStartRename: () -> Unit,
+    onAttachToBone: (charId: String, boneId: String) -> Unit,
+    onDetach: () -> Unit
+) {
+    var attachMenuOpen by remember { mutableStateOf(false) }
+
+    val icon = when (node.nodeType) {
+        NodeType.CHARACTER -> Icons.Rounded.AccessibilityNew
+        NodeType.LIGHT -> Icons.Rounded.Lightbulb
+        NodeType.CAMERA -> Icons.Rounded.Videocam
+        NodeType.TEXT_3D -> Icons.Rounded.Title
+        NodeType.MEDIA_PLANE -> Icons.Rounded.MovieFilter
+        NodeType.GROUP -> Icons.Rounded.FolderOpen
+        NodeType.MESH -> Icons.Rounded.ViewInAr
+    }
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(44.dp)
+            .background(if (isSelected) ElectricIndigo.copy(alpha = 0.24f) else Color.Transparent)
+            .clickable(onClick = onSelect)
+            .padding(start = (depth * 14 + 4).dp, end = 4.dp)
+            .testTag("outliner_row_${node.id}"),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        if (hasChildren) {
+            IconButton(onClick = onToggleExpand, modifier = Modifier.size(28.dp)) {
+                Icon(
+                    imageVector = if (isExpanded) Icons.Rounded.KeyboardArrowDown else Icons.Rounded.ChevronRight,
+                    contentDescription = "Expand or collapse",
+                    tint = TextSecondary,
+                    modifier = Modifier.size(16.dp)
+                )
+            }
+        } else {
+            Spacer(Modifier.width(24.dp))
+        }
+
+        Icon(
+            imageVector = icon,
+            contentDescription = null,
+            tint = if (isSelected) StudioCyan else TextSecondary,
+            modifier = Modifier.size(16.dp)
+        )
+        Spacer(Modifier.width(6.dp))
+
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = node.name,
+                style = MaterialTheme.typography.bodySmall,
+                color = if (node.visible) TextPrimary else TextMuted,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            if (!node.parentBoneId.isNullOrBlank()) {
+                Text(
+                    text = "↳ ${node.parentBoneId}",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = KeyframeAmber,
+                    maxLines = 1
+                )
+            }
+        }
+
+        // Attach / Detach to Character Bone
+        val canAttach = node.nodeType != NodeType.CHARACTER && characters.isNotEmpty()
+        if (canAttach) {
+            Box {
+                IconButton(
+                    onClick = {
+                        if (node.parentBoneId != null) onDetach() else attachMenuOpen = true
+                    },
+                    modifier = Modifier.size(30.dp).testTag("outliner_attach_${node.id}")
+                ) {
+                    Icon(
+                        imageVector = if (node.parentBoneId != null) Icons.Rounded.LinkOff else Icons.Rounded.Link,
+                        contentDescription = if (node.parentBoneId != null) "Detach from bone" else "Attach to character bone",
+                        tint = if (node.parentBoneId != null) KeyframeAmber else TextMuted,
+                        modifier = Modifier.size(15.dp)
+                    )
+                }
+                DropdownMenu(
+                    expanded = attachMenuOpen,
+                    onDismissRequest = { attachMenuOpen = false },
+                    containerColor = SurfaceCard
+                ) {
+                    characters.forEach { ch ->
+                        val quickBones = listOf(
+                            "Right Hand" to "r_forearm",
+                            "Left Hand" to "l_forearm",
+                            "Head" to "head",
+                            "Spine / Back" to "spine"
+                        )
+                        quickBones.forEach { (bLabel, bId) ->
+                            DropdownMenuItem(
+                                text = { Text("${ch.name} → $bLabel", color = TextPrimary) },
+                                onClick = {
+                                    attachMenuOpen = false
+                                    onAttachToBone(ch.id, bId)
+                                }
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        // Inline Rename
+        IconButton(onClick = onStartRename, modifier = Modifier.size(28.dp)) {
+            Icon(Icons.Rounded.Edit, contentDescription = "Rename", tint = TextMuted, modifier = Modifier.size(14.dp))
+        }
+
+        // Visibility Eye
+        IconButton(onClick = onToggleVisibility, modifier = Modifier.size(28.dp)) {
+            Icon(
+                imageVector = if (node.visible) Icons.Rounded.Visibility else Icons.Rounded.VisibilityOff,
+                contentDescription = "Toggle visibility",
+                tint = if (node.visible) StudioCyan else TextMuted,
+                modifier = Modifier.size(15.dp)
+            )
+        }
+
+        // Multi-Select Checkbox
+        Checkbox(
+            checked = isMultiChecked,
+            onCheckedChange = { onToggleMulti() },
+            colors = CheckboxDefaults.colors(
+                checkedColor = ElectricIndigo,
+                uncheckedColor = TextMuted
+            ),
+            modifier = Modifier.size(30.dp)
+        )
+    }
+}

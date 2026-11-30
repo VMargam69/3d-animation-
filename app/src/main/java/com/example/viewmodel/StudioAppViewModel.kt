@@ -13,7 +13,11 @@ import com.example.data.StudioRepository
 import com.example.engine.animation.AnimationEvaluator
 import com.example.engine.animation.AnimationPresetInfo
 import com.example.engine.animation.IkSolver
+import com.example.engine.audio.TimelineAudioManager
+import com.example.engine.filament.GizmoAxisHit
+import com.example.engine.filament.SkyEnvironmentManager
 import com.example.engine.io.GlbExporter
+import com.example.engine.io.MediaPlaneManager
 import com.example.engine.io.ModelImporter
 import com.example.engine.io.VideoExportRequest
 import com.example.engine.io.VideoExporter
@@ -26,6 +30,7 @@ import com.example.engine.model.CameraPreset
 import com.example.engine.model.CharacterBuildSpec
 import com.example.engine.model.CharacterCategory
 import com.example.engine.model.CharacterMeshBuilder
+import com.example.engine.model.ChromaKeyMode
 import com.example.engine.model.EditSubMode
 import com.example.engine.model.EditorMode
 import com.example.engine.model.Environment3DFactory
@@ -39,9 +44,12 @@ import com.example.engine.model.KeyframeProperty
 import com.example.engine.model.LightData
 import com.example.engine.model.LightType
 import com.example.engine.model.MaterialData
+import com.example.engine.model.MediaPlaneData
 import com.example.engine.model.MeshEditingOps
 import com.example.engine.model.NodeType
 import com.example.engine.model.PbrChannelSlot
+import com.example.engine.model.PhysicsBodyData
+import com.example.engine.model.PivotMode
 import com.example.engine.model.PrimitiveKind
 import com.example.engine.model.PrimitiveMeshFactory
 import com.example.engine.model.RenderQuality
@@ -50,10 +58,15 @@ import com.example.engine.model.SceneNode
 import com.example.engine.model.ShadingMode
 import com.example.engine.model.SkeletonData
 import com.example.engine.model.SkinPreset
+import com.example.engine.model.SkyEnvironmentConfig
+import com.example.engine.model.SkyEnvironmentPreset
+import com.example.engine.model.Text3DData
+import com.example.engine.model.Text3DMeshFactory
 import com.example.engine.model.Transform3D
 import com.example.engine.model.TransformAxis
 import com.example.engine.model.TransformTool
 import com.example.engine.model.Vec3
+import com.example.engine.physics.RigidBodyPhysicsEngine
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -98,6 +111,7 @@ class StudioAppViewModel(application: Application) : AndroidViewModel(applicatio
     private var exportJob: Job? = null
     private var modularPreviewSnapshot: SceneDocument? = null
     private var fullBodyPreviewSnapshot: SceneDocument? = null
+    private val audioManager = TimelineAudioManager()
 
     init {
         safeLaunch("Database initialization failed") {
@@ -110,6 +124,7 @@ class StudioAppViewModel(application: Application) : AndroidViewModel(applicatio
         turntableJob?.cancel()
         autosaveJob?.cancel()
         exportJob?.cancel()
+        audioManager.release()
         super.onCleared()
     }
 
@@ -443,7 +458,8 @@ class StudioAppViewModel(application: Application) : AndroidViewModel(applicatio
                 val nonLightNodes = nodes.filterNot { it.nodeType == NodeType.LIGHT }
                 nodes = nonLightNodes + Environment3DFactory.buildLightsForBackdrop(preset)
             }
-            doc.copy(backdropPreset = preset, nodes = nodes)
+            val syncedSky = SkyEnvironmentManager.resolveEffectiveSkyConfig(SkyEnvironmentConfig(), preset)
+            doc.copy(backdropPreset = preset, skyConfig = syncedSky, nodes = nodes)
         }
         notify("3D World: ${preset.label}")
     }
@@ -638,6 +654,7 @@ class StudioAppViewModel(application: Application) : AndroidViewModel(applicatio
                                 PbrChannelSlot.METALLIC -> n.material.copy(metallicMapPath = outFile.absolutePath, metallic = n.material.metallic.coerceAtLeast(0.5f))
                                 PbrChannelSlot.ROUGHNESS -> n.material.copy(roughnessMapPath = outFile.absolutePath)
                                 PbrChannelSlot.NORMAL -> n.material.copy(normalMapPath = outFile.absolutePath, normalStrength = n.material.normalStrength.coerceAtLeast(1.0f))
+                                PbrChannelSlot.REFLECTION -> n.material.copy(reflectionMapPath = outFile.absolutePath, metallic = n.material.metallic.coerceAtLeast(0.45f))
                             }
                             n.copy(material = updatedMat)
                         } else n
@@ -660,6 +677,7 @@ class StudioAppViewModel(application: Application) : AndroidViewModel(applicatio
                         PbrChannelSlot.METALLIC -> n.material.copy(metallicMapPath = null)
                         PbrChannelSlot.ROUGHNESS -> n.material.copy(roughnessMapPath = null)
                         PbrChannelSlot.NORMAL -> n.material.copy(normalMapPath = null)
+                        PbrChannelSlot.REFLECTION -> n.material.copy(reflectionMapPath = null)
                     }
                     n.copy(material = updated)
                 } else n
@@ -1158,6 +1176,8 @@ class StudioAppViewModel(application: Application) : AndroidViewModel(applicatio
                 _uiState.update { s ->
                     s.copy(scene = s.scene.copy(timeline = s.scene.timeline.copy(currentFrame = nextF)))
                 }
+                val ms = ((nextF / tl.fps.coerceAtLeast(1).toFloat()) * 1000f).toLong()
+                audioManager.prepareAndSync(_uiState.value.scene.audioTrack, ms, isPlaying = true)
                 delay((1000L / tl.fps.coerceIn(15, 60)).coerceAtLeast(16L))
             }
         }
@@ -1166,6 +1186,7 @@ class StudioAppViewModel(application: Application) : AndroidViewModel(applicatio
     fun stopPlayback() {
         playbackJob?.cancel()
         playbackJob = null
+        audioManager.pause()
         _uiState.update { s -> s.copy(scene = s.scene.copy(timeline = s.scene.timeline.copy(isPlaying = false))) }
     }
 
@@ -1174,6 +1195,9 @@ class StudioAppViewModel(application: Application) : AndroidViewModel(applicatio
         _uiState.update { s ->
             s.copy(scene = s.scene.copy(timeline = s.scene.timeline.copy(currentFrame = clamped)))
         }
+        val tl = _uiState.value.scene.timeline
+        val ms = ((clamped / tl.fps.coerceAtLeast(1).toFloat()) * 1000f).toLong()
+        audioManager.prepareAndSync(_uiState.value.scene.audioTrack, ms, isPlaying = tl.isPlaying)
     }
 
     fun stepFrame(delta: Int) {
@@ -1879,6 +1903,347 @@ class StudioAppViewModel(application: Application) : AndroidViewModel(applicatio
         exportJob?.cancel()
         exportJob = null
         _uiState.update { it.copy(exportState = it.exportState.copy(isExporting = false, progress = 0f)) }
+    }
+
+    // --- Phase B & C Pro 3D Studio Actions ---
+
+    fun toggleOutliner(open: Boolean = !_uiState.value.outlinerOpen) {
+        _uiState.update { it.copy(outlinerOpen = open) }
+    }
+
+    fun toggleMaterialStrip(open: Boolean = !_uiState.value.materialStripOpen) {
+        _uiState.update { it.copy(materialStripOpen = open) }
+    }
+
+    fun deselectAll() {
+        _uiState.update {
+            it.copy(
+                selectedNodeId = null,
+                selectedBoneId = null,
+                materialStripOpen = false,
+                editorMode = EditorMode.OBJECT
+            )
+        }
+    }
+
+    fun toggleNodeMultiSelect(nodeId: String) {
+        _uiState.update { s ->
+            val next = s.multiSelectedNodeIds.toMutableSet()
+            if (!next.add(nodeId)) next.remove(nodeId)
+            s.copy(multiSelectedNodeIds = next)
+        }
+    }
+
+    fun renameNode(nodeId: String, newName: String) {
+        val clean = newName.trim()
+        if (clean.isEmpty()) return
+        mutateScene { doc ->
+            doc.copy(nodes = doc.nodes.map { if (it.id == nodeId) it.copy(name = clean) else it })
+        }
+        notify("Renamed to \"$clean\"")
+    }
+
+    fun toggleNodeVisibility(nodeId: String) {
+        mutateScene { doc ->
+            doc.copy(nodes = doc.nodes.map { if (it.id == nodeId) it.copy(visible = !it.visible) else it })
+        }
+    }
+
+    fun attachNodeToBone(nodeId: String, targetCharId: String, boneId: String) {
+        if (nodeId == targetCharId) return
+        mutateScene { doc ->
+            doc.copy(nodes = doc.nodes.map { n ->
+                if (n.id == nodeId) {
+                    n.copy(
+                        parentId = targetCharId,
+                        parentBoneId = boneId,
+                        transform = Transform3D(position = Vec3(0f, 0.12f, 0.08f), rotation = Vec3.ZERO, scale = n.transform.scale)
+                    )
+                } else n
+            })
+        }
+        notify("Attached to bone \"$boneId\"")
+    }
+
+    fun detachNodeFromParent(nodeId: String) {
+        mutateScene { doc ->
+            doc.copy(nodes = doc.nodes.map { n ->
+                if (n.id == nodeId) n.copy(parentId = null, parentBoneId = null) else n
+            })
+        }
+        notify("Detached from parent")
+    }
+
+    fun applyGizmoDrag(axis: GizmoAxisHit, tool: TransformTool, worldDelta: Vec3, screenDx: Float, screenDy: Float) {
+        val sel = selectedNode() ?: return
+        if (axis == GizmoAxisHit.EYE_LOOK_AT && sel.skeleton != null) {
+            // Intuitive Eye Look-At drag rotates the character's head toward the dragged target
+            val headBone = sel.skeleton.bones.firstOrNull { it.id.contains("head", ignoreCase = true) } ?: return
+            val curRot = headBone.poseRotation
+            val nextRot = Vec3(
+                (curRot.x + screenDy * 0.25f).coerceIn(-35f, 35f),
+                (curRot.y + screenDx * 0.35f).coerceIn(-65f, 65f),
+                curRot.z
+            )
+            mutateScene(recordUndo = false) { doc ->
+                doc.copy(nodes = doc.nodes.map { n ->
+                    if (n.id == sel.id && n.skeleton != null) {
+                        n.copy(skeleton = n.skeleton.copy(bones = n.skeleton.bones.map { b ->
+                            if (b.id == headBone.id) b.copy(poseRotation = nextRot) else b
+                        }))
+                    } else n
+                })
+            }
+            return
+        }
+
+        val cur = sel.transform
+        val next = when {
+            axis == GizmoAxisHit.ROOT_RING || tool == TransformTool.MOVE -> {
+                cur.copy(position = cur.position + worldDelta)
+            }
+            tool == TransformTool.ROTATE -> {
+                val degDelta = (screenDx - screenDy) * 0.55f
+                val dRot = when (axis) {
+                    GizmoAxisHit.X -> Vec3(degDelta, 0f, 0f)
+                    GizmoAxisHit.Y -> Vec3(0f, degDelta, 0f)
+                    GizmoAxisHit.Z -> Vec3(0f, 0f, degDelta)
+                    else -> Vec3(0f, degDelta, 0f)
+                }
+                cur.copy(rotation = cur.rotation + dRot)
+            }
+            tool == TransformTool.SCALE -> {
+                val scaleStep = (screenDx - screenDy) * 0.005f
+                val nextScale = when (axis) {
+                    GizmoAxisHit.X -> Vec3((cur.scale.x + scaleStep).coerceIn(0.1f, 8f), cur.scale.y, cur.scale.z)
+                    GizmoAxisHit.Y -> Vec3(cur.scale.x, (cur.scale.y + scaleStep).coerceIn(0.1f, 8f), cur.scale.z)
+                    GizmoAxisHit.Z -> Vec3(cur.scale.x, cur.scale.y, (cur.scale.z + scaleStep).coerceIn(0.1f, 8f))
+                    else -> Vec3(
+                        (cur.scale.x + scaleStep).coerceIn(0.1f, 8f),
+                        (cur.scale.y + scaleStep).coerceIn(0.1f, 8f),
+                        (cur.scale.z + scaleStep).coerceIn(0.1f, 8f)
+                    )
+                }
+                cur.copy(scale = nextScale)
+            }
+            else -> cur
+        }
+        updateSelectedTransform(next)
+    }
+
+    fun applySkyEnvironmentPreset(preset: SkyEnvironmentPreset) {
+        val cfg = SkyEnvironmentManager.presetConfig(preset)
+        mutateScene { doc ->
+            doc.copy(backdropPreset = preset.backdrop, skyConfig = cfg)
+        }
+        _uiState.update { it.copy(showGrid = preset.showStudioGrid) }
+        notify("Sky environment: ${preset.label}")
+    }
+
+    fun updateSkyEnvironmentConfig(config: SkyEnvironmentConfig) {
+        mutateScene(recordUndo = false) { doc ->
+            doc.copy(backdropPreset = config.preset.backdrop, skyConfig = config)
+        }
+    }
+
+    fun add3DTextNode(text: String = "YOUR TEXT", colorHex: Long = 0xFFF8FAFC, depth: Float = 0.24f, fontSize: Float = 0.65f) {
+        val node = Text3DMeshFactory.createText3DNode(text = text, colorHex = colorHex, depth = depth, fontSize = fontSize)
+        mutateScene { doc -> doc.copy(nodes = doc.nodes + node) }
+        _uiState.update { it.copy(selectedNodeId = node.id, activeModal = EditorModalSheet.NONE) }
+        notify("Added 3D Text \"${node.textData?.text}\"")
+    }
+
+    fun updateSelectedText3D(data: Text3DData, colorHex: Long? = null) {
+        val sel = selectedNode() ?: return
+        val rebuiltMesh = Text3DMeshFactory.buildTextMesh(data)
+        mutateScene(recordUndo = false) { doc ->
+            doc.copy(nodes = doc.nodes.map { n ->
+                if (n.id == sel.id) {
+                    n.copy(
+                        name = "3D Text: ${data.text.take(14)}",
+                        mesh = rebuiltMesh,
+                        textData = data,
+                        material = if (colorHex != null) n.material.copy(baseColor = colorHex, emissionColor = colorHex) else n.material
+                    )
+                } else n
+            })
+        }
+    }
+
+    fun importMediaVfxPlane(uri: Uri, chromaKeyMode: ChromaKeyMode = ChromaKeyMode.NONE, billboard: Boolean = false) {
+        safeLaunch("Could not import media plane") {
+            val res = withContext(Dispatchers.IO) {
+                MediaPlaneManager.importMediaPlaneFromUri(getApplication(), uri, chromaKeyMode, billboard)
+            }
+            res.fold(
+                onSuccess = { node ->
+                    mutateScene { doc -> doc.copy(nodes = doc.nodes + node) }
+                    _uiState.update { it.copy(selectedNodeId = node.id, activeModal = EditorModalSheet.NONE) }
+                    notify("Added ${node.name} to 3D viewport")
+                },
+                onFailure = { err -> notify("Media import failed: ${err.message}") }
+            )
+        }
+    }
+
+    fun addProceduralVfxPlane(name: String, colorHex: Long, billboard: Boolean = true) {
+        val node = MediaPlaneManager.createProceduralVfxPlaneNode(name = name, colorHex = colorHex, billboard = billboard)
+        mutateScene { doc -> doc.copy(nodes = doc.nodes + node) }
+        _uiState.update { it.copy(selectedNodeId = node.id, activeModal = EditorModalSheet.NONE) }
+        notify("Added VFX plane \"$name\"")
+    }
+
+    fun updateSelectedMediaPlane(mediaData: MediaPlaneData) {
+        val sel = selectedNode() ?: return
+        mutateScene(recordUndo = false) { doc ->
+            doc.copy(nodes = doc.nodes.map { n ->
+                if (n.id == sel.id) {
+                    n.copy(
+                        mediaPlane = mediaData,
+                        material = n.material.copy(emissionStrength = (mediaData.emissiveBoost - 0.5f).coerceIn(0f, 2f))
+                    )
+                } else n
+            })
+        }
+    }
+
+    fun importAudioTrack(uri: Uri) {
+        safeLaunch("Could not import audio track") {
+            val res = withContext(Dispatchers.IO) {
+                TimelineAudioManager.importAudioFromUri(getApplication(), uri)
+            }
+            res.fold(
+                onSuccess = { track ->
+                    mutateScene { doc -> doc.copy(audioTrack = track) }
+                    notify("Loaded audio \"${track.displayName}\" (Auto Lip-Sync ready)")
+                },
+                onFailure = { err -> notify("Audio import failed: ${err.message}") }
+            )
+        }
+    }
+
+    fun updateAudioTrack(volume: Float? = null, muted: Boolean? = null, driveAutoLipSync: Boolean? = null) {
+        mutateScene(recordUndo = false) { doc ->
+            val cur = doc.audioTrack ?: return@mutateScene doc
+            doc.copy(
+                audioTrack = cur.copy(
+                    volume = volume?.coerceIn(0f, 1f) ?: cur.volume,
+                    muted = muted ?: cur.muted,
+                    driveAutoLipSync = driveAutoLipSync ?: cur.driveAutoLipSync
+                )
+            )
+        }
+    }
+
+    fun removeAudioTrack() {
+        audioManager.release()
+        mutateScene { doc -> doc.copy(audioTrack = null) }
+        notify("Removed timeline audio track")
+    }
+
+    fun groupSelectedNodes(groupName: String = "Object Group") {
+        val s = _uiState.value
+        val targets = (s.multiSelectedNodeIds + listOfNotNull(s.selectedNodeId))
+            .filter { id -> s.scene.nodes.any { it.id == id && it.categoryTag != Environment3DFactory.ENV_NODE_TAG } }
+            .toSet()
+        if (targets.size < 2) {
+            notify("Select 2+ objects in Outliner checkboxes to group")
+            return
+        }
+        val targetNodes = s.scene.nodes.filter { it.id in targets }
+        val center = targetNodes.fold(Vec3.ZERO) { acc, n -> acc + n.transform.position } * (1f / targetNodes.size.toFloat())
+        val groupNode = SceneNode(
+            name = groupName.trim().ifEmpty { "Object Group" },
+            nodeType = NodeType.GROUP,
+            transform = Transform3D(position = center),
+            categoryTag = "GROUP"
+        )
+        mutateScene { doc ->
+            val updatedNodes = doc.nodes.map { n ->
+                if (n.id in targets) {
+                    n.copy(
+                        parentId = groupNode.id,
+                        parentBoneId = null,
+                        transform = n.transform.copy(position = n.transform.position - center)
+                    )
+                } else n
+            }
+            doc.copy(nodes = updatedNodes + groupNode)
+        }
+        _uiState.update { it.copy(selectedNodeId = groupNode.id, multiSelectedNodeIds = emptySet()) }
+        notify("Grouped ${targets.size} objects into \"${groupNode.name}\"")
+    }
+
+    fun ungroupSelectedNode() {
+        val sel = selectedNode() ?: return
+        if (sel.nodeType != NodeType.GROUP) {
+            notify("Select a Group node to ungroup")
+            return
+        }
+        mutateScene { doc ->
+            val updated = doc.nodes
+                .filterNot { it.id == sel.id }
+                .map { n ->
+                    if (n.parentId == sel.id) {
+                        n.copy(
+                            parentId = sel.parentId,
+                            transform = n.transform.copy(position = n.transform.position + sel.transform.position)
+                        )
+                    } else n
+                }
+            doc.copy(nodes = updated)
+        }
+        _uiState.update { it.copy(selectedNodeId = null) }
+        notify("Ungrouped \"${sel.name}\"")
+    }
+
+    fun recenterSelectedPivot(mode: PivotMode, customOffset: Vec3 = Vec3.ZERO) {
+        val sel = selectedNode() ?: return
+        val bounds = sel.mesh?.computeLocalBounds()
+        val newPivot = when (mode) {
+            PivotMode.CENTER -> if (bounds != null) {
+                Vec3(
+                    (bounds.min.x + bounds.max.x) * 0.5f,
+                    (bounds.min.y + bounds.max.y) * 0.5f,
+                    (bounds.min.z + bounds.max.z) * 0.5f
+                )
+            } else Vec3.ZERO
+            PivotMode.BOTTOM -> if (bounds != null) {
+                Vec3(
+                    (bounds.min.x + bounds.max.x) * 0.5f,
+                    bounds.min.y,
+                    (bounds.min.z + bounds.max.z) * 0.5f
+                )
+            } else Vec3.ZERO
+            PivotMode.CUSTOM -> customOffset
+        }
+        mutateScene { doc ->
+            doc.copy(nodes = doc.nodes.map { if (it.id == sel.id) it.copy(pivotOffset = newPivot) else it })
+        }
+        notify("Pivot set to ${mode.label}")
+    }
+
+    fun updateSelectedPhysics(data: PhysicsBodyData) {
+        val sel = selectedNode() ?: return
+        mutateScene(recordUndo = false) { doc ->
+            doc.copy(nodes = doc.nodes.map { if (it.id == sel.id) it.copy(physics = data) else it })
+        }
+    }
+
+    fun bakePhysicsSimulationToTimeline() {
+        val doc = _uiState.value.scene
+        val res = RigidBodyPhysicsEngine.simulateAndBake(doc, startFrame = 0, endFrame = doc.timeline.totalFrames)
+        if (res.bakedKeyframes.isEmpty()) {
+            notify("Enable Dynamic Physics on at least one object first")
+            return
+        }
+        mutateScene { cur ->
+            val kept = cur.timeline.keyframes.filterNot {
+                it.targetNodeId in res.simulatedNodeIds && it.property == KeyframeProperty.POSITION
+            }
+            cur.copy(timeline = cur.timeline.copy(keyframes = kept + res.bakedKeyframes))
+        }
+        notify("Baked ${res.bakedKeyframes.size} rigid-body physics keyframes")
     }
 
     // --- Helpers ---

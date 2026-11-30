@@ -125,6 +125,24 @@ private fun DraftRigStudioRoot(
         }
     }
 
+    // Zero-permission Android Photo Picker for Media / 3D VFX planes (Images & MP4 clips)
+    val mediaVfxPickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia()
+    ) { uri ->
+        if (uri != null) {
+            viewModel.importMediaVfxPlane(uri)
+        }
+    }
+
+    // Zero-permission SAF OpenDocument launcher for offline Timeline Audio tracks (MP3/WAV/M4A)
+    val audioPickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            viewModel.importAudioTrack(uri)
+        }
+    }
+
     LaunchedEffect(state.toastMessage) {
         val msg = state.toastMessage ?: return@LaunchedEffect
         snackbarHostState.showSnackbar(msg)
@@ -137,6 +155,12 @@ private fun DraftRigStudioRoot(
     val launchPbrTexturePicker: (PbrChannelSlot) -> Unit = { slot ->
         viewModel.setPendingPbrSlot(slot)
         texturePickerLauncher.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+    }
+    val launchMediaVfxPicker = {
+        mediaVfxPickerLauncher.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo))
+    }
+    val launchAudioPicker = {
+        audioPickerLauncher.launch(arrayOf("audio/*"))
     }
 
     Box(modifier = Modifier.fillMaxSize().background(CharcoalCanvas)) {
@@ -195,7 +219,9 @@ private fun DraftRigStudioRoot(
                         savedMaterials = savedMaterials,
                         viewModel = viewModel,
                         onImportBlenderModel = launchModelImport,
-                        onPickPbrTexture = launchPbrTexturePicker
+                        onPickPbrTexture = launchPbrTexturePicker,
+                        onPickMediaVfx = launchMediaVfxPicker,
+                        onImportAudioTrack = launchAudioPicker
                     )
                     SnackbarHost(
                         hostState = snackbarHostState,

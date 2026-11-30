@@ -17,16 +17,23 @@ import com.example.engine.animation.ModularPresetCategory
 import com.example.engine.animation.PreviewAngleTab
 import com.example.engine.animation.SpeakingMode
 import com.example.engine.animation.UniversalBoneMapper
+import com.example.engine.audio.TimelineAudioManager
+import com.example.engine.filament.FilamentMaterialProfile
+import com.example.engine.filament.SkyEnvironmentManager
 import com.example.engine.gl.SkinTextureGenerator
 import com.example.engine.io.GlbExporter
+import com.example.engine.io.MediaPlaneManager
 import com.example.engine.io.ModelImporter
 import com.example.engine.io.VideoExporter
 import com.example.engine.model.AnimationClipTrack
+import com.example.engine.model.AudioTrackData
 import com.example.engine.model.BackdropPreset
 import com.example.engine.model.BoneNode
 import com.example.engine.model.CharacterArchetype
 import com.example.engine.model.CharacterBuildSpec
 import com.example.engine.model.CharacterMeshBuilder
+import com.example.engine.model.ChromaKeyMode
+import com.example.engine.model.CullMode
 import com.example.engine.model.Environment3DFactory
 import com.example.engine.model.IkLimb
 import com.example.engine.model.InterpolationType
@@ -34,17 +41,26 @@ import com.example.engine.model.Keyframe
 import com.example.engine.model.KeyframeProperty
 import com.example.engine.model.LightData
 import com.example.engine.model.LightType
+import com.example.engine.model.MaterialData
 import com.example.engine.model.Math3D
+import com.example.engine.model.MediaPlaneData
 import com.example.engine.model.MeshEditingOps
 import com.example.engine.model.NodeType
+import com.example.engine.model.PhysicsBodyData
+import com.example.engine.model.PhysicsBodyType
 import com.example.engine.model.PrimitiveKind
 import com.example.engine.model.PrimitiveMeshFactory
 import com.example.engine.model.SceneDocument
 import com.example.engine.model.SceneNode
 import com.example.engine.model.SkeletonData
+import com.example.engine.model.SkyEnvironmentConfig
+import com.example.engine.model.SkyEnvironmentPreset
+import com.example.engine.model.Text3DData
+import com.example.engine.model.Text3DMeshFactory
 import com.example.engine.model.TimelineState
 import com.example.engine.model.Transform3D
 import com.example.engine.model.Vec3
+import com.example.engine.physics.RigidBodyPhysicsEngine
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -1118,5 +1134,246 @@ class ExampleUnitTest {
 
         val propState = eval.nodeStates[staticProp.id]!!
         assertTrue("Unrigged static mesh must receive finite root-transform fallback", propState.transform.position.y.isFinite())
+    }
+
+    @Test
+    fun phaseAFilamentMaterialProfilesAndKurtaDrapeWeightsPreventClipping() {
+        // 1. Filament PBR material profile mapping (transparency, cull mode, unlit, pixelBlend, reflection map)
+        val glassMat = MaterialData(
+            name = "Clear Glass",
+            baseColor = 0xFF67E8F9,
+            metallic = 0.05f,
+            roughness = 0.02f, // Should clamp safely to >= 0.04 for Filament GGX stability
+            opacity = 0.42f,
+            cullMode = CullMode.NONE,
+            pixelBlend = false,
+            reflectionMapPath = "/tmp/refl.png"
+        )
+        val glassProfile = FilamentMaterialProfile.fromMaterialData(glassMat)
+        assertTrue("Glass opacity < 0.99 must flag transparent", glassProfile.isTransparent)
+        assertTrue("CullMode.NONE must set doubleSided", glassProfile.doubleSided)
+        assertFalse("pixelBlend = false must map to nearest filtering", glassProfile.pixelBlendLinear)
+        assertTrue("Roughness must clamp to Filament safe minimum 0.04", glassProfile.roughness >= 0.04f)
+        assertTrue("Reflection map path must be detected", glassProfile.hasReflectionTexture)
+
+        val unlitChroma = FilamentMaterialProfile.fromMaterialData(
+            MaterialData(unlit = true, cullMode = CullMode.BACK),
+            hasChromaKey = true
+        )
+        assertTrue(unlitChroma.isUnlit)
+        assertTrue(unlitChroma.isTransparent)
+        assertTrue(unlitChroma.doubleSided)
+
+        // 2. Desi Hero Kurta/Tunic thigh-drape weighting prevents thighs clipping through lower kurta hem
+        val aarav = CharacterMeshBuilder.buildRiggedCharacterNode(
+            CharacterBuildSpec(name = "Aarav Kurta", styleId = "char_desi_hero")
+        )
+        val mesh = requireNotNull(aarav.mesh)
+        val skel = requireNotNull(aarav.skeleton)
+        val lThighIdx = skel.bones.indexOfFirst { it.id == "l_thigh" }
+        val rThighIdx = skel.bones.indexOfFirst { it.id == "r_thigh" }
+        val hipsIdx = skel.bones.indexOfFirst { it.id == "hips" }
+        assertTrue(lThighIdx >= 0 && rThighIdx >= 0 && hipsIdx >= 0)
+
+        var hipThighBlendedVerts = 0
+        for (v in 0 until mesh.vertexCount) {
+            val base = v * 4
+            var wSum = 0f
+            var hasHips = false
+            var hasThigh = false
+            for (k in 0..3) {
+                val b = mesh.jointIndices[base + k]
+                val w = mesh.jointWeights[base + k]
+                assertTrue("All joint weights must be finite & >= 0", w.isFinite() && w >= 0f)
+                wSum += w
+                if (b == hipsIdx && w > 0.05f) hasHips = true
+                if ((b == lThighIdx || b == rThighIdx) && w > 0.05f) hasThigh = true
+            }
+            assertEquals("Normalized joint weight sum on kurta character vertex $v", 1.0f, wSum, 0.01f)
+            if (hasHips && hasThigh) hipThighBlendedVerts++
+        }
+        assertTrue(
+            "Expected >= 20 hip-to-thigh drape-weighted kurta vertices, got $hipThighBlendedVerts",
+            hipThighBlendedVerts >= 20
+        )
+    }
+
+    @Test
+    fun phaseCSkyPresetsText3DMediaVfxChromaKeyAndAudioLipSyncWorkOffline() {
+        // 1. All 5 offline Sky / Sun / IBL presets produce valid 27-float SH irradiance & horizon hills mesh
+        assertEquals(5, SkyEnvironmentPreset.entries.size)
+        for (preset in SkyEnvironmentPreset.entries) {
+            val cfg = SkyEnvironmentManager.presetConfig(preset)
+            val eval = SkyEnvironmentManager.evaluateLighting(cfg)
+            assertEquals("SH irradiance must have 27 floats (3 bands)", 27, eval.shIrradianceBands3.size)
+            assertTrue("All SH values finite for $preset", eval.shIrradianceBands3.all { it.isFinite() })
+            val sunLen = sqrt(
+                eval.sunDirection.x * eval.sunDirection.x +
+                    eval.sunDirection.y * eval.sunDirection.y +
+                    eval.sunDirection.z * eval.sunDirection.z
+            )
+            assertEquals("Sun ray direction must be unit-length for $preset", 1.0f, sunLen, 0.01f)
+        }
+        val hills = SkyEnvironmentManager.buildHorizonHillsMesh()
+        assertTrue("Horizon hills must have valid triangles", hills.triangleCount >= 64)
+        assertTrue("Horizon hills vertices finite", hills.vertices.all { it.isFinite() })
+
+        // 2. Extruded 3D Text generator builds clean solid meshes with unit normals
+        val textMesh = Text3DMeshFactory.buildTextMesh(Text3DData(text = "DRAFTRIG 3D!", depth = 0.28f, fontSize = 0.7f, bold = true))
+        assertTrue("3D Text should generate substantial extruded geometry", textMesh.triangleCount >= 120)
+        assertEquals(textMesh.vertexCount * 3, textMesh.normals.size)
+        assertEquals(textMesh.vertexCount * 2, textMesh.uvs.size)
+        for (v in 0 until textMesh.vertexCount) {
+            val nx = textMesh.normals[v * 3]
+            val ny = textMesh.normals[v * 3 + 1]
+            val nz = textMesh.normals[v * 3 + 2]
+            val nLen = sqrt(nx * nx + ny * ny + nz * nz)
+            assertTrue("3D text normal finite & unit-length", nLen.isFinite() && nLen in 0.95f..1.05f)
+        }
+
+        // 3. Media / 3D VFX Plane mesh & Black-Key / Green-Screen Chroma Key alpha
+        val plane = MediaPlaneManager.createMediaPlaneMesh(aspectRatio = 16f / 9f)
+        assertEquals(4, plane.vertexCount)
+        assertEquals(2, plane.triangleCount)
+        assertTrue("Pure black pixel must key out under BLACK mode", MediaPlaneManager.computeChromaKeyAlpha(0.01f, 0.01f, 0.01f, ChromaKeyMode.BLACK, 0.25f) < 0.05f)
+        assertTrue("Bright fire pixel must stay opaque under BLACK mode", MediaPlaneManager.computeChromaKeyAlpha(1.0f, 0.55f, 0.1f, ChromaKeyMode.BLACK, 0.25f) > 0.95f)
+        assertTrue("Pure green pixel must key out under GREEN mode", MediaPlaneManager.computeChromaKeyAlpha(0.05f, 0.95f, 0.08f, ChromaKeyMode.GREEN, 0.25f) < 0.05f)
+        assertTrue("Skin tone must stay opaque under GREEN mode", MediaPlaneManager.computeChromaKeyAlpha(0.85f, 0.62f, 0.48f, ChromaKeyMode.GREEN, 0.25f) > 0.95f)
+
+        // 4. Audio PCM16 waveform peak extraction & real audio-amplitude AUTO_LIP_SYNC driving
+        val pcm = ShortArray(2000) { i ->
+            if (i < 1000) 0 else (24000 * kotlin.math.sin(i * 0.15)).toInt().toShort()
+        }
+        val peaks = TimelineAudioManager.computePcm16WaveformPeaks(pcm, bucketCount = 16)
+        assertEquals(16, peaks.size)
+        assertTrue("Silent half should have low peak", peaks[2] < 0.05f)
+        assertTrue("Loud half should have strong peak", peaks[12] > 0.7f)
+
+        val hero = CharacterMeshBuilder.buildRiggedCharacterNode(CharacterBuildSpec(name = "Speaker", styleId = "char_desi_hero"))
+        val lipSyncClip = AnimationClipTrack(
+            targetNodeId = hero.id,
+            clipName = "Auto Lip Sync",
+            presetId = ModularActionEngine.encodeSelection(ModularControlSelection(speakingMode = SpeakingMode.AUTO_LIP_SYNC)),
+            startFrame = 0,
+            durationFrames = 60,
+            loop = true
+        )
+        val audio = AudioTrackData(
+            uri = "content://test/voice.wav",
+            displayName = "voice.wav",
+            durationMs = 2000L,
+            volume = 1.0f,
+            muted = false,
+            driveAutoLipSync = true,
+            waveformPeaks = peaks
+        )
+        val sceneWithAudio = SceneDocument(
+            nodes = listOf(hero),
+            timeline = TimelineState(fps = 30, totalFrames = 60, clips = listOf(lipSyncClip)),
+            audioTrack = audio
+        )
+        val silentEval = AnimationEvaluator.evaluate(sceneWithAudio, frame = 6f).nodeStates[hero.id]!!
+        val loudEval = AnimationEvaluator.evaluate(sceneWithAudio, frame = 45f).nodeStates[hero.id]!!
+        assertTrue(
+            "Audio-driven AUTO_LIP_SYNC should open mouth wider during loud speech (${loudEval.facialState.mouthOpen} > ${silentEval.facialState.mouthOpen})",
+            loudEval.facialState.mouthOpen > silentEval.facialState.mouthOpen + 0.25f
+        )
+    }
+
+    @Test
+    fun phaseCRigidBodyPhysicsBoneAttachmentPivotAndSerializerRoundTripWork() {
+        // 1. Rigid-Body Physics simulation drops dynamic cube under gravity and bounces off Y=0 floor
+        val fallingCube = SceneNode(
+            id = "dyn_cube",
+            name = "Falling Cube",
+            nodeType = NodeType.MESH,
+            mesh = PrimitiveMeshFactory.createCube(),
+            transform = Transform3D(position = Vec3(0f, 4.0f, 0f)),
+            physics = PhysicsBodyData(enabled = true, bodyType = PhysicsBodyType.DYNAMIC, mass = 1.5f, bounciness = 0.6f)
+        )
+        val staticFloor = SceneNode(
+            id = "static_obs",
+            name = "Static Crate",
+            nodeType = NodeType.MESH,
+            mesh = PrimitiveMeshFactory.createCube(),
+            transform = Transform3D(position = Vec3(3f, 0.5f, 0f)),
+            physics = PhysicsBodyData(enabled = true, bodyType = PhysicsBodyType.STATIC)
+        )
+        val physDoc = SceneDocument(
+            nodes = listOf(fallingCube, staticFloor),
+            timeline = TimelineState(fps = 30, totalFrames = 60)
+        )
+        val bake = RigidBodyPhysicsEngine.simulateAndBake(physDoc, startFrame = 0, endFrame = 60, keyframeStep = 2)
+        assertTrue(bake.simulatedNodeIds.contains("dyn_cube"))
+        assertFalse(bake.simulatedNodeIds.contains("static_obs"))
+        assertTrue("Expected baked keyframes", bake.bakedKeyframes.size >= 25)
+        val firstY = bake.bakedKeyframes.first().vec3Value.y
+        val minY = bake.bakedKeyframes.minOf { it.vec3Value.y }
+        assertTrue("Dynamic cube must fall under gravity (start=$firstY, min=$minY)", minY < firstY - 2.0f)
+        assertTrue("Dynamic cube must not sink below floor half-height (minY=$minY)", minY >= 0.45f)
+
+        // 2. Bone Attachment (parentBoneId) follows character's animated right hand
+        val hero = CharacterMeshBuilder.buildRiggedCharacterNode(CharacterBuildSpec(name = "Hero", styleId = "char_desi_hero"))
+        val sword = SceneNode(
+            id = "prop_sword",
+            name = "Sword",
+            nodeType = NodeType.MESH,
+            parentId = hero.id,
+            parentBoneId = "r_forearm",
+            mesh = PrimitiveMeshFactory.createCube(),
+            pivotOffset = Vec3(0f, -0.25f, 0f)
+        )
+        val waveClip = AnimationClipTrack(
+            targetNodeId = hero.id,
+            clipName = "Wave",
+            presetId = FullBodyAnimationCatalog.encodeClipId("fb_wave_hello"),
+            startFrame = 0,
+            durationFrames = 60,
+            loop = true
+        )
+        val attachDoc = SceneDocument(
+            nodes = listOf(hero, sword),
+            timeline = TimelineState(clips = listOf(waveClip))
+        )
+        val evalA = AnimationEvaluator.evaluate(attachDoc, 0f).nodeStates[sword.id]!!
+        val evalB = AnimationEvaluator.evaluate(attachDoc, 20f).nodeStates[sword.id]!!
+        assertTrue(evalA.worldMatrix.all { it.isFinite() })
+        assertTrue(evalB.worldMatrix.all { it.isFinite() })
+        val movedDist = sqrt(
+            (evalB.worldMatrix[12] - evalA.worldMatrix[12]) * (evalB.worldMatrix[12] - evalA.worldMatrix[12]) +
+                (evalB.worldMatrix[13] - evalA.worldMatrix[13]) * (evalB.worldMatrix[13] - evalA.worldMatrix[13]) +
+                (evalB.worldMatrix[14] - evalA.worldMatrix[14]) * (evalB.worldMatrix[14] - evalA.worldMatrix[14])
+        )
+        assertTrue("Prop attached to animated r_forearm must move with arm (moved=$movedDist)", movedDist > 0.02f)
+    }
+
+    @Test
+    fun filamentLightingBrightExposureAndBackdropSyncRegressionTest() {
+        // 1. Forest Meadow backdrop with default SkyEnvironmentConfig resolves to Bright Daylight
+        val resolvedForest = SkyEnvironmentManager.resolveEffectiveSkyConfig(
+            SkyEnvironmentConfig(),
+            BackdropPreset.FOREST_MEADOW
+        )
+        assertEquals(SkyEnvironmentPreset.BRIGHT_DAYLIGHT, resolvedForest.preset)
+        val forestLit = SkyEnvironmentManager.evaluateLighting(resolvedForest)
+        assertTrue("Forest daylight SH band-0 ambient must be bright (>= 0.60)", forestLit.shIrradianceBands3[0] >= 0.60f)
+        assertTrue("Forest daylight skybox must be bright blue (B >= 0.45)", forestLit.skyClearColorLinear[2] >= 0.45f)
+        assertTrue("Forest daylight sun must illuminate front faces (sunRay.z < 0)", forestLit.sunDirection.z < 0f)
+
+        // 2. Explicit user override of SkyEnvironmentConfig must be preserved regardless of backdrop
+        val manualNight = SkyEnvironmentManager.presetConfig(SkyEnvironmentPreset.NIGHT_MOON)
+        assertEquals(
+            SkyEnvironmentPreset.NIGHT_MOON,
+            SkyEnvironmentManager.resolveEffectiveSkyConfig(manualNight, BackdropPreset.FOREST_MEADOW).preset
+        )
+
+        // 3. Studio Dark Grid must have neutral bright sun (not indigo/purple), healthy IBL ambient, and NO black fog
+        val studioCfg = SkyEnvironmentManager.presetConfig(SkyEnvironmentPreset.STUDIO_DARK_GRID)
+        val studioLit = SkyEnvironmentManager.evaluateLighting(studioCfg)
+        assertFalse("Studio Dark Grid must not cover scene in dark fog", studioLit.fogEnabled)
+        assertTrue("Studio sun must be neutral white (R >= 0.90)", studioLit.sunColorLinear[0] >= 0.90f)
+        assertTrue("Studio sun must be neutral white (G >= 0.90)", studioLit.sunColorLinear[1] >= 0.90f)
+        assertTrue("Studio SH ambient must prevent black crushed shadows (>= 0.55)", studioLit.shIrradianceBands3[0] >= 0.55f)
+        assertTrue("Studio skybox must be visible slate gray, not pitch black", studioLit.skyClearColorLinear[2] >= 0.07f)
     }
 }

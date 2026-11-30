@@ -11,21 +11,35 @@ import com.example.engine.animation.ModularActionEngine
 import com.example.engine.animation.ModularControlSelection
 import com.example.engine.animation.PreviewAngleTab
 import com.example.engine.animation.SpeakingMode
+import com.example.engine.io.MediaPlaneManager
 import com.example.engine.model.AnimationClipTrack
+import com.example.engine.model.AudioTrackData
 import com.example.engine.model.CharacterBuildSpec
 import com.example.engine.model.CharacterMeshBuilder
+import com.example.engine.model.ChromaKeyMode
+import com.example.engine.model.CullMode
 import com.example.engine.model.InterpolationType
 import com.example.engine.model.Keyframe
 import com.example.engine.model.KeyframeProperty
 import com.example.engine.model.LightData
 import com.example.engine.model.LightType
+import com.example.engine.model.MaterialData
+import com.example.engine.model.MediaPlaneData
 import com.example.engine.model.MeshEditingOps
 import com.example.engine.model.NodeType
+import com.example.engine.model.PhysicsBodyData
+import com.example.engine.model.PhysicsBodyType
+import com.example.engine.model.PivotMode
 import com.example.engine.model.PrimitiveKind
 import com.example.engine.model.PrimitiveMeshFactory
 import com.example.engine.model.SceneDocument
 import com.example.engine.model.SceneNode
+import com.example.engine.model.SkyEnvironmentConfig
+import com.example.engine.model.SkyEnvironmentPreset
+import com.example.engine.model.Text3DData
+import com.example.engine.model.Text3DMeshFactory
 import com.example.engine.model.TimelineState
+import com.example.engine.model.Transform3D
 import com.example.engine.model.Vec3
 import com.example.viewmodel.EditorModalSheet
 import com.example.viewmodel.StudioAppViewModel
@@ -280,5 +294,107 @@ class ExampleRobolectricTest {
         val sprintClip = vm.uiState.value.scene.timeline.clips.last()
         assertEquals(FullBodyAnimationCatalog.encodeClipId("fb_sprinting"), sprintClip.presetId)
         assertTrue("Looping fb_sprinting must set loop=true on timeline track", sprintClip.loop)
+    }
+
+    @Test
+    fun proStudioSerializerRoundTripAndViewModelWorkflowsWorkEndToEnd() {
+        val hero = CharacterMeshBuilder.buildRiggedCharacterNode(CharacterBuildSpec(name = "Hero", styleId = "char_desi_hero"))
+        val sword = SceneNode(
+            id = "prop_sword",
+            name = "Sword",
+            nodeType = NodeType.MESH,
+            parentId = hero.id,
+            parentBoneId = "r_forearm",
+            mesh = PrimitiveMeshFactory.createCube(),
+            pivotOffset = Vec3(0f, -0.25f, 0f)
+        )
+        val textNode = SceneNode(
+            id = "text_1",
+            name = "Title",
+            nodeType = NodeType.TEXT_3D,
+            mesh = Text3DMeshFactory.buildTextMesh(Text3DData("NAMASTE", 0.3f, 0.8f)),
+            textData = Text3DData("NAMASTE", 0.3f, 0.8f, 0.04f, true),
+            material = MaterialData(cullMode = CullMode.FRONT, pixelBlend = false, unlit = true, reflectionMapPath = "/tmp/env.png")
+        )
+        val mediaNode = SceneNode(
+            id = "vfx_1",
+            name = "Fire VFX",
+            nodeType = NodeType.MEDIA_PLANE,
+            mesh = MediaPlaneManager.createMediaPlaneMesh(),
+            mediaPlane = MediaPlaneData(isVideo = true, chromaKeyMode = ChromaKeyMode.BLACK, chromaThreshold = 0.3f, billboard = true, emissiveBoost = 1.8f)
+        )
+        val dynCube = SceneNode(
+            id = "dyn_cube",
+            name = "Falling Cube",
+            nodeType = NodeType.MESH,
+            mesh = PrimitiveMeshFactory.createCube(),
+            transform = Transform3D(position = Vec3(0f, 3.5f, 0f)),
+            physics = PhysicsBodyData(enabled = true, bodyType = PhysicsBodyType.DYNAMIC, mass = 1.5f, bounciness = 0.55f)
+        )
+        val fullDoc = SceneDocument(
+            projectName = "Pro Studio Test",
+            skyConfig = SkyEnvironmentConfig(preset = SkyEnvironmentPreset.VILLAGE_SUNSET, sunElevationDeg = 22f, fogEnabled = true),
+            audioTrack = AudioTrackData(uri = "content://audio/song.mp3", displayName = "song.mp3", durationMs = 15000L, waveformPeaks = listOf(0.2f, 0.8f, 0.5f)),
+            nodes = listOf(hero, sword, textNode, mediaNode, dynCube)
+        )
+
+        val serialized = SceneSerializer.serializeScene(fullDoc)
+        val restored = SceneSerializer.deserializeScene(serialized)
+        assertEquals(SkyEnvironmentPreset.VILLAGE_SUNSET, restored.skyConfig.preset)
+        assertEquals(22f, restored.skyConfig.sunElevationDeg, 0.01f)
+        assertEquals("song.mp3", restored.audioTrack?.displayName)
+        assertEquals(3, restored.audioTrack?.waveformPeaks?.size)
+
+        val restoredSword = restored.nodes.first { it.id == "prop_sword" }
+        assertEquals("r_forearm", restoredSword.parentBoneId)
+        assertEquals(-0.25f, restoredSword.pivotOffset.y, 0.001f)
+
+        val restoredText = restored.nodes.first { it.id == "text_1" }
+        assertEquals("NAMASTE", restoredText.textData?.text)
+        assertEquals(CullMode.FRONT, restoredText.material.cullMode)
+        assertFalse(restoredText.material.pixelBlend)
+        assertTrue(restoredText.material.unlit)
+
+        val restoredVfx = restored.nodes.first { it.id == "vfx_1" }
+        assertEquals(ChromaKeyMode.BLACK, restoredVfx.mediaPlane?.chromaKeyMode)
+        assertTrue(restoredVfx.mediaPlane?.billboard == true)
+
+        val restoredCube = restored.nodes.first { it.id == "dyn_cube" }
+        assertTrue(restoredCube.physics?.enabled == true)
+        assertEquals(PhysicsBodyType.DYNAMIC, restoredCube.physics?.bodyType)
+
+        // Legacy Room DB JSON without Phase A/B/C keys still loads cleanly with defaults
+        val legacyJson = """{"projectId":"legacy_1","projectName":"Old Project","backdrop":"STUDIO_DARK","nodes":[{"id":"n1","name":"Box","nodeType":"MESH","visible":true}]}"""
+        val legacyRestored = SceneSerializer.deserializeScene(legacyJson)
+        assertEquals("Old Project", legacyRestored.projectName)
+        assertEquals(SkyEnvironmentPreset.STUDIO_DARK_GRID, legacyRestored.skyConfig.preset)
+        assertEquals(1, legacyRestored.nodes.size)
+
+        // End-to-end Pro Studio ViewModel actions (Sky, 3D Text, VFX Plane, Multi-select Group, Pivot, Physics Bake)
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        val vm = StudioAppViewModel(app)
+        vm.applySkyEnvironmentPreset(SkyEnvironmentPreset.VILLAGE_SUNSET)
+        assertEquals(SkyEnvironmentPreset.VILLAGE_SUNSET, vm.uiState.value.scene.skyConfig.preset)
+
+        vm.add3DTextNode("HERO 3D", 0xFFFACC15, 0.3f, 0.7f)
+        val textId = vm.uiState.value.selectedNodeId!!
+        assertEquals(NodeType.TEXT_3D, vm.uiState.value.scene.nodes.first { it.id == textId }.nodeType)
+
+        vm.addProceduralVfxPlane("Fire Aura", 0xFFF97316, billboard = true)
+        val vfxId = vm.uiState.value.selectedNodeId!!
+        assertEquals(NodeType.MEDIA_PLANE, vm.uiState.value.scene.nodes.first { it.id == vfxId }.nodeType)
+
+        vm.toggleNodeMultiSelect(textId)
+        vm.toggleNodeMultiSelect(vfxId)
+        vm.groupSelectedNodes("Title FX Group")
+        val groupNode = vm.uiState.value.scene.nodes.first { it.nodeType == NodeType.GROUP }
+        assertEquals("Title FX Group", groupNode.name)
+        vm.recenterSelectedPivot(PivotMode.BOTTOM)
+
+        vm.addPrimitive(PrimitiveKind.SPHERE)
+        vm.updateSelectedTransform(Transform3D(position = Vec3(0f, 3.0f, 0f)))
+        vm.updateSelectedPhysics(PhysicsBodyData(enabled = true, bodyType = PhysicsBodyType.DYNAMIC, bounciness = 0.5f))
+        vm.bakePhysicsSimulationToTimeline()
+        assertTrue("Physics bake must insert position keyframes", vm.uiState.value.scene.timeline.keyframes.size >= 15)
     }
 }

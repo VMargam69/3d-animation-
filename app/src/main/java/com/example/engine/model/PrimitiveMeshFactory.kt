@@ -619,7 +619,8 @@ object PrimitiveMeshFactory {
         val primaryBone: Int,
         val colorHex: Long,
         val smoothBones: IntArray? = null, // Explicit candidate bones for smooth LBS, or null for auto parent/child
-        val rigid: Boolean = false
+        val rigid: Boolean = false,
+        val followLegsDrape: Boolean = false // Lower kurta / skirt drape smoothly tracks left/right thigh swing without clipping
     )
 
     /**
@@ -707,6 +708,28 @@ object PrimitiveMeshFactory {
                 val py = verts[cBase + 1]
                 val pz = verts[cBase + 2]
                 val pos = Vec3(px, py, pz)
+
+                // Dedicated side-following drape skinning for long kurta/tunic & skirts:
+                // smoothly transitions from hips at waist down to left_thigh (7) / right_thigh (9)
+                // so raised/swinging thighs glide underneath the cloth without ever clipping through.
+                if (part.followLegsDrape && boneCount > 9) {
+                    val leftThighIdx = idToIndex["l_thigh"] ?: 7
+                    val rightThighIdx = idToIndex["r_thigh"] ?: 9
+                    val waistY = boneHeads[safePrimary].y + 0.08f
+                    val hemY = (boneHeads[leftThighIdx].y - 0.30f).coerceAtLeast(0.45f)
+                    val downFactor = ((waistY - py) / (waistY - hemY).coerceAtLeast(0.15f)).coerceIn(0f, 1f)
+                    val thighTotal = (downFactor * 0.88f).coerceIn(0f, 0.88f)
+                    val hipWeight = 1f - thighTotal
+                    val sideBlend = ((px / 0.09f) * 0.5f + 0.5f).coerceIn(0f, 1f)
+                    val rightW = thighTotal * sideBlend
+                    val leftW = thighTotal * (1f - sideBlend)
+                    val normSum = (hipWeight + leftW + rightW).coerceAtLeast(1e-5f)
+                    jIdx[jBase] = safePrimary;     jWgt[jBase] = hipWeight / normSum
+                    jIdx[jBase + 1] = leftThighIdx;  jWgt[jBase + 1] = leftW / normSum
+                    jIdx[jBase + 2] = rightThighIdx; jWgt[jBase + 2] = rightW / normSum
+                    jIdx[jBase + 3] = 0;           jWgt[jBase + 3] = 0f
+                    continue
+                }
 
                 for (k in 0 until 4) {
                     topBones[k] = safePrimary
@@ -1017,40 +1040,58 @@ object CharacterMeshBuilder {
         )
 
         if (p.hasLongTunic) {
-            // Flowing flared Kurta / Sherwani lower hem smoothly skinned to hips & upper thighs
+            // Flowing flared Kurta / Sherwani lower hem with generous thigh clearance + leg-following drape skinning
             val tunicLoft = PrimitiveMeshFactory.createSculptedLoft(
                 rings = listOf(
-                    PrimitiveMeshFactory.LoftRing(0.66f * h, hipRx * 1.24f, hipRz * 1.20f),
-                    PrimitiveMeshFactory.LoftRing(0.76f * h, hipRx * 1.18f, hipRz * 1.14f),
-                    PrimitiveMeshFactory.LoftRing(0.88f * h, hipRx * 1.10f, hipRz * 1.08f),
-                    PrimitiveMeshFactory.LoftRing(1.02f * h, waistRx * 1.08f, waistRz * 1.08f)
-                ),
-                radialSegments = 16,
-                capBottom = false
-            )
-            addPart(tunicLoft, bone = 0, color = p.shirt, smoothBones = hipSmooth)
-            val hemTrim = PrimitiveMeshFactory.createSculptedLoft(
-                rings = listOf(
-                    PrimitiveMeshFactory.LoftRing(0.64f * h, hipRx * 1.26f, hipRz * 1.22f),
-                    PrimitiveMeshFactory.LoftRing(0.68f * h, hipRx * 1.25f, hipRz * 1.21f)
-                ),
-                radialSegments = 16,
-                capBottom = false,
-                capTop = false
-            )
-            addPart(hemTrim, bone = 0, color = p.accent, smoothBones = hipSmooth)
-        } else if (p.hasSkirt) {
-            val skirtLoft = PrimitiveMeshFactory.createSculptedLoft(
-                rings = listOf(
-                    PrimitiveMeshFactory.LoftRing(0.63f * h, hipRx * 1.38f, hipRz * 1.42f),
-                    PrimitiveMeshFactory.LoftRing(0.75f * h, hipRx * 1.26f, hipRz * 1.28f),
-                    PrimitiveMeshFactory.LoftRing(0.89f * h, hipRx * 1.12f, hipRz * 1.14f),
-                    PrimitiveMeshFactory.LoftRing(1.02f * h, waistRx * 1.06f, waistRz * 1.08f)
+                    PrimitiveMeshFactory.LoftRing(0.65f * h, hipRx * 1.34f, hipRz * 1.38f, frontBulge = 0.022f * tw, backBulge = 0.018f * tw),
+                    PrimitiveMeshFactory.LoftRing(0.76f * h, hipRx * 1.25f, hipRz * 1.28f, frontBulge = 0.016f * tw, backBulge = 0.014f * tw),
+                    PrimitiveMeshFactory.LoftRing(0.88f * h, hipRx * 1.15f, hipRz * 1.16f, frontBulge = 0.010f * tw, backBulge = 0.010f * tw),
+                    PrimitiveMeshFactory.LoftRing(1.02f * h, waistRx * 1.10f, waistRz * 1.10f)
                 ),
                 radialSegments = 18,
                 capBottom = false
             )
-            addPart(skirtLoft, bone = 0, color = p.pants, smoothBones = hipSmooth)
+            parts += PrimitiveMeshFactory.ColoredSkinnedPart(
+                mesh = tunicLoft,
+                primaryBone = 0,
+                colorHex = p.shirt,
+                smoothBones = hipSmooth,
+                followLegsDrape = true
+            )
+            val hemTrim = PrimitiveMeshFactory.createSculptedLoft(
+                rings = listOf(
+                    PrimitiveMeshFactory.LoftRing(0.63f * h, hipRx * 1.36f, hipRz * 1.40f, frontBulge = 0.024f * tw, backBulge = 0.019f * tw),
+                    PrimitiveMeshFactory.LoftRing(0.67f * h, hipRx * 1.35f, hipRz * 1.39f, frontBulge = 0.022f * tw, backBulge = 0.018f * tw)
+                ),
+                radialSegments = 18,
+                capBottom = false,
+                capTop = false
+            )
+            parts += PrimitiveMeshFactory.ColoredSkinnedPart(
+                mesh = hemTrim,
+                primaryBone = 0,
+                colorHex = p.accent,
+                smoothBones = hipSmooth,
+                followLegsDrape = true
+            )
+        } else if (p.hasSkirt) {
+            val skirtLoft = PrimitiveMeshFactory.createSculptedLoft(
+                rings = listOf(
+                    PrimitiveMeshFactory.LoftRing(0.63f * h, hipRx * 1.44f, hipRz * 1.48f, frontBulge = 0.020f * tw, backBulge = 0.018f * tw),
+                    PrimitiveMeshFactory.LoftRing(0.75f * h, hipRx * 1.30f, hipRz * 1.34f, frontBulge = 0.014f * tw, backBulge = 0.014f * tw),
+                    PrimitiveMeshFactory.LoftRing(0.89f * h, hipRx * 1.15f, hipRz * 1.18f),
+                    PrimitiveMeshFactory.LoftRing(1.02f * h, waistRx * 1.08f, waistRz * 1.10f)
+                ),
+                radialSegments = 18,
+                capBottom = false
+            )
+            parts += PrimitiveMeshFactory.ColoredSkinnedPart(
+                mesh = skirtLoft,
+                primaryBone = 0,
+                colorHex = p.pants,
+                smoothBones = hipSmooth,
+                followLegsDrape = true
+            )
         }
 
         // === 1: CONTINUOUS SCULPTED TORSO (WAIST -> RIBCAGE -> CHEST -> SHOULDERS -> COLLAR) ===
