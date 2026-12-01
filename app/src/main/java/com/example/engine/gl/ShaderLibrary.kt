@@ -210,7 +210,7 @@ uniform float uTextureLodBias;  // 0.0 live, -0.40 export for razor-sharp textur
 
 uniform int uShadingMode; // 0 = Solid Clay, 1 = PBR Material, 2 = Wireframe, 3 = Toon
 uniform int uUnlit;       // 1 = Unlit material / VFX plane / Horizon hills
-uniform int uIsSelected;
+uniform int uIsSelected;  // 0 = none, 1 = object selected rim, 2 = modeling edit-mode orange glow
 uniform int uUseVertexColors;
 uniform vec3 uGhostColor;
 uniform float uGhostAlpha;
@@ -438,8 +438,9 @@ void main() {
     // 1. UNLIT Mode (Material unlit toggle, Media/VFX planes, Distant Horizon Hills)
     if (uUnlit == 1) {
         vec3 unlitLinear = albedo * max(uEmissiveBoost, 1.0) + emissionLinear;
-        if (uIsSelected == 1) {
-            unlitLinear += selectionOrange * (0.18 + fresnelRim * 0.72);
+        if (uIsSelected > 0) {
+            float rimBoost = (uIsSelected == 2) ? (0.14 + pow(1.0 - NdotV, 2.0) * 1.45) : (0.06 + fresnelRim * 0.55);
+            unlitLinear += selectionOrange * rimBoost;
         }
         unlitLinear = applyAtmosphericFog(unlitLinear);
         fragColor = vec4(linearToSrgb(acesToneMap(unlitLinear * exposure)), alpha);
@@ -476,8 +477,9 @@ void main() {
         vec3 H = normalize(keyL + V);
         float claySpec = pow(max(dot(N, H), 0.0), 28.0) * 0.06;
         vec3 clayLit = clayLinear * (amb + ndl1 * 0.88 * shadowVis + ndl2 * 0.26) * groundContactAo + vec3(claySpec);
-        if (uIsSelected == 1) {
-            clayLit += selectionOrange * (0.08 + fresnelRim * 0.75);
+        if (uIsSelected > 0) {
+            float rimBoost = (uIsSelected == 2) ? (0.12 + pow(1.0 - NdotV, 2.0) * 1.50) : (0.04 + fresnelRim * 0.52);
+            clayLit += selectionOrange * rimBoost;
         }
         clayLit = applyAtmosphericFog(clayLit);
         fragColor = vec4(linearToSrgb(acesToneMap(clayLit * exposure)), alpha);
@@ -546,8 +548,9 @@ void main() {
         float ink = smoothstep(0.16, 0.28, NdotV);
         vec3 celCol = (celAccum + emissionLinear) * mix(0.12, 1.0, ink);
         celCol += uRimWarmColor * fresnelRim * uRimWarmStrength * 0.45;
-        if (uIsSelected == 1) {
-            celCol += selectionOrange * (0.10 + fresnelRim * 0.85);
+        if (uIsSelected > 0) {
+            float rimBoost = (uIsSelected == 2) ? (0.12 + pow(1.0 - NdotV, 2.0) * 1.50) : (0.05 + fresnelRim * 0.55);
+            celCol += selectionOrange * rimBoost;
         }
         celCol = applyAtmosphericFog(celCol);
         fragColor = vec4(linearToSrgb(acesToneMap(celCol * exposure)), alpha);
@@ -658,9 +661,10 @@ void main() {
         lit += sssTint * albedo * fresnelRim * sss * 0.14;
     }
 
-    // Crisp orange selection rim highlight in editor
-    if (uIsSelected == 1) {
-        lit += selectionOrange * (0.07 + fresnelRim * 0.78);
+    // Crisp orange selection rim highlight in editor (subtle in Object mode, luminous orange glow in Modeling mode)
+    if (uIsSelected > 0) {
+        float rimBoost = (uIsSelected == 2) ? (0.12 + pow(1.0 - NdotV, 1.9) * 1.55) : (0.04 + fresnelRim * 0.52);
+        lit += selectionOrange * rimBoost;
     }
 
     // Atmospheric distance horizon fog -> Exposure -> ACES Filmic tone mapping -> sRGB gamma encoding
@@ -692,11 +696,23 @@ void main() {
     const val LINE_FRAGMENT_SHADER = """#version 300 es
 precision highp float;
 
+uniform int uIsPoint;
 in vec4 vColor;
 out vec4 fragColor;
 
 void main() {
-    fragColor = vColor;
+    if (uIsPoint == 1) {
+        vec2 c = gl_PointCoord - vec2(0.5);
+        float d = length(c);
+        if (d > 0.5) discard;
+        // Crisp circular joint dot with subtle dark outer rim for visibility against bright & dark meshes
+        float border = smoothstep(0.36, 0.44, d);
+        float alpha = (1.0 - smoothstep(0.45, 0.50, d)) * vColor.a;
+        vec3 col = mix(vColor.rgb, vColor.rgb * 0.25, border * 0.85);
+        fragColor = vec4(col, alpha);
+    } else {
+        fragColor = vColor;
+    }
 }
 """
 

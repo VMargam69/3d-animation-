@@ -219,6 +219,7 @@ enum class PrimitiveKind(val label: String) {
     UV_SPHERE("UV Sphere"),
     CYLINDER("Cylinder"),
     CONE("Cone"),
+    PYRAMID("Pyramid"),
     PLANE("Plane"),
     TORUS("Torus"),
     CAPSULE("Capsule"),
@@ -466,7 +467,8 @@ data class MaterialData(
     val shaderStyle: String = "PBR",
     val pixelBlend: Boolean = true,
     val cullMode: CullMode = CullMode.AUTO,
-    val unlit: Boolean = false
+    val unlit: Boolean = false,
+    val smoothnessAngle: Float = 30f
 )
 
 data class MeshData(

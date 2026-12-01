@@ -318,4 +318,160 @@ object MeshEditingOps {
         }
         return mesh.copy(jointIndices = jIdx, jointWeights = jWgt).bumpVersion()
     }
+
+    /**
+     * Adjusts mesh normal smoothness by crease angle (0° = crisp flat-faceted, 100° = fully welded smooth shading).
+     * Matches spatial vertices sharing the same position within epsilon so Cube/Cylinder/Pyramid meshes
+     * smoothly transition from crisp facets to silky rounded shading in real time.
+     */
+    fun applySmoothnessAngle(mesh: MeshData, angleDeg: Float): MeshData {
+        val vc = mesh.vertexCount
+        val tris = mesh.triangleCount
+        if (vc == 0 || tris == 0) return mesh
+        val clampedDeg = angleDeg.coerceIn(0f, 100f)
+        val cosThreshold = kotlin.math.cos(Math.toRadians(clampedDeg.toDouble())).toFloat()
+
+        // 1. Compute per-triangle face normals
+        val triNormals = Array(tris) { Vec3(0f, 1f, 0f) }
+        val vertTriRefs = Array(vc) { ArrayList<Int>(4) }
+        val posKeyMap = HashMap<Long, ArrayList<Int>>(vc)
+        fun quantKey(x: Float, y: Float, z: Float): Long {
+            val qx = kotlin.math.round(x * 1000f).toLong() + 500_000L
+            val qy = kotlin.math.round(y * 1000f).toLong() + 500_000L
+            val qz = kotlin.math.round(z * 1000f).toLong() + 500_000L
+            return (qx shl 40) xor (qy shl 20) xor qz
+        }
+
+        for (i in 0 until vc) {
+            val k = quantKey(mesh.vertices[i * 3], mesh.vertices[i * 3 + 1], mesh.vertices[i * 3 + 2])
+            posKeyMap.getOrPut(k) { ArrayList(4) }.add(i)
+        }
+
+        for (t in 0 until tris) {
+            val i0 = mesh.indices[t * 3]; val i1 = mesh.indices[t * 3 + 1]; val i2 = mesh.indices[t * 3 + 2]
+            if (i0 >= vc || i1 >= vc || i2 >= vc) continue
+            val v0 = Vec3(mesh.vertices[i0 * 3], mesh.vertices[i0 * 3 + 1], mesh.vertices[i0 * 3 + 2])
+            val v1 = Vec3(mesh.vertices[i1 * 3], mesh.vertices[i1 * 3 + 1], mesh.vertices[i1 * 3 + 2])
+            val v2 = Vec3(mesh.vertices[i2 * 3], mesh.vertices[i2 * 3 + 1], mesh.vertices[i2 * 3 + 2])
+            val fn = (v1 - v0).cross(v2 - v0)
+            val len = fn.length()
+            triNormals[t] = if (len > 1e-6f) fn / len else Vec3(0f, 1f, 0f)
+            vertTriRefs[i0].add(t); vertTriRefs[i1].add(t); vertTriRefs[i2].add(t)
+        }
+
+        // 2. For each vertex, average unique coincident face normals within the crease angle threshold
+        val outNorms = FloatArray(vc * 3)
+        val smoothBlend = (clampedDeg / 100f).coerceIn(0f, 1f)
+        val seenDirections = ArrayList<Vec3>(8)
+        for (i in 0 until vc) {
+            val ownTris = vertTriRefs[i]
+            if (ownTris.isEmpty()) {
+                outNorms[i * 3] = 0f; outNorms[i * 3 + 1] = 1f; outNorms[i * 3 + 2] = 0f
+                continue
+            }
+            var refX = 0f; var refY = 0f; var refZ = 0f
+            for (t in ownTris) {
+                refX += triNormals[t].x; refY += triNormals[t].y; refZ += triNormals[t].z
+            }
+            val refLen = sqrt(refX * refX + refY * refY + refZ * refZ).coerceAtLeast(1e-6f)
+            val refN = Vec3(refX / refLen, refY / refLen, refZ / refLen)
+
+            var accX = refN.x; var accY = refN.y; var accZ = refN.z
+            if (clampedDeg > 1f) {
+                seenDirections.clear()
+                seenDirections.add(refN)
+                val k = quantKey(mesh.vertices[i * 3], mesh.vertices[i * 3 + 1], mesh.vertices[i * 3 + 2])
+                val siblings = posKeyMap[k].orEmpty()
+                for (sib in siblings) {
+                    for (t in vertTriRefs[sib]) {
+                        val tn = triNormals[t]
+                        // Skip duplicate coplanar triangles (e.g., two halves of a quad face)
+                        var alreadySeen = false
+                        for (sIdx in 0 until seenDirections.size) {
+                            val prev = seenDirections[sIdx]
+                            if (prev.x * tn.x + prev.y * tn.y + prev.z * tn.z > 0.998f) {
+                                alreadySeen = true
+                                break
+                            }
+                        }
+                        if (alreadySeen) continue
+                        val dot = refN.x * tn.x + refN.y * tn.y + refN.z * tn.z
+                        if (dot >= cosThreshold || clampedDeg >= 92f) {
+                            seenDirections.add(tn)
+                            val w = if (dot >= cosThreshold) 1f else smoothBlend
+                            accX += tn.x * w; accY += tn.y * w; accZ += tn.z * w
+                        }
+                    }
+                }
+            }
+            val len = sqrt(accX * accX + accY * accY + accZ * accZ).coerceAtLeast(1e-6f)
+            outNorms[i * 3] = accX / len
+            outNorms[i * 3 + 1] = accY / len
+            outNorms[i * 3 + 2] = accZ / len
+        }
+        return mesh.copy(normals = outNorms).bumpVersion()
+    }
+
+    /**
+     * Symmetrical X-Mirror Modeling operation: duplicates the mesh mirrored across X = 0
+     * with inverted triangle winding so normals face outward cleanly.
+     */
+    fun mirrorMeshX(mesh: MeshData): MeshData {
+        val vc = mesh.vertexCount
+        if (vc == 0 || mesh.triangleCount == 0) return mesh
+        val newVerts = FloatArray(vc * 6)
+        val newNorms = FloatArray(vc * 6)
+        val newUvs = FloatArray(vc * 4)
+        val newCols = FloatArray(vc * 6)
+        val newJIdx = IntArray(vc * 8)
+        val newJWgt = FloatArray(vc * 8)
+
+        System.arraycopy(mesh.vertices, 0, newVerts, 0, vc * 3)
+        System.arraycopy(mesh.normals, 0, newNorms, 0, vc * 3)
+        System.arraycopy(mesh.uvs, 0, newUvs, 0, vc * 2)
+        if (mesh.colors.size >= vc * 3) System.arraycopy(mesh.colors, 0, newCols, 0, vc * 3) else newCols.fill(1f, 0, vc * 3)
+        if (mesh.jointIndices.size >= vc * 4) System.arraycopy(mesh.jointIndices, 0, newJIdx, 0, vc * 4)
+        if (mesh.jointWeights.size >= vc * 4) System.arraycopy(mesh.jointWeights, 0, newJWgt, 0, vc * 4)
+
+        // Offset slight margin if centered at origin so mirrored half is immediately visible
+        for (i in 0 until vc) {
+            val dst = vc + i
+            newVerts[dst * 3] = -mesh.vertices[i * 3]
+            newVerts[dst * 3 + 1] = mesh.vertices[i * 3 + 1]
+            newVerts[dst * 3 + 2] = mesh.vertices[i * 3 + 2]
+            newNorms[dst * 3] = -mesh.normals[i * 3]
+            newNorms[dst * 3 + 1] = mesh.normals[i * 3 + 1]
+            newNorms[dst * 3 + 2] = mesh.normals[i * 3 + 2]
+            newUvs[dst * 2] = 1f - mesh.uvs[i * 2]
+            newUvs[dst * 2 + 1] = mesh.uvs[i * 2 + 1]
+            for (c in 0..2) newCols[dst * 3 + c] = mesh.colors.getOrElse(i * 3 + c) { 1f }
+            for (b in 0..3) {
+                newJIdx[dst * 4 + b] = mesh.jointIndices.getOrElse(i * 4 + b) { 0 }
+                newJWgt[dst * 4 + b] = mesh.jointWeights.getOrElse(i * 4 + b) { if (b == 0) 1f else 0f }
+            }
+        }
+
+        val ic = mesh.indices.size
+        val newIndices = IntArray(ic * 2)
+        System.arraycopy(mesh.indices, 0, newIndices, 0, ic)
+        for (t in 0 until mesh.triangleCount) {
+            val base = ic + t * 3
+            newIndices[base] = mesh.indices[t * 3] + vc
+            newIndices[base + 1] = mesh.indices[t * 3 + 2] + vc
+            newIndices[base + 2] = mesh.indices[t * 3 + 1] + vc
+        }
+
+        return recomputeNormals(
+            MeshData(
+                vertices = newVerts,
+                normals = newNorms,
+                uvs = newUvs,
+                indices = newIndices,
+                jointIndices = newJIdx,
+                jointWeights = newJWgt,
+                colors = newCols,
+                useVertexColors = mesh.useVertexColors
+            )
+        )
+    }
 }

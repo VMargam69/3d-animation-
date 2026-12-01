@@ -1,0 +1,201 @@
+package com.example
+
+import com.example.engine.animation.AnimationEvaluator
+import com.example.engine.gl.GizmoAxisHit
+import com.example.engine.gl.RenderConfig
+import com.example.engine.gl.SceneViewportPicker
+import com.example.engine.model.Aabb3D
+import com.example.engine.model.CameraPreset
+import com.example.engine.model.CharacterBuildSpec
+import com.example.engine.model.CharacterMeshBuilder
+import com.example.engine.model.EditorMode
+import com.example.engine.model.Math3D
+import com.example.engine.model.NodeType
+import com.example.engine.model.PrimitiveKind
+import com.example.engine.model.PrimitiveMeshFactory
+import com.example.engine.model.SceneDocument
+import com.example.engine.model.SceneNode
+import com.example.engine.model.Transform3D
+import com.example.engine.model.TransformTool
+import com.example.engine.model.Vec3
+import com.example.engine.model.ViewportCameraState
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import kotlin.math.abs
+
+/**
+ * Verifies the upgraded 3D viewport navigation, pinch-to-zoom bounds, distance-invariant gizmo scaling,
+ * 360-degree rotate-ring picking, 8-corner rotated AABB tap picking, 1:1 axis drag projection,
+ * and POSE-mode IK handle gating.
+ */
+class ViewportNavigationAndPickingTest {
+
+    private fun setupPickerForScene(
+        scene: SceneDocument,
+        width: Int = 1080,
+        height: Int = 1920
+    ): SceneViewportPicker {
+        val picker = SceneViewportPicker()
+        val evaluated = AnimationEvaluator.evaluate(scene, scene.timeline.currentFrame)
+        val view = FloatArray(16)
+        val proj = FloatArray(16)
+        val camPos = picker.computeCameraMatrices(
+            scene = scene,
+            evaluated = evaluated,
+            aspect = width.toFloat() / height.toFloat(),
+            forExport = false,
+            viewOut = view,
+            projOut = proj,
+            commitSnapshot = false
+        )
+        picker.updateCameraSnapshot(view, proj, camPos, width, height)
+        return picker
+    }
+
+    @Test
+    fun gizmoScale_staysConstantRelativeToDistanceAndClampsCleanly() {
+        val nearScale = SceneViewportPicker.computeGizmoScale(Vec3.ZERO, Vec3(0f, 0f, 0.8f))
+        val midScale = SceneViewportPicker.computeGizmoScale(Vec3.ZERO, Vec3(0f, 0f, 6.0f))
+        val farScale = SceneViewportPicker.computeGizmoScale(Vec3.ZERO, Vec3(0f, 0f, 30.0f))
+        assertTrue("Near scale should clamp >= 0.42f, got $nearScale", nearScale >= 0.42f)
+        assertTrue("Mid scale ($midScale) should exceed near scale ($nearScale)", midScale > nearScale)
+        assertTrue("Far scale ($farScale) should clamp <= 3.4f", farScale in 3.39f..3.41f)
+
+        val orthoScale = SceneViewportPicker.computeGizmoScale(
+            gizmoOrigin = Vec3.ZERO,
+            cameraPos = Vec3(0f, 0f, 100f),
+            orthographic = true,
+            orthoDistance = 10f
+        )
+        assertEquals(1.9f, orthoScale, 0.05f)
+    }
+
+    @Test
+    fun rotatedObject_8CornerAabbAndTapPicking_hitsRotatedTip() {
+        // Long bar along +X [0..4] rotated 90° around Y should span Z [-4..0] (or [0..4])
+        val local = Aabb3D(Vec3(0f, 0f, -0.25f), Vec3(4f, 1f, 0.25f))
+        val rotMat = Transform3D(position = Vec3.ZERO, rotation = Vec3(0f, 90f, 0f), scale = Vec3.ONE).toMatrix()
+        val worldAabb = SceneViewportPicker.computeWorldAabbFrom8Corners(local, rotMat)
+
+        assertTrue("Rotated bar X extent should collapse near 0.5f, got ${worldAabb.max.x - worldAabb.min.x}",
+            (worldAabb.max.x - worldAabb.min.x) < 0.7f)
+        assertTrue("Rotated bar Z extent should span ~4f, got ${worldAabb.max.z - worldAabb.min.z}",
+            (worldAabb.max.z - worldAabb.min.z) > 3.8f)
+
+        // End-to-end tap pick on a scaled+rotated cube positioned off-center
+        val boxNode = SceneNode(
+            id = "bar_node",
+            name = "Rotated Bar",
+            nodeType = NodeType.MESH,
+            mesh = PrimitiveMeshFactory.createPrimitive(PrimitiveKind.CUBE),
+            transform = Transform3D(
+                position = Vec3(0f, 0.5f, 0f),
+                rotation = Vec3(0f, 90f, 0f),
+                scale = Vec3(4f, 0.6f, 0.4f)
+            )
+        )
+        val scene = SceneDocument(
+            nodes = listOf(boxNode),
+            viewportCamera = ViewportCameraState(target = Vec3(0f, 0.5f, 0f), yawDeg = 35f, pitchDeg = 22f, distance = 8f)
+        )
+        val picker = setupPickerForScene(scene)
+        // Project a point near the rotated Z tip (0, 0.5, 1.6)
+        val tipScreen = picker.projectWorldToScreen(Vec3(0f, 0.5f, 1.6f))
+        assertNotNull(tipScreen)
+        val (pickedId, _) = picker.pickAtScreenPoint(RenderConfig(scene = scene), tipScreen!!.first, tipScreen.second)
+        assertEquals("bar_node", pickedId)
+    }
+
+    @Test
+    fun rotateGizmo_360RingPicking_hitsDiagonal45DegreePoint() {
+        val cube = SceneNode(
+            id = "cube_1",
+            name = "Cube",
+            nodeType = NodeType.MESH,
+            mesh = PrimitiveMeshFactory.createPrimitive(PrimitiveKind.CUBE),
+            transform = Transform3D(position = Vec3.ZERO)
+        )
+        val scene = SceneDocument(
+            nodes = listOf(cube),
+            viewportCamera = ViewportCameraState(target = Vec3.ZERO, yawDeg = 32f, pitchDeg = 20f, distance = 5.5f)
+        )
+        val picker = setupPickerForScene(scene)
+        val gizmoScale = SceneViewportPicker.computeGizmoScale(Vec3.ZERO, picker.lastCameraPos)
+        val ringRad = 0.98f * gizmoScale * 0.88f
+
+        // 45° diagonal point on the Y-rotation ring (XZ plane) — previously missed by 4-point cardinal check!
+        val diag = (ringRad * 0.70710677f)
+        val screenPt = picker.projectWorldToScreen(Vec3(diag, 0f, diag))
+        assertNotNull(screenPt)
+        val cfg = RenderConfig(
+            scene = scene,
+            selectedNodeId = "cube_1",
+            transformTool = TransformTool.ROTATE,
+            showGizmo = true
+        )
+        val hit = picker.pickGizmoAxisAtScreenPoint(cfg, screenPt!!.first, screenPt.second)
+        assertEquals(GizmoAxisHit.Y, hit)
+    }
+
+    @Test
+    fun axisDragProjection_tracksScreenDrag1To1FromAngledCamera() {
+        val scene = SceneDocument(
+            nodes = emptyList(),
+            viewportCamera = ViewportCameraState(target = Vec3.ZERO, yawDeg = 40f, pitchDeg = 24f, distance = 6f)
+        )
+        val picker = setupPickerForScene(scene)
+        val p0 = picker.projectWorldToScreen(Vec3.ZERO)!!
+        val p1 = picker.projectWorldToScreen(Vec3(1f, 0f, 0f))!!
+
+        // Dragging along the exact projected +X screen vector by 1 world unit should return ~(+1, 0, 0)
+        val delta = picker.projectAxisDragDelta(Vec3.ZERO, GizmoAxisHit.X, p1.first - p0.first, p1.second - p0.second)
+        assertTrue("Expected X delta ~1.0, got ${delta.x}", abs(delta.x - 1f) < 0.08f)
+        assertEquals(0f, delta.y, 1e-4f)
+        assertEquals(0f, delta.z, 1e-4f)
+    }
+
+    @Test
+    fun ikHandlePicking_isStrictlyGatedToPoseMode() {
+        val charNode = CharacterMeshBuilder.buildRiggedCharacterNode(CharacterBuildSpec(name = "Hero"))
+        val scene = SceneDocument(
+            nodes = listOf(charNode),
+            viewportCamera = ViewportCameraState(target = Vec3(0f, 1.0f, 0f), yawDeg = 0f, pitchDeg = 10f, distance = 4.2f)
+        )
+        val picker = setupPickerForScene(scene)
+        val cfgPose = RenderConfig(
+            scene = scene,
+            selectedNodeId = charNode.id,
+            editorMode = EditorMode.POSE,
+            ikEnabled = true
+        )
+        val cfgObject = cfgPose.copy(editorMode = EditorMode.OBJECT)
+
+        val rightHandWorld = picker.getIkHandleWorldPos(cfgPose, charNode.id, com.example.engine.model.IkLimb.RIGHT_HAND)
+        assertNotNull(rightHandWorld)
+        val screenPt = picker.projectWorldToScreen(rightHandWorld!!)!!
+
+        // In Object Mode, invisible IK handles MUST NOT steal touches from Move/Rotate/Scale gizmos!
+        assertNull(
+            "IK handle should NOT be pickable in Object Mode",
+            picker.pickIkHandleAtScreenPoint(cfgObject, screenPt.first, screenPt.second)
+        )
+        // In Pose Mode, the IK handle MUST be pickable!
+        val poseHit = picker.pickIkHandleAtScreenPoint(cfgPose, screenPt.first, screenPt.second)
+        assertNotNull("IK handle MUST be pickable in Pose Mode", poseHit)
+        assertEquals(charNode.id, poseHit!!.first)
+    }
+
+    @Test
+    fun resolveOrbitAngles_matchesEveryCameraPreset() {
+        assertEquals(0f to 0f, SceneViewportPicker.resolveOrbitAngles(CameraPreset.FRONT, 45f, 30f))
+        assertEquals(180f to 0f, SceneViewportPicker.resolveOrbitAngles(CameraPreset.BACK, 45f, 30f))
+        assertEquals(-90f to 0f, SceneViewportPicker.resolveOrbitAngles(CameraPreset.LEFT, 45f, 30f))
+        assertEquals(90f to 0f, SceneViewportPicker.resolveOrbitAngles(CameraPreset.RIGHT, 45f, 30f))
+        assertEquals(45f to 86f, SceneViewportPicker.resolveOrbitAngles(CameraPreset.TOP, 45f, 30f))
+        assertEquals(45f to -86f, SceneViewportPicker.resolveOrbitAngles(CameraPreset.BOTTOM, 45f, 30f))
+        assertEquals(45f to 88f, SceneViewportPicker.resolveOrbitAngles(CameraPreset.FREE, 45f, 99f))
+    }
+}

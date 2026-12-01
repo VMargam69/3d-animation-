@@ -35,6 +35,7 @@ import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.ContentPaste
 import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.FaceRetouchingNatural
 import androidx.compose.material.icons.rounded.FiberManualRecord
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
@@ -49,12 +50,17 @@ import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material.icons.rounded.ZoomIn
 import androidx.compose.material.icons.rounded.ZoomOut
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -66,12 +72,14 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.example.engine.model.AnimationClipTrack
 import com.example.engine.model.InterpolationType
 import com.example.engine.model.Keyframe
@@ -121,10 +129,17 @@ fun BottomTimelinePanel(
     onUpdateClip: (AnimationClipTrack) -> Unit,
     onDeleteClip: (String) -> Unit,
     onZoomTimeline: (Float) -> Unit,
+    onRenameSelectedNode: (String) -> Unit = {},
+    hidePlayButton: Boolean = false,
     modifier: Modifier = Modifier
 ) {
     val tl = scene.timeline
     var isExpanded by remember { mutableStateOf(false) }
+    var renameDialogOpen by remember { mutableStateOf(false) }
+    var renameDraft by remember { mutableStateOf("") }
+    val selectedNodeObj = remember(scene.nodes, selectedNodeId) {
+        scene.nodes.firstOrNull { it.id == selectedNodeId }
+    }
     val horizontalScrollState = rememberScrollState()
     val verticalScrollState = rememberScrollState()
     var selectedClipId by remember { mutableStateOf<String?>(null) }
@@ -142,6 +157,15 @@ fun BottomTimelinePanel(
     val ultraCompactFrameBadge = shortClock
     val timecode = String.format(Locale.US, "%02d:%04.1f • F%03d/%d", mins, remSec, currentFrameInt, tl.totalFrames)
     val diamondPath = remember { androidx.compose.ui.graphics.Path() }
+    val rulerLabelPx = with(density) { 9.5.sp.toPx() }
+    val rulerTextPaint = remember(rulerLabelPx) {
+        android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+            color = android.graphics.Color.argb(210, 180, 188, 200)
+            textSize = rulerLabelPx
+            textAlign = android.graphics.Paint.Align.CENTER
+            typeface = android.graphics.Typeface.MONOSPACE
+        }
+    }
     val audioTrack = scene.audioTrack
 
     Surface(
@@ -163,136 +187,248 @@ fun BottomTimelinePanel(
             }
             BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
                 val isCompactWidth = maxWidth < 400.dp
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(58.dp)
-                        .padding(horizontal = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(if (isCompactWidth) 5.dp else 6.dp)
-                ) {
-                    Surface(
-                        onClick = onTogglePlay,
-                        shape = RoundedCornerShape(10.dp),
-                        color = if (tl.isPlaying) ElectricIndigo else SurfaceElevated,
-                        border = BorderStroke(1.dp, if (tl.isPlaying) ElectricIndigo else HairlineBorder),
-                        modifier = Modifier.size(44.dp).testTag("timeline_play_pause_button")
-                    ) {
-                        Box(contentAlignment = Alignment.Center) {
-                            Icon(
-                                imageVector = if (tl.isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-                                contentDescription = "Play or pause",
-                                tint = TextPrimary,
-                                modifier = Modifier.size(22.dp)
-                            )
-                        }
-                    }
-
-                    // Compact touch-friendly frame scrub track with keyframe diamond markers
-                    Box(
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    // Slim Object Name + Inline Rename + Timecode + Auto-Key Header Strip
+                    Row(
                         modifier = Modifier
-                            .weight(1f)
-                            .height(44.dp)
-                            .clip(RoundedCornerShape(10.dp))
-                            .background(CharcoalCanvas)
-                            .border(1.dp, HairlineBorder, RoundedCornerShape(10.dp))
-                            .pointerInput(tl.totalFrames) {
-                                detectTapGestures { offset ->
-                                    val frac = (offset.x / size.width.coerceAtLeast(1)).coerceIn(0f, 1f)
-                                    onScrubFrame(frac * tl.totalFrames.toFloat())
-                                }
-                            }
-                            .pointerInput(tl.totalFrames) {
-                                detectDragGestures { change, _ ->
-                                    change.consume()
-                                    val frac = (change.position.x / size.width.coerceAtLeast(1)).coerceIn(0f, 1f)
-                                    onScrubFrame(frac * tl.totalFrames.toFloat())
-                                }
-                            }
-                            .padding(horizontal = 8.dp)
-                            .testTag("timeline_collapsed_scrubber"),
-                        contentAlignment = Alignment.Center
+                            .fillMaxWidth()
+                            .background(CharcoalCanvas.copy(alpha = 0.85f))
+                            .padding(horizontal = 10.dp, vertical = 3.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        Canvas(modifier = Modifier.fillMaxSize()) {
-                            val centerY = size.height * 0.56f
-                            val total = tl.totalFrames.coerceAtLeast(1).toFloat()
-                            val playX = (tl.currentFrame / total).coerceIn(0f, 1f) * size.width
-
-                            // Optional live audio waveform backdrop when an audio track is imported
-                            val peaks = audioTrack?.waveformPeaks
-                            if (peaks != null && peaks.isNotEmpty()) {
-                                val step = size.width / peaks.size.toFloat()
-                                val barColor = if (audioTrack.muted) TextMuted.copy(alpha = 0.25f) else StudioCyan.copy(alpha = 0.34f)
-                                peaks.forEachIndexed { idx, amp ->
-                                    val bx = idx * step + step * 0.5f
-                                    val bh = (amp * size.height * 0.36f).coerceAtLeast(1.5f)
-                                    drawLine(
-                                        color = barColor,
-                                        start = Offset(bx, centerY - bh),
-                                        end = Offset(bx, centerY + bh),
-                                        strokeWidth = (step * 0.55f).coerceAtLeast(1.5f)
-                                    )
-                                }
-                            }
-
-                            // Base rail
-                            drawLine(
-                                color = HairlineBorder,
-                                start = Offset(0f, centerY),
-                                end = Offset(size.width, centerY),
-                                strokeWidth = 4f
-                            )
-                            // Active progress rail
-                            drawLine(
-                                color = ElectricIndigo,
-                                start = Offset(0f, centerY),
-                                end = Offset(playX, centerY),
-                                strokeWidth = 4f
-                            )
-                            // Subtle frame ticks
-                            val tickStep = (tl.totalFrames / 12).coerceAtLeast(5)
-                            for (f in 0..tl.totalFrames step tickStep) {
-                                val tx = (f / total) * size.width
-                                drawLine(
-                                    color = TextMuted.copy(alpha = 0.45f),
-                                    start = Offset(tx, centerY - 7f),
-                                    end = Offset(tx, centerY - 2f),
-                                    strokeWidth = 1.5f
+                        if (selectedNodeObj != null) {
+                            Row(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .clickable {
+                                        renameDraft = selectedNodeObj.name
+                                        renameDialogOpen = true
+                                    }
+                                    .padding(horizontal = 4.dp, vertical = 1.dp)
+                                    .testTag("timeline_inline_rename_button"),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Edit,
+                                    contentDescription = "Rename selected object",
+                                    tint = StudioCyan,
+                                    modifier = Modifier.size(12.dp)
+                                )
+                                Text(
+                                    text = selectedNodeObj.name,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = TextPrimary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
                                 )
                             }
-                            // Amber diamond keyframe indicators (reusing single Path to avoid GC churn)
-                            nodeKeyFrames.forEach { kfFrame ->
-                                val kx = (kfFrame / total).coerceIn(0f, 1f) * size.width
-                                val d = 5.5f
-                                diamondPath.reset()
-                                diamondPath.moveTo(kx, centerY - d)
-                                diamondPath.lineTo(kx + d, centerY)
-                                diamondPath.lineTo(kx, centerY + d)
-                                diamondPath.lineTo(kx - d, centerY)
-                                diamondPath.close()
-                                drawPath(diamondPath, color = KeyframeAmber)
-                            }
-                            // Playhead handle
-                            drawCircle(
-                                color = ElectricIndigo,
-                                radius = 8.5f,
-                                center = Offset(playX, centerY)
-                            )
-                            drawCircle(
-                                color = TextPrimary,
-                                radius = 3.5f,
-                                center = Offset(playX, centerY)
+                        } else {
+                            Text(
+                                text = "Scene Timeline",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = TextMuted
                             )
                         }
+                        Spacer(Modifier.weight(1f))
                         Text(
                             text = if (isCompactWidth) ultraCompactFrameBadge else compactFrameBadge,
                             style = MaterialTheme.typography.labelSmall.copy(fontFamily = MonoFontFamily),
-                            color = TextSecondary,
+                            color = StudioCyan,
                             maxLines = 1,
-                            softWrap = false,
-                            modifier = Modifier.align(Alignment.TopEnd).padding(top = 2.dp)
+                            softWrap = false
                         )
+                        // Compact Auto-Key indicator toggle
+                        Row(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(6.dp))
+                                .clickable(onClick = onToggleAutoKey)
+                                .padding(horizontal = 4.dp, vertical = 1.dp)
+                                .testTag("timeline_collapsed_autokey"),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(3.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.FiberManualRecord,
+                                contentDescription = "Toggle Auto-Key",
+                                tint = if (tl.autoKey) DangerRed else TextMuted,
+                                modifier = Modifier.size(11.dp)
+                            )
+                            Text(
+                                text = "Auto",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (tl.autoKey) DangerRed else TextMuted
+                            )
+                        }
                     }
+
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(54.dp)
+                            .padding(horizontal = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(if (isCompactWidth) 5.dp else 6.dp)
+                    ) {
+                        if (!hidePlayButton) {
+                            Surface(
+                                onClick = onTogglePlay,
+                                shape = RoundedCornerShape(10.dp),
+                                color = if (tl.isPlaying) ElectricIndigo else SurfaceElevated,
+                                border = BorderStroke(1.dp, if (tl.isPlaying) ElectricIndigo else HairlineBorder),
+                                modifier = Modifier.size(42.dp).testTag("timeline_play_pause_button")
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Icon(
+                                        imageVector = if (tl.isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                                        contentDescription = "Play or pause",
+                                        tint = TextPrimary,
+                                        modifier = Modifier.size(22.dp)
+                                    )
+                                }
+                            }
+                        }
+
+                        // Touch-friendly scrub track with dot-spaced second ruler (• • • 1s • • • 2s), waveform, keyframes & crisp white playhead
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(44.dp)
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(CharcoalCanvas)
+                                .border(1.dp, HairlineBorder, RoundedCornerShape(10.dp))
+                                .pointerInput(tl.totalFrames) {
+                                    detectTapGestures { offset ->
+                                        val frac = (offset.x / size.width.coerceAtLeast(1)).coerceIn(0f, 1f)
+                                        onScrubFrame(frac * tl.totalFrames.toFloat())
+                                    }
+                                }
+                                .pointerInput(tl.totalFrames) {
+                                    detectDragGestures { change, _ ->
+                                        change.consume()
+                                        val frac = (change.position.x / size.width.coerceAtLeast(1)).coerceIn(0f, 1f)
+                                        onScrubFrame(frac * tl.totalFrames.toFloat())
+                                    }
+                                }
+                                .padding(horizontal = 8.dp)
+                                .testTag("timeline_collapsed_scrubber"),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Canvas(modifier = Modifier.fillMaxSize()) {
+                                val rulerY = 12f
+                                val trackY = size.height * 0.68f
+                                val total = tl.totalFrames.coerceAtLeast(1).toFloat()
+                                val playX = (tl.currentFrame / total).coerceIn(0f, 1f) * size.width
+
+                                // Optional live audio waveform backdrop when an audio track is imported
+                                val peaks = audioTrack?.waveformPeaks
+                                if (peaks != null && peaks.isNotEmpty()) {
+                                    val step = size.width / peaks.size.toFloat()
+                                    val barColor = if (audioTrack.muted) TextMuted.copy(alpha = 0.25f) else StudioCyan.copy(alpha = 0.34f)
+                                    peaks.forEachIndexed { idx, amp ->
+                                        val bx = idx * step + step * 0.5f
+                                        val bh = (amp * size.height * 0.26f).coerceAtLeast(1.5f)
+                                        drawLine(
+                                            color = barColor,
+                                            start = Offset(bx, trackY - bh),
+                                            end = Offset(bx, trackY + bh),
+                                            strokeWidth = (step * 0.55f).coerceAtLeast(1.5f)
+                                        )
+                                    }
+                                }
+
+                                // Top dot-spaced second ruler (• • • 1s • • • 2s • • • 3s)
+                                val fpsVal = tl.fps.coerceAtLeast(10)
+                                val totalSeconds = (tl.totalFrames / fpsVal).coerceAtLeast(1)
+                                val pxPerSec = size.width / (total / fpsVal.toFloat()).coerceAtLeast(0.5f)
+                                val labelStride = kotlin.math.max(1, kotlin.math.ceil(44f / pxPerSec.coerceAtLeast(1f)).toInt())
+                                val subDots = if (pxPerSec >= 56f) 4 else if (pxPerSec >= 28f) 2 else 1
+
+                                for (s in 0..totalSeconds) {
+                                    val sx = ((s * fpsVal) / total).coerceIn(0f, 1f) * size.width
+                                    if (s > 0 && s % labelStride == 0 && sx > 12f && sx < size.width - 12f) {
+                                        drawContext.canvas.nativeCanvas.drawText(
+                                            "${s}s",
+                                            sx,
+                                            rulerY + 3f,
+                                            rulerTextPaint
+                                        )
+                                    } else if (sx > 4f && sx < size.width - 4f) {
+                                        drawCircle(
+                                            color = TextMuted.copy(alpha = 0.65f),
+                                            radius = 1.6f,
+                                            center = Offset(sx, rulerY)
+                                        )
+                                    }
+                                    if (s < totalSeconds && subDots > 1) {
+                                        for (dIdx in 1 until subDots) {
+                                            val df = s * fpsVal + (fpsVal * dIdx.toFloat() / subDots.toFloat())
+                                            val dx = (df / total) * size.width
+                                            if (dx in 6f..(size.width - 6f)) {
+                                                drawCircle(
+                                                    color = TextMuted.copy(alpha = 0.42f),
+                                                    radius = 1.35f,
+                                                    center = Offset(dx, rulerY)
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+
+                                // Subtle separator below ruler
+                                drawLine(
+                                    color = HairlineBorder.copy(alpha = 0.55f),
+                                    start = Offset(0f, size.height * 0.43f),
+                                    end = Offset(size.width, size.height * 0.43f),
+                                    strokeWidth = 1f
+                                )
+
+                                // Base rail
+                                drawLine(
+                                    color = HairlineBorder,
+                                    start = Offset(0f, trackY),
+                                    end = Offset(size.width, trackY),
+                                    strokeWidth = 4f
+                                )
+                                // Active studio blue progress rail
+                                drawLine(
+                                    color = ElectricIndigo,
+                                    start = Offset(0f, trackY),
+                                    end = Offset(playX, trackY),
+                                    strokeWidth = 4f
+                                )
+                                // Amber diamond keyframe indicators (reusing single Path to avoid GC churn)
+                                nodeKeyFrames.forEach { kfFrame ->
+                                    val kx = (kfFrame / total).coerceIn(0f, 1f) * size.width
+                                    val d = 5.5f
+                                    diamondPath.reset()
+                                    diamondPath.moveTo(kx, trackY - d)
+                                    diamondPath.lineTo(kx + d, trackY)
+                                    diamondPath.lineTo(kx, trackY + d)
+                                    diamondPath.lineTo(kx - d, trackY)
+                                    diamondPath.close()
+                                    drawPath(diamondPath, color = KeyframeAmber)
+                                }
+                                // Crisp full-height white playhead needle + subtle cyan collar
+                                drawLine(
+                                    color = Color.White,
+                                    start = Offset(playX, 2f),
+                                    end = Offset(playX, size.height - 2f),
+                                    strokeWidth = 2.2f
+                                )
+                                drawCircle(
+                                    color = Color.White,
+                                    radius = 4f,
+                                    center = Offset(playX, trackY)
+                                )
+                                drawCircle(
+                                    color = ElectricIndigo,
+                                    radius = 1.8f,
+                                    center = Offset(playX, trackY)
+                                )
+                            }
+                        }
 
                     // Quick 100+ Full-Body 3D Animations trigger (right next to Control, 44dp touch target)
                     Surface(
@@ -383,13 +519,13 @@ fun BottomTimelinePanel(
                         }
                     }
 
-                    // Expand Timeline Drawer button (44dp touch target)
+                    // Expand Timeline Drawer button (42dp touch target)
                     Surface(
                         onClick = { isExpanded = true },
                         shape = RoundedCornerShape(10.dp),
                         color = SurfaceElevated,
                         border = BorderStroke(1.dp, HairlineBorder),
-                        modifier = Modifier.size(44.dp).testTag("timeline_expand_toggle")
+                        modifier = Modifier.size(42.dp).testTag("timeline_expand_toggle")
                     ) {
                         Box(contentAlignment = Alignment.Center) {
                             Icon(
@@ -399,6 +535,7 @@ fun BottomTimelinePanel(
                                 modifier = Modifier.size(22.dp)
                             )
                         }
+                    }
                     }
                 }
             }
@@ -420,19 +557,21 @@ fun BottomTimelinePanel(
                     ) {
                         Icon(Icons.Rounded.SkipPrevious, contentDescription = "Jump to start", tint = TextSecondary, modifier = Modifier.size(18.dp))
                     }
-                    Surface(
-                        onClick = onTogglePlay,
-                        shape = RoundedCornerShape(9.dp),
-                        color = ElectricIndigo,
-                        modifier = Modifier.size(40.dp).testTag("timeline_play_pause_button")
-                    ) {
-                        Box(contentAlignment = Alignment.Center) {
-                            Icon(
-                                imageVector = if (tl.isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-                                contentDescription = "Play or pause",
-                                tint = TextPrimary,
-                                modifier = Modifier.size(20.dp)
-                            )
+                    if (!hidePlayButton) {
+                        Surface(
+                            onClick = onTogglePlay,
+                            shape = RoundedCornerShape(9.dp),
+                            color = ElectricIndigo,
+                            modifier = Modifier.size(40.dp).testTag("timeline_play_pause_button")
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(
+                                    imageVector = if (tl.isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                                    contentDescription = "Play or pause",
+                                    tint = TextPrimary,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                            }
                         }
                     }
                     IconButton(onClick = { onStepFrame(-1) }, modifier = Modifier.size(34.dp)) {
@@ -949,6 +1088,38 @@ fun BottomTimelinePanel(
             }
             }
         }
+    }
+
+    if (renameDialogOpen && selectedNodeObj != null) {
+        AlertDialog(
+            onDismissRequest = { renameDialogOpen = false },
+            containerColor = SurfaceElevated,
+            title = { Text("Rename Object", color = TextPrimary) },
+            text = {
+                OutlinedTextField(
+                    value = renameDraft,
+                    onValueChange = { renameDraft = it },
+                    singleLine = true,
+                    label = { Text("Object name") },
+                    modifier = Modifier.fillMaxWidth()
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        val clean = renameDraft.trim()
+                        if (clean.isNotEmpty()) {
+                            onRenameSelectedNode(clean)
+                        }
+                        renameDialogOpen = false
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = ElectricIndigo)
+                ) { Text("Save") }
+            },
+            dismissButton = {
+                TextButton(onClick = { renameDialogOpen = false }) { Text("Cancel", color = TextSecondary) }
+            }
+        )
     }
 }
 

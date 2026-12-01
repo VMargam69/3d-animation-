@@ -15,6 +15,7 @@ import com.example.engine.animation.AnimationPresetInfo
 import com.example.engine.animation.IkSolver
 import com.example.engine.audio.TimelineAudioManager
 import com.example.engine.gl.GizmoAxisHit
+import com.example.engine.gl.SceneViewportPicker
 import com.example.engine.gl.SkyEnvironmentManager
 import com.example.engine.io.GlbExporter
 import com.example.engine.io.MediaPlaneManager
@@ -284,6 +285,25 @@ class StudioAppViewModel(application: Application) : AndroidViewModel(applicatio
         if (recordUndo) scheduleRecoveryAutosave()
     }
 
+    /**
+     * Records a single undo checkpoint at the start of a continuous 3D viewport drag
+     * (gizmo move/rotate/scale, IK handle drag, or Edit-Mode sub-element drag) so Undo
+     * cleanly reverts the entire drag gesture in one tap.
+     */
+    fun beginGestureUndoSnapshot() {
+        _uiState.update { state ->
+            undoStack.addLast(state.scene)
+            if (undoStack.size > 30) undoStack.removeFirst()
+            redoStack.clear()
+            state.copy(
+                canUndo = undoStack.isNotEmpty(),
+                canRedo = false,
+                isDirty = true
+            )
+        }
+        scheduleRecoveryAutosave()
+    }
+
     fun undo() {
         if (undoStack.isEmpty()) return
         _uiState.update { state ->
@@ -315,33 +335,91 @@ class StudioAppViewModel(application: Application) : AndroidViewModel(applicatio
     // --- Viewport & Camera Navigation ---
 
     fun orbitCamera(deltaYaw: Float, deltaPitch: Float) {
+        if (!deltaYaw.isFinite() || !deltaPitch.isFinite()) return
         mutateScene(recordUndo = false) { doc ->
             val cam = doc.viewportCamera
+            val (baseYaw, basePitch) = SceneViewportPicker.resolveOrbitAngles(cam.preset, cam.yawDeg, cam.pitchDeg)
+            val rawYaw = (baseYaw + deltaYaw) % 360f
+            val wrappedYaw = when {
+                rawYaw > 180f -> rawYaw - 360f
+                rawYaw < -180f -> rawYaw + 360f
+                else -> rawYaw
+            }
             doc.copy(
                 viewportCamera = cam.copy(
-                    yawDeg = (cam.yawDeg + deltaYaw) % 360f,
-                    pitchDeg = (cam.pitchDeg + deltaPitch).coerceIn(-85f, 85f),
+                    yawDeg = wrappedYaw,
+                    pitchDeg = (basePitch + deltaPitch).coerceIn(-88f, 88f),
                     preset = CameraPreset.FREE
                 )
             )
         }
     }
 
-    fun panCamera(deltaX: Float, deltaY: Float) {
+    /**
+     * Pans the viewport camera along the true screen plane (camera right & pitch-aware camera up).
+     * [normDeltaX] and [normDeltaY] are normalized screen-height fractions from [ViewportSurface]
+     * so dragging across the viewport moves the scene 1:1 under the user's fingers at every zoom level.
+     */
+    fun panCamera(normDeltaX: Float, normDeltaY: Float) {
+        if (!normDeltaX.isFinite() || !normDeltaY.isFinite()) return
         mutateScene(recordUndo = false) { doc ->
             val cam = doc.viewportCamera
-            val yawRad = cam.yawDeg * (Math.PI / 180.0).toFloat()
-            val right = Vec3(cos(yawRad), 0f, -sin(yawRad))
-            val move = right * (-deltaX * cam.distance * 0.4f) + Vec3(0f, deltaY * cam.distance * 0.4f, 0f)
-            doc.copy(viewportCamera = cam.copy(target = cam.target + move))
+            val (effYaw, effPitch) = SceneViewportPicker.resolveOrbitAngles(cam.preset, cam.yawDeg, cam.pitchDeg)
+            val yawRad = effYaw * (Math.PI / 180.0).toFloat()
+            val pitchRad = effPitch * (Math.PI / 180.0).toFloat()
+            val cosY = cos(yawRad)
+            val sinY = sin(yawRad)
+            val cosP = cos(pitchRad)
+            val sinP = sin(pitchRad)
+
+            // True camera basis vectors derived from orbit eye offset (+sinY*cosP, +sinP, +cosY*cosP)
+            val right = Vec3(cosY, 0f, -sinY)
+            val camUp = Vec3(-sinP * sinY, cosP, -sinP * cosY)
+
+            // Exact visible world height at the camera's target depth plane:
+            // Perspective: 2 * d * tan(FOV/2) with FOV=45° -> 2 * tan(22.5°) = 0.8284271
+            // Orthographic: 2 * d * ORTHO_HALF_HEIGHT_FACTOR
+            val dist = cam.distance.coerceIn(
+                SceneViewportPicker.MIN_CAMERA_DISTANCE,
+                SceneViewportPicker.MAX_CAMERA_DISTANCE
+            )
+            val worldSpanH = if (cam.orthographic) {
+                dist * (SceneViewportPicker.ORTHO_HALF_HEIGHT_FACTOR * 2f)
+            } else {
+                dist * 0.8284271f
+            }
+            val dx = normDeltaX.coerceIn(-0.45f, 0.45f)
+            val dy = normDeltaY.coerceIn(-0.45f, 0.45f)
+            val move = right * (-dx * worldSpanH) + camUp * (dy * worldSpanH)
+            val nextTarget = cam.target + move
+            val clampedTarget = Vec3(
+                nextTarget.x.coerceIn(-120f, 120f),
+                nextTarget.y.coerceIn(-40f, 120f),
+                nextTarget.z.coerceIn(-120f, 120f)
+            )
+            doc.copy(
+                viewportCamera = cam.copy(
+                    target = clampedTarget,
+                    yawDeg = effYaw,
+                    pitchDeg = effPitch,
+                    preset = if (cam.preset == CameraPreset.CAMERA_VIEW) CameraPreset.FREE else cam.preset
+                )
+            )
         }
     }
 
     fun zoomCamera(factor: Float) {
+        if (!factor.isFinite() || factor <= 0.05f) return
         mutateScene(recordUndo = false) { doc ->
             val cam = doc.viewportCamera
-            val nextDist = (cam.distance / factor.coerceIn(0.6f, 1.6f)).coerceIn(1.5f, 36f)
-            doc.copy(viewportCamera = cam.copy(distance = nextDist))
+            val nextDist = (cam.distance / factor.coerceIn(0.6f, 1.6f))
+                .coerceIn(SceneViewportPicker.MIN_CAMERA_DISTANCE, SceneViewportPicker.MAX_CAMERA_DISTANCE)
+            doc.copy(
+                viewportCamera = cam.copy(
+                    distance = nextDist,
+                    preset = if (cam.preset == CameraPreset.CAMERA_VIEW) CameraPreset.FREE else cam.preset
+                )
+            )
         }
     }
 
@@ -353,8 +431,8 @@ class StudioAppViewModel(application: Application) : AndroidViewModel(applicatio
                 CameraPreset.BACK -> cam.copy(yawDeg = 180f, pitchDeg = 0f, preset = preset)
                 CameraPreset.LEFT -> cam.copy(yawDeg = -90f, pitchDeg = 0f, preset = preset)
                 CameraPreset.RIGHT -> cam.copy(yawDeg = 90f, pitchDeg = 0f, preset = preset)
-                CameraPreset.TOP -> cam.copy(yawDeg = 0f, pitchDeg = 85f, preset = preset)
-                CameraPreset.BOTTOM -> cam.copy(yawDeg = 0f, pitchDeg = -85f, preset = preset)
+                CameraPreset.TOP -> cam.copy(yawDeg = 0f, pitchDeg = 86f, preset = preset)
+                CameraPreset.BOTTOM -> cam.copy(yawDeg = 0f, pitchDeg = -86f, preset = preset)
                 CameraPreset.FREE -> cam.copy(yawDeg = 32f, pitchDeg = 20f, preset = preset)
                 CameraPreset.CAMERA_VIEW -> cam.copy(preset = preset)
             }
@@ -371,11 +449,23 @@ class StudioAppViewModel(application: Application) : AndroidViewModel(applicatio
     fun focusSelectedObject() {
         val sel = selectedNode() ?: return
         mutateScene(recordUndo = false) { doc ->
-            val center = sel.mesh?.computeLocalBounds()?.center ?: Vec3.ZERO
+            val evaluated = AnimationEvaluator.evaluate(doc, doc.timeline.currentFrame)
+            val st = evaluated.nodeStates[sel.id]
+            val localBounds = sel.mesh?.computeLocalBounds()
+            val (targetCenter, focusDist) = if (localBounds != null && st != null) {
+                val worldAabb = SceneViewportPicker.computeWorldAabbFrom8Corners(localBounds, st.worldMatrix)
+                worldAabb.center to (worldAabb.radius * 2.85f).coerceIn(1.6f, 32f)
+            } else {
+                val origin = st?.let { Vec3(it.worldMatrix[12], it.worldMatrix[13], it.worldMatrix[14]) }
+                    ?: sel.transform.position
+                val center = origin + (localBounds?.center ?: Vec3.ZERO)
+                val dist = if (sel.nodeType == NodeType.CHARACTER) 4.4f else 3.8f
+                center to dist
+            }
             doc.copy(
                 viewportCamera = doc.viewportCamera.copy(
-                    target = sel.transform.position + center,
-                    distance = 4.6f,
+                    target = targetCenter,
+                    distance = focusDist,
                     preset = CameraPreset.FREE
                 )
             )
@@ -489,10 +579,19 @@ class StudioAppViewModel(application: Application) : AndroidViewModel(applicatio
     fun selectNode(nodeId: String?, boneId: String? = null) {
         _uiState.update { state ->
             val node = state.scene.nodes.firstOrNull { it.id == nodeId }
+            val nextMode = when {
+                node == null -> EditorMode.OBJECT
+                state.editorMode == EditorMode.EDIT && node.mesh == null -> EditorMode.OBJECT
+                state.editorMode == EditorMode.POSE && node.skeleton == null -> EditorMode.OBJECT
+                else -> state.editorMode
+            }
             state.copy(
                 selectedNodeId = nodeId,
                 selectedBoneId = boneId ?: node?.skeleton?.bones?.firstOrNull()?.id,
-                selectedElementIndex = 0
+                selectedElementIndex = 0,
+                editorMode = nextMode,
+                materialStripOpen = if (node == null) false else state.materialStripOpen,
+                selectedIkLimb = if (node == null || node.skeleton == null) null else state.selectedIkLimb
             )
         }
     }
@@ -1995,15 +2094,16 @@ class StudioAppViewModel(application: Application) : AndroidViewModel(applicatio
         notify("Detached from parent")
     }
 
-    fun applyGizmoDrag(axis: GizmoAxisHit, tool: TransformTool, worldDelta: Vec3, screenDx: Float, screenDy: Float) {
+    fun applyGizmoDrag(axis: GizmoAxisHit, tool: TransformTool, worldDelta: Vec3, dpDx: Float, dpDy: Float) {
         val sel = selectedNode() ?: return
+        if (isNodeLocked(sel.id)) return
         if (axis == GizmoAxisHit.EYE_LOOK_AT && sel.skeleton != null) {
             // Intuitive Eye Look-At drag rotates the character's head toward the dragged target
             val headBone = sel.skeleton.bones.firstOrNull { it.id.contains("head", ignoreCase = true) } ?: return
             val curRot = headBone.poseRotation
             val nextRot = Vec3(
-                (curRot.x + screenDy * 0.25f).coerceIn(-35f, 35f),
-                (curRot.y + screenDx * 0.35f).coerceIn(-65f, 65f),
+                (curRot.x + dpDy * 0.45f).coerceIn(-35f, 35f),
+                (curRot.y + dpDx * 0.65f).coerceIn(-65f, 65f),
                 curRot.z
             )
             mutateScene(recordUndo = false) { doc ->
@@ -2018,13 +2118,32 @@ class StudioAppViewModel(application: Application) : AndroidViewModel(applicatio
             return
         }
 
+        // In Modeling Edit Mode, dragging the Move gizmo directly translates the active Vertex/Edge/Face
+        val ui = _uiState.value
+        if (ui.editorMode == EditorMode.EDIT && tool == TransformTool.MOVE && axis != GizmoAxisHit.ROOT_RING && sel.mesh != null) {
+            val sx = sel.transform.scale.x.let { if (kotlin.math.abs(it) < 0.05f) 1f else it }
+            val sy = sel.transform.scale.y.let { if (kotlin.math.abs(it) < 0.05f) 1f else it }
+            val sz = sel.transform.scale.z.let { if (kotlin.math.abs(it) < 0.05f) 1f else it }
+            val localDelta = Vec3(worldDelta.x / sx, worldDelta.y / sy, worldDelta.z / sz)
+            val sub = ui.editSubMode
+            val elemIdx = ui.selectedElementIndex
+            mutateScene(recordUndo = false) { doc ->
+                doc.copy(nodes = doc.nodes.map { n ->
+                    if (n.id == sel.id && n.mesh != null) {
+                        n.copy(mesh = MeshEditingOps.translateSubElement(n.mesh, sub, elemIdx, localDelta))
+                    } else n
+                })
+            }
+            return
+        }
+
         val cur = sel.transform
         val next = when {
             axis == GizmoAxisHit.ROOT_RING || tool == TransformTool.MOVE -> {
                 cur.copy(position = cur.position + worldDelta)
             }
             tool == TransformTool.ROTATE -> {
-                val degDelta = (screenDx - screenDy) * 0.55f
+                val degDelta = (dpDx - dpDy) * 1.15f
                 val dRot = when (axis) {
                     GizmoAxisHit.X -> Vec3(degDelta, 0f, 0f)
                     GizmoAxisHit.Y -> Vec3(0f, degDelta, 0f)
@@ -2034,7 +2153,14 @@ class StudioAppViewModel(application: Application) : AndroidViewModel(applicatio
                 cur.copy(rotation = cur.rotation + dRot)
             }
             tool == TransformTool.SCALE -> {
-                val scaleStep = (screenDx - screenDy) * 0.005f
+                // Project along the dragged world axis so outward drag ALWAYS scales up from any orbit angle
+                val axisDelta = when (axis) {
+                    GizmoAxisHit.X -> worldDelta.x
+                    GizmoAxisHit.Y -> worldDelta.y
+                    GizmoAxisHit.Z -> worldDelta.z
+                    else -> (dpDx - dpDy) * 0.012f
+                }
+                val scaleStep = (axisDelta * 0.85f).coerceIn(-0.45f, 0.45f)
                 val nextScale = when (axis) {
                     GizmoAxisHit.X -> Vec3((cur.scale.x + scaleStep).coerceIn(0.1f, 8f), cur.scale.y, cur.scale.z)
                     GizmoAxisHit.Y -> Vec3(cur.scale.x, (cur.scale.y + scaleStep).coerceIn(0.1f, 8f), cur.scale.z)
@@ -2065,6 +2191,90 @@ class StudioAppViewModel(application: Application) : AndroidViewModel(applicatio
         mutateScene(recordUndo = false) { doc ->
             doc.copy(backdropPreset = config.preset.backdrop, skyConfig = config)
         }
+    }
+
+    fun updateSkyTimeOfDay(hour24: Float) {
+        mutateScene(recordUndo = false) { doc ->
+            val updatedSky = SkyEnvironmentManager.applyTimeOfDay(doc.skyConfig, hour24)
+            doc.copy(backdropPreset = updatedSky.preset.backdrop, skyConfig = updatedSky)
+        }
+    }
+
+    fun applyMeshSmoothnessToSelected(angleDeg: Float) {
+        val selId = _uiState.value.selectedNodeId ?: return
+        val clamped = angleDeg.coerceIn(0f, 100f)
+        mutateScene(recordUndo = false) { doc ->
+            doc.copy(nodes = doc.nodes.map { n ->
+                if (n.id == selId) {
+                    val updatedMesh = n.mesh?.let { MeshEditingOps.applySmoothnessAngle(it, clamped) }
+                    n.copy(
+                        mesh = updatedMesh,
+                        material = n.material.copy(smoothnessAngle = clamped)
+                    )
+                } else n
+            })
+        }
+    }
+
+    fun mirrorSelectedMesh() {
+        val selId = _uiState.value.selectedNodeId ?: return
+        val node = selectedNode() ?: return
+        if (node.mesh == null) {
+            notify("Select a 3D mesh to mirror")
+            return
+        }
+        mutateScene { doc ->
+            doc.copy(nodes = doc.nodes.map { n ->
+                if (n.id == selId && n.mesh != null) {
+                    n.copy(mesh = MeshEditingOps.mirrorMeshX(n.mesh))
+                } else n
+            })
+        }
+        notify("Mirrored ${node.name} across X-axis")
+    }
+
+    fun applySceneTexturePathToSelected(path: String?) {
+        val selId = _uiState.value.selectedNodeId ?: return
+        mutateScene { doc ->
+            doc.copy(nodes = doc.nodes.map { n ->
+                if (n.id == selId) n.copy(material = n.material.copy(texturePath = path)) else n
+            })
+        }
+        notify(if (path != null) "Applied scene texture" else "Cleared texture")
+    }
+
+    fun deleteMultiSelectedNodes() {
+        val targets = _uiState.value.multiSelectedNodeIds
+        if (targets.isEmpty()) return
+        mutateScene { doc ->
+            doc.copy(
+                nodes = doc.nodes
+                    .filterNot { it.id in targets }
+                    .map { n -> if (n.parentId in targets) n.copy(parentId = null, parentBoneId = null) else n },
+                timeline = doc.timeline.copy(
+                    keyframes = doc.timeline.keyframes.filterNot { it.targetNodeId in targets },
+                    clips = doc.timeline.clips.filterNot { it.targetNodeId in targets }
+                )
+            )
+        }
+        _uiState.update { state ->
+            val nextSel = if (state.selectedNodeId in targets) state.scene.nodes.firstOrNull()?.id else state.selectedNodeId
+            state.copy(selectedNodeId = nextSel, multiSelectedNodeIds = emptySet())
+        }
+        notify("Deleted ${targets.size} objects")
+    }
+
+    fun toggleMultiSelectedVisibility() {
+        val targets = _uiState.value.multiSelectedNodeIds
+        if (targets.isEmpty()) return
+        val anyVisible = _uiState.value.scene.nodes.any { it.id in targets && it.visible }
+        val nextVisible = !anyVisible
+        mutateScene { doc ->
+            doc.copy(nodes = doc.nodes.map { n ->
+                if (n.id in targets) n.copy(visible = nextVisible) else n
+            })
+        }
+        notify(if (nextVisible) "Shown ${targets.size} objects" else "Hidden ${targets.size} objects")
     }
 
     fun add3DTextNode(text: String = "YOUR TEXT", colorHex: Long = 0xFFF8FAFC, depth: Float = 0.24f, fontSize: Float = 0.65f) {

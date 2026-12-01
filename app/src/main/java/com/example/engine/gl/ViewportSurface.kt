@@ -3,7 +3,7 @@ package com.example.engine.gl
 import android.annotation.SuppressLint
 import android.opengl.GLSurfaceView
 import android.view.MotionEvent
-import android.view.ScaleGestureDetector
+import android.view.ViewConfiguration
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -18,12 +18,14 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.example.engine.animation.AnimationEvaluator
 import com.example.engine.model.IkLimb
+import com.example.engine.model.NodeType
 import com.example.engine.model.TransformTool
 import com.example.engine.model.Vec3
 import java.util.concurrent.atomic.AtomicReference
 import javax.microedition.khronos.egl.EGL10
 import javax.microedition.khronos.egl.EGLConfig
 import javax.microedition.khronos.egl.EGLDisplay
+import kotlin.math.abs
 import kotlin.math.hypot
 
 /**
@@ -33,11 +35,11 @@ import kotlin.math.hypot
  *
  * Touch gesture contract:
  * - 1-finger tap: Pick object / bone / IK handle
- * - 1-finger drag on 3D Move/Rotate/Scale Gizmo axis: Smooth axis-constrained transform
- * - 1-finger drag on IK Handle / Ground Root Ring / Eye Look-At: Live 3D pose manipulation
- * - 1-finger drag on empty space: Orbit camera
- * - 2-finger pinch + drag: Zoom & Pan simultaneously
- * - 3-finger drag: Pan camera
+ * - 1-finger drag on 3D Move/Rotate/Scale Gizmo axis: Exact 1:1 axis-constrained transform
+ * - 1-finger drag on IK Handle (Pose mode) / Ground Root Ring / Eye Look-At: Live 3D pose manipulation
+ * - 1-finger drag on empty space: Density-normalized Orbit camera
+ * - 2-finger pinch + drag: Direct zero-lag Pinch-to-Zoom & 1:1 Screen-Plane Pan simultaneously
+ * - 3-finger drag: 1:1 Screen-Plane Pan camera
  * - Double-tap: Frame selected object
  */
 @SuppressLint("ClickableViewAccessibility")
@@ -46,12 +48,13 @@ fun ViewportSurface(
     renderConfig: RenderConfig,
     isPlaying: Boolean,
     onOrbit: (deltaYaw: Float, deltaPitch: Float) -> Unit,
-    onPan: (deltaX: Float, deltaY: Float) -> Unit,
+    onPan: (normDeltaX: Float, normDeltaY: Float) -> Unit,
     onZoom: (factor: Float) -> Unit,
     onSelectNodeOrBone: (nodeId: String?, boneId: String?) -> Unit,
     onSelectIkLimb: (nodeId: String, limb: IkLimb) -> Unit = { _, _ -> },
     onDragIkHandle: (nodeId: String, limb: IkLimb, worldTarget: Vec3) -> Unit = { _, _, _ -> },
-    onDragGizmo: (axis: GizmoAxisHit, tool: TransformTool, worldDelta: Vec3, screenDx: Float, screenDy: Float) -> Unit = { _, _, _, _, _ -> },
+    onDragGizmo: (axis: GizmoAxisHit, tool: TransformTool, worldDelta: Vec3, dpDx: Float, dpDy: Float) -> Unit = { _, _, _, _, _ -> },
+    onBeginGestureUndo: () -> Unit = {},
     onDoubleTapFocus: () -> Unit,
     onGestureHintChanged: (String?) -> Unit = {},
     modifier: Modifier = Modifier
@@ -63,6 +66,7 @@ fun ViewportSurface(
     val latestSelectIk by rememberUpdatedState(onSelectIkLimb)
     val latestDragIk by rememberUpdatedState(onDragIkHandle)
     val latestDragGizmo by rememberUpdatedState(onDragGizmo)
+    val latestBeginUndo by rememberUpdatedState(onBeginGestureUndo)
     val latestDoubleTap by rememberUpdatedState(onDoubleTapFocus)
     val latestGestureHint by rememberUpdatedState(onGestureHintChanged)
     val latestConfig by rememberUpdatedState(renderConfig)
@@ -118,12 +122,13 @@ fun ViewportSurface(
                     projectScreenDrag = { anchor, dx, dy -> glRenderer.projectScreenDragToWorldPoint(anchor, dx, dy) },
                     projectAxisDrag = { anchor, axis, dx, dy -> glRenderer.projectAxisDragDelta(anchor, axis, dx, dy) },
                     onOrbit = { dy, dp -> latestOrbit(dy, dp) },
-                    onPan = { dx, dy -> latestPan(dx, dy) },
+                    onPan = { nx, ny -> latestPan(nx, ny) },
                     onZoom = { z -> latestZoom(z) },
                     onSelect = { nId, bId -> latestSelect(nId, bId) },
                     onSelectIk = { nId, limb -> latestSelectIk(nId, limb) },
                     onDragIk = { nId, limb, target -> latestDragIk(nId, limb, target) },
-                    onDragGizmo = { axis, tool, wDelta, dx, dy -> latestDragGizmo(axis, tool, wDelta, dx, dy) },
+                    onDragGizmo = { axis, tool, wDelta, dpDx, dpDy -> latestDragGizmo(axis, tool, wDelta, dpDx, dpDy) },
+                    onBeginUndo = { latestBeginUndo() },
                     onDoubleTap = { latestDoubleTap() },
                     onHint = { latestGestureHint(it) },
                     requestRender = { requestRender() }
@@ -212,21 +217,29 @@ private fun attachTouchController(
     onSelectIk: (String, IkLimb) -> Unit,
     onDragIk: (String, IkLimb, Vec3) -> Unit,
     onDragGizmo: (GizmoAxisHit, TransformTool, Vec3, Float, Float) -> Unit,
+    onBeginUndo: () -> Unit,
     onDoubleTap: () -> Unit,
     onHint: (String?) -> Unit,
     requestRender: () -> Unit
 ) {
+    val density = view.resources.displayMetrics.density.coerceAtLeast(1f)
+    val touchSlop = ViewConfiguration.get(view.context).scaledTouchSlop.toFloat().coerceIn(8f * density, 24f * density)
+    val doubleTapRadiusPx = 38f * density
+
     var lastX = 0f
     var lastY = 0f
     var downX = 0f
     var downY = 0f
     var lastMultiX = 0f
     var lastMultiY = 0f
+    var lastPinchSpan = 0f
     var moved = false
     var maxPointersInGesture = 1
     var lastTapTime = 0L
     var lastTapX = 0f
     var lastTapY = 0f
+    var gestureUndoPushed = false
+    var ikSelectedInGesture = false
 
     var activeIkDragNodeId: String? = null
     var activeIkDragLimb: IkLimb? = null
@@ -235,33 +248,21 @@ private fun attachTouchController(
     var activeGizmoAxis: GizmoAxisHit = GizmoAxisHit.NONE
     var activeGizmoAnchorWorld: Vec3? = null
 
-    val scaleDetector = ScaleGestureDetector(
-        view.context,
-        object : ScaleGestureDetector.SimpleOnScaleGestureListener() {
-            override fun onScale(detector: ScaleGestureDetector): Boolean {
-                val factor = detector.scaleFactor
-                if (factor.isFinite() && factor in 0.5f..2.0f) {
-                    onZoom(factor)
-                    onHint("Zoom • Pinch")
-                    requestRender()
-                }
-                return true
-            }
-        }
-    )
-
     view.setOnTouchListener { _, ev ->
-        scaleDetector.onTouchEvent(ev)
         val pointerCount = ev.pointerCount
 
         when (ev.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
+                view.parent?.requestDisallowInterceptTouchEvent(true)
                 lastX = ev.x
                 lastY = ev.y
                 downX = ev.x
                 downY = ev.y
                 moved = false
                 maxPointersInGesture = 1
+                gestureUndoPushed = false
+                ikSelectedInGesture = false
+                lastPinchSpan = 0f
 
                 val ikHit = pickIk(ev.x, ev.y)
                 if (ikHit != null) {
@@ -269,9 +270,7 @@ private fun attachTouchController(
                     activeIkDragLimb = ikHit.second
                     activeIkAnchorWorld = getIkWorldPos(ikHit.first, ikHit.second)
                     activeGizmoAxis = GizmoAxisHit.NONE
-                    onSelectIk(ikHit.first, ikHit.second)
-                    onHint("Dragging ${ikHit.second.shortLabel} IK")
-                    requestRender()
+                    activeGizmoAnchorWorld = null
                 } else {
                     activeIkDragNodeId = null
                     activeIkDragLimb = null
@@ -280,11 +279,16 @@ private fun attachTouchController(
                     if (gizmoHit != GizmoAxisHit.NONE) {
                         val cfg = getConfig()
                         val selId = cfg.selectedNodeId
+                        val selNode = cfg.scene.nodes.firstOrNull { it.id == selId }
                         val evaluated = AnimationEvaluator.evaluate(cfg.scene, cfg.scene.timeline.currentFrame)
                         val st = selId?.let { evaluated.nodeStates[it] }
+                        val rawOrigin = st?.let { Vec3(it.worldMatrix[12], it.worldMatrix[13], it.worldMatrix[14]) }
+                        val isRiggedChar = selNode?.nodeType == NodeType.CHARACTER && selNode.skeleton != null
                         activeGizmoAxis = gizmoHit
-                        activeGizmoAnchorWorld = st?.let { Vec3(it.worldMatrix[12], it.worldMatrix[13], it.worldMatrix[14]) }
-                        onHint("${cfg.transformTool.label} • ${gizmoHit.name}")
+                        activeGizmoAnchorWorld = rawOrigin?.let { orig ->
+                            if (gizmoHit == GizmoAxisHit.ROOT_RING) orig
+                            else SceneViewportPicker.computeGizmoOrigin(orig, isRiggedChar)
+                        }
                     } else {
                         activeGizmoAxis = GizmoAxisHit.NONE
                         activeGizmoAnchorWorld = null
@@ -293,37 +297,81 @@ private fun attachTouchController(
             }
 
             MotionEvent.ACTION_POINTER_DOWN -> {
+                view.parent?.requestDisallowInterceptTouchEvent(true)
                 maxPointersInGesture = maxOf(maxPointersInGesture, pointerCount)
                 activeIkDragNodeId = null
                 activeIkDragLimb = null
                 activeIkAnchorWorld = null
                 activeGizmoAxis = GizmoAxisHit.NONE
                 activeGizmoAnchorWorld = null
+                gestureUndoPushed = false
+                ikSelectedInGesture = false
                 val (cx, cy) = pointerCentroid(ev)
                 lastMultiX = cx
                 lastMultiY = cy
+                lastPinchSpan = pointerSpan(ev)
                 moved = true
-                onHint(if (pointerCount >= 3) "Pan • 3-Finger Drag" else "Zoom / Pan • 2 Fingers")
+                onHint(if (pointerCount >= 3) "Pan • 3-Finger Drag" else "Pinch Zoom / Pan")
             }
 
             MotionEvent.ACTION_MOVE -> {
                 if (pointerCount >= 2) {
                     maxPointersInGesture = maxOf(maxPointersInGesture, pointerCount)
                     val (cx, cy) = pointerCentroid(ev)
+                    val curSpan = pointerSpan(ev)
                     val dx = cx - lastMultiX
                     val dy = cy - lastMultiY
-                    if (hypot(dx, dy) > 1.5f) {
-                        onPan(dx, dy)
+                    val viewH = view.height.coerceAtLeast(1).toFloat()
+
+                    var didZoom = false
+                    var didPan = false
+
+                    // 1. Direct zero-lag Pinch-to-Zoom (2 fingers)
+                    if (pointerCount == 2 && lastPinchSpan >= 20f && curSpan >= 20f) {
+                        val rawRatio = curSpan / lastPinchSpan
+                        if (rawRatio.isFinite() && abs(rawRatio - 1f) > 0.0022f) {
+                            val clampedFactor = rawRatio.coerceIn(0.72f, 1.38f)
+                            onZoom(clampedFactor)
+                            didZoom = true
+                        }
+                    }
+
+                    // 2. 1:1 Screen-Plane Normalized Pan (2 or 3 fingers simultaneously with zoom)
+                    val moveDist = hypot(dx, dy)
+                    if (moveDist > 0.75f) {
+                        val normDx = (dx / viewH).coerceIn(-0.45f, 0.45f)
+                        val normDy = (dy / viewH).coerceIn(-0.45f, 0.45f)
+                        onPan(normDx, normDy)
+                        didPan = true
+                    }
+
+                    // Only advance anchors when a delta was applied (or initializing) so
+                    // slow 60-120Hz micro-pinches and slow 2-finger pans accumulate cleanly.
+                    if (didPan) {
+                        lastMultiX = cx
+                        lastMultiY = cy
+                    }
+                    if (didZoom || (lastPinchSpan < 20f && curSpan >= 20f)) {
+                        lastPinchSpan = curSpan
+                    }
+                    moved = true
+
+                    if (didZoom || didPan) {
+                        onHint(
+                            when {
+                                pointerCount >= 3 -> "Pan • 3-Finger Drag"
+                                didZoom && didPan && moveDist > 4f -> "Zoom & Pan"
+                                didZoom -> "Zoom • Pinch"
+                                else -> "Pan • 2-Finger Drag"
+                            }
+                        )
                         requestRender()
                     }
-                    lastMultiX = cx
-                    lastMultiY = cy
-                    moved = true
-                } else if (pointerCount == 1 && !scaleDetector.isInProgress && maxPointersInGesture == 1) {
+                } else if (pointerCount == 1 && maxPointersInGesture == 1) {
                     val dx = ev.x - lastX
                     val dy = ev.y - lastY
                     val totalDist = hypot(ev.x - downX, ev.y - downY)
-                    if (totalDist > 7f) moved = true
+                    if (!moved && totalDist > touchSlop) moved = true
 
                     val ikNode = activeIkDragNodeId
                     val ikLimb = activeIkDragLimb
@@ -333,21 +381,42 @@ private fun attachTouchController(
                     when {
                         ikNode != null && ikLimb != null && ikAnchor != null -> {
                             if (moved) {
+                                if (!gestureUndoPushed) {
+                                    gestureUndoPushed = true
+                                    onBeginUndo()
+                                }
+                                if (!ikSelectedInGesture) {
+                                    ikSelectedInGesture = true
+                                    onSelectIk(ikNode, ikLimb)
+                                }
                                 val targetWorld = projectScreenDrag(ikAnchor, ev.x - downX, ev.y - downY)
                                 onDragIk(ikNode, ikLimb, targetWorld)
+                                onHint("Dragging ${ikLimb.shortLabel} IK")
                                 requestRender()
                             }
                         }
                         activeGizmoAxis != GizmoAxisHit.NONE && gAnchor != null -> {
                             if (moved) {
+                                if (!gestureUndoPushed) {
+                                    gestureUndoPushed = true
+                                    onBeginUndo()
+                                }
+                                val cfg = getConfig()
                                 val worldDelta = projectAxisDrag(gAnchor, activeGizmoAxis, dx, dy)
-                                onDragGizmo(activeGizmoAxis, getConfig().transformTool, worldDelta, dx, dy)
-                                activeGizmoAnchorWorld = gAnchor + worldDelta
+                                val dpDx = dx / density
+                                val dpDy = dy / density
+                                onDragGizmo(activeGizmoAxis, cfg.transformTool, worldDelta, dpDx, dpDy)
+                                if (cfg.transformTool == TransformTool.MOVE || activeGizmoAxis == GizmoAxisHit.ROOT_RING) {
+                                    activeGizmoAnchorWorld = gAnchor + worldDelta
+                                }
+                                onHint("${cfg.transformTool.label} • ${activeGizmoAxis.name}")
                                 requestRender()
                             }
                         }
                         moved -> {
-                            onOrbit(-dx * 0.34f, dy * 0.28f)
+                            val dpDx = dx / density
+                            val dpDy = dy / density
+                            onOrbit(-dpDx * 0.52f, dpDy * 0.44f)
                             onHint("Orbit • 1-Finger Drag")
                             requestRender()
                         }
@@ -358,36 +427,53 @@ private fun attachTouchController(
             }
 
             MotionEvent.ACTION_POINTER_UP -> {
-                if (ev.pointerCount - 1 == 1) {
-                    val remainingIdx = if (ev.actionIndex == 0) 1 else 0
+                val upIndex = ev.actionIndex
+                val remaining = ev.pointerCount - 1
+                if (remaining >= 2) {
+                    val (cx, cy) = pointerCentroidExcluding(ev, upIndex)
+                    lastMultiX = cx
+                    lastMultiY = cy
+                    lastPinchSpan = pointerSpanExcluding(ev, upIndex)
+                } else if (remaining == 1) {
+                    val remainingIdx = if (upIndex == 0) 1 else 0
                     lastX = ev.getX(remainingIdx)
                     lastY = ev.getY(remainingIdx)
+                    lastPinchSpan = 0f
                 }
             }
 
             MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
-                val wasIk = activeIkDragNodeId != null
-                val wasGizmo = activeGizmoAxis != GizmoAxisHit.NONE
+                view.parent?.requestDisallowInterceptTouchEvent(false)
+                val tappedIkNode = activeIkDragNodeId
+                val tappedIkLimb = activeIkDragLimb
                 activeIkDragNodeId = null
                 activeIkDragLimb = null
                 activeIkAnchorWorld = null
                 activeGizmoAxis = GizmoAxisHit.NONE
                 activeGizmoAnchorWorld = null
+                gestureUndoPushed = false
+                ikSelectedInGesture = false
+                lastPinchSpan = 0f
                 onHint(null)
 
-                if (ev.actionMasked == MotionEvent.ACTION_UP && !moved && maxPointersInGesture == 1 && !wasIk && !wasGizmo) {
-                    val now = System.currentTimeMillis()
-                    if (now - lastTapTime < 280L && hypot(ev.x - lastTapX, ev.y - lastTapY) < 60f) {
-                        onDoubleTap()
-                        lastTapTime = 0L
+                if (ev.actionMasked == MotionEvent.ACTION_UP && !moved && maxPointersInGesture == 1) {
+                    if (tappedIkNode != null && tappedIkLimb != null) {
+                        onSelectIk(tappedIkNode, tappedIkLimb)
+                        requestRender()
                     } else {
-                        val (pickedNode, pickedBone) = pickObject(ev.x, ev.y)
-                        onSelect(pickedNode, pickedBone)
-                        lastTapTime = now
-                        lastTapX = ev.x
-                        lastTapY = ev.y
+                        val now = System.currentTimeMillis()
+                        if (now - lastTapTime < 300L && hypot(ev.x - lastTapX, ev.y - lastTapY) < doubleTapRadiusPx) {
+                            onDoubleTap()
+                            lastTapTime = 0L
+                        } else {
+                            val (pickedNode, pickedBone) = pickObject(ev.x, ev.y)
+                            onSelect(pickedNode, pickedBone)
+                            lastTapTime = now
+                            lastTapX = ev.x
+                            lastTapY = ev.y
+                        }
+                        requestRender()
                     }
-                    requestRender()
                 }
             }
         }
@@ -404,4 +490,37 @@ private fun pointerCentroid(ev: MotionEvent): Pair<Float, Float> {
         sy += ev.getY(i)
     }
     return (sx / count) to (sy / count)
+}
+
+private fun pointerCentroidExcluding(ev: MotionEvent, excludeIndex: Int): Pair<Float, Float> {
+    var sx = 0f
+    var sy = 0f
+    var count = 0
+    for (i in 0 until ev.pointerCount) {
+        if (i == excludeIndex) continue
+        sx += ev.getX(i)
+        sy += ev.getY(i)
+        count++
+    }
+    val safeCount = count.coerceAtLeast(1)
+    return (sx / safeCount) to (sy / safeCount)
+}
+
+private fun pointerSpan(ev: MotionEvent): Float {
+    if (ev.pointerCount < 2) return 0f
+    return hypot(ev.getX(1) - ev.getX(0), ev.getY(1) - ev.getY(0))
+}
+
+private fun pointerSpanExcluding(ev: MotionEvent, excludeIndex: Int): Float {
+    var firstIdx = -1
+    var secondIdx = -1
+    for (i in 0 until ev.pointerCount) {
+        if (i == excludeIndex) continue
+        if (firstIdx == -1) firstIdx = i else {
+            secondIdx = i
+            break
+        }
+    }
+    if (firstIdx == -1 || secondIdx == -1) return 0f
+    return hypot(ev.getX(secondIdx) - ev.getX(firstIdx), ev.getY(secondIdx) - ev.getY(firstIdx))
 }

@@ -244,6 +244,56 @@ object SkyEnvironmentManager {
         }
     )
 
+    /**
+     * Maps a 24-hour clock value (0.0..24.0) continuously to SkyEnvironmentPreset, sun elevation,
+     * sun intensity, IBL ambient, and horizon atmosphere so scrubbing Time transitions smoothly
+     * from Night -> Dawn -> Daylight -> Golden Sunset -> Night.
+     */
+    fun applyTimeOfDay(config: SkyEnvironmentConfig, hour24: Float): SkyEnvironmentConfig {
+        val h = ((hour24 % 24f) + 24f) % 24f
+        // Sun arcs above horizon between 06:00 and 19:00, peaking at 12:30
+        val sunArc = kotlin.math.sin(((h - 6.0) / 13.0) * PI).toFloat()
+        val isNight = h < 5.5f || h > 19.5f
+        val isGolden = (h in 5.5f..8.2f) || (h in 16.5f..19.5f)
+        val targetPreset = when {
+            isNight -> SkyEnvironmentPreset.NIGHT_MOON
+            isGolden -> SkyEnvironmentPreset.VILLAGE_SUNSET
+            else -> SkyEnvironmentPreset.BRIGHT_DAYLIGHT
+        }
+        val elevation = if (isNight) {
+            18f + 16f * kotlin.math.abs(kotlin.math.cos((h / 24.0) * PI).toFloat())
+        } else {
+            (8f + sunArc.coerceIn(0f, 1f) * 68f).coerceIn(6f, 78f)
+        }
+        val sunIntensity = when {
+            isNight -> 42_000f
+            isGolden -> 92_000f
+            else -> 112_000f
+        }
+        val iblIntensity = when {
+            isNight -> 16_000f
+            isGolden -> 28_000f
+            else -> 36_000f
+        }
+        return config.copy(
+            preset = targetPreset,
+            sunElevationDeg = elevation,
+            sunIntensity = sunIntensity,
+            iblIntensity = iblIntensity,
+            fogEnabled = true,
+            fogDistance = targetPreset.fogDistance,
+            fogOpacity = targetPreset.fogOpacity
+        )
+    }
+
+    fun estimateTimeOfDayHour(config: SkyEnvironmentConfig): Float = when (config.preset) {
+        SkyEnvironmentPreset.NIGHT_MOON -> 2.5f
+        SkyEnvironmentPreset.VILLAGE_SUNSET -> 17.5f
+        SkyEnvironmentPreset.OCEAN_HORIZON -> 15.0f
+        SkyEnvironmentPreset.BRIGHT_DAYLIGHT -> (9f + (config.sunElevationDeg / 78f) * 4f).coerceIn(8f, 15f)
+        SkyEnvironmentPreset.STUDIO_DARK_GRID -> 13.0f
+    }
+
     fun hexToLinearRgb(hex: Long): FloatArray {
         val sr = (((hex shr 16) and 0xFF) / 255f).coerceIn(0f, 1f)
         val sg = (((hex shr 8) and 0xFF) / 255f).coerceIn(0f, 1f)

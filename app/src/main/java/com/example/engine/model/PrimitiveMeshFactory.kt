@@ -39,11 +39,54 @@ object PrimitiveMeshFactory {
         PrimitiveKind.UV_SPHERE -> createUvSphere(0.65f, 24, 18)
         PrimitiveKind.CYLINDER -> createCylinder(0.5f, 0.5f, 1.4f, 20)
         PrimitiveKind.CONE -> createCylinder(0.02f, 0.65f, 1.4f, 20)
+        PrimitiveKind.PYRAMID -> createPyramid(1.1f, 1.35f)
         PrimitiveKind.PLANE -> createPlane(3.0f, 3.0f, 4)
         PrimitiveKind.TORUS -> createTorus(0.65f, 0.22f, 24, 14)
         PrimitiveKind.CAPSULE -> createCapsule(0.35f, 0.9f, 16)
         PrimitiveKind.CIRCLE -> createCircle(0.75f, 24)
         PrimitiveKind.CUSTOM -> createCube(1.0f)
+    }
+
+    fun createPyramid(baseSize: Float = 1.1f, height: Float = 1.35f): MeshData {
+        val h = baseSize * 0.5f
+        val hy = height * 0.5f
+        val apex = Vec3(0f, hy, 0f)
+        val fl = Vec3(-h, -hy, h)
+        val fr = Vec3(h, -hy, h)
+        val br = Vec3(h, -hy, -h)
+        val bl = Vec3(-h, -hy, -h)
+
+        val vList = ArrayList<Float>()
+        val nList = ArrayList<Float>()
+        val uvList = ArrayList<Float>()
+        val iList = ArrayList<Int>()
+
+        fun addTri(a: Vec3, b: Vec3, c: Vec3, ua: Pair<Float, Float>, ub: Pair<Float, Float>, uc: Pair<Float, Float>) {
+            val base = vList.size / 3
+            val n = (b - a).cross(c - a).normalized()
+            for ((p, uv) in listOf(a to ua, b to ub, c to uc)) {
+                vList.add(p.x); vList.add(p.y); vList.add(p.z)
+                nList.add(n.x); nList.add(n.y); nList.add(n.z)
+                uvList.add(uv.first); uvList.add(uv.second)
+            }
+            iList.add(base); iList.add(base + 1); iList.add(base + 2)
+        }
+
+        // 4 sloped faces
+        addTri(fl, fr, apex, 0f to 1f, 1f to 1f, 0.5f to 0f)
+        addTri(fr, br, apex, 0f to 1f, 1f to 1f, 0.5f to 0f)
+        addTri(br, bl, apex, 0f to 1f, 1f to 1f, 0.5f to 0f)
+        addTri(bl, fl, apex, 0f to 1f, 1f to 1f, 0.5f to 0f)
+        // Base quad (2 triangles facing -Y)
+        addTri(bl, br, fr, 0f to 0f, 1f to 0f, 1f to 1f)
+        addTri(bl, fr, fl, 0f to 0f, 1f to 1f, 0f to 1f)
+
+        return MeshData(
+            vertices = vList.toFloatArray(),
+            normals = nList.toFloatArray(),
+            uvs = uvList.toFloatArray(),
+            indices = iList.toIntArray()
+        )
     }
 
     fun createCube(size: Float = 1f, sx: Float = size, sy: Float = size, sz: Float = size): MeshData {

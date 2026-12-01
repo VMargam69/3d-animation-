@@ -1487,4 +1487,64 @@ class ExampleUnitTest {
         assertTrue(ShaderLibrary.POST_CLARITY_FRAGMENT_SHADER.contains("sampleReconstructed"))
         assertTrue(ShaderLibrary.POST_CLARITY_FRAGMENT_SHADER.contains("ign"))
     }
+
+    @Test
+    fun proStudioVideoParityFeaturesWorkOffline() {
+        // 1. Pyramid primitive geometry
+        val pyramid = PrimitiveMeshFactory.createPrimitive(PrimitiveKind.PYRAMID)
+        assertTrue("Pyramid must have at least 6 triangles (4 sides + 2 base)", pyramid.triangleCount >= 6)
+        assertTrue("Pyramid vertices/normals/uvs must be aligned", pyramid.normals.size == pyramid.vertices.size)
+        val pBounds = pyramid.computeLocalBounds()
+        assertTrue("Pyramid should have positive height", pBounds.max.y - pBounds.min.y > 0.5f)
+        assertTrue("Pyramid should have positive base width", pBounds.max.x - pBounds.min.x > 0.5f)
+
+        // 2. Live Smoothness Crease Angle (0° flat vs 100° smooth welded)
+        val cube = PrimitiveMeshFactory.createCube(1.2f)
+        val flatCube = MeshEditingOps.applySmoothnessAngle(cube, 0f)
+        val smoothCube = MeshEditingOps.applySmoothnessAngle(cube, 100f)
+        assertEquals(cube.normals.size, flatCube.normals.size)
+        assertEquals(cube.normals.size, smoothCube.normals.size)
+        // Flat normals on a cube are axis-aligned (one component ~1.0); 100° welded corner normals are diagonal (~0.577)
+        val flatMaxAbs = maxOf(abs(flatCube.normals[0]), abs(flatCube.normals[1]), abs(flatCube.normals[2]))
+        val smoothMaxAbs = maxOf(abs(smoothCube.normals[0]), abs(smoothCube.normals[1]), abs(smoothCube.normals[2]))
+        assertTrue("0° smoothness should produce crisp axis-aligned normals ($flatMaxAbs)", flatMaxAbs > 0.95f)
+        assertTrue("100° smoothness should weld cube corner normals diagonally ($smoothMaxAbs)", smoothMaxAbs < 0.72f)
+
+        // 3. X-Mirror Modeling
+        val mirrored = MeshEditingOps.mirrorMeshX(pyramid)
+        assertEquals("Mirror X should double triangle count", pyramid.triangleCount * 2, mirrored.triangleCount)
+        assertEquals("Mirror X should double vertex count", pyramid.vertexCount * 2, mirrored.vertexCount)
+
+        // 4. 3D Catmull-Rom Curved Motion Path & samplePositionMotionPath
+        val mover = SceneNode(
+            id = "mover_cube",
+            name = "Cube",
+            nodeType = NodeType.MESH,
+            mesh = cube
+        )
+        val kfs = listOf(
+            Keyframe(targetNodeId = mover.id, frame = 0, property = KeyframeProperty.POSITION, vec3Value = Vec3(-2f, 0f, 0f), interpolation = InterpolationType.EASE_IN_OUT),
+            Keyframe(targetNodeId = mover.id, frame = 30, property = KeyframeProperty.POSITION, vec3Value = Vec3(0f, 2f, -1.5f), interpolation = InterpolationType.EASE_IN_OUT),
+            Keyframe(targetNodeId = mover.id, frame = 60, property = KeyframeProperty.POSITION, vec3Value = Vec3(2f, 0f, 0f), interpolation = InterpolationType.EASE_IN_OUT)
+        )
+        val doc = SceneDocument(nodes = listOf(mover), timeline = TimelineState(totalFrames = 60, keyframes = kfs))
+        val (curvePts, waypoints) = AnimationEvaluator.samplePositionMotionPath(doc, mover.id, samplesPerSegment = 10)
+        assertEquals("Should report 3 keyframe waypoints", 3, waypoints.size)
+        assertTrue("Curve should have smooth intermediate samples", curvePts.size >= 20)
+        val midEval = AnimationEvaluator.evaluate(doc, 15f).nodeStates[mover.id]!!.transform.position
+        // At frame 15 (halfway between (-2,0,0) and (0,2,-1.5)), Catmull-Rom arcs higher than linear y=1.0
+        assertTrue("Catmull-Rom spline should curve above linear midpoint y=1.0 (got ${midEval.y})", midEval.y > 1.05f)
+        assertTrue("Catmull-Rom spline should pass through middle waypoint at frame 30", abs(AnimationEvaluator.evaluate(doc, 30f).nodeStates[mover.id]!!.transform.position.y - 2f) < 0.01f)
+
+        // 5. Sky Time-of-Day continuous 24h progression
+        val baseSky = SkyEnvironmentConfig()
+        val nightSky = SkyEnvironmentManager.applyTimeOfDay(baseSky, 2.0f)
+        val noonSky = SkyEnvironmentManager.applyTimeOfDay(baseSky, 12.0f)
+        val sunsetSky = SkyEnvironmentManager.applyTimeOfDay(baseSky, 18.0f)
+        assertTrue("Noon sun elevation (${noonSky.sunElevationDeg}) must exceed sunset (${sunsetSky.sunElevationDeg})", noonSky.sunElevationDeg > sunsetSky.sunElevationDeg)
+        assertTrue("Noon sun intensity (${noonSky.sunIntensity}) must exceed night (${nightSky.sunIntensity})", noonSky.sunIntensity > nightSky.sunIntensity)
+        assertEquals(SkyEnvironmentPreset.NIGHT_MOON, nightSky.preset)
+        assertEquals(SkyEnvironmentPreset.BRIGHT_DAYLIGHT, noonSky.preset)
+    }
 }
+

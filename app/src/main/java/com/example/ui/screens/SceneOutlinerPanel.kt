@@ -19,6 +19,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AccessibilityNew
 import androidx.compose.material.icons.rounded.ChevronRight
+import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
@@ -60,6 +61,7 @@ import com.example.engine.model.Environment3DFactory
 import com.example.engine.model.NodeType
 import com.example.engine.model.SceneDocument
 import com.example.engine.model.SceneNode
+import com.example.ui.theme.DangerRed
 import com.example.ui.theme.ElectricIndigo
 import com.example.ui.theme.HairlineBorder
 import com.example.ui.theme.KeyframeAmber
@@ -92,6 +94,8 @@ fun SceneOutlinerPanel(
     onAttachToBone: (nodeId: String, targetCharId: String, boneId: String) -> Unit,
     onDetachFromParent: (String) -> Unit,
     onGroupSelected: () -> Unit,
+    onBatchToggleVisibility: () -> Unit = {},
+    onBatchDeleteSelected: () -> Unit = {},
     onClose: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -109,12 +113,12 @@ fun SceneOutlinerPanel(
     var renameDraft by remember { mutableStateOf("") }
 
     Surface(
-        color = PanelNearBlack.copy(alpha = 0.94f),
-        shape = RoundedCornerShape(topStart = 16.dp, bottomStart = 16.dp),
+        color = PanelNearBlack.copy(alpha = 0.92f),
+        shape = RoundedCornerShape(16.dp),
         border = BorderStroke(1.dp, HairlineBorder),
         modifier = modifier
             .fillMaxHeight()
-            .width(276.dp)
+            .width(260.dp)
             .testTag("scene_outliner_panel")
     ) {
         Column(modifier = Modifier.fillMaxHeight()) {
@@ -122,36 +126,71 @@ fun SceneOutlinerPanel(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .background(SurfaceElevated)
+                    .background(SurfaceElevated.copy(alpha = 0.9f))
                     .padding(horizontal = 10.dp, vertical = 8.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
-                    text = "Scene Outliner (${visibleNodes.size})",
+                    text = "Scene (${visibleNodes.size})",
                     style = MaterialTheme.typography.titleSmall,
                     color = TextPrimary,
                     modifier = Modifier.weight(1f)
                 )
-                if (multiSelectedNodeIds.size >= 2) {
+                IconButton(
+                    onClick = onClose,
+                    modifier = Modifier.size(34.dp).testTag("outliner_close_button")
+                ) {
+                    Icon(Icons.Rounded.ChevronRight, contentDescription = "Collapse Outliner", tint = TextSecondary)
+                }
+            }
+
+            // Multi-Select Batch Action Bar (Group / Hide / Delete when 2+ items checked)
+            if (multiSelectedNodeIds.size >= 2) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(ElectricIndigo.copy(alpha = 0.14f))
+                        .padding(horizontal = 8.dp, vertical = 6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
                     Surface(
                         onClick = onGroupSelected,
                         shape = RoundedCornerShape(8.dp),
                         color = ElectricIndigo,
-                        modifier = Modifier.padding(end = 4.dp).testTag("outliner_group_selected_button")
+                        modifier = Modifier.weight(1f).height(30.dp).testTag("outliner_group_selected_button")
                     ) {
-                        Text(
-                            text = "Group (${multiSelectedNodeIds.size})",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = TextPrimary,
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp)
-                        )
+                        Box(contentAlignment = Alignment.Center) {
+                            Text(
+                                text = "Group (${multiSelectedNodeIds.size})",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = TextPrimary,
+                                maxLines = 1
+                            )
+                        }
                     }
-                }
-                IconButton(
-                    onClick = onClose,
-                    modifier = Modifier.size(36.dp).testTag("outliner_close_button")
-                ) {
-                    Icon(Icons.Rounded.ChevronRight, contentDescription = "Collapse Outliner", tint = TextSecondary)
+                    Surface(
+                        onClick = onBatchToggleVisibility,
+                        shape = RoundedCornerShape(8.dp),
+                        color = SurfaceCard,
+                        border = BorderStroke(1.dp, HairlineBorder),
+                        modifier = Modifier.height(30.dp).testTag("outliner_batch_hide_button")
+                    ) {
+                        Box(modifier = Modifier.padding(horizontal = 8.dp), contentAlignment = Alignment.Center) {
+                            Icon(Icons.Rounded.VisibilityOff, contentDescription = "Hide selected", tint = StudioCyan, modifier = Modifier.size(15.dp))
+                        }
+                    }
+                    Surface(
+                        onClick = onBatchDeleteSelected,
+                        shape = RoundedCornerShape(8.dp),
+                        color = DangerRed.copy(alpha = 0.18f),
+                        border = BorderStroke(1.dp, DangerRed.copy(alpha = 0.7f)),
+                        modifier = Modifier.height(30.dp).testTag("outliner_batch_delete_button")
+                    ) {
+                        Box(modifier = Modifier.padding(horizontal = 8.dp), contentAlignment = Alignment.Center) {
+                            Icon(Icons.Rounded.DeleteOutline, contentDescription = "Delete selected", tint = DangerRed, modifier = Modifier.size(15.dp))
+                        }
+                    }
                 }
             }
 

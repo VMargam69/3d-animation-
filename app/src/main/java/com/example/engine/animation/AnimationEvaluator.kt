@@ -351,6 +351,54 @@ object AnimationEvaluator {
         return EvaluatedScene(frame, result)
     }
 
+    /**
+     * Samples the 3D position trajectory curve + exact keyframe waypoint positions for viewport rendering.
+     * Returns empty lists when the node has fewer than 2 position keyframes.
+     */
+    fun samplePositionMotionPath(
+        scene: SceneDocument,
+        nodeId: String,
+        samplesPerSegment: Int = 14
+    ): Pair<List<Vec3>, List<Vec3>> {
+        val node = scene.nodes.firstOrNull { it.id == nodeId } ?: return emptyList<Vec3>() to emptyList()
+        val posKfs = scene.timeline.keyframes
+            .filter { it.targetNodeId == nodeId && it.property == KeyframeProperty.POSITION && it.targetBoneId == null }
+            .sortedBy { it.frame }
+        if (posKfs.size < 2) return emptyList<Vec3>() to emptyList()
+
+        // If node has a parent, transform path points into world space using parent's current world matrix
+        val parentMatrix = node.parentId?.let { pid ->
+            evaluate(scene, scene.timeline.currentFrame).nodeStates[pid]?.worldMatrix
+        }
+        fun toWorld(local: Vec3): Vec3 =
+            if (parentMatrix != null) Math3D.transformPoint(parentMatrix, local) else local
+
+        val keyPoints = posKfs.map { toWorld(it.vec3Value) }
+        val curvePoints = ArrayList<Vec3>((posKfs.size - 1) * samplesPerSegment + 1)
+        val steps = samplesPerSegment.coerceIn(4, 32)
+        for (i in 0 until posKfs.size - 1) {
+            val f0 = posKfs[i].frame.toFloat()
+            val f1 = posKfs[i + 1].frame.toFloat()
+            val endStep = if (i == posKfs.size - 2) steps else steps - 1
+            for (s in 0..endStep) {
+                val frac = s.toFloat() / steps.toFloat()
+                val sampleFrame = f0 + (f1 - f0) * frac
+                val localPos = interpolateVec3(posKfs, KeyframeProperty.POSITION, null, sampleFrame, node.transform.position)
+                curvePoints.add(toWorld(localPos))
+            }
+        }
+        return curvePoints to keyPoints
+    }
+
+    private fun catmullRom(p0: Vec3, p1: Vec3, p2: Vec3, p3: Vec3, t: Float): Vec3 {
+        val t2 = t * t
+        val t3 = t2 * t
+        val x = 0.5f * ((2f * p1.x) + (-p0.x + p2.x) * t + (2f * p0.x - 5f * p1.x + 4f * p2.x - p3.x) * t2 + (-p0.x + 3f * p1.x - 3f * p2.x + p3.x) * t3)
+        val y = 0.5f * ((2f * p1.y) + (-p0.y + p2.y) * t + (2f * p0.y - 5f * p1.y + 4f * p2.y - p3.y) * t2 + (-p0.y + 3f * p1.y - 3f * p2.y + p3.y) * t3)
+        val z = 0.5f * ((2f * p1.z) + (-p0.z + p2.z) * t + (2f * p0.z - 5f * p1.z + 4f * p2.z - p3.z) * t2 + (-p0.z + 3f * p1.z - 3f * p2.z + p3.z) * t3)
+        return Vec3(x, y, z)
+    }
+
     private fun interpolateVec3(
         kfs: List<Keyframe>,
         prop: KeyframeProperty,
@@ -370,6 +418,14 @@ object AnimationEvaluator {
                 val span = (b.frame - a.frame).coerceAtLeast(1).toFloat()
                 val rawT = ((frame - a.frame) / span).coerceIn(0f, 1f)
                 val eased = ease(rawT, a.interpolation)
+                // Smooth 3D Catmull-Rom curve for multi-keyframe position paths (smooth bends in 3D space)
+                if (prop == KeyframeProperty.POSITION && boneId == null && list.size >= 3 && a.interpolation == InterpolationType.EASE_IN_OUT) {
+                    val p0 = list[(i - 1).coerceAtLeast(0)].vec3Value
+                    val p1 = a.vec3Value
+                    val p2 = b.vec3Value
+                    val p3 = list[(i + 2).coerceAtMost(list.lastIndex)].vec3Value
+                    return catmullRom(p0, p1, p2, p3, eased)
+                }
                 return Vec3.lerp(a.vec3Value, b.vec3Value, eased)
             }
         }

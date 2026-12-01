@@ -288,6 +288,7 @@ class GlSceneRenderer : GLSurfaceView.Renderer {
     // Cached uniform locations for lineProgram
     private var uLineViewProj = -1
     private var uLinePointSize = -1
+    private var uLineIsPoint = -1
 
     // Cached uniform locations for postClarityProgram (export Lanczos-2 + FXAA + CAS + Cinema + IGN dither)
     private var uPostSceneTex = -1
@@ -439,6 +440,7 @@ class GlSceneRenderer : GLSurfaceView.Renderer {
 
         uLineViewProj = GLES30.glGetUniformLocation(lineProgram, "uViewProj")
         uLinePointSize = GLES30.glGetUniformLocation(lineProgram, "uPointSize")
+        uLineIsPoint = GLES30.glGetUniformLocation(lineProgram, "uIsPoint")
         if (postClarityProgram != 0) {
             uPostSceneTex = GLES30.glGetUniformLocation(postClarityProgram, "uSceneTex")
             uPostTexelSize = GLES30.glGetUniformLocation(postClarityProgram, "uTexelSize")
@@ -930,19 +932,13 @@ class GlSceneRenderer : GLSurfaceView.Renderer {
 
         val safeW = width.coerceAtLeast(1)
         val safeH = height.coerceAtLeast(1)
-        if (!forExport) {
-            picker.viewportW = safeW
-            picker.viewportH = safeH
-        }
         val aspect = safeW.toFloat() / safeH.toFloat()
         val camPos = computeCameraMatricesInto(cfg.scene, evaluated, aspect, forExport, tempViewMat, tempProjMat)
         lastCameraPos = camPos
         System.arraycopy(tempViewMat, 0, lastViewMatrix, 0, 16)
         System.arraycopy(tempProjMat, 0, lastProjMatrix, 0, 16)
         if (!forExport) {
-            picker.lastCameraPos = camPos
-            System.arraycopy(tempViewMat, 0, picker.lastViewMatrix, 0, 16)
-            System.arraycopy(tempProjMat, 0, picker.lastProjMatrix, 0, 16)
+            picker.updateCameraSnapshot(tempViewMat, tempProjMat, camPos, safeW, safeH)
         }
         Matrix.multiplyMM(tempViewProj, 0, tempProjMat, 0, tempViewMat, 0)
 
@@ -1102,6 +1098,7 @@ class GlSceneRenderer : GLSurfaceView.Renderer {
             GLES30.glUseProgram(lineProgram)
             GLES30.glUniformMatrix4fv(uLineViewProj, 1, false, tempViewProj, 0)
             GLES30.glUniform1f(uLinePointSize, 1.5f)
+            GLES30.glUniform1i(uLineIsPoint, 0)
             GLES30.glLineWidth(1.5f)
             GLES30.glBindVertexArray(gridVao)
             GLES30.glDrawArrays(GLES30.GL_LINES, 0, gridVertexCount)
@@ -1193,7 +1190,7 @@ class GlSceneRenderer : GLSurfaceView.Renderer {
                 material = horizonHillsMaterial,
                 skeleton = null,
                 bonePose = emptyMap(),
-                isSelected = false,
+                selectionLevel = 0,
                 ghostAlpha = 0f,
                 ghostR = 0f,
                 ghostG = 0f,
@@ -1206,6 +1203,7 @@ class GlSceneRenderer : GLSurfaceView.Renderer {
         GLES30.glDepthMask(true)
         for (entry in opaqueDraws) {
             val isSelected = !forExport && entry.node.id == cfg.selectedNodeId
+            val selLevel = if (!isSelected) 0 else if (cfg.editorMode == EditorMode.EDIT) 2 else 1
             val drawWorld = resolveBillboardWorldMatrix(entry.node, entry.state.worldMatrix, camPos)
             if (shadingInt != 2) {
                 val nodeShading = resolveNodeShadingMode(shadingInt, entry.node.material)
@@ -1217,7 +1215,7 @@ class GlSceneRenderer : GLSurfaceView.Renderer {
                     material = entry.node.material,
                     skeleton = entry.node.skeleton,
                     bonePose = entry.state.boneRotations,
-                    isSelected = isSelected,
+                    selectionLevel = selLevel,
                     ghostAlpha = 0f,
                     ghostR = 0f,
                     ghostG = 0f,
@@ -1248,6 +1246,7 @@ class GlSceneRenderer : GLSurfaceView.Renderer {
             GLES30.glDepthMask(false)
             for (entry in transparentDraws) {
                 val isSelected = !forExport && entry.node.id == cfg.selectedNodeId
+                val selLevel = if (!isSelected) 0 else if (cfg.editorMode == EditorMode.EDIT) 2 else 1
                 val drawWorld = resolveBillboardWorldMatrix(entry.node, entry.state.worldMatrix, camPos)
                 if (shadingInt != 2) {
                     val nodeShading = resolveNodeShadingMode(shadingInt, entry.node.material)
@@ -1259,7 +1258,7 @@ class GlSceneRenderer : GLSurfaceView.Renderer {
                         material = entry.node.material,
                         skeleton = entry.node.skeleton,
                         bonePose = entry.state.boneRotations,
-                        isSelected = isSelected,
+                        selectionLevel = selLevel,
                         ghostAlpha = 0f,
                         ghostR = 0f,
                         ghostG = 0f,
@@ -1307,34 +1306,49 @@ class GlSceneRenderer : GLSurfaceView.Renderer {
 
             // 5. Skeleton Armatures, White IK Joint Dots, Ground Root Ring, Eye Look-At Target & 3D IK Handles
             GLES30.glDisable(GLES30.GL_DEPTH_TEST)
+            GLES30.glDisable(GLES30.GL_CULL_FACE)
             for (node in cfg.scene.nodes) {
                 val skel = node.skeleton ?: continue
                 val state = evaluated.nodeStates[node.id] ?: continue
                 if (!state.visible) continue
                 val highlightAll = node.id == cfg.selectedNodeId
-                if (highlightAll && node.nodeType == NodeType.CHARACTER) {
-                    drawCharacterStudioHandles(skel, state.worldMatrix, state.boneRotations, tempViewProj)
+                if (highlightAll && node.nodeType == NodeType.CHARACTER && cfg.editorMode != EditorMode.EDIT) {
+                    drawCharacterStudioHandles(skel, state.worldMatrix, state.boneRotations, camPos, tempViewProj)
                 }
-                if (cfg.showSkeleton || cfg.editorMode == EditorMode.POSE) {
+                if (cfg.editorMode == EditorMode.POSE) {
                     drawSkeletonOverlay(skel, state.worldMatrix, state.boneRotations, cfg.selectedBoneId, highlightAll, tempViewProj)
-                    if (cfg.ikEnabled && (highlightAll || cfg.editorMode == EditorMode.POSE)) {
+                    if (cfg.ikEnabled && highlightAll) {
                         drawIkHandlesOverlay(
                             skeleton = skel,
                             worldMatrix = state.worldMatrix,
                             bonePose = state.boneRotations,
-                            selectedLimb = if (highlightAll) cfg.selectedIkLimb else null,
+                            selectedLimb = cfg.selectedIkLimb,
                             viewProj = tempViewProj
                         )
                     }
                 }
             }
 
-            // 6. Interactive 3D Transform Gizmo (Move arrows / Rotate arcs / Scale cube tips)
+            // 5b. 3D Motion Trajectory Spline Curve + Keyframe Waypoint Dots for selected animated object
+            if (cfg.selectedNodeId != null) {
+                drawMotionTrajectoryPath(cfg.scene, cfg.selectedNodeId, tempViewProj)
+            }
+
+            // 6. Interactive 3D Transform Gizmo (Move cones / Rotate double-arcs / Scale solid cubes)
             if (cfg.showGizmo && cfg.selectedNodeId != null && cfg.transformTool != TransformTool.SELECT) {
+                val selNode = cfg.scene.nodes.firstOrNull { it.id == cfg.selectedNodeId }
                 val selState = evaluated.nodeStates[cfg.selectedNodeId]
                 if (selState != null && selState.visible) {
-                    val gizmoOrigin = Vec3(selState.worldMatrix[12], selState.worldMatrix[13], selState.worldMatrix[14])
-                    drawTransformGizmo(gizmoOrigin, cfg.transformTool, cfg.transformAxis, tempViewProj)
+                    val rawOrigin = Vec3(selState.worldMatrix[12], selState.worldMatrix[13], selState.worldMatrix[14])
+                    val isRiggedChar = selNode?.nodeType == NodeType.CHARACTER && selNode.skeleton != null
+                    val gizmoOrigin = SceneViewportPicker.computeGizmoOrigin(rawOrigin, isRiggedChar)
+                    val gizmoScale = SceneViewportPicker.computeGizmoScale(
+                        gizmoOrigin = gizmoOrigin,
+                        cameraPos = camPos,
+                        orthographic = cfg.scene.viewportCamera.orthographic,
+                        orthoDistance = cfg.scene.viewportCamera.distance
+                    )
+                    drawTransformGizmo(gizmoOrigin, cfg.transformTool, cfg.transformAxis, gizmoScale, tempViewProj)
                 }
             }
             GLES30.glEnable(GLES30.GL_DEPTH_TEST)
@@ -1599,7 +1613,7 @@ class GlSceneRenderer : GLSurfaceView.Renderer {
                     material = node.material,
                     skeleton = node.skeleton,
                     bonePose = st.boneRotations,
-                    isSelected = false,
+                    selectionLevel = 0,
                     ghostAlpha = 0.28f,
                     ghostR = r,
                     ghostG = g,
@@ -1659,7 +1673,7 @@ class GlSceneRenderer : GLSurfaceView.Renderer {
                 material = mat,
                 skeleton = null,
                 bonePose = emptyMap(),
-                isSelected = false,
+                selectionLevel = 0,
                 ghostAlpha = 0f,
                 ghostR = 0f,
                 ghostG = 0f,
@@ -1808,24 +1822,17 @@ class GlSceneRenderer : GLSurfaceView.Renderer {
             return pos
         }
 
-        val (yaw, pitch) = when (cam.preset) {
-            CameraPreset.FRONT -> 0f to 0f
-            CameraPreset.BACK -> 180f to 0f
-            CameraPreset.LEFT -> -90f to 0f
-            CameraPreset.RIGHT -> 90f to 0f
-            CameraPreset.TOP -> 0f to 85f
-            CameraPreset.BOTTOM -> 0f to -85f
-            CameraPreset.FREE, CameraPreset.CAMERA_VIEW -> cam.yawDeg to cam.pitchDeg
-        }
-        val eye = Math3D.orbitCameraPosition(cam.target, yaw, pitch, cam.distance.coerceIn(1.2f, 40f))
+        val (yaw, pitch) = SceneViewportPicker.resolveOrbitAngles(cam.preset, cam.yawDeg, cam.pitchDeg)
+        val dist = cam.distance.coerceIn(SceneViewportPicker.MIN_CAMERA_DISTANCE, SceneViewportPicker.MAX_CAMERA_DISTANCE)
+        val eye = Math3D.orbitCameraPosition(cam.target, yaw, pitch, dist)
         Matrix.setLookAtM(viewMat, 0, eye.x, eye.y, eye.z, cam.target.x, cam.target.y, cam.target.z, 0f, 1f, 0f)
 
         if (cam.orthographic) {
-            val halfH = cam.distance * 0.42f
+            val halfH = (dist * SceneViewportPicker.ORTHO_HALF_HEIGHT_FACTOR).coerceAtLeast(0.25f)
             val halfW = halfH * aspect
-            Matrix.orthoM(projMat, 0, -halfW, halfW, -halfH, halfH, 0.05f, 150f)
+            Matrix.orthoM(projMat, 0, -halfW, halfW, -halfH, halfH, SceneViewportPicker.CAMERA_NEAR, SceneViewportPicker.CAMERA_FAR)
         } else {
-            Matrix.perspectiveM(projMat, 0, 45f, aspect, 0.1f, 150f)
+            Matrix.perspectiveM(projMat, 0, SceneViewportPicker.CAMERA_FOV_DEG, aspect, SceneViewportPicker.CAMERA_NEAR, SceneViewportPicker.CAMERA_FAR)
         }
         return eye
     }
@@ -1931,7 +1938,7 @@ class GlSceneRenderer : GLSurfaceView.Renderer {
         material: MaterialData,
         skeleton: SkeletonData?,
         bonePose: Map<String, Vec3>,
-        isSelected: Boolean,
+        selectionLevel: Int,
         ghostAlpha: Float,
         ghostR: Float,
         ghostG: Float,
@@ -1966,7 +1973,7 @@ class GlSceneRenderer : GLSurfaceView.Renderer {
         GLES30.glUniform1f(uNormalStrength, material.normalStrength)
         val isUnlit = material.unlit || material.shaderStyle.equals("UNLIT", ignoreCase = true) || mediaPlane != null
         GLES30.glUniform1i(uUnlit, if (isUnlit) 1 else 0)
-        GLES30.glUniform1i(uIsSelected, if (isSelected) 1 else 0)
+        GLES30.glUniform1i(uIsSelected, selectionLevel)
         GLES30.glUniform1i(uUseVertexColors, if (mesh.useVertexColors) 1 else 0)
         GLES30.glUniform3f(uGhostColor, ghostR, ghostG, ghostB)
         GLES30.glUniform1f(uGhostAlpha, ghostAlpha)
@@ -2332,22 +2339,24 @@ class GlSceneRenderer : GLSurfaceView.Renderer {
 
     /**
      * Draws Pro Studio character rig helpers for the selected character:
-     * - White Ground Root-Ring circle on floor
-     * - Clickable white joint dots across the character skeleton
-     * - Eye Look-At Target diamond + cyan sightline from head
+     * - Crisp white Ground Root-Ring circle on floor
+     * - Sculpted camera-facing Eye Look-At reticle that tracks dragged head gaze
+     * - Anti-aliased circular white IK/joint dots across the character skeleton
      */
     private fun drawCharacterStudioHandles(
         skeleton: SkeletonData,
         worldMatrix: FloatArray,
         bonePose: Map<String, Vec3>,
+        camPos: Vec3,
         viewProj: FloatArray
     ) {
         val origin = Vec3(worldMatrix[12], worldMatrix[13], worldMatrix[14])
-        val ringSegs = 32
-        val lineBuf = ensureDynamicBuffer((ringSegs * 2 + 30) * 7)
+        val ringSegs = 40
+        val eyeSegs = 16
+        val lineBuf = ensureDynamicBuffer((ringSegs * 2 + eyeSegs * 6 + 16) * 7)
         var lineVerts = 0
 
-        // 1. White Ground Root-Ring
+        // 1. Crisp White Ground Root-Ring
         val ringRadius = 0.44f
         val ringY = origin.y + 0.025f
         for (i in 0 until ringSegs) {
@@ -2355,38 +2364,56 @@ class GlSceneRenderer : GLSurfaceView.Renderer {
             val a1 = ((i + 1).toDouble() / ringSegs.toDouble()) * 2.0 * PI
             val p0 = Vec3(origin.x + (cos(a0) * ringRadius).toFloat(), ringY, origin.z + (sin(a0) * ringRadius).toFloat())
             val p1 = Vec3(origin.x + (cos(a1) * ringRadius).toFloat(), ringY, origin.z + (sin(a1) * ringRadius).toFloat())
-            putSeg(lineBuf, p0, p1, 0.96f, 0.97f, 1.0f, 0.92f)
+            putSeg(lineBuf, p0, p1, 0.96f, 0.97f, 1.0f, 0.94f)
             lineVerts += 2
         }
 
-        // 2. Eye Look-At Target Diamond + Sightline from Head
-        val eyeTarget = origin + Vec3(0f, 1.62f, 0.95f)
+        // 2. Dynamic Eye Look-At Target Reticle (almond eye outline + iris circle + subtle sightline)
+        val headRot = bonePose["head"]
+            ?: skeleton.bones.firstOrNull { it.id.contains("head", ignoreCase = true) }?.poseRotation
+            ?: Vec3.ZERO
+        val eyeTarget = SceneViewportPicker.computeCharacterEyeTarget(origin, worldMatrix, headRot)
         val joints = skeleton.computeWorldJointPositions(bonePose)
         val headAnchor = joints["head"]?.let { (lh, lt) ->
-            Math3D.transformPoint(worldMatrix, Vec3.lerp(lh, lt, 0.55f))
-        } ?: (origin + Vec3(0f, 1.62f, 0.12f))
-        putSeg(lineBuf, headAnchor, eyeTarget, 0.35f, 0.92f, 1.0f, 0.72f)
+            Math3D.transformPoint(worldMatrix, Vec3.lerp(lh, lt, 0.58f))
+        } ?: (origin + Vec3(0f, 1.58f, 0.12f))
+        putSeg(lineBuf, headAnchor, eyeTarget, 0.85f, 0.94f, 1.0f, 0.36f)
         lineVerts += 2
 
-        val s = 0.10f
-        val top = eyeTarget + Vec3(0f, s, 0f)
-        val bot = eyeTarget + Vec3(0f, -s, 0f)
-        val px = eyeTarget + Vec3(s, 0f, 0f)
-        val nx = eyeTarget + Vec3(-s, 0f, 0f)
-        val pz = eyeTarget + Vec3(0f, 0f, s)
-        val nz = eyeTarget + Vec3(0f, 0f, -s)
-        putSeg(lineBuf, top, px, 0.55f, 0.96f, 1.0f, 1f); putSeg(lineBuf, top, nx, 0.55f, 0.96f, 1.0f, 1f)
-        putSeg(lineBuf, top, pz, 0.55f, 0.96f, 1.0f, 1f); putSeg(lineBuf, top, nz, 0.55f, 0.96f, 1.0f, 1f)
-        putSeg(lineBuf, bot, px, 0.55f, 0.96f, 1.0f, 1f); putSeg(lineBuf, bot, nx, 0.55f, 0.96f, 1.0f, 1f)
-        putSeg(lineBuf, bot, pz, 0.55f, 0.96f, 1.0f, 1f); putSeg(lineBuf, bot, nz, 0.55f, 0.96f, 1.0f, 1f)
-        putSeg(lineBuf, px, pz, 0.55f, 0.96f, 1.0f, 1f); putSeg(lineBuf, pz, nx, 0.55f, 0.96f, 1.0f, 1f)
-        putSeg(lineBuf, nx, nz, 0.55f, 0.96f, 1.0f, 1f); putSeg(lineBuf, nz, px, 0.55f, 0.96f, 1.0f, 1f)
-        lineVerts += 24
+        // Billboard basis facing camera so Eye Look-At icon is always sharp and recognizable from any orbit angle
+        val toCam = (camPos - eyeTarget).normalized()
+        val worldUp = if (abs(toCam.y) > 0.95f) Vec3(0f, 0f, 1f) else Vec3(0f, 1f, 0f)
+        val eyeRight = worldUp.cross(toCam).normalized()
+        val eyeUp = toCam.cross(eyeRight).normalized()
+        val eyeW = 0.145f
+        val eyeH = 0.085f
+        for (i in 0 until eyeSegs) {
+            val t0 = i.toFloat() / eyeSegs.toFloat()
+            val t1 = (i + 1).toFloat() / eyeSegs.toFloat()
+            val x0 = -eyeW + 2f * eyeW * t0
+            val x1 = -eyeW + 2f * eyeW * t1
+            val arch0 = sin(t0 * PI).toFloat() * eyeH
+            val arch1 = sin(t1 * PI).toFloat() * eyeH
+            // Upper eyelid arc
+            putSeg(lineBuf, eyeTarget + eyeRight * x0 + eyeUp * arch0, eyeTarget + eyeRight * x1 + eyeUp * arch1, 0.96f, 0.98f, 1.0f, 0.98f)
+            // Lower eyelid arc
+            putSeg(lineBuf, eyeTarget + eyeRight * x0 - eyeUp * arch0, eyeTarget + eyeRight * x1 - eyeUp * arch1, 0.96f, 0.98f, 1.0f, 0.98f)
+            lineVerts += 4
+        }
+        val irisR = 0.044f
+        for (i in 0 until eyeSegs) {
+            val a0 = (i.toDouble() / eyeSegs.toDouble()) * 2.0 * PI
+            val a1 = ((i + 1).toDouble() / eyeSegs.toDouble()) * 2.0 * PI
+            val p0 = eyeTarget + eyeRight * (cos(a0).toFloat() * irisR) + eyeUp * (sin(a0).toFloat() * irisR)
+            val p1 = eyeTarget + eyeRight * (cos(a1).toFloat() * irisR) + eyeUp * (sin(a1).toFloat() * irisR)
+            putSeg(lineBuf, p0, p1, 0.45f, 0.94f, 1.0f, 1.0f)
+            lineVerts += 2
+        }
 
         lineBuf.position(0)
-        drawDynamicLines(lineBuf, lineVerts, viewProj, GLES30.GL_LINES, 2.4f)
+        drawDynamicLines(lineBuf, lineVerts, viewProj, GLES30.GL_LINES, 2.6f)
 
-        // 3. Clickable White IK Joint Dots on all skeleton joints
+        // 3. Crisp Circular White Joint Dots across skeleton + Eye Pupil center dot
         val ptBuf = ensureDynamicBuffer((skeleton.bones.size + 1) * 7)
         var ptCount = 0
         for (bone in skeleton.bones) {
@@ -2395,106 +2422,196 @@ class GlSceneRenderer : GLSurfaceView.Renderer {
             ptBuf.put(wh.x).put(wh.y).put(wh.z).put(0.98f).put(0.99f).put(1.0f).put(0.96f)
             ptCount++
         }
-        ptBuf.put(eyeTarget.x).put(eyeTarget.y).put(eyeTarget.z).put(0.45f).put(0.95f).put(1.0f).put(1.0f)
+        ptBuf.put(eyeTarget.x).put(eyeTarget.y).put(eyeTarget.z).put(0.96f).put(0.98f).put(1.0f).put(1.0f)
         ptCount++
         ptBuf.position(0)
-        drawDynamicLines(ptBuf, ptCount, viewProj, GLES30.GL_POINTS, 13.5f)
+        drawDynamicLines(ptBuf, ptCount, viewProj, GLES30.GL_POINTS, 15.0f)
     }
 
     /**
-     * Draws interactive tool-specific 3D Viewport Gizmos:
-     * - MOVE: RGB shafts with 3D arrowheads
-     * - ROTATE: RGB curved 3D rotation rings/arcs
-     * - SCALE: RGB shafts with 3D cube/diamond tips
+     * Draws a glowing white 3D Catmull-Rom motion trajectory spline curve connecting the selected
+     * object's position keyframes, plus crisp cyan keyframe waypoint dots along the curve.
+     */
+    private fun drawMotionTrajectoryPath(
+        scene: SceneDocument,
+        nodeId: String,
+        viewProj: FloatArray
+    ) {
+        val (curvePts, keyPts) = AnimationEvaluator.samplePositionMotionPath(scene, nodeId, samplesPerSegment = 16)
+        if (curvePts.size < 2) return
+
+        val segCount = curvePts.size - 1
+        val lineBuf = ensureDynamicBuffer(segCount * 2 * 7)
+        for (i in 0 until segCount) {
+            putSeg(lineBuf, curvePts[i], curvePts[i + 1], 0.94f, 0.97f, 1.0f, 0.88f)
+        }
+        lineBuf.position(0)
+        drawDynamicLines(lineBuf, segCount * 2, viewProj, GLES30.GL_LINES, 2.8f)
+
+        if (keyPts.isNotEmpty()) {
+            val ptBuf = ensureDynamicBuffer(keyPts.size * 7)
+            for (pt in keyPts) {
+                ptBuf.put(pt.x).put(pt.y).put(pt.z).put(0.22f).put(0.76f).put(0.98f).put(1.0f)
+            }
+            ptBuf.position(0)
+            drawDynamicLines(ptBuf, keyPts.size, viewProj, GLES30.GL_POINTS, 13.0f)
+        }
+    }
+
+    /**
+     * Draws bold, studio-grade interactive 3D Viewport Gizmos:
+     * - MOVE: Vibrant RGB shafts with solid filled 3D cone arrowheads
+     * - ROTATE: Smooth RGB curved rotation rings with solid double-headed arrow tips
+     * - SCALE: Vibrant RGB shafts with solid filled 3D cube end-caps
      */
     private fun drawTransformGizmo(
         origin: Vec3,
         tool: TransformTool,
         activeAxis: TransformAxis,
+        gizmoScale: Float,
         viewProj: FloatArray
     ) {
-        val len = 0.95f
+        val len = 0.98f * gizmoScale
         val xBright = activeAxis == TransformAxis.ALL || activeAxis == TransformAxis.X
         val yBright = activeAxis == TransformAxis.ALL || activeAxis == TransformAxis.Y
         val zBright = activeAxis == TransformAxis.ALL || activeAxis == TransformAxis.Z
 
+        fun putTri(buf: FloatBuffer, a: Vec3, b: Vec3, c: Vec3, r: Float, g: Float, bl: Float, alpha: Float) {
+            buf.put(a.x).put(a.y).put(a.z).put(r).put(g).put(bl).put(alpha)
+            buf.put(b.x).put(b.y).put(b.z).put(r).put(g).put(bl).put(alpha)
+            buf.put(c.x).put(c.y).put(c.z).put(r).put(g).put(bl).put(alpha)
+        }
+
         if (tool == TransformTool.ROTATE) {
-            val segs = 28
-            val buf = ensureDynamicBuffer(segs * 6 * 7)
-            var verts = 0
+            val segs = 36
+            val lineBuf = ensureDynamicBuffer(segs * 6 * 7)
+            var lineVerts = 0
+            val rad = len * 0.88f
+
             fun addRing(u: Vec3, v: Vec3, r: Float, g: Float, b: Float, bright: Boolean) {
-                val boost = if (bright) 1.0f else 0.45f
-                val rad = len * 0.86f
+                val boost = if (bright) 1.0f else 0.42f
                 for (i in 0 until segs) {
                     val a0 = (i.toDouble() / segs.toDouble()) * 2.0 * PI
                     val a1 = ((i + 1).toDouble() / segs.toDouble()) * 2.0 * PI
                     val p0 = origin + u * (cos(a0).toFloat() * rad) + v * (sin(a0).toFloat() * rad)
                     val p1 = origin + u * (cos(a1).toFloat() * rad) + v * (sin(a1).toFloat() * rad)
-                    putSeg(buf, p0, p1, r * boost, g * boost, b * boost, 1f)
-                    verts += 2
+                    putSeg(lineBuf, p0, p1, r * boost, g * boost, b * boost, 1f)
+                    lineVerts += 2
                 }
             }
-            addRing(Vec3(0f, 1f, 0f), Vec3(0f, 0f, 1f), 0.96f, 0.28f, 0.28f, xBright) // X rotation ring (Red)
-            addRing(Vec3(1f, 0f, 0f), Vec3(0f, 0f, 1f), 0.16f, 0.82f, 0.40f, yBright) // Y rotation ring (Green)
-            addRing(Vec3(1f, 0f, 0f), Vec3(0f, 1f, 0f), 0.25f, 0.54f, 0.98f, zBright) // Z rotation ring (Blue)
-            buf.position(0)
-            drawDynamicLines(buf, verts, viewProj, GLES30.GL_LINES, 3.6f)
+            addRing(Vec3(0f, 1f, 0f), Vec3(0f, 0f, 1f), 0.98f, 0.30f, 0.30f, xBright) // X Red
+            addRing(Vec3(1f, 0f, 0f), Vec3(0f, 0f, 1f), 0.18f, 0.86f, 0.44f, yBright) // Y Green
+            addRing(Vec3(1f, 0f, 0f), Vec3(0f, 1f, 0f), 0.26f, 0.58f, 1.0f, zBright)  // Z Blue
+            lineBuf.position(0)
+            drawDynamicLines(lineBuf, lineVerts, viewProj, GLES30.GL_LINES, 5.2f)
+
+            // Solid curved double-headed arrow tips along each rotation ring
+            val triBuf = ensureDynamicBuffer(36 * 7)
+            var triVerts = 0
+            fun addRingArrows(u: Vec3, v: Vec3, r: Float, g: Float, b: Float, bright: Boolean) {
+                val boost = if (bright) 1.0f else 0.45f
+                val cr = r * boost; val cg = g * boost; val cb = b * boost
+                val angles = floatArrayOf(0.52f, 2.62f, 3.66f, 5.76f)
+                val tipLen = 0.13f * gizmoScale
+                val wingW = 0.065f * gizmoScale
+                for ((idx, ang) in angles.withIndex()) {
+                    val c = cos(ang.toDouble()).toFloat()
+                    val s = sin(ang.toDouble()).toFloat()
+                    val radial = u * c + v * s
+                    val tangent = (u * (-s) + v * c) * (if (idx % 2 == 0) 1f else -1f)
+                    val base = origin + radial * rad
+                    val tip = base + tangent * tipLen
+                    val w1 = base + radial * wingW
+                    val w2 = base - radial * wingW
+                    putTri(triBuf, tip, w1, w2, cr, cg, cb, 1f)
+                    triVerts += 3
+                }
+            }
+            addRingArrows(Vec3(0f, 1f, 0f), Vec3(0f, 0f, 1f), 0.98f, 0.30f, 0.30f, xBright)
+            addRingArrows(Vec3(1f, 0f, 0f), Vec3(0f, 0f, 1f), 0.18f, 0.86f, 0.44f, yBright)
+            addRingArrows(Vec3(1f, 0f, 0f), Vec3(0f, 1f, 0f), 0.26f, 0.58f, 1.0f, zBright)
+            triBuf.position(0)
+            drawDynamicLines(triBuf, triVerts, viewProj, GLES30.GL_TRIANGLES, 1.0f)
             return
         }
 
-        val buf = ensureDynamicBuffer(96 * 7)
-        var verts = 0
+        // Bold RGB Axis Shafts
+        val shaftBuf = ensureDynamicBuffer(6 * 7)
+        val xBoost = if (xBright) 1.0f else 0.42f
+        val yBoost = if (yBright) 1.0f else 0.42f
+        val zBoost = if (zBright) 1.0f else 0.42f
+        val shaftLen = if (tool == TransformTool.SCALE) len * 0.92f else len * 0.84f
+        putSeg(shaftBuf, origin, origin + Vec3(shaftLen, 0f, 0f), 0.98f * xBoost, 0.30f * xBoost, 0.30f * xBoost, 1f)
+        putSeg(shaftBuf, origin, origin + Vec3(0f, shaftLen, 0f), 0.18f * yBoost, 0.86f * yBoost, 0.44f * yBoost, 1f)
+        putSeg(shaftBuf, origin, origin + Vec3(0f, 0f, shaftLen), 0.26f * zBoost, 0.58f * zBoost, 1.0f * zBoost, 1f)
+        shaftBuf.position(0)
+        drawDynamicLines(shaftBuf, 6, viewProj, GLES30.GL_LINES, 5.8f)
 
-        fun addMoveArrow(dir: Vec3, sideA: Vec3, sideB: Vec3, r: Float, g: Float, b: Float, bright: Boolean) {
+        // Solid Filled 3D Arrow Cones (MOVE) or Solid 3D Cubes (SCALE)
+        val triBuf = ensureDynamicBuffer(216 * 7)
+        var triVerts = 0
+
+        fun addSolidCone(dir: Vec3, sideA: Vec3, sideB: Vec3, r: Float, g: Float, b: Float, bright: Boolean) {
             val boost = if (bright) 1.0f else 0.45f
             val cr = r * boost; val cg = g * boost; val cb = b * boost
-            val tip = origin + dir * len
-            val neck = origin + dir * (len * 0.82f)
-            val w = 0.085f
-            putSeg(buf, origin, tip, cr, cg, cb, 1f)
-            putSeg(buf, tip, neck + sideA * w, cr, cg, cb, 1f)
-            putSeg(buf, tip, neck - sideA * w, cr, cg, cb, 1f)
-            putSeg(buf, tip, neck + sideB * w, cr, cg, cb, 1f)
-            putSeg(buf, tip, neck - sideB * w, cr, cg, cb, 1f)
-            putSeg(buf, neck + sideA * w, neck + sideB * w, cr, cg, cb, 1f)
-            putSeg(buf, neck + sideB * w, neck - sideA * w, cr, cg, cb, 1f)
-            putSeg(buf, neck - sideA * w, neck - sideB * w, cr, cg, cb, 1f)
-            putSeg(buf, neck - sideB * w, neck + sideA * w, cr, cg, cb, 1f)
-            verts += 18
+            val tip = origin + dir * (len * 1.05f)
+            val baseCenter = origin + dir * (len * 0.78f)
+            val rad = 0.082f * gizmoScale
+            val sides = 10
+            for (i in 0 until sides) {
+                val a0 = (i.toDouble() / sides.toDouble()) * 2.0 * PI
+                val a1 = ((i + 1).toDouble() / sides.toDouble()) * 2.0 * PI
+                val p0 = baseCenter + sideA * (cos(a0).toFloat() * rad) + sideB * (sin(a0).toFloat() * rad)
+                val p1 = baseCenter + sideA * (cos(a1).toFloat() * rad) + sideB * (sin(a1).toFloat() * rad)
+                val shade = if (i % 2 == 0) 1.0f else 0.86f
+                putTri(triBuf, tip, p0, p1, cr * shade, cg * shade, cb * shade, 1f)
+                putTri(triBuf, baseCenter, p1, p0, cr * 0.72f, cg * 0.72f, cb * 0.72f, 1f)
+                triVerts += 6
+            }
         }
 
-        fun addScaleHandle(dir: Vec3, sideA: Vec3, sideB: Vec3, r: Float, g: Float, b: Float, bright: Boolean) {
+        fun addSolidCube(center: Vec3, dir: Vec3, sideA: Vec3, sideB: Vec3, r: Float, g: Float, b: Float, bright: Boolean) {
             val boost = if (bright) 1.0f else 0.45f
             val cr = r * boost; val cg = g * boost; val cb = b * boost
-            val tip = origin + dir * len
-            val s = 0.075f
-            putSeg(buf, origin, tip, cr, cg, cb, 1f)
-            val p1 = tip + sideA * s + sideB * s
-            val p2 = tip - sideA * s + sideB * s
-            val p3 = tip - sideA * s - sideB * s
-            val p4 = tip + sideA * s - sideB * s
-            val fTip = tip + dir * s
-            val bTip = tip - dir * s
-            putSeg(buf, p1, p2, cr, cg, cb, 1f); putSeg(buf, p2, p3, cr, cg, cb, 1f)
-            putSeg(buf, p3, p4, cr, cg, cb, 1f); putSeg(buf, p4, p1, cr, cg, cb, 1f)
-            putSeg(buf, fTip, p1, cr, cg, cb, 1f); putSeg(buf, fTip, p2, cr, cg, cb, 1f)
-            putSeg(buf, fTip, p3, cr, cg, cb, 1f); putSeg(buf, fTip, p4, cr, cg, cb, 1f)
-            putSeg(buf, bTip, p1, cr, cg, cb, 1f); putSeg(buf, bTip, p2, cr, cg, cb, 1f)
-            putSeg(buf, bTip, p3, cr, cg, cb, 1f); putSeg(buf, bTip, p4, cr, cg, cb, 1f)
-            verts += 26
+            val s = 0.082f * gizmoScale
+            val f1 = center + dir * s + sideA * s + sideB * s
+            val f2 = center + dir * s - sideA * s + sideB * s
+            val f3 = center + dir * s - sideA * s - sideB * s
+            val f4 = center + dir * s + sideA * s - sideB * s
+            val b1 = center - dir * s + sideA * s + sideB * s
+            val b2 = center - dir * s - sideA * s + sideB * s
+            val b3 = center - dir * s - sideA * s - sideB * s
+            val b4 = center - dir * s + sideA * s - sideB * s
+            fun quad(p1: Vec3, p2: Vec3, p3: Vec3, p4: Vec3, sh: Float) {
+                putTri(triBuf, p1, p2, p3, cr * sh, cg * sh, cb * sh, 1f)
+                putTri(triBuf, p1, p3, p4, cr * sh, cg * sh, cb * sh, 1f)
+                triVerts += 6
+            }
+            quad(f1, f2, f3, f4, 1.0f)
+            quad(b2, b1, b4, b3, 0.70f)
+            quad(f1, b1, b2, f2, 0.92f)
+            quad(f3, b3, b4, f4, 0.78f)
+            quad(f1, f4, b4, b1, 0.86f)
+            quad(f2, b2, b3, f3, 0.82f)
         }
 
         if (tool == TransformTool.SCALE) {
-            addScaleHandle(Vec3(1f, 0f, 0f), Vec3(0f, 1f, 0f), Vec3(0f, 0f, 1f), 0.96f, 0.28f, 0.28f, xBright)
-            addScaleHandle(Vec3(0f, 1f, 0f), Vec3(1f, 0f, 0f), Vec3(0f, 0f, 1f), 0.16f, 0.82f, 0.40f, yBright)
-            addScaleHandle(Vec3(0f, 0f, 1f), Vec3(1f, 0f, 0f), Vec3(0f, 1f, 0f), 0.25f, 0.54f, 0.98f, zBright)
+            addSolidCube(origin + Vec3(len, 0f, 0f), Vec3(1f, 0f, 0f), Vec3(0f, 1f, 0f), Vec3(0f, 0f, 1f), 0.98f, 0.30f, 0.30f, xBright)
+            addSolidCube(origin + Vec3(0f, len, 0f), Vec3(0f, 1f, 0f), Vec3(1f, 0f, 0f), Vec3(0f, 0f, 1f), 0.18f, 0.86f, 0.44f, yBright)
+            addSolidCube(origin + Vec3(0f, 0f, len), Vec3(0f, 0f, 1f), Vec3(1f, 0f, 0f), Vec3(0f, 1f, 0f), 0.26f, 0.58f, 1.0f, zBright)
         } else {
-            addMoveArrow(Vec3(1f, 0f, 0f), Vec3(0f, 1f, 0f), Vec3(0f, 0f, 1f), 0.96f, 0.28f, 0.28f, xBright)
-            addMoveArrow(Vec3(0f, 1f, 0f), Vec3(1f, 0f, 0f), Vec3(0f, 0f, 1f), 0.16f, 0.82f, 0.40f, yBright)
-            addMoveArrow(Vec3(0f, 0f, 1f), Vec3(1f, 0f, 0f), Vec3(0f, 1f, 0f), 0.25f, 0.54f, 0.98f, zBright)
+            addSolidCone(Vec3(1f, 0f, 0f), Vec3(0f, 1f, 0f), Vec3(0f, 0f, 1f), 0.98f, 0.30f, 0.30f, xBright)
+            addSolidCone(Vec3(0f, 1f, 0f), Vec3(1f, 0f, 0f), Vec3(0f, 0f, 1f), 0.18f, 0.86f, 0.44f, yBright)
+            addSolidCone(Vec3(0f, 0f, 1f), Vec3(1f, 0f, 0f), Vec3(0f, 1f, 0f), 0.26f, 0.58f, 1.0f, zBright)
         }
-        buf.position(0)
-        drawDynamicLines(buf, verts, viewProj, GLES30.GL_LINES, 4.0f)
+        triBuf.position(0)
+        drawDynamicLines(triBuf, triVerts, viewProj, GLES30.GL_TRIANGLES, 1.0f)
+
+        // Crisp white circular center origin pivot dot
+        val ptBuf = ensureDynamicBuffer(7)
+        ptBuf.put(origin.x).put(origin.y).put(origin.z).put(0.98f).put(0.99f).put(1.0f).put(1.0f)
+        ptBuf.position(0)
+        drawDynamicLines(ptBuf, 1, viewProj, GLES30.GL_POINTS, 13.0f)
     }
 
     private fun drawDynamicLines(
@@ -2509,6 +2626,7 @@ class GlSceneRenderer : GLSurfaceView.Renderer {
         GLES30.glUseProgram(lineProgram)
         GLES30.glUniformMatrix4fv(uLineViewProj, 1, false, viewProj, 0)
         GLES30.glUniform1f(uLinePointSize, widthOrPointSize)
+        GLES30.glUniform1i(uLineIsPoint, if (mode == GLES30.GL_POINTS) 1 else 0)
         if (mode == GLES30.GL_LINES) GLES30.glLineWidth(widthOrPointSize)
 
         val stride = 7 * 4

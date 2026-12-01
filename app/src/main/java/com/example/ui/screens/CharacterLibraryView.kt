@@ -1,6 +1,7 @@
 package com.example.ui.screens
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -15,6 +16,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
@@ -47,7 +49,11 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -56,6 +62,7 @@ import com.example.engine.animation.AnimationPresetInfo
 import com.example.engine.animation.AnimationPresets
 import com.example.engine.model.CharacterCategory
 import com.example.engine.model.OrientationFilter
+import com.example.engine.model.PrimitiveKind
 import com.example.ui.components.Asset3DPreviewThumbnail
 import com.example.ui.components.StudioFilterChip
 import com.example.ui.components.StudioSearchBar
@@ -81,6 +88,7 @@ fun CharacterLibraryScreen(
     onDeleteAsset: (LibraryAssetEntity) -> Unit,
     onImportBlenderModel: () -> Unit,
     onOpenCreator: () -> Unit,
+    onAddPrimitive: ((PrimitiveKind) -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     var search by remember { mutableStateOf("") }
@@ -88,6 +96,7 @@ fun CharacterLibraryScreen(
     var selectedOrientation by remember { mutableStateOf(OrientationFilter.ALL) }
     var editingAsset by remember { mutableStateOf<LibraryAssetEntity?>(null) }
     var renameBuffer by remember { mutableStateOf("") }
+    var categorizedPickerMode by remember(onAddPrimitive != null) { mutableStateOf(onAddPrimitive != null) }
 
     val filtered = remember(assets, search, selectedCategory, selectedOrientation) {
         assets.filter { asset ->
@@ -159,48 +168,204 @@ fun CharacterLibraryScreen(
             }
         }
 
-        // AutoDraft-style Category Filter Strip (All 13 categories)
-        LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            items(CharacterCategory.entries) { cat ->
-                StudioFilterChip(
-                    label = cat.label,
-                    selected = selectedCategory == cat,
-                    onClick = { selectedCategory = cat }
+        if (onAddPrimitive != null && categorizedPickerMode && search.isBlank()) {
+            // Categorized "Choose a Model" Visual Picker (Shapes, Characters, Props/Animals, Custom)
+            val charactersList = remember(assets) { assets.filter { it.boneCount > 0 }.take(12) }
+            val propsList = remember(assets) { assets.filter { it.boneCount == 0 }.take(12) }
+            val shapesList = remember {
+                listOf(
+                    PrimitiveKind.CUBE,
+                    PrimitiveKind.SPHERE,
+                    PrimitiveKind.CYLINDER,
+                    PrimitiveKind.PLANE,
+                    PrimitiveKind.PYRAMID,
+                    PrimitiveKind.TORUS,
+                    PrimitiveKind.CONE,
+                    PrimitiveKind.CAPSULE
                 )
             }
-        }
 
-        // Orientation Filter Row
-        LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            items(OrientationFilter.entries) { orient ->
-                StudioFilterChip(
-                    label = orient.label,
-                    selected = selectedOrientation == orient,
-                    onClick = { selectedOrientation = orient },
-                    accentColor = StudioCyan
-                )
+            LazyColumn(
+                modifier = Modifier.weight(1f),
+                contentPadding = PaddingValues(bottom = 16.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp)
+            ) {
+                item(key = "section_shapes") {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        ModelSectionHeader(title = "3D Shapes", actionLabel = "All Grid >", onAction = { categorizedPickerMode = false })
+                        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            items(shapesList, key = { it.name }) { kind ->
+                                ShapePrimitiveCard(
+                                    kind = kind,
+                                    onClick = { onAddPrimitive(kind) }
+                                )
+                            }
+                        }
+                    }
+                }
+
+                if (charactersList.isNotEmpty()) {
+                    item(key = "section_characters") {
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            ModelSectionHeader(
+                                title = "Characters (${charactersList.size})",
+                                actionLabel = "More >",
+                                onAction = { categorizedPickerMode = false }
+                            )
+                            LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                items(charactersList, key = { it.id }) { asset ->
+                                    Box(modifier = Modifier.width(146.dp)) {
+                                        CharacterLibraryCard(
+                                            asset = asset,
+                                            onAdd = { onAddAssetToScene(asset) },
+                                            onPin = { onTogglePin(asset) },
+                                            onEdit = {
+                                                editingAsset = asset
+                                                renameBuffer = asset.name
+                                            },
+                                            onDelete = if (!asset.isBuiltIn) { { onDeleteAsset(asset) } } else null
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                if (propsList.isNotEmpty()) {
+                    item(key = "section_props") {
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            ModelSectionHeader(
+                                title = "Vehicles & Props (${propsList.size})",
+                                actionLabel = "More >",
+                                onAction = { categorizedPickerMode = false }
+                            )
+                            LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                items(propsList, key = { it.id }) { asset ->
+                                    Box(modifier = Modifier.width(146.dp)) {
+                                        CharacterLibraryCard(
+                                            asset = asset,
+                                            onAdd = { onAddAssetToScene(asset) },
+                                            onPin = { onTogglePin(asset) },
+                                            onEdit = {
+                                                editingAsset = asset
+                                                renameBuffer = asset.name
+                                            },
+                                            onDelete = if (!asset.isBuiltIn) { { onDeleteAsset(asset) } } else null
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                item(key = "section_custom") {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text("Custom & External 3D", style = MaterialTheme.typography.titleSmall, color = TextPrimary)
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Surface(
+                                onClick = onOpenCreator,
+                                shape = RoundedCornerShape(14.dp),
+                                color = ElectricIndigo.copy(alpha = 0.22f),
+                                border = BorderStroke(1.dp, ElectricIndigo),
+                                modifier = Modifier.weight(1f).height(64.dp)
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 12.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Icon(Icons.Rounded.Add, null, tint = StudioCyan, modifier = Modifier.size(22.dp))
+                                    Column {
+                                        Text("Create Character", style = MaterialTheme.typography.labelLarge, color = TextPrimary)
+                                        Text("Custom 3D Rig", style = MaterialTheme.typography.labelSmall, color = TextSecondary)
+                                    }
+                                }
+                            }
+                            Surface(
+                                onClick = onImportBlenderModel,
+                                shape = RoundedCornerShape(14.dp),
+                                color = SurfaceCard,
+                                border = BorderStroke(1.dp, StudioCyan.copy(alpha = 0.55f)),
+                                modifier = Modifier.weight(1f).height(64.dp)
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 12.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Icon(Icons.Rounded.FileUpload, null, tint = StudioCyan, modifier = Modifier.size(22.dp))
+                                    Column {
+                                        Text("Import 3D", style = MaterialTheme.typography.labelLarge, color = TextPrimary)
+                                        Text("GLB / OBJ / FBX", style = MaterialTheme.typography.labelSmall, color = TextSecondary)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
             }
-        }
+        } else {
+            if (onAddPrimitive != null) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text("All Models & Characters", style = MaterialTheme.typography.labelMedium, color = TextSecondary)
+                    TextButton(onClick = { categorizedPickerMode = true }) {
+                        Text("← Shapes & Categories", color = StudioCyan)
+                    }
+                }
+            }
 
-        // Responsive 2-column AutoDraft-style Character Cards
-        LazyVerticalGrid(
-            columns = GridCells.Adaptive(minSize = 158.dp),
-            modifier = Modifier.weight(1f),
-            contentPadding = PaddingValues(bottom = 16.dp),
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
-        ) {
-            items(filtered, key = { it.id }) { asset ->
-                CharacterLibraryCard(
-                    asset = asset,
-                    onAdd = { onAddAssetToScene(asset) },
-                    onPin = { onTogglePin(asset) },
-                    onEdit = {
-                        editingAsset = asset
-                        renameBuffer = asset.name
-                    },
-                    onDelete = if (!asset.isBuiltIn) { { onDeleteAsset(asset) } } else null
-                )
+            // AutoDraft-style Category Filter Strip (All 13 categories)
+            LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                items(CharacterCategory.entries) { cat ->
+                    StudioFilterChip(
+                        label = cat.label,
+                        selected = selectedCategory == cat,
+                        onClick = { selectedCategory = cat }
+                    )
+                }
+            }
+
+            // Orientation Filter Row
+            LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                items(OrientationFilter.entries) { orient ->
+                    StudioFilterChip(
+                        label = orient.label,
+                        selected = selectedOrientation == orient,
+                        onClick = { selectedOrientation = orient },
+                        accentColor = StudioCyan
+                    )
+                }
+            }
+
+            // Responsive 2-column AutoDraft-style Character Cards
+            LazyVerticalGrid(
+                columns = GridCells.Adaptive(minSize = 158.dp),
+                modifier = Modifier.weight(1f),
+                contentPadding = PaddingValues(bottom = 16.dp),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                items(filtered, key = { it.id }) { asset ->
+                    CharacterLibraryCard(
+                        asset = asset,
+                        onAdd = { onAddAssetToScene(asset) },
+                        onPin = { onTogglePin(asset) },
+                        onEdit = {
+                            editingAsset = asset
+                            renameBuffer = asset.name
+                        },
+                        onDelete = if (!asset.isBuiltIn) { { onDeleteAsset(asset) } } else null
+                    )
+                }
             }
         }
     }
@@ -239,6 +404,125 @@ fun CharacterLibraryScreen(
                 TextButton(onClick = { editingAsset = null }) { Text("Close", color = TextSecondary) }
             }
         )
+    }
+}
+
+@Composable
+private fun ModelSectionHeader(
+    title: String,
+    actionLabel: String,
+    onAction: () -> Unit
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween
+    ) {
+        Text(title, style = MaterialTheme.typography.titleSmall, color = TextPrimary)
+        Text(
+            text = actionLabel,
+            style = MaterialTheme.typography.labelMedium,
+            color = StudioCyan,
+            modifier = Modifier.clickable(onClick = onAction).padding(horizontal = 4.dp, vertical = 2.dp)
+        )
+    }
+}
+
+@Composable
+private fun ShapePrimitiveCard(
+    kind: PrimitiveKind,
+    onClick: () -> Unit
+) {
+    Surface(
+        onClick = onClick,
+        shape = RoundedCornerShape(14.dp),
+        color = SurfaceCard,
+        border = BorderStroke(1.dp, HairlineBorder),
+        modifier = Modifier
+            .width(88.dp)
+            .height(94.dp)
+            .testTag("picker_shape_${kind.name.lowercase()}")
+    ) {
+        Column(
+            modifier = Modifier.padding(8.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.SpaceBetween
+        ) {
+            Canvas(modifier = Modifier.size(50.dp)) {
+                val w = size.width
+                val h = size.height
+                val stroke = Stroke(width = 2.6f)
+                val accent = StudioCyan
+                when (kind) {
+                    PrimitiveKind.CUBE -> {
+                        val dx = w * 0.18f
+                        val dy = h * 0.14f
+                        drawRect(color = accent, topLeft = Offset(w * 0.14f, h * 0.28f), size = Size(w * 0.54f, h * 0.54f), style = stroke)
+                        drawRect(color = ElectricIndigo, topLeft = Offset(w * 0.14f + dx, h * 0.28f - dy), size = Size(w * 0.54f, h * 0.54f), style = stroke)
+                        drawLine(accent, Offset(w * 0.14f, h * 0.28f), Offset(w * 0.14f + dx, h * 0.28f - dy), strokeWidth = 2f)
+                        drawLine(accent, Offset(w * 0.68f, h * 0.28f), Offset(w * 0.68f + dx, h * 0.28f - dy), strokeWidth = 2f)
+                        drawLine(accent, Offset(w * 0.68f, h * 0.82f), Offset(w * 0.68f + dx, h * 0.82f - dy), strokeWidth = 2f)
+                    }
+                    PrimitiveKind.SPHERE -> {
+                        drawCircle(color = accent, radius = w * 0.36f, style = stroke)
+                        drawOval(color = ElectricIndigo, topLeft = Offset(w * 0.14f, h * 0.36f), size = Size(w * 0.72f, h * 0.28f), style = stroke)
+                        drawOval(color = ElectricIndigo.copy(alpha = 0.7f), topLeft = Offset(w * 0.36f, h * 0.14f), size = Size(w * 0.28f, h * 0.72f), style = stroke)
+                    }
+                    PrimitiveKind.PYRAMID -> {
+                        val path = Path().apply {
+                            moveTo(w * 0.5f, h * 0.14f)
+                            lineTo(w * 0.16f, h * 0.74f)
+                            lineTo(w * 0.68f, h * 0.84f)
+                            lineTo(w * 0.86f, h * 0.64f)
+                            close()
+                        }
+                        drawPath(path, color = accent, style = stroke)
+                        drawLine(ElectricIndigo, Offset(w * 0.5f, h * 0.14f), Offset(w * 0.68f, h * 0.84f), strokeWidth = 2.4f)
+                    }
+                    PrimitiveKind.CYLINDER -> {
+                        drawOval(color = accent, topLeft = Offset(w * 0.22f, h * 0.14f), size = Size(w * 0.56f, h * 0.22f), style = stroke)
+                        drawOval(color = ElectricIndigo, topLeft = Offset(w * 0.22f, h * 0.64f), size = Size(w * 0.56f, h * 0.22f), style = stroke)
+                        drawLine(accent, Offset(w * 0.22f, h * 0.25f), Offset(w * 0.22f, h * 0.75f), strokeWidth = 2.4f)
+                        drawLine(accent, Offset(w * 0.78f, h * 0.25f), Offset(w * 0.78f, h * 0.75f), strokeWidth = 2.4f)
+                    }
+                    PrimitiveKind.PLANE -> {
+                        val path = Path().apply {
+                            moveTo(w * 0.26f, h * 0.30f)
+                            lineTo(w * 0.86f, h * 0.30f)
+                            lineTo(w * 0.72f, h * 0.72f)
+                            lineTo(w * 0.12f, h * 0.72f)
+                            close()
+                        }
+                        drawPath(path, color = accent, style = stroke)
+                        drawLine(ElectricIndigo, Offset(w * 0.56f, h * 0.30f), Offset(w * 0.42f, h * 0.72f), strokeWidth = 1.8f)
+                    }
+                    PrimitiveKind.CONE -> {
+                        drawOval(color = ElectricIndigo, topLeft = Offset(w * 0.20f, h * 0.62f), size = Size(w * 0.60f, h * 0.24f), style = stroke)
+                        drawLine(accent, Offset(w * 0.5f, h * 0.14f), Offset(w * 0.20f, h * 0.74f), strokeWidth = 2.5f)
+                        drawLine(accent, Offset(w * 0.5f, h * 0.14f), Offset(w * 0.80f, h * 0.74f), strokeWidth = 2.5f)
+                    }
+                    PrimitiveKind.TORUS -> {
+                        drawOval(color = accent, topLeft = Offset(w * 0.12f, h * 0.26f), size = Size(w * 0.76f, h * 0.48f), style = stroke)
+                        drawOval(color = ElectricIndigo, topLeft = Offset(w * 0.32f, h * 0.40f), size = Size(w * 0.36f, h * 0.20f), style = stroke)
+                    }
+                    else -> {
+                        drawRoundRect(
+                            color = accent,
+                            topLeft = Offset(w * 0.28f, h * 0.14f),
+                            size = Size(w * 0.44f, h * 0.72f),
+                            cornerRadius = androidx.compose.ui.geometry.CornerRadius(w * 0.22f, w * 0.22f),
+                            style = stroke
+                        )
+                    }
+                }
+            }
+            Text(
+                text = kind.label,
+                style = MaterialTheme.typography.labelSmall,
+                color = TextPrimary,
+                maxLines = 1
+            )
+        }
     }
 }
 
