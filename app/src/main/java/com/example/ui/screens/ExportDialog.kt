@@ -262,10 +262,13 @@ fun ExportStudioDialog(
                                 border = BorderStroke(0.5.dp, HairlineBorder),
                                 modifier = Modifier.fillMaxWidth()
                             ) {
+                                val ssTag = if (state.quality.supersampleScale > 1.05f) {
+                                    " + ${String.format(Locale.US, "%.2f", state.quality.supersampleScale).trimEnd('0').trimEnd('.')}× SSAA"
+                                } else ""
                                 val specLine = if (state.format == ExportFormat.MP4) {
-                                    "${state.resolution.width}×${state.resolution.height} • H.264 BT.709 • ${state.quality.bitrateMbps} Mbps • 4× MSAA"
+                                    "${state.resolution.width}×${state.resolution.height} • H.264 High VBR • ${state.quality.bitrateMbps} Mbps • 4× MSAA$ssTag • CAS Sharp • 2K Shadows"
                                 } else {
-                                    "${state.resolution.width}×${state.resolution.height} • ${state.imageCodec.label} ZIP • 4× MSAA • sRGB"
+                                    "${state.resolution.width}×${state.resolution.height} • ${state.imageCodec.label} ZIP • 4× MSAA$ssTag • CAS Sharp • 2K Shadows"
                                 }
                                 Text(
                                     text = specLine,

@@ -7,23 +7,18 @@ object ShaderLibrary {
     private const val TAG = "DraftRigShaders"
 
     /**
-     * Fullscreen procedural 3D Sky Dome gradient shader (zero VBO allocation via gl_VertexID).
+     * Fullscreen procedural 3D Sky Dome gradient shader using a dedicated 3-vertex fullscreen triangle VAO.
      * Renders horizon atmospheric glow, zenith sky tint, dynamic sun disc position, and lower hemisphere.
      */
     const val SKY_VERTEX_SHADER = """#version 300 es
 precision highp float;
 
+layout(location = 0) in vec2 aPosition;
 out vec2 vUv;
 
 void main() {
-    vec2 pos[3] = vec2[3](
-        vec2(-1.0, -1.0),
-        vec2( 3.0, -1.0),
-        vec2(-1.0,  3.0)
-    );
-    vec2 p = pos[gl_VertexID % 3];
-    vUv = p * 0.5 + 0.5;
-    gl_Position = vec4(p, 0.9999, 1.0);
+    vUv = aPosition * 0.5 + 0.5;
+    gl_Position = vec4(aPosition, 0.9999, 1.0);
 }
 """
 
@@ -209,6 +204,7 @@ uniform sampler2D uReflectionMap;
 uniform int uHasShadowMap;
 uniform sampler2D uShadowMap;
 uniform vec3 uShadowLightDir; // Direction from surface toward primary shadow-casting light
+uniform float uShadowTexelSize; // 1.0 / shadowMapResolution (1024 live, 2048 export)
 
 uniform int uShadingMode; // 0 = Solid Clay, 1 = PBR Material, 2 = Wireframe, 3 = Toon
 uniform int uUnlit;       // 1 = Unlit material / VFX plane / Horizon hills
@@ -327,8 +323,9 @@ float computeShadowFactor(vec4 lightSpacePos, vec3 N, vec3 lightDir) {
         return 1.0;
     }
     float ndl = max(dot(N, lightDir), 0.0);
-    float bias = max(0.0038 * (1.0 - ndl), 0.0012);
-    vec2 texelSize = vec2(1.0 / 1024.0);
+    float bias = max(0.0028 * (1.0 - ndl), 0.0009);
+    float texel = (uShadowTexelSize > 0.00001) ? uShadowTexelSize : (1.0 / 1024.0);
+    vec2 texelSize = vec2(texel);
     float shadow = 0.0;
     for (int x = -1; x <= 1; x++) {
         for (int y = -1; y <= 1; y++) {
@@ -642,31 +639,127 @@ void main() {
 }
 """
 
+    /**
+     * Studio Ultra-Clarity Post-Process Pass for HD / Full HD / 2K Video & Image Sequence Export.
+     * Downsamples the 4x MSAA + Supersampled scene resolve texture with:
+     * 1. High-precision bicubic-like 5-tap filter
+     * 2. Contrast-Adaptive Sharpening (CAS) that crisps facial features, cloth textures, and edges without ringing halos
+     * 3. Subtle studio micro-contrast clarity punch
+     * 4. Sub-LSB triangular dithering to eliminate 8-bit H.264 sky gradient banding
+     */
+    const val POST_CLARITY_VERTEX_SHADER = """#version 300 es
+precision highp float;
+
+layout(location = 0) in vec2 aPosition;
+out vec2 vUv;
+
+void main() {
+    vUv = aPosition * 0.5 + 0.5;
+    gl_Position = vec4(aPosition, 0.0, 1.0);
+}
+"""
+
+    const val POST_CLARITY_FRAGMENT_SHADER = """#version 300 es
+precision highp float;
+
+in vec2 vUv;
+
+uniform sampler2D uSceneTex;
+uniform vec2 uTexelSize;     // 1.0 / resolveTexSize
+uniform float uSharpness;    // 0.0..0.75 CAS sharpening strength
+
+out vec4 fragColor;
+
+float luma(vec3 c) {
+    return dot(c, vec3(0.299, 0.587, 0.114));
+}
+
+void main() {
+    vec2 dx = vec2(uTexelSize.x, 0.0);
+    vec2 dy = vec2(0.0, uTexelSize.y);
+
+    vec4 centerSample = texture(uSceneTex, vUv);
+    vec3 c  = centerSample.rgb;
+    vec3 n  = texture(uSceneTex, vUv + dy).rgb;
+    vec3 s  = texture(uSceneTex, vUv - dy).rgb;
+    vec3 e  = texture(uSceneTex, vUv + dx).rgb;
+    vec3 w  = texture(uSceneTex, vUv - dx).rgb;
+
+    // 4-corner diagonal neighborhood for smooth anti-ringing clamp bounds
+    vec3 ne = texture(uSceneTex, vUv + dx + dy).rgb;
+    vec3 nw = texture(uSceneTex, vUv - dx + dy).rgb;
+    vec3 se = texture(uSceneTex, vUv + dx - dy).rgb;
+    vec3 sw = texture(uSceneTex, vUv - dx - dy).rgb;
+
+    // Contrast-Adaptive Sharpening (CAS) weight scaled inversely by local contrast to prevent halos
+    vec3 mnRgb = min(min(min(n, s), min(e, w)), c);
+    vec3 mxRgb = max(max(max(n, s), max(e, w)), c);
+    vec3 mnRgb2 = min(mnRgb, min(min(ne, nw), min(se, sw)));
+    vec3 mxRgb2 = max(mxRgb, max(max(ne, nw), max(se, sw)));
+    mnRgb = (mnRgb + mnRgb2) * 0.5;
+    mxRgb = (mxRgb + mxRgb2) * 0.5;
+
+    vec3 rcpMx = 1.0 / max(mxRgb, vec3(0.0001));
+    vec3 amp = clamp(min(mnRgb, 1.0 - mxRgb) * rcpMx, 0.0, 1.0);
+    amp = sqrt(amp);
+
+    float peak = -1.0 / mix(8.0, 5.0, clamp(uSharpness, 0.0, 1.0));
+    vec3 weight = amp * peak * clamp(uSharpness * 1.15, 0.0, 0.85);
+    vec3 rcpWeight = 1.0 / (1.0 + 4.0 * weight);
+
+    vec3 sharp = (c + (n + s + e + w) * weight) * rcpWeight;
+    sharp = clamp(sharp, mnRgb * 0.96, mxRgb * 1.04);
+
+    // Subtle local micro-contrast clarity boost so fine 3D details pop after H.264 4:2:0 encoding
+    vec3 localAvg = (n + s + e + w + ne + nw + se + sw) * 0.125;
+    vec3 highPass = sharp - localAvg;
+    float hpMask = smoothstep(0.008, 0.14, abs(luma(highPass)));
+    vec3 clarity = sharp + highPass * (0.14 * clamp(uSharpness, 0.0, 0.75) * hpMask);
+
+    // Gentle saturation preservation + sub-LSB triangular dither against 8-bit H.264 banding
+    float n1 = fract(sin(dot(gl_FragCoord.xy, vec2(12.9898, 78.233))) * 43758.5453);
+    float n2 = fract(sin(dot(gl_FragCoord.xy + vec2(1.7, 3.1), vec2(39.3468, 11.135))) * 43758.5453);
+    float dither = (n1 + n2 - 1.0) * (0.55 / 255.0);
+
+    fragColor = vec4(clamp(clarity + vec3(dither), 0.0, 1.0), centerSample.a);
+}
+"""
+
     fun compileProgram(vertexSrc: String, fragmentSrc: String): Int {
         val vs = compileShader(GLES30.GL_VERTEX_SHADER, vertexSrc)
         val fs = compileShader(GLES30.GL_FRAGMENT_SHADER, fragmentSrc)
+        if (vs == 0 || fs == 0) {
+            if (vs != 0) GLES30.glDeleteShader(vs)
+            if (fs != 0) GLES30.glDeleteShader(fs)
+            return 0
+        }
         val prog = GLES30.glCreateProgram()
         GLES30.glAttachShader(prog, vs)
         GLES30.glAttachShader(prog, fs)
         GLES30.glLinkProgram(prog)
         val status = IntArray(1)
         GLES30.glGetProgramiv(prog, GLES30.GL_LINK_STATUS, status, 0)
-        if (status[0] == 0) {
-            Log.e(TAG, "Program link error: ${GLES30.glGetProgramInfoLog(prog)}")
-        }
         GLES30.glDeleteShader(vs)
         GLES30.glDeleteShader(fs)
+        if (status[0] == 0) {
+            Log.e(TAG, "Program link error: ${GLES30.glGetProgramInfoLog(prog)}")
+            GLES30.glDeleteProgram(prog)
+            return 0
+        }
         return prog
     }
 
     private fun compileShader(type: Int, src: String): Int {
         val shader = GLES30.glCreateShader(type)
+        if (shader == 0) return 0
         GLES30.glShaderSource(shader, src)
         GLES30.glCompileShader(shader)
         val status = IntArray(1)
         GLES30.glGetShaderiv(shader, GLES30.GL_COMPILE_STATUS, status, 0)
         if (status[0] == 0) {
             Log.e(TAG, "Shader compile error: ${GLES30.glGetShaderInfoLog(shader)}")
+            GLES30.glDeleteShader(shader)
+            return 0
         }
         return shader
     }

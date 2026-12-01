@@ -6,7 +6,7 @@ import kotlin.math.abs
  * 100% Offline Procedural Extruded 3D Text Mesh Generator for DraftRig 3D.
  * Converts any ASCII/uppercase title string (e.g., "YOUR TEXT") into clean, solid extruded 3D
  * vector-stroke geometry with proper front, back, and beveled side normals + UVs compatible
- * with Google Filament PBR materials, shadows, and timeline keyframe animation.
+ * with OpenGL ES 3.0 PBR materials, shadows, and timeline keyframe animation.
  */
 object Text3DMeshFactory {
 

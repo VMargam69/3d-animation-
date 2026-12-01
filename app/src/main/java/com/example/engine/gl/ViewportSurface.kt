@@ -8,10 +8,8 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.viewinterop.AndroidView
@@ -22,6 +20,10 @@ import com.example.engine.animation.AnimationEvaluator
 import com.example.engine.model.IkLimb
 import com.example.engine.model.TransformTool
 import com.example.engine.model.Vec3
+import java.util.concurrent.atomic.AtomicReference
+import javax.microedition.khronos.egl.EGL10
+import javax.microedition.khronos.egl.EGLConfig
+import javax.microedition.khronos.egl.EGLDisplay
 import kotlin.math.hypot
 
 /**
@@ -67,25 +69,26 @@ fun ViewportSurface(
     val lifecycleOwner = LocalLifecycleOwner.current
 
     val glRenderer = remember { GlSceneRenderer() }
-    var glSurfaceRef by remember { mutableStateOf<GLSurfaceView?>(null) }
+    val glSurfaceHolder = remember { AtomicReference<GLSurfaceView?>(null) }
 
-    DisposableEffect(lifecycleOwner, glSurfaceRef) {
+    DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
+            val surface = glSurfaceHolder.get() ?: return@LifecycleEventObserver
             when (event) {
                 Lifecycle.Event.ON_RESUME -> {
-                    glSurfaceRef?.onResume()
-                    glSurfaceRef?.requestRender()
+                    surface.onResume()
+                    surface.requestRender()
                 }
-                Lifecycle.Event.ON_PAUSE -> glSurfaceRef?.onPause()
+                Lifecycle.Event.ON_PAUSE -> surface.onPause()
                 else -> Unit
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose {
             lifecycleOwner.lifecycle.removeObserver(observer)
-            glSurfaceRef?.queueEvent { glRenderer.releaseGl() }
-            glSurfaceRef?.onPause()
-            glSurfaceRef = null
+            val surface = glSurfaceHolder.getAndSet(null)
+            surface?.queueEvent { glRenderer.releaseGl() }
+            surface?.onPause()
         }
     }
 
@@ -94,12 +97,17 @@ fun ViewportSurface(
             .fillMaxSize()
             .testTag("viewport_3d_surface"),
         factory = { ctx ->
+            glRenderer.config = latestConfig
             GLSurfaceView(ctx).apply {
                 setEGLContextClientVersion(3)
-                setEGLConfigChooser(8, 8, 8, 8, 24, 0)
+                setEGLConfigChooser(SafeEglConfigChooser())
                 preserveEGLContextOnPause = true
                 setRenderer(glRenderer)
-                renderMode = GLSurfaceView.RENDERMODE_WHEN_DIRTY
+                renderMode = if (isPlaying) {
+                    GLSurfaceView.RENDERMODE_CONTINUOUSLY
+                } else {
+                    GLSurfaceView.RENDERMODE_WHEN_DIRTY
+                }
                 attachTouchController(
                     view = this,
                     getConfig = { latestConfig },
@@ -120,7 +128,7 @@ fun ViewportSurface(
                     onHint = { latestGestureHint(it) },
                     requestRender = { requestRender() }
                 )
-                glSurfaceRef = this
+                glSurfaceHolder.set(this)
             }
         },
         update = { view ->
@@ -133,6 +141,58 @@ fun ViewportSurface(
             view.requestRender()
         }
     )
+}
+
+/**
+ * Resilient EGLConfigChooser for OpenGL ES 3.0 viewports that gracefully falls back across
+ * 24-bit and 16-bit depth buffers and RGBA8888 / RGB888 / RGB565 surfaces so emulators and
+ * budget Android GPUs never throw `IllegalArgumentException: No config chosen`.
+ */
+private class SafeEglConfigChooser : GLSurfaceView.EGLConfigChooser {
+    override fun chooseConfig(egl: EGL10, display: EGLDisplay): EGLConfig {
+        val eglOpenglEs3Bit = 0x0040
+        val eglOpenglEs2Bit = 0x0004
+        val candidates = listOf(
+            intArrayOf(
+                EGL10.EGL_RED_SIZE, 8, EGL10.EGL_GREEN_SIZE, 8, EGL10.EGL_BLUE_SIZE, 8, EGL10.EGL_ALPHA_SIZE, 8,
+                EGL10.EGL_DEPTH_SIZE, 24, EGL10.EGL_RENDERABLE_TYPE, eglOpenglEs3Bit, EGL10.EGL_NONE
+            ),
+            intArrayOf(
+                EGL10.EGL_RED_SIZE, 8, EGL10.EGL_GREEN_SIZE, 8, EGL10.EGL_BLUE_SIZE, 8, EGL10.EGL_ALPHA_SIZE, 8,
+                EGL10.EGL_DEPTH_SIZE, 16, EGL10.EGL_RENDERABLE_TYPE, eglOpenglEs3Bit, EGL10.EGL_NONE
+            ),
+            intArrayOf(
+                EGL10.EGL_RED_SIZE, 8, EGL10.EGL_GREEN_SIZE, 8, EGL10.EGL_BLUE_SIZE, 8,
+                EGL10.EGL_DEPTH_SIZE, 24, EGL10.EGL_RENDERABLE_TYPE, eglOpenglEs3Bit, EGL10.EGL_NONE
+            ),
+            intArrayOf(
+                EGL10.EGL_RED_SIZE, 8, EGL10.EGL_GREEN_SIZE, 8, EGL10.EGL_BLUE_SIZE, 8,
+                EGL10.EGL_DEPTH_SIZE, 16, EGL10.EGL_RENDERABLE_TYPE, eglOpenglEs3Bit, EGL10.EGL_NONE
+            ),
+            intArrayOf(
+                EGL10.EGL_RED_SIZE, 8, EGL10.EGL_GREEN_SIZE, 8, EGL10.EGL_BLUE_SIZE, 8,
+                EGL10.EGL_DEPTH_SIZE, 16, EGL10.EGL_RENDERABLE_TYPE, eglOpenglEs2Bit, EGL10.EGL_NONE
+            ),
+            intArrayOf(
+                EGL10.EGL_RED_SIZE, 5, EGL10.EGL_GREEN_SIZE, 6, EGL10.EGL_BLUE_SIZE, 5,
+                EGL10.EGL_DEPTH_SIZE, 16, EGL10.EGL_RENDERABLE_TYPE, eglOpenglEs2Bit, EGL10.EGL_NONE
+            ),
+            intArrayOf(
+                EGL10.EGL_DEPTH_SIZE, 16, EGL10.EGL_NONE
+            ),
+            intArrayOf(EGL10.EGL_NONE)
+        )
+        val numConfig = IntArray(1)
+        val configs = arrayOfNulls<EGLConfig>(1)
+        for (spec in candidates) {
+            if (egl.eglChooseConfig(display, spec, configs, 1, numConfig) &&
+                numConfig[0] > 0 && configs[0] != null
+            ) {
+                return configs[0]!!
+            }
+        }
+        throw IllegalStateException("No compatible OpenGL ES EGLConfig available on this device")
+    }
 }
 
 @SuppressLint("ClickableViewAccessibility")

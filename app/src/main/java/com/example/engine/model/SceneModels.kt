@@ -395,17 +395,24 @@ enum class IkLimb(
     RIGHT_FOOT("Right Foot IK", "R Foot", "r_thigh", "r_shin", Vec3(0.15f, 0f, 1f), 0xFFF59E0B)
 }
 
-enum class RenderQuality(val label: String, val bitrateMbps: Int, val jpegQuality: Int) {
-    LOW("Draft (4 Mbps)", 4, 78),
-    MEDIUM("Balanced (8 Mbps)", 8, 88),
-    HIGH("High (16 Mbps)", 16, 95),
-    ULTRA("Master (24 Mbps)", 24, 100)
+enum class RenderQuality(
+    val label: String,
+    val bitrateMbps: Int,
+    val jpegQuality: Int,
+    val supersampleScale: Float = 1.0f,
+    val sharpness: Float = 0.35f
+) {
+    LOW("Standard (10 Mbps)", 10, 86, 1.0f, 0.28f),
+    MEDIUM("HD Clear (18 Mbps)", 18, 93, 1.25f, 0.38f),
+    HIGH("Full HD Pro (32 Mbps)", 32, 97, 1.5f, 0.48f),
+    ULTRA("Master Ultra (50 Mbps)", 50, 100, 1.5f, 0.56f)
 }
 
 enum class ExportResolution(val label: String, val width: Int, val height: Int) {
     SD_480("480p (854×480)", 854, 480),
     HD_720("720p (1280×720)", 1280, 720),
     FHD_1080("1080p (1920×1080)", 1920, 1080),
+    QHD_1440("2K QHD (2560×1440)", 2560, 1440),
     REEL_1080("9:16 (1080×1920)", 1080, 1920),
     SQUARE_1080("1:1 (1080×1080)", 1080, 1080)
 }

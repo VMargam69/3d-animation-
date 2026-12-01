@@ -36,6 +36,7 @@ import com.example.engine.model.CharacterMeshBuilder
 import com.example.engine.model.ChromaKeyMode
 import com.example.engine.model.CullMode
 import com.example.engine.model.Environment3DFactory
+import com.example.engine.model.ExportResolution
 import com.example.engine.model.IkLimb
 import com.example.engine.model.InterpolationType
 import com.example.engine.model.Keyframe
@@ -51,6 +52,7 @@ import com.example.engine.model.PhysicsBodyData
 import com.example.engine.model.PhysicsBodyType
 import com.example.engine.model.PrimitiveKind
 import com.example.engine.model.PrimitiveMeshFactory
+import com.example.engine.model.RenderQuality
 import com.example.engine.model.SceneDocument
 import com.example.engine.model.SceneNode
 import com.example.engine.model.SkeletonData
@@ -1387,5 +1389,49 @@ class ExampleUnitTest {
         assertTrue("Studio sun must be neutral white (G >= 0.90)", studioLit.sunColorLinear[1] >= 0.90f)
         assertTrue("Studio SH ambient must prevent black crushed shadows (>= 0.55)", studioLit.shIrradianceBands3[0] >= 0.55f)
         assertTrue("Studio skybox must be visible slate gray, not pitch black", studioLit.skyClearColorLinear[2] >= 0.07f)
+    }
+
+    @Test
+    fun highClarityVideoExportPipelineScalesBitrateResolutionAndShadersCorrectly() {
+        // 1. 2K QHD preset preserves exact 2560x1440 dimensions
+        val (w2k, h2k) = VideoExporter.computeAspectPreservingDimensions(
+            ExportResolution.QHD_1440.width,
+            ExportResolution.QHD_1440.height,
+            2,
+            2
+        )
+        assertEquals(2560, w2k)
+        assertEquals(1440, h2k)
+        assertEquals(6, ExportResolution.entries.size)
+
+        // 2. RenderQuality presets monotonically increase bitrate, supersampling, and CAS clarity
+        val qualities = listOf(RenderQuality.LOW, RenderQuality.MEDIUM, RenderQuality.HIGH, RenderQuality.ULTRA)
+        for (i in 1 until qualities.size) {
+            assertTrue("Bitrate should increase for ${qualities[i]}", qualities[i].bitrateMbps > qualities[i - 1].bitrateMbps)
+            assertTrue("Supersample scale should be >= previous for ${qualities[i]}", qualities[i].supersampleScale >= qualities[i - 1].supersampleScale)
+            assertTrue("Sharpness should be >= previous for ${qualities[i]}", qualities[i].sharpness >= qualities[i - 1].sharpness)
+        }
+        assertTrue("HIGH quality should supersample above 1.0x", RenderQuality.HIGH.supersampleScale >= 1.5f)
+        assertTrue("ULTRA quality should target >= 50 Mbps", RenderQuality.ULTRA.bitrateMbps >= 50)
+
+        // 3. Target bitrate scales with resolution and FPS and respects hardware codec upper bound
+        val br720p30 = VideoExporter.computeTargetExportBitrate(1280, 720, 30, RenderQuality.HIGH, 64_000_000)
+        val br1080p30 = VideoExporter.computeTargetExportBitrate(1920, 1080, 30, RenderQuality.HIGH, 64_000_000)
+        val br1080p60 = VideoExporter.computeTargetExportBitrate(1920, 1080, 60, RenderQuality.HIGH, 64_000_000)
+        val br2k30 = VideoExporter.computeTargetExportBitrate(2560, 1440, 30, RenderQuality.HIGH, 64_000_000)
+        assertTrue("1080p30 bitrate ($br1080p30) should exceed 720p30 ($br720p30)", br1080p30 > br720p30)
+        assertTrue("1080p60 bitrate ($br1080p60) should exceed 1080p30 ($br1080p30)", br1080p60 > br1080p30)
+        assertTrue("2K QHD bitrate ($br2k30) should exceed 1080p30 ($br1080p30)", br2k30 > br1080p30)
+        assertTrue("1080p30 HIGH should deliver >= 24 Mbps for crystal-clear output", br1080p30 >= 24_000_000)
+
+        // Codec cap clamping
+        val capped = VideoExporter.computeTargetExportBitrate(2560, 1440, 60, RenderQuality.ULTRA, 20_000_000)
+        assertTrue("Bitrate must clamp to hardware codec ceiling", capped <= 20_000_000 && capped >= 18_000_000)
+
+        // 4. CAS post-clarity shader & dynamic shadow texel size uniform present in ShaderLibrary
+        assertTrue(ShaderLibrary.MESH_FRAGMENT_SHADER.contains("uShadowTexelSize"))
+        assertTrue(ShaderLibrary.POST_CLARITY_VERTEX_SHADER.contains("vUv"))
+        assertTrue(ShaderLibrary.POST_CLARITY_FRAGMENT_SHADER.contains("uSharpness"))
+        assertTrue(ShaderLibrary.POST_CLARITY_FRAGMENT_SHADER.contains("uTexelSize"))
     }
 }

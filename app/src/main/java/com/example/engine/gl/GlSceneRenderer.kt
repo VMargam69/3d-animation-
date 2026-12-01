@@ -100,24 +100,55 @@ private data class MeshDrawEntry(
 class GlSceneRenderer : GLSurfaceView.Renderer {
 
     companion object {
-        private const val SHADOW_MAP_SIZE = 1024
+        private const val LIVE_SHADOW_MAP_SIZE = 1024
+        private const val EXPORT_SHADOW_MAP_SIZE = 2048
+        private const val GL_TEXTURE_MAX_ANISOTROPY_EXT = 0x84FE
+        private const val GL_MAX_TEXTURE_MAX_ANISOTROPY_EXT = 0x84FF
     }
 
     @Volatile
     var config: RenderConfig = RenderConfig()
 
+    /**
+     * Enable Ultra-Clarity offline render pipeline (4x MSAA + Supersampled FBO + 2048px shadows +
+     * 2K textures + Anisotropic filtering + Contrast-Adaptive Sharpening post-process pass).
+     */
+    @Volatile
+    var exportHighQuality: Boolean = false
+
+    @Volatile
+    var exportSupersampleScale: Float = 1.5f
+
+    @Volatile
+    var exportSharpness: Float = 0.48f
+
     private var skyProgram = 0
     private var shadowProgram = 0
     private var meshProgram = 0
     private var lineProgram = 0
+    private var postClarityProgram = 0
     private var viewportW = 1
     private var viewportH = 1
     private var frameCounter = 0L
 
-    // Shadow Map FBO
+    // Shadow Map FBO (1024px live viewport, 2048px high-clarity export)
     private var shadowFbo = 0
     private var shadowDepthTex = 0
     private var shadowFboReady = false
+    private var activeShadowMapSize = LIVE_SHADOW_MAP_SIZE
+    private var maxAnisotropy = 1f
+
+    // Offscreen 4x MSAA + Supersampled Export FBO + Resolve Texture for CAS Clarity Pass
+    private var exportMsaaFbo = 0
+    private var exportMsaaColorRb = 0
+    private var exportMsaaDepthRb = 0
+    private var exportResolveFbo = 0
+    private var exportResolveTex = 0
+    private var exportResolveDepthRb = 0
+    private var exportRenderW = 0
+    private var exportRenderH = 0
+    private var exportUseMsaa = false
+    private var exportFboReady = false
 
     // FPS tracking (zero allocation)
     private var fpsWindowStartNs = 0L
@@ -177,6 +208,7 @@ class GlSceneRenderer : GLSurfaceView.Renderer {
     private var uHasShadowMap = -1
     private var uShadowMap = -1
     private var uShadowLightDir = -1
+    private var uShadowTexelSize = -1
     private var uShadingMode = -1
     private var uUnlit = -1
     private var uIsSelected = -1
@@ -210,6 +242,11 @@ class GlSceneRenderer : GLSurfaceView.Renderer {
     private var uLineViewProj = -1
     private var uLinePointSize = -1
 
+    // Cached uniform locations for postClarityProgram (export CAS + dither)
+    private var uPostSceneTex = -1
+    private var uPostTexelSize = -1
+    private var uPostSharpness = -1
+
     // Shared pure-Kotlin 3D viewport picker (gizmo axes, IK handles, bones, objects)
     private val picker = SceneViewportPicker()
     private val horizonHillsCache = HashMap<SkyEnvironmentPreset, MeshData>()
@@ -226,6 +263,9 @@ class GlSceneRenderer : GLSurfaceView.Renderer {
     // Persistent GPU VAO/VBO & LRU texture caches (bounded for 512x512 procedural maps)
     private val gpuMeshCache = HashMap<String, GpuMeshHandle>()
     private val textureCache = LinkedHashMap<String, Int>(24, 0.75f, true)
+    private var skyVao = 0
+    private var skyVbo = 0
+    private var defaultWhiteTex = 0
     private var gridVao = 0
     private var gridVbo = 0
     private var gridVertexCount = 0
@@ -263,6 +303,12 @@ class GlSceneRenderer : GLSurfaceView.Renderer {
         shadowProgram = ShaderLibrary.compileProgram(ShaderLibrary.SHADOW_VERTEX_SHADER, ShaderLibrary.SHADOW_FRAGMENT_SHADER)
         meshProgram = ShaderLibrary.compileProgram(ShaderLibrary.MESH_VERTEX_SHADER, ShaderLibrary.MESH_FRAGMENT_SHADER)
         lineProgram = ShaderLibrary.compileProgram(ShaderLibrary.LINE_VERTEX_SHADER, ShaderLibrary.LINE_FRAGMENT_SHADER)
+        if (exportHighQuality) {
+            postClarityProgram = ShaderLibrary.compileProgram(
+                ShaderLibrary.POST_CLARITY_VERTEX_SHADER,
+                ShaderLibrary.POST_CLARITY_FRAGMENT_SHADER
+            )
+        }
 
         // Cache sky uniforms
         uSkyZenith = GLES30.glGetUniformLocation(skyProgram, "uZenithColor")
@@ -308,6 +354,7 @@ class GlSceneRenderer : GLSurfaceView.Renderer {
         uHasShadowMap = GLES30.glGetUniformLocation(meshProgram, "uHasShadowMap")
         uShadowMap = GLES30.glGetUniformLocation(meshProgram, "uShadowMap")
         uShadowLightDir = GLES30.glGetUniformLocation(meshProgram, "uShadowLightDir")
+        uShadowTexelSize = GLES30.glGetUniformLocation(meshProgram, "uShadowTexelSize")
         uShadingMode = GLES30.glGetUniformLocation(meshProgram, "uShadingMode")
         uUnlit = GLES30.glGetUniformLocation(meshProgram, "uUnlit")
         uIsSelected = GLES30.glGetUniformLocation(meshProgram, "uIsSelected")
@@ -339,7 +386,37 @@ class GlSceneRenderer : GLSurfaceView.Renderer {
 
         uLineViewProj = GLES30.glGetUniformLocation(lineProgram, "uViewProj")
         uLinePointSize = GLES30.glGetUniformLocation(lineProgram, "uPointSize")
+        if (postClarityProgram != 0) {
+            uPostSceneTex = GLES30.glGetUniformLocation(postClarityProgram, "uSceneTex")
+            uPostTexelSize = GLES30.glGetUniformLocation(postClarityProgram, "uTexelSize")
+            uPostSharpness = GLES30.glGetUniformLocation(postClarityProgram, "uSharpness")
+        }
 
+        // Detect hardware anisotropic filtering capability for razor-sharp oblique surface textures
+        maxAnisotropy = 1f
+        val extensions = GLES30.glGetString(GLES30.GL_EXTENSIONS) ?: ""
+        if (extensions.contains("GL_EXT_texture_filter_anisotropic")) {
+            val aniso = FloatArray(1)
+            GLES30.glGetFloatv(GL_MAX_TEXTURE_MAX_ANISOTROPY_EXT, aniso, 0)
+            if (aniso[0] >= 2f) {
+                maxAnisotropy = aniso[0].coerceAtMost(8f)
+            }
+        }
+
+        // Bind every PBR & shadow sampler uniform upfront to its own dedicated texture unit (0..5)
+        if (meshProgram != 0) {
+            GLES30.glUseProgram(meshProgram)
+            GLES30.glUniform1i(uTexture, 0)
+            GLES30.glUniform1i(uMetallicMap, 1)
+            GLES30.glUniform1i(uRoughnessMap, 2)
+            GLES30.glUniform1i(uNormalMap, 3)
+            GLES30.glUniform1i(uShadowMap, 4)
+            GLES30.glUniform1i(uReflectionMap, 5)
+            GLES30.glUseProgram(0)
+        }
+
+        initDefaultWhiteTexture()
+        initSkyVao()
         initStaticGridVao()
         initShadowMapFbo()
 
@@ -354,8 +431,63 @@ class GlSceneRenderer : GLSurfaceView.Renderer {
         initialized = true
     }
 
+    private fun initDefaultWhiteTexture() {
+        val ids = IntArray(1)
+        GLES30.glGenTextures(1, ids, 0)
+        defaultWhiteTex = ids[0]
+        if (defaultWhiteTex == 0) return
+        val pixel = ByteBuffer.allocateDirect(4).order(ByteOrder.nativeOrder()).apply {
+            put(0xFF.toByte()); put(0xFF.toByte()); put(0xFF.toByte()); put(0xFF.toByte())
+            position(0)
+        }
+        GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, defaultWhiteTex)
+        GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_MIN_FILTER, GLES30.GL_NEAREST)
+        GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_MAG_FILTER, GLES30.GL_NEAREST)
+        GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_WRAP_S, GLES30.GL_CLAMP_TO_EDGE)
+        GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_WRAP_T, GLES30.GL_CLAMP_TO_EDGE)
+        GLES30.glTexImage2D(
+            GLES30.GL_TEXTURE_2D, 0, GLES30.GL_RGBA, 1, 1, 0,
+            GLES30.GL_RGBA, GLES30.GL_UNSIGNED_BYTE, pixel
+        )
+        for (unit in 0..5) {
+            GLES30.glActiveTexture(GLES30.GL_TEXTURE0 + unit)
+            GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, defaultWhiteTex)
+        }
+        GLES30.glActiveTexture(GLES30.GL_TEXTURE0)
+    }
+
+    private fun initSkyVao() {
+        val skyTri = floatArrayOf(
+            -1.0f, -1.0f,
+             3.0f, -1.0f,
+            -1.0f,  3.0f
+        )
+        val buf = allocateDirectFloatBuffer(skyTri.size).apply { put(skyTri); position(0) }
+        val vaoArr = IntArray(1)
+        val vboArr = IntArray(1)
+        GLES30.glGenVertexArrays(1, vaoArr, 0)
+        GLES30.glGenBuffers(1, vboArr, 0)
+        skyVao = vaoArr[0]
+        skyVbo = vboArr[0]
+        GLES30.glBindVertexArray(skyVao)
+        GLES30.glBindBuffer(GLES30.GL_ARRAY_BUFFER, skyVbo)
+        GLES30.glBufferData(GLES30.GL_ARRAY_BUFFER, skyTri.size * 4, buf, GLES30.GL_STATIC_DRAW)
+        GLES30.glEnableVertexAttribArray(0)
+        GLES30.glVertexAttribPointer(0, 2, GLES30.GL_FLOAT, false, 0, 0)
+        GLES30.glBindVertexArray(0)
+        GLES30.glBindBuffer(GLES30.GL_ARRAY_BUFFER, 0)
+    }
+
     private fun initShadowMapFbo() {
         shadowFboReady = false
+        val maxTex = IntArray(1)
+        GLES30.glGetIntegerv(GLES30.GL_MAX_TEXTURE_SIZE, maxTex, 0)
+        activeShadowMapSize = if (exportHighQuality && maxTex[0] >= EXPORT_SHADOW_MAP_SIZE) {
+            EXPORT_SHADOW_MAP_SIZE
+        } else {
+            LIVE_SHADOW_MAP_SIZE
+        }
+
         val fboArr = IntArray(1)
         val texArr = IntArray(1)
         GLES30.glGenFramebuffers(1, fboArr, 0)
@@ -364,11 +496,11 @@ class GlSceneRenderer : GLSurfaceView.Renderer {
         shadowDepthTex = texArr[0]
         if (shadowFbo == 0 || shadowDepthTex == 0) return
 
-        fun tryAttach(internalFormat: Int, type: Int): Boolean {
+        fun tryAttach(size: Int, internalFormat: Int, type: Int): Boolean {
             GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, shadowDepthTex)
             GLES30.glTexImage2D(
                 GLES30.GL_TEXTURE_2D, 0, internalFormat,
-                SHADOW_MAP_SIZE, SHADOW_MAP_SIZE, 0,
+                size, size, 0,
                 GLES30.GL_DEPTH_COMPONENT, type, null
             )
             GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_MIN_FILTER, GLES30.GL_NEAREST)
@@ -388,8 +520,13 @@ class GlSceneRenderer : GLSurfaceView.Renderer {
             return status == GLES30.GL_FRAMEBUFFER_COMPLETE
         }
 
-        shadowFboReady = tryAttach(GLES30.GL_DEPTH_COMPONENT24, GLES30.GL_UNSIGNED_INT) ||
-            tryAttach(GLES30.GL_DEPTH_COMPONENT16, GLES30.GL_UNSIGNED_SHORT)
+        shadowFboReady = tryAttach(activeShadowMapSize, GLES30.GL_DEPTH_COMPONENT24, GLES30.GL_UNSIGNED_INT) ||
+            tryAttach(activeShadowMapSize, GLES30.GL_DEPTH_COMPONENT16, GLES30.GL_UNSIGNED_SHORT)
+        if (!shadowFboReady && activeShadowMapSize > LIVE_SHADOW_MAP_SIZE) {
+            activeShadowMapSize = LIVE_SHADOW_MAP_SIZE
+            shadowFboReady = tryAttach(activeShadowMapSize, GLES30.GL_DEPTH_COMPONENT24, GLES30.GL_UNSIGNED_INT) ||
+                tryAttach(activeShadowMapSize, GLES30.GL_DEPTH_COMPONENT16, GLES30.GL_UNSIGNED_SHORT)
+        }
         GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, 0)
         if (!shadowFboReady) {
             if (shadowFbo != 0) GLES30.glDeleteFramebuffers(1, intArrayOf(shadowFbo), 0)
@@ -399,10 +536,202 @@ class GlSceneRenderer : GLSurfaceView.Renderer {
         }
     }
 
+    private fun releaseExportFbos() {
+        if (exportMsaaFbo != 0) GLES30.glDeleteFramebuffers(1, intArrayOf(exportMsaaFbo), 0)
+        if (exportMsaaColorRb != 0) GLES30.glDeleteRenderbuffers(1, intArrayOf(exportMsaaColorRb), 0)
+        if (exportMsaaDepthRb != 0) GLES30.glDeleteRenderbuffers(1, intArrayOf(exportMsaaDepthRb), 0)
+        if (exportResolveFbo != 0) GLES30.glDeleteFramebuffers(1, intArrayOf(exportResolveFbo), 0)
+        if (exportResolveTex != 0) GLES30.glDeleteTextures(1, intArrayOf(exportResolveTex), 0)
+        if (exportResolveDepthRb != 0) GLES30.glDeleteRenderbuffers(1, intArrayOf(exportResolveDepthRb), 0)
+        exportMsaaFbo = 0
+        exportMsaaColorRb = 0
+        exportMsaaDepthRb = 0
+        exportResolveFbo = 0
+        exportResolveTex = 0
+        exportResolveDepthRb = 0
+        exportRenderW = 0
+        exportRenderH = 0
+        exportUseMsaa = false
+        exportFboReady = false
+    }
+
+    /**
+     * Allocates (or reuses) a high-resolution offscreen 4x MSAA + Supersampled FBO and resolve texture
+     * for razor-sharp HD / Full HD / 2K video and image sequence export on any OpenGL ES 3.0 GPU.
+     */
+    private fun ensureExportFbos(outWidth: Int, outHeight: Int): Boolean {
+        if (!exportHighQuality || postClarityProgram == 0 || skyVao == 0) return false
+        val maxTexArr = IntArray(1)
+        val maxRbArr = IntArray(1)
+        val maxSamplesArr = IntArray(1)
+        GLES30.glGetIntegerv(GLES30.GL_MAX_TEXTURE_SIZE, maxTexArr, 0)
+        GLES30.glGetIntegerv(GLES30.GL_MAX_RENDERBUFFER_SIZE, maxRbArr, 0)
+        GLES30.glGetIntegerv(GLES30.GL_MAX_SAMPLES, maxSamplesArr, 0)
+
+        val gpuCap = minOf(
+            maxTexArr[0].coerceAtLeast(1024),
+            maxRbArr[0].coerceAtLeast(1024),
+            3200
+        )
+        val scale = exportSupersampleScale.coerceIn(1.0f, 1.5f)
+        var targetW = ((outWidth * scale) + 0.5f).toInt().coerceAtLeast(outWidth)
+        var targetH = ((outHeight * scale) + 0.5f).toInt().coerceAtLeast(outHeight)
+        if (targetW > gpuCap || targetH > gpuCap) {
+            val down = minOf(gpuCap.toFloat() / targetW.toFloat(), gpuCap.toFloat() / targetH.toFloat())
+            targetW = (targetW * down).toInt().coerceAtLeast(outWidth.coerceAtMost(gpuCap))
+            targetH = (targetH * down).toInt().coerceAtLeast(outHeight.coerceAtMost(gpuCap))
+        }
+        // Keep even dimensions
+        targetW = (targetW / 2) * 2
+        targetH = (targetH / 2) * 2
+        if (targetW < 64 || targetH < 64) return false
+
+        if (exportFboReady && exportRenderW == targetW && exportRenderH == targetH) {
+            return true
+        }
+        releaseExportFbos()
+
+        // 1. Resolve texture FBO (receives MSAA blit or direct supersampled draw)
+        val resolveFboArr = IntArray(1)
+        val resolveTexArr = IntArray(1)
+        GLES30.glGenFramebuffers(1, resolveFboArr, 0)
+        GLES30.glGenTextures(1, resolveTexArr, 0)
+        exportResolveFbo = resolveFboArr[0]
+        exportResolveTex = resolveTexArr[0]
+        if (exportResolveFbo == 0 || exportResolveTex == 0) {
+            releaseExportFbos()
+            return false
+        }
+
+        GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, exportResolveTex)
+        GLES30.glTexImage2D(
+            GLES30.GL_TEXTURE_2D, 0, GLES30.GL_RGBA8,
+            targetW, targetH, 0,
+            GLES30.GL_RGBA, GLES30.GL_UNSIGNED_BYTE, null
+        )
+        GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_MIN_FILTER, GLES30.GL_LINEAR)
+        GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_MAG_FILTER, GLES30.GL_LINEAR)
+        GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_WRAP_S, GLES30.GL_CLAMP_TO_EDGE)
+        GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_WRAP_T, GLES30.GL_CLAMP_TO_EDGE)
+
+        GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, exportResolveFbo)
+        GLES30.glFramebufferTexture2D(
+            GLES30.GL_FRAMEBUFFER, GLES30.GL_COLOR_ATTACHMENT0,
+            GLES30.GL_TEXTURE_2D, exportResolveTex, 0
+        )
+        val resolveStatus = GLES30.glCheckFramebufferStatus(GLES30.GL_FRAMEBUFFER)
+        if (resolveStatus != GLES30.GL_FRAMEBUFFER_COMPLETE) {
+            GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0)
+            releaseExportFbos()
+            return false
+        }
+
+        // 2. Try 4x MSAA (or 2x MSAA) multisample renderbuffer FBO for smooth anti-aliased silhouettes
+        val desiredSamples = minOf(4, maxSamplesArr[0].coerceAtLeast(0))
+        if (desiredSamples >= 2) {
+            val msaaFboArr = IntArray(1)
+            val msaaRbs = IntArray(2)
+            GLES30.glGenFramebuffers(1, msaaFboArr, 0)
+            GLES30.glGenRenderbuffers(2, msaaRbs, 0)
+            exportMsaaFbo = msaaFboArr[0]
+            exportMsaaColorRb = msaaRbs[0]
+            exportMsaaDepthRb = msaaRbs[1]
+
+            fun tryMsaa(samples: Int, depthFormat: Int): Boolean {
+                GLES30.glBindRenderbuffer(GLES30.GL_RENDERBUFFER, exportMsaaColorRb)
+                GLES30.glRenderbufferStorageMultisample(GLES30.GL_RENDERBUFFER, samples, GLES30.GL_RGBA8, targetW, targetH)
+                GLES30.glBindRenderbuffer(GLES30.GL_RENDERBUFFER, exportMsaaDepthRb)
+                GLES30.glRenderbufferStorageMultisample(GLES30.GL_RENDERBUFFER, samples, depthFormat, targetW, targetH)
+                GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, exportMsaaFbo)
+                GLES30.glFramebufferRenderbuffer(GLES30.GL_FRAMEBUFFER, GLES30.GL_COLOR_ATTACHMENT0, GLES30.GL_RENDERBUFFER, exportMsaaColorRb)
+                GLES30.glFramebufferRenderbuffer(GLES30.GL_FRAMEBUFFER, GLES30.GL_DEPTH_ATTACHMENT, GLES30.GL_RENDERBUFFER, exportMsaaDepthRb)
+                return GLES30.glCheckFramebufferStatus(GLES30.GL_FRAMEBUFFER) == GLES30.GL_FRAMEBUFFER_COMPLETE
+            }
+
+            exportUseMsaa = tryMsaa(desiredSamples, GLES30.GL_DEPTH_COMPONENT24) ||
+                tryMsaa(desiredSamples, GLES30.GL_DEPTH_COMPONENT16) ||
+                (desiredSamples > 2 && tryMsaa(2, GLES30.GL_DEPTH_COMPONENT16))
+
+            if (!exportUseMsaa) {
+                GLES30.glDeleteFramebuffers(1, intArrayOf(exportMsaaFbo), 0)
+                GLES30.glDeleteRenderbuffers(2, intArrayOf(exportMsaaColorRb, exportMsaaDepthRb), 0)
+                exportMsaaFbo = 0
+                exportMsaaColorRb = 0
+                exportMsaaDepthRb = 0
+            }
+        }
+
+        // 3. If MSAA FBO wasn't supported, attach a depth renderbuffer to exportResolveFbo (pure SSAA + CAS)
+        if (!exportUseMsaa) {
+            val depthRbArr = IntArray(1)
+            GLES30.glGenRenderbuffers(1, depthRbArr, 0)
+            exportResolveDepthRb = depthRbArr[0]
+            GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, exportResolveFbo)
+            GLES30.glBindRenderbuffer(GLES30.GL_RENDERBUFFER, exportResolveDepthRb)
+            GLES30.glRenderbufferStorage(GLES30.GL_RENDERBUFFER, GLES30.GL_DEPTH_COMPONENT24, targetW, targetH)
+            GLES30.glFramebufferRenderbuffer(GLES30.GL_FRAMEBUFFER, GLES30.GL_DEPTH_ATTACHMENT, GLES30.GL_RENDERBUFFER, exportResolveDepthRb)
+            if (GLES30.glCheckFramebufferStatus(GLES30.GL_FRAMEBUFFER) != GLES30.GL_FRAMEBUFFER_COMPLETE) {
+                GLES30.glRenderbufferStorage(GLES30.GL_RENDERBUFFER, GLES30.GL_DEPTH_COMPONENT16, targetW, targetH)
+                if (GLES30.glCheckFramebufferStatus(GLES30.GL_FRAMEBUFFER) != GLES30.GL_FRAMEBUFFER_COMPLETE) {
+                    GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0)
+                    releaseExportFbos()
+                    return false
+                }
+            }
+        }
+
+        GLES30.glBindRenderbuffer(GLES30.GL_RENDERBUFFER, 0)
+        GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, 0)
+        GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0)
+        exportRenderW = targetW
+        exportRenderH = targetH
+        exportFboReady = true
+        return true
+    }
+
+    private fun resolveAndApplyClarityPostPass(outWidth: Int, outHeight: Int) {
+        if (exportUseMsaa) {
+            GLES30.glBindFramebuffer(GLES30.GL_READ_FRAMEBUFFER, exportMsaaFbo)
+            GLES30.glBindFramebuffer(GLES30.GL_DRAW_FRAMEBUFFER, exportResolveFbo)
+            GLES30.glBlitFramebuffer(
+                0, 0, exportRenderW, exportRenderH,
+                0, 0, exportRenderW, exportRenderH,
+                GLES30.GL_COLOR_BUFFER_BIT,
+                GLES30.GL_LINEAR
+            )
+        }
+
+        GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0)
+        GLES30.glViewport(0, 0, outWidth, outHeight)
+        GLES30.glDisable(GLES30.GL_DEPTH_TEST)
+        GLES30.glDisable(GLES30.GL_BLEND)
+        GLES30.glDisable(GLES30.GL_CULL_FACE)
+        GLES30.glDepthMask(false)
+
+        GLES30.glUseProgram(postClarityProgram)
+        GLES30.glActiveTexture(GLES30.GL_TEXTURE0)
+        GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, exportResolveTex)
+        GLES30.glUniform1i(uPostSceneTex, 0)
+        GLES30.glUniform2f(uPostTexelSize, 1f / exportRenderW.toFloat(), 1f / exportRenderH.toFloat())
+        GLES30.glUniform1f(uPostSharpness, exportSharpness.coerceIn(0f, 0.72f))
+
+        GLES30.glBindVertexArray(skyVao)
+        GLES30.glDrawArrays(GLES30.GL_TRIANGLES, 0, 3)
+        GLES30.glBindVertexArray(0)
+
+        GLES30.glDepthMask(true)
+        GLES30.glEnable(GLES30.GL_DEPTH_TEST)
+        GLES30.glEnable(GLES30.GL_BLEND)
+    }
+
     fun releaseGl() {
         if (!initialized) return
+        releaseExportFbos()
         gpuMeshCache.values.forEach { it.release() }
         gpuMeshCache.clear()
+        if (skyVbo != 0) GLES30.glDeleteBuffers(1, intArrayOf(skyVbo), 0)
+        if (skyVao != 0) GLES30.glDeleteVertexArrays(1, intArrayOf(skyVao), 0)
+        if (defaultWhiteTex != 0) GLES30.glDeleteTextures(1, intArrayOf(defaultWhiteTex), 0)
         if (gridVbo != 0) GLES30.glDeleteBuffers(1, intArrayOf(gridVbo), 0)
         if (gridVao != 0) GLES30.glDeleteVertexArrays(1, intArrayOf(gridVao), 0)
         if (dynamicLineVbo != 0) GLES30.glDeleteBuffers(1, intArrayOf(dynamicLineVbo), 0)
@@ -412,11 +741,15 @@ class GlSceneRenderer : GLSurfaceView.Renderer {
         if (shadowProgram != 0) GLES30.glDeleteProgram(shadowProgram)
         if (meshProgram != 0) GLES30.glDeleteProgram(meshProgram)
         if (lineProgram != 0) GLES30.glDeleteProgram(lineProgram)
+        if (postClarityProgram != 0) GLES30.glDeleteProgram(postClarityProgram)
         if (textureCache.isNotEmpty()) {
             val ids = textureCache.values.toIntArray()
             GLES30.glDeleteTextures(ids.size, ids, 0)
             textureCache.clear()
         }
+        skyVao = 0
+        skyVbo = 0
+        defaultWhiteTex = 0
         gridVao = 0
         gridVbo = 0
         dynamicLineVbo = 0
@@ -427,12 +760,26 @@ class GlSceneRenderer : GLSurfaceView.Renderer {
         shadowProgram = 0
         meshProgram = 0
         lineProgram = 0
+        postClarityProgram = 0
         initialized = false
     }
 
     override fun onSurfaceCreated(gl: GL10?, eglConfig: EGLConfig?) {
         gpuMeshCache.clear()
         textureCache.clear()
+        exportMsaaFbo = 0
+        exportMsaaColorRb = 0
+        exportMsaaDepthRb = 0
+        exportResolveFbo = 0
+        exportResolveTex = 0
+        exportResolveDepthRb = 0
+        exportRenderW = 0
+        exportRenderH = 0
+        exportUseMsaa = false
+        exportFboReady = false
+        skyVao = 0
+        skyVbo = 0
+        defaultWhiteTex = 0
         gridVao = 0
         gridVbo = 0
         dynamicLineVbo = 0
@@ -443,6 +790,7 @@ class GlSceneRenderer : GLSurfaceView.Renderer {
         shadowProgram = 0
         meshProgram = 0
         lineProgram = 0
+        postClarityProgram = 0
         fpsWindowStartNs = 0L
         fpsFrameAcc = 0
         initialized = false
@@ -640,16 +988,25 @@ class GlSceneRenderer : GLSurfaceView.Renderer {
         }
 
         // Pass 0: Render Directional Shadow Map FBO for grounded soft shadows
-        val useShadows = shadowFboReady && shadingInt != 2 && opaqueDraws.isNotEmpty()
+        val useShadows = shadowFboReady && shadowProgram != 0 && shadingInt != 2 && opaqueDraws.isNotEmpty()
         if (useShadows) {
             renderShadowPass(effectiveShadowDir)
         } else {
             Matrix.setIdentityM(shadowLightSpace, 0)
         }
 
-        // Pass 1: Restore main framebuffer & viewport
-        GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0)
-        GLES30.glViewport(0, 0, safeW, safeH)
+        // Pass 1: Bind Ultra-Clarity 4x MSAA + Supersampled FBO for export, or default FBO 0 for live viewport
+        val useExportPostPipeline = forExport && ensureExportFbos(safeW, safeH)
+        if (useExportPostPipeline) {
+            GLES30.glBindFramebuffer(
+                GLES30.GL_FRAMEBUFFER,
+                if (exportUseMsaa) exportMsaaFbo else exportResolveFbo
+            )
+            GLES30.glViewport(0, 0, exportRenderW, exportRenderH)
+        } else {
+            GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0)
+            GLES30.glViewport(0, 0, safeW, safeH)
+        }
         GLES30.glClearColor(0.055f, 0.063f, 0.086f, 1.0f)
         GLES30.glClear(GLES30.GL_COLOR_BUFFER_BIT or GLES30.GL_DEPTH_BUFFER_BIT)
 
@@ -662,7 +1019,7 @@ class GlSceneRenderer : GLSurfaceView.Renderer {
         )
 
         // 1. Infinite Dark Studio Floor Grid & World XYZ Axes
-        if (cfg.showGrid && !forExport && litSky.showStudioGrid && gridVao != 0) {
+        if (cfg.showGrid && !forExport && litSky.showStudioGrid && gridVao != 0 && lineProgram != 0) {
             GLES30.glUseProgram(lineProgram)
             GLES30.glUniformMatrix4fv(uLineViewProj, 1, false, tempViewProj, 0)
             GLES30.glUniform1f(uLinePointSize, 1.5f)
@@ -671,6 +1028,8 @@ class GlSceneRenderer : GLSurfaceView.Renderer {
             GLES30.glDrawArrays(GLES30.GL_LINES, 0, gridVertexCount)
             GLES30.glBindVertexArray(0)
         }
+
+        if (meshProgram == 0) return
 
         // 2. Bind shared PBR lighting, shadow, sky IBL, warm rim, and horizon fog uniforms
         GLES30.glUseProgram(meshProgram)
@@ -687,6 +1046,7 @@ class GlSceneRenderer : GLSurfaceView.Renderer {
         GLES30.glUniform2fv(uLightSpotCos, 4, lightSpotCosArr, 0)
         GLES30.glUniform1iv(uLightType, 4, lightTypeArr, 0)
         GLES30.glUniform3f(uShadowLightDir, effectiveShadowDir.x, effectiveShadowDir.y, effectiveShadowDir.z)
+        GLES30.glUniform1f(uShadowTexelSize, 1f / activeShadowMapSize.toFloat())
 
         // Sky Environment: Atmospheric Horizon Fog, Exposure, Procedural IBL & Warm Sunset Rim
         GLES30.glUniform1i(uFogEnabled, if (litSky.fogEnabled) 1 else 0)
@@ -730,6 +1090,11 @@ class GlSceneRenderer : GLSurfaceView.Renderer {
             GLES30.glUniform1i(uShadowMap, 4)
             GLES30.glUniform1i(uHasShadowMap, 1)
         } else {
+            if (defaultWhiteTex != 0) {
+                GLES30.glActiveTexture(GLES30.GL_TEXTURE4)
+                GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, defaultWhiteTex)
+            }
+            GLES30.glUniform1i(uShadowMap, 4)
             GLES30.glUniform1i(uHasShadowMap, 0)
         }
         GLES30.glUniform1f(uGhostAlpha, 0f)
@@ -891,6 +1256,9 @@ class GlSceneRenderer : GLSurfaceView.Renderer {
                 }
             }
             GLES30.glEnable(GLES30.GL_DEPTH_TEST)
+        } else if (useExportPostPipeline) {
+            // Pass 2 (Export Only): Resolve 4x MSAA -> Supersample Texture -> CAS Clarity + Anti-Banding Post-Process
+            resolveAndApplyClarityPostPass(safeW, safeH)
         }
     }
 
@@ -950,7 +1318,7 @@ class GlSceneRenderer : GLSurfaceView.Renderer {
         Matrix.multiplyMM(shadowLightSpace, 0, shadowLightProj, 0, shadowLightView, 0)
 
         GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, shadowFbo)
-        GLES30.glViewport(0, 0, SHADOW_MAP_SIZE, SHADOW_MAP_SIZE)
+        GLES30.glViewport(0, 0, activeShadowMapSize, activeShadowMapSize)
         GLES30.glEnable(GLES30.GL_DEPTH_TEST)
         GLES30.glDepthMask(true)
         GLES30.glClear(GLES30.GL_DEPTH_BUFFER_BIT)
@@ -1035,8 +1403,9 @@ class GlSceneRenderer : GLSurfaceView.Renderer {
         sunAzimuthDeg: Float,
         sunElevationDeg: Float
     ) {
-        if (skyProgram == 0) return
+        if (skyProgram == 0 || skyVao == 0) return
         GLES30.glDisable(GLES30.GL_DEPTH_TEST)
+        GLES30.glDisable(GLES30.GL_CULL_FACE)
         GLES30.glDepthMask(false)
         GLES30.glUseProgram(skyProgram)
         setColorUniform(uSkyZenith, preset.zenithHex)
@@ -1049,7 +1418,9 @@ class GlSceneRenderer : GLSurfaceView.Renderer {
         GLES30.glUniform1f(uSkyShift, pitchShift)
         GLES30.glUniform1f(uSkySunAzimuthShift, azimShift)
         GLES30.glUniform1f(uSkySunElevShift, elevShift)
+        GLES30.glBindVertexArray(skyVao)
         GLES30.glDrawArrays(GLES30.GL_TRIANGLES, 0, 3)
+        GLES30.glBindVertexArray(0)
         GLES30.glDepthMask(true)
         GLES30.glEnable(GLES30.GL_DEPTH_TEST)
     }
@@ -1339,21 +1710,56 @@ class GlSceneRenderer : GLSurfaceView.Renderer {
             GLES30.glVertexAttribPointer(loc, comps, GLES30.GL_FLOAT, false, 0, 0)
         }
 
-        uploadFloatAttr(vbos[0], 0, 3, mesh.vertices)
-        uploadFloatAttr(vbos[1], 1, 3, mesh.normals)
-        uploadFloatAttr(vbos[2], 2, 2, mesh.uvs)
-        val jIdxFloats = FloatArray(mesh.jointIndices.size) { mesh.jointIndices[it].toFloat() }
+        val vc = mesh.vertexCount.coerceAtLeast(1)
+        val posArr = if (mesh.vertices.size >= vc * 3) mesh.vertices else FloatArray(vc * 3)
+        val normArr = if (mesh.normals.size >= vc * 3) {
+            mesh.normals
+        } else {
+            FloatArray(vc * 3) { idx -> if (idx % 3 == 1) 1f else 0f }.also { out ->
+                mesh.normals.copyInto(out, 0, 0, minOf(mesh.normals.size, out.size))
+            }
+        }
+        val uvArr = if (mesh.uvs.size >= vc * 2) {
+            mesh.uvs
+        } else {
+            FloatArray(vc * 2).also { out ->
+                mesh.uvs.copyInto(out, 0, 0, minOf(mesh.uvs.size, out.size))
+            }
+        }
+        val jIdxFloats = FloatArray(vc * 4) { idx ->
+            if (idx < mesh.jointIndices.size) mesh.jointIndices[idx].toFloat() else 0f
+        }
+        val jWgtArr = if (mesh.jointWeights.size >= vc * 4) {
+            mesh.jointWeights
+        } else {
+            FloatArray(vc * 4) { idx -> if (idx % 4 == 0) 1f else 0f }.also { out ->
+                mesh.jointWeights.copyInto(out, 0, 0, minOf(mesh.jointWeights.size, out.size))
+            }
+        }
+        val cArr = if (mesh.colors.size >= vc * 3) {
+            mesh.colors
+        } else {
+            FloatArray(vc * 3) { 1f }.also { out ->
+                mesh.colors.copyInto(out, 0, 0, minOf(mesh.colors.size, out.size))
+            }
+        }
+
+        uploadFloatAttr(vbos[0], 0, 3, posArr)
+        uploadFloatAttr(vbos[1], 1, 3, normArr)
+        uploadFloatAttr(vbos[2], 2, 2, uvArr)
         uploadFloatAttr(vbos[3], 3, 4, jIdxFloats)
-        uploadFloatAttr(vbos[4], 4, 4, mesh.jointWeights)
-        val cArr = if (mesh.colors.size == mesh.vertices.size) mesh.colors else FloatArray(mesh.vertices.size) { 1f }
+        uploadFloatAttr(vbos[4], 4, 4, jWgtArr)
         uploadFloatAttr(vbos[5], 5, 3, cArr)
 
-        val iBuf = ByteBuffer.allocateDirect(mesh.indices.size * 4).order(ByteOrder.nativeOrder()).asIntBuffer().apply {
-            put(mesh.indices)
+        val safeIndices = IntArray(mesh.indices.size) { i ->
+            mesh.indices[i].coerceIn(0, vc - 1)
+        }
+        val iBuf = ByteBuffer.allocateDirect(safeIndices.size * 4).order(ByteOrder.nativeOrder()).asIntBuffer().apply {
+            put(safeIndices)
             position(0)
         }
         GLES30.glBindBuffer(GLES30.GL_ELEMENT_ARRAY_BUFFER, vbos[6])
-        GLES30.glBufferData(GLES30.GL_ELEMENT_ARRAY_BUFFER, mesh.indices.size * 4, iBuf, GLES30.GL_STATIC_DRAW)
+        GLES30.glBufferData(GLES30.GL_ELEMENT_ARRAY_BUFFER, safeIndices.size * 4, iBuf, GLES30.GL_STATIC_DRAW)
 
         GLES30.glBindVertexArray(0)
         GLES30.glBindBuffer(GLES30.GL_ARRAY_BUFFER, 0)
@@ -1950,7 +2356,8 @@ class GlSceneRenderer : GLSurfaceView.Renderer {
         mode: Int,
         widthOrPointSize: Float
     ) {
-        if (vertexCount <= 0) return
+        if (vertexCount <= 0 || lineProgram == 0 || dynamicLineVbo == 0) return
+        GLES30.glBindVertexArray(0)
         GLES30.glUseProgram(lineProgram)
         GLES30.glUniformMatrix4fv(uLineViewProj, 1, false, viewProj, 0)
         GLES30.glUniform1f(uLinePointSize, widthOrPointSize)
@@ -2047,8 +2454,9 @@ class GlSceneRenderer : GLSurfaceView.Renderer {
             val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
             BitmapFactory.decodeFile(file.absolutePath, bounds)
             val maxDim = maxOf(bounds.outWidth, bounds.outHeight)
+            val maxAllowedDim = if (exportHighQuality) 2048 else 1024
             var sampleSize = 1
-            while (maxDim > 0 && (maxDim / sampleSize) > 1024) {
+            while (maxDim > 0 && (maxDim / sampleSize) > maxAllowedDim) {
                 sampleSize *= 2
             }
             val decodeOpts = BitmapFactory.Options().apply {
@@ -2080,6 +2488,9 @@ class GlSceneRenderer : GLSurfaceView.Renderer {
             GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_MAG_FILTER, GLES30.GL_LINEAR)
             GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_WRAP_S, GLES30.GL_REPEAT)
             GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_WRAP_T, GLES30.GL_REPEAT)
+            if (maxAnisotropy >= 2f) {
+                GLES30.glTexParameterf(GLES30.GL_TEXTURE_2D, GL_TEXTURE_MAX_ANISOTROPY_EXT, maxAnisotropy)
+            }
             GLUtils.texImage2D(GLES30.GL_TEXTURE_2D, 0, bmp, 0)
             GLES30.glGenerateMipmap(GLES30.GL_TEXTURE_2D)
             textureCache[cacheKey] = texId
