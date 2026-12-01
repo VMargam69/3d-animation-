@@ -367,7 +367,7 @@ fun EditorScreen(
         ) {
             val isWide = maxWidth >= 720.dp
 
-            // Full-bleed Google Filament PBR Viewport (with automatic OpenGL ES 3.0 fallback)
+            // Full-bleed native OpenGL ES 3.0 PBR Viewport
             ViewportSurface(
                 renderConfig = renderConfig,
                 isPlaying = isPlaying || state.turntableMode,

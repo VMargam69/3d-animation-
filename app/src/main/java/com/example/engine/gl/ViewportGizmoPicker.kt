@@ -1,10 +1,8 @@
-package com.example.engine.filament
+package com.example.engine.gl
 
-import android.opengl.Matrix
 import com.example.engine.animation.AnimationEvaluator
 import com.example.engine.animation.EvaluatedScene
 import com.example.engine.animation.IkSolver
-import com.example.engine.gl.RenderConfig
 import com.example.engine.model.Aabb3D
 import com.example.engine.model.CameraPreset
 import com.example.engine.model.CullMode
@@ -33,9 +31,9 @@ enum class GizmoAxisHit {
 
 /**
  * Headless-safe, platform-independent descriptor of how a DraftRig [MaterialData] maps to
- * Google Filament PBR material parameters, culling, blending, and texture filtering.
+ * OpenGL ES 3.0 PBR material parameters, face culling, alpha blending, and texture filtering.
  */
-data class FilamentMaterialProfile(
+data class PbrMaterialProfile(
     val baseR: Float,
     val baseG: Float,
     val baseB: Float,
@@ -57,7 +55,7 @@ data class FilamentMaterialProfile(
     val uvScale: Float
 ) {
     companion object {
-        fun fromMaterialData(mat: MaterialData, hasChromaKey: Boolean = false): FilamentMaterialProfile {
+        fun fromMaterialData(mat: MaterialData, hasChromaKey: Boolean = false): PbrMaterialProfile {
             val r = (((mat.baseColor shr 16) and 0xFF) / 255f).coerceIn(0f, 1f)
             val g = (((mat.baseColor shr 8) and 0xFF) / 255f).coerceIn(0f, 1f)
             val b = ((mat.baseColor and 0xFF) / 255f).coerceIn(0f, 1f)
@@ -67,7 +65,7 @@ data class FilamentMaterialProfile(
             val opacity = mat.opacity.coerceIn(0f, 1f)
             val isTransparent = opacity < 0.99f || hasChromaKey
             val doubleSided = mat.cullMode == CullMode.NONE || mat.cullMode == CullMode.AUTO || hasChromaKey
-            return FilamentMaterialProfile(
+            return PbrMaterialProfile(
                 baseR = r,
                 baseG = g,
                 baseB = b,
@@ -93,26 +91,7 @@ data class FilamentMaterialProfile(
 }
 
 /**
- * Clean, headless-safe rendering backend interface implemented by [FilamentSceneRenderer]
- * and mockable/fallback-safe on JVM/Robolectric unit tests where native Filament `.so` libraries
- * are not loaded.
- */
-interface RendererBackend {
-    val backendName: String
-    var config: RenderConfig
-    val isReady: Boolean
-
-    fun pickGizmoAxisAtScreenPoint(touchX: Float, touchY: Float): GizmoAxisHit
-    fun pickIkHandleAtScreenPoint(touchX: Float, touchY: Float): Pair<String, IkLimb>?
-    fun getIkHandleWorldPos(nodeId: String, limb: IkLimb): Vec3?
-    fun pickAtScreenPoint(touchX: Float, touchY: Float): Pair<String?, String?>
-    fun projectScreenDragToWorldPoint(anchorWorld: Vec3, deltaX: Float, deltaY: Float): Vec3
-    fun projectAxisDragDelta(anchorWorld: Vec3, axis: GizmoAxisHit, deltaX: Float, deltaY: Float): Vec3
-    fun release()
-}
-
-/**
- * Shared pure-Kotlin 3D camera matrix & viewport ray-picking math used by Filament, GL fallback,
+ * Shared pure-Kotlin 3D camera matrix & viewport ray-picking math used by [GlSceneRenderer]
  * and JVM/Robolectric unit tests (zero GL/JNI calls).
  */
 class SceneViewportPicker {

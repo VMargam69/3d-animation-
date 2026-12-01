@@ -8,7 +8,7 @@ object ShaderLibrary {
 
     /**
      * Fullscreen procedural 3D Sky Dome gradient shader (zero VBO allocation via gl_VertexID).
-     * Renders horizon atmospheric glow, zenith sky tint, subtle sun disc, and grounded lower studio hemisphere.
+     * Renders horizon atmospheric glow, zenith sky tint, dynamic sun disc position, and lower hemisphere.
      */
     const val SKY_VERTEX_SHADER = """#version 300 es
 precision highp float;
@@ -37,6 +37,8 @@ uniform vec3 uHorizonColor;
 uniform vec3 uGroundColor;
 uniform vec3 uSunColor;
 uniform float uHorizonShift;
+uniform float uSunAzimuthShift;
+uniform float uSunElevShift;
 
 out vec4 fragColor;
 
@@ -52,17 +54,20 @@ void main() {
         col = mix(uHorizonColor * 0.72, uGroundColor, pow(t, 0.62));
     }
     float band = exp(-pow((h - horizonLine) * 6.5, 2.0));
-    col += uSunColor * band * 0.18;
-    vec2 sunUv = vec2(0.74, clamp(horizonLine + 0.20, 0.15, 0.90));
+    col += uSunColor * band * 0.22;
+    vec2 sunUv = vec2(
+        clamp(0.50 + uSunAzimuthShift, 0.08, 0.92),
+        clamp(horizonLine + uSunElevShift - uHorizonShift, 0.12, 0.92)
+    );
     float dSun = length((vUv - sunUv) * vec2(1.4, 1.0));
-    float sunGlow = exp(-dSun * 6.5) * 0.34 + smoothstep(0.065, 0.025, dSun) * 0.38;
+    float sunGlow = exp(-dSun * 6.0) * 0.38 + smoothstep(0.065, 0.024, dSun) * 0.42;
     col += uSunColor * sunGlow;
     fragColor = vec4(clamp(col, 0.0, 1.0), 1.0);
 }
 """
 
     /**
-     * Lightweight directional shadow-map depth pass supporting skeletal skinning so
+     * Lightweight directional shadow-map depth pass supporting 4-bone skeletal skinning so
      * animated characters and props cast grounded real-time shadows onto the floor.
      */
     const val SHADOW_VERTEX_SHADER = """#version 300 es
@@ -198,16 +203,35 @@ uniform int uHasRoughnessMap;
 uniform sampler2D uRoughnessMap;
 uniform int uHasNormalMap;
 uniform sampler2D uNormalMap;
+uniform int uHasReflectionMap;
+uniform sampler2D uReflectionMap;
 
 uniform int uHasShadowMap;
 uniform sampler2D uShadowMap;
 uniform vec3 uShadowLightDir; // Direction from surface toward primary shadow-casting light
 
 uniform int uShadingMode; // 0 = Solid Clay, 1 = PBR Material, 2 = Wireframe, 3 = Toon
+uniform int uUnlit;       // 1 = Unlit material / VFX plane / Horizon hills
 uniform int uIsSelected;
 uniform int uUseVertexColors;
 uniform vec3 uGhostColor;
 uniform float uGhostAlpha;
+
+// Media / 3D VFX Plane chroma-key & emissive boost
+uniform int uChromaKeyMode;    // 0 = NONE, 1 = BLACK, 2 = GREEN
+uniform float uChromaThreshold;
+uniform float uEmissiveBoost;
+
+// Sky Environment: Atmospheric Horizon Fog, Procedural IBL & Warm Sunset Rim
+uniform int uFogEnabled;
+uniform float uFogDistance;
+uniform float uFogOpacity;
+uniform vec3 uFogColor;          // Linear RGB
+uniform float uExposure;
+uniform vec3 uSkyZenithLinear;
+uniform vec3 uSkyGroundLinear;
+uniform vec3 uRimWarmColor;      // Linear RGB
+uniform float uRimWarmStrength;
 
 uniform int uLightCount;
 uniform vec3 uLightPos[4];
@@ -221,6 +245,7 @@ uniform int uLightType[4];       // 0 = Point, 1 = Directional, 2 = Spot
 out vec4 fragColor;
 
 const float PI = 3.14159265359;
+const vec3 SELECTION_ORANGE_SRGB = vec3(0.98, 0.52, 0.10);
 
 vec3 srgbToLinear(vec3 c) {
     return pow(max(c, vec3(0.0)), vec3(2.2));
@@ -237,6 +262,15 @@ vec3 acesToneMap(vec3 x) {
     const float d = 0.59;
     const float e = 0.14;
     return clamp((x * (a * x + b)) / (x * (c * x + d) + e), 0.0, 1.0);
+}
+
+vec3 applyAtmosphericFog(vec3 linearColor) {
+    if (uFogEnabled == 0 || uFogOpacity <= 0.005) return linearColor;
+    float dist = length(uCameraPos - vWorldPos);
+    float fogStart = uFogDistance * 0.22;
+    float fogFactor = clamp((dist - fogStart) / max(uFogDistance, 4.0), 0.0, 1.0);
+    fogFactor = fogFactor * fogFactor * clamp(uFogOpacity, 0.0, 0.72);
+    return mix(linearColor, uFogColor, fogFactor);
 }
 
 // Cook-Torrance GGX PBR functions
@@ -303,10 +337,9 @@ float computeShadowFactor(vec4 lightSpacePos, vec3 N, vec3 lightDir) {
         }
     }
     shadow /= 9.0;
-    // Fade smoothly near shadow frustum edges
     vec2 edge = smoothstep(vec2(0.0), vec2(0.06), projCoords.xy) * smoothstep(vec2(0.0), vec2(0.06), 1.0 - projCoords.xy);
     float fade = edge.x * edge.y;
-    return 1.0 - shadow * fade * 0.62;
+    return 1.0 - shadow * fade * 0.58;
 }
 
 void main() {
@@ -318,6 +351,9 @@ void main() {
     vec3 N = normalize(vWorldNormal);
     if (!gl_FrontFacing) N = -N;
     vec3 V = normalize(uCameraPos - vWorldPos);
+    float NdotV = max(dot(N, V), 0.001);
+    float fresnelRim = pow(1.0 - NdotV, 2.8);
+    vec3 selectionOrange = srgbToLinear(SELECTION_ORANGE_SRGB);
 
     // Onion-skinning translucent ghost silhouette pass
     if (uGhostAlpha > 0.001) {
@@ -329,21 +365,58 @@ void main() {
 
     vec2 tiledUv = vTexCoord * uUvScale;
 
+    // Decode sRGB inputs into linear space before lighting
+    vec3 baseLinear = srgbToLinear((uUseVertexColors == 1) ? vVertexColor : uBaseColor);
+    vec3 emissionLinear = srgbToLinear(uEmissionColor) * uEmissionStrength;
+
+    // Sample albedo / media plane texture & evaluate BLACK / GREEN chroma-key transparency
+    vec3 albedo = baseLinear;
+    if (uHasTexture == 1) {
+        vec4 texSample = texture(uTexture, tiledUv);
+        alpha *= texSample.a;
+        if (uChromaKeyMode == 1) {
+            // BLACK-KEY (for fire, smoke, sparks, magic VFX planes)
+            float luma = dot(texSample.rgb, vec3(0.299, 0.587, 0.114));
+            float t = max(uChromaThreshold, 0.04);
+            alpha *= smoothstep(t * 0.45, t * 1.45, luma);
+        } else if (uChromaKeyMode == 2) {
+            // GREEN-SCREEN chroma key
+            float greenDom = texSample.g - max(texSample.r, texSample.b);
+            float t = max(uChromaThreshold, 0.04);
+            alpha *= (1.0 - smoothstep(t * 0.35, t * 1.35, greenDom));
+        }
+        if (alpha < 0.015) {
+            discard;
+        }
+        albedo = srgbToLinear(texSample.rgb) * albedo;
+    }
+
+    float exposure = clamp(uExposure, 0.35, 2.8);
+
+    // 1. UNLIT Mode (Material unlit toggle, Media/VFX planes, Distant Horizon Hills)
+    if (uUnlit == 1) {
+        vec3 unlitLinear = albedo * max(uEmissiveBoost, 1.0) + emissionLinear;
+        if (uIsSelected == 1) {
+            unlitLinear += selectionOrange * (0.18 + fresnelRim * 0.72);
+        }
+        unlitLinear = applyAtmosphericFog(unlitLinear);
+        fragColor = vec4(linearToSrgb(acesToneMap(unlitLinear * exposure)), alpha);
+        return;
+    }
+
     // Normal map perturbation (active in Material and Toon modes)
     if (uShadingMode != 0 && uHasNormalMap == 1 && uNormalStrength > 0.001) {
         vec3 normalSample = texture(uNormalMap, tiledUv).rgb;
         N = perturbNormal(N, vWorldPos, tiledUv, normalSample, uNormalStrength);
+        NdotV = max(dot(N, V), 0.001);
+        fresnelRim = pow(1.0 - NdotV, 2.8);
     }
 
-    // 1. Decode sRGB inputs into linear space before lighting
-    vec3 baseLinear = srgbToLinear((uUseVertexColors == 1) ? vVertexColor : uBaseColor);
-    vec3 emissionLinear = srgbToLinear(uEmissionColor) * uEmissionStrength;
-
     // Subtle ground contact ambient occlusion so characters & props sit grounded on the stage
-    float groundContactAo = mix(0.76, 1.0, smoothstep(0.0, 0.36, max(vLocalHeight, 0.0)));
+    float groundContactAo = mix(0.78, 1.0, smoothstep(0.0, 0.36, max(vLocalHeight, 0.0)));
     float shadowVis = computeShadowFactor(vLightSpacePos, N, normalize(uShadowLightDir));
 
-    // 2. SOLID Clay Mode (uShadingMode == 0): neutral Blender-style sculpted clay matcap, distinct from Material
+    // 2. SOLID Clay Mode (uShadingMode == 0): neutral Blender-style sculpted clay matcap
     if (uShadingMode == 0) {
         vec3 clayLinear = srgbToLinear(vec3(0.68, 0.71, 0.76));
         vec3 keyL = normalize(vec3(0.45, 0.80, 0.55));
@@ -351,23 +424,16 @@ void main() {
         float ndl1 = max(dot(N, keyL), 0.0);
         float ndl2 = max(dot(N, fillL), 0.0);
         float hemi = N.y * 0.5 + 0.5;
-        vec3 amb = mix(vec3(0.08, 0.09, 0.12), vec3(0.26, 0.28, 0.32), hemi);
+        vec3 amb = mix(vec3(0.10, 0.11, 0.14), vec3(0.30, 0.32, 0.36), hemi);
         vec3 H = normalize(keyL + V);
         float claySpec = pow(max(dot(N, H), 0.0), 28.0) * 0.06;
-        vec3 clayLit = clayLinear * (amb + ndl1 * 0.88 * shadowVis + ndl2 * 0.24) * groundContactAo + vec3(claySpec);
+        vec3 clayLit = clayLinear * (amb + ndl1 * 0.88 * shadowVis + ndl2 * 0.26) * groundContactAo + vec3(claySpec);
         if (uIsSelected == 1) {
-            float rim = pow(1.0 - max(dot(N, V), 0.0), 2.6);
-            clayLit += srgbToLinear(vec3(0.13, 0.83, 0.93)) * rim * 0.55;
+            clayLit += selectionOrange * (0.08 + fresnelRim * 0.75);
         }
-        fragColor = vec4(linearToSrgb(acesToneMap(clayLit)), alpha);
+        clayLit = applyAtmosphericFog(clayLit);
+        fragColor = vec4(linearToSrgb(acesToneMap(clayLit * exposure)), alpha);
         return;
-    }
-
-    // Material / Toon albedo in linear space
-    vec3 albedo = baseLinear;
-    if (uHasTexture == 1) {
-        vec3 texLinear = srgbToLinear(texture(uTexture, tiledUv).rgb);
-        albedo = texLinear * albedo;
     }
 
     // Sample PBR Roughness & Metallic channel maps (stored linearly)
@@ -382,19 +448,18 @@ void main() {
         metal = clamp(mSample * max(metal, 0.25), 0.0, 1.0);
     }
     float sss = clamp(uSubsurface, 0.0, 1.0);
-    float NdotV = max(dot(N, V), 0.001);
 
-    // 3. Pro Toon / Cel Shading Mode (uShadingMode == 3): respects actual light colors, types, intensities & shadows
+    // 3. Pro Toon / Cel Shading Mode (uShadingMode == 3)
     if (uShadingMode == 3) {
-        vec3 celAccum = albedo * vec3(0.16, 0.18, 0.22) * groundContactAo;
+        vec3 celAccum = albedo * vec3(0.20, 0.22, 0.26) * groundContactAo;
         int count = clamp(uLightCount, 0, 4);
         if (count == 0) {
-            vec3 L = normalize(vec3(0.45, 0.82, 0.58));
+            vec3 L = normalize(uShadowLightDir);
             float ndl = dot(N, L) * shadowVis;
-            float band = (ndl > 0.50) ? 1.05 : ((ndl > 0.08) ? 0.65 : 0.25);
+            float band = (ndl > 0.50) ? 1.05 : ((ndl > 0.08) ? 0.65 : 0.28);
             vec3 H = normalize(L + V);
             float toonSpec = smoothstep(0.91, 0.95, max(dot(N, H), 0.0)) * (1.0 - rough * 0.7) * 0.35;
-            celAccum += (albedo * band + vec3(toonSpec)) * 1.1;
+            celAccum += (albedo * band + vec3(toonSpec)) * 1.15;
         } else {
             for (int i = 0; i < count; i++) {
                 vec3 L;
@@ -415,7 +480,7 @@ void main() {
                 }
                 float sVis = (i == 0) ? shadowVis : 1.0;
                 float ndl = dot(N, L) * sVis;
-                float band = (ndl > 0.48) ? 1.05 : ((ndl > 0.08) ? 0.62 : 0.20);
+                float band = (ndl > 0.48) ? 1.05 : ((ndl > 0.08) ? 0.62 : 0.22);
                 vec3 H = normalize(L + V);
                 float toonSpec = smoothstep(0.90, 0.95, max(dot(N, H), 0.0)) * (1.0 - rough * 0.72) * 0.38;
                 vec3 lCol = srgbToLinear(uLightColor[i]) * uLightIntensity[i] * atten;
@@ -425,37 +490,44 @@ void main() {
         }
         float ink = smoothstep(0.16, 0.28, NdotV);
         vec3 celCol = (celAccum + emissionLinear) * mix(0.12, 1.0, ink);
+        celCol += uRimWarmColor * fresnelRim * uRimWarmStrength * 0.45;
         if (uIsSelected == 1) {
-            float rim = pow(1.0 - NdotV, 2.6);
-            celCol += srgbToLinear(vec3(0.13, 0.83, 0.93)) * rim * 0.65;
+            celCol += selectionOrange * (0.10 + fresnelRim * 0.85);
         }
-        fragColor = vec4(linearToSrgb(acesToneMap(celCol)), alpha);
+        celCol = applyAtmosphericFog(celCol);
+        fragColor = vec4(linearToSrgb(acesToneMap(celCol * exposure)), alpha);
         return;
     }
 
     // 4. Physically Accurate PBR Metallic-Roughness Shading (uShadingMode == 1)
     vec3 F0 = mix(vec3(0.04), albedo, metal);
-    vec3 sssTint = vec3(0.95, 0.28, 0.16); // Linear warm skin scatter tint
+    vec3 sssTint = vec3(0.95, 0.28, 0.16);
 
-    // Studio procedural IBL hemisphere diffuse + specular reflection so metals & dielectrics look grounded
+    // Sky-adaptive procedural IBL hemisphere diffuse + specular reflection + optional Reflection Map
     float hemi = N.y * 0.5 + 0.5;
-    vec3 envDiffuse = mix(vec3(0.045, 0.052, 0.075), vec3(0.22, 0.26, 0.34), hemi);
+    vec3 envDiffuse = mix(max(uSkyGroundLinear, vec3(0.08, 0.09, 0.12)), max(uSkyZenithLinear, vec3(0.26, 0.30, 0.38)), hemi);
     vec3 R = reflect(-V, N);
     float rHemi = R.y * 0.5 + 0.5;
-    vec3 envSpecColor = mix(vec3(0.05, 0.06, 0.09), vec3(0.42, 0.48, 0.62), smoothstep(0.15, 0.85, rHemi));
-    // Studio softbox overhead highlight in procedural reflection
-    float softbox = smoothstep(0.65, 0.96, max(dot(R, normalize(vec3(0.35, 0.85, 0.40))), 0.0));
+    vec3 envSpecColor = mix(max(uSkyGroundLinear * 0.85, vec3(0.06, 0.07, 0.10)), max(uSkyZenithLinear * 1.45, vec3(0.45, 0.50, 0.64)), smoothstep(0.15, 0.85, rHemi));
+
+    if (uHasReflectionMap == 1) {
+        vec2 reflUv = vec2(atan(R.z, R.x) / (2.0 * PI) + 0.5, acos(clamp(R.y, -1.0, 1.0)) / PI);
+        vec3 reflSample = srgbToLinear(texture(uReflectionMap, reflUv).rgb);
+        envSpecColor = mix(envSpecColor, reflSample * 1.6, 0.78);
+    }
+
+    float softbox = smoothstep(0.65, 0.96, max(dot(R, normalize(uShadowLightDir)), 0.0));
     envSpecColor += vec3(0.55, 0.58, 0.65) * softbox * (1.0 - rough * 0.85);
 
     vec3 F_env = fresnelSchlickRoughness(NdotV, F0, rough);
     vec3 kD_env = (vec3(1.0) - F_env) * (1.0 - metal);
-    vec3 ambient = (kD_env * albedo * envDiffuse + F_env * envSpecColor * (1.0 - rough * 0.65)) * groundContactAo;
+    vec3 ambient = (kD_env * albedo * envDiffuse + F_env * envSpecColor * (1.0 - rough * 0.62)) * groundContactAo;
 
     vec3 Lo = vec3(0.0);
     int count = clamp(uLightCount, 0, 4);
 
     if (count == 0) {
-        vec3 L = normalize(vec3(0.45, 0.82, 0.58));
+        vec3 L = normalize(uShadowLightDir);
         vec3 H = normalize(V + L);
         float NdotL = max(dot(N, L), 0.0);
         float HdotV = max(dot(H, V), 0.0);
@@ -464,7 +536,7 @@ void main() {
         vec3 F = fresnelSchlick(HdotV, F0);
         vec3 spec = (D * G * F) / max(4.0 * NdotV * max(NdotL, 0.001), 0.001);
         vec3 kD = (vec3(1.0) - F) * (1.0 - metal);
-        vec3 radiance = vec3(2.1) * shadowVis;
+        vec3 radiance = vec3(2.25) * shadowVis;
         Lo += (kD * albedo / PI + spec) * radiance * NdotL;
         if (sss > 0.01) {
             float rawDot = dot(N, L);
@@ -477,7 +549,6 @@ void main() {
             vec3 L;
             float atten = 1.0;
             if (uLightType[i] == 1) {
-                // DIRECTIONAL light: direction derived from light's transform.rotation
                 L = normalize(-uLightDir[i]);
             } else {
                 vec3 toL = uLightPos[i] - vWorldPos;
@@ -487,7 +558,6 @@ void main() {
                 float rangeFalloff = clamp(1.0 - pow(dist / range, 4.0), 0.0, 1.0);
                 atten = (rangeFalloff * rangeFalloff) / (1.0 + 0.06 * dist + 0.032 * dist * dist);
                 if (uLightType[i] == 2) {
-                    // SPOT light: uses actual spotlight direction and inner/outer cone cosines
                     vec3 spotDir = normalize(uLightDir[i]);
                     float cosAng = dot(-L, spotDir);
                     atten *= smoothstep(uLightSpotCos[i].y, uLightSpotCos[i].x, cosAng);
@@ -507,7 +577,7 @@ void main() {
             vec3 kD = (vec3(1.0) - F) * (1.0 - metal);
 
             float sVis = (i == 0) ? shadowVis : 1.0;
-            vec3 radiance = srgbToLinear(uLightColor[i]) * (uLightIntensity[i] * 1.45) * atten * sVis;
+            vec3 radiance = srgbToLinear(uLightColor[i]) * (uLightIntensity[i] * 1.48) * atten * sVis;
 
             Lo += (kD * albedo / PI + specular) * radiance * NdotL * groundContactAo;
 
@@ -521,17 +591,23 @@ void main() {
 
     vec3 lit = ambient + Lo + emissionLinear;
 
-    // Subtle selection cyan rim highlight in editor (never overpowers PBR materials)
-    float fresnelRim = pow(1.0 - NdotV, 3.0);
+    // Warm sunset / sky atmospheric rim lighting
+    if (uRimWarmStrength > 0.005) {
+        lit += uRimWarmColor * fresnelRim * uRimWarmStrength * (0.45 + 0.55 * max(dot(N, normalize(uShadowLightDir)), 0.0));
+    }
+
     if (sss > 0.05) {
         lit += sssTint * albedo * fresnelRim * sss * 0.14;
     }
+
+    // Crisp orange selection rim highlight in editor
     if (uIsSelected == 1) {
-        lit += srgbToLinear(vec3(0.13, 0.83, 0.93)) * fresnelRim * 0.48;
+        lit += selectionOrange * (0.07 + fresnelRim * 0.78);
     }
 
-    // ACES Filmic tone mapping in linear space -> sRGB gamma encoding
-    vec3 mapped = acesToneMap(lit);
+    // Atmospheric distance horizon fog -> Exposure -> ACES Filmic tone mapping -> sRGB gamma encoding
+    lit = applyAtmosphericFog(lit);
+    vec3 mapped = acesToneMap(lit * exposure);
     vec3 srgbOut = linearToSrgb(mapped);
     fragColor = vec4(srgbOut, alpha);
 }

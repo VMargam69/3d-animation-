@@ -18,8 +18,9 @@ import com.example.engine.animation.PreviewAngleTab
 import com.example.engine.animation.SpeakingMode
 import com.example.engine.animation.UniversalBoneMapper
 import com.example.engine.audio.TimelineAudioManager
-import com.example.engine.filament.FilamentMaterialProfile
-import com.example.engine.filament.SkyEnvironmentManager
+import com.example.engine.gl.PbrMaterialProfile
+import com.example.engine.gl.ShaderLibrary
+import com.example.engine.gl.SkyEnvironmentManager
 import com.example.engine.gl.SkinTextureGenerator
 import com.example.engine.io.GlbExporter
 import com.example.engine.io.MediaPlaneManager
@@ -1137,32 +1138,43 @@ class ExampleUnitTest {
     }
 
     @Test
-    fun phaseAFilamentMaterialProfilesAndKurtaDrapeWeightsPreventClipping() {
-        // 1. Filament PBR material profile mapping (transparency, cull mode, unlit, pixelBlend, reflection map)
+    fun openGlPbrMaterialProfilesShadersAndKurtaDrapeWeightsPreventClipping() {
+        // 1. OpenGL ES 3.0 PBR material profile mapping (transparency, cull mode, unlit, pixelBlend, reflection map)
         val glassMat = MaterialData(
             name = "Clear Glass",
             baseColor = 0xFF67E8F9,
             metallic = 0.05f,
-            roughness = 0.02f, // Should clamp safely to >= 0.04 for Filament GGX stability
+            roughness = 0.02f, // Should clamp safely to >= 0.04 for GGX stability
             opacity = 0.42f,
             cullMode = CullMode.NONE,
             pixelBlend = false,
             reflectionMapPath = "/tmp/refl.png"
         )
-        val glassProfile = FilamentMaterialProfile.fromMaterialData(glassMat)
+        val glassProfile = PbrMaterialProfile.fromMaterialData(glassMat)
         assertTrue("Glass opacity < 0.99 must flag transparent", glassProfile.isTransparent)
         assertTrue("CullMode.NONE must set doubleSided", glassProfile.doubleSided)
         assertFalse("pixelBlend = false must map to nearest filtering", glassProfile.pixelBlendLinear)
-        assertTrue("Roughness must clamp to Filament safe minimum 0.04", glassProfile.roughness >= 0.04f)
+        assertTrue("Roughness must clamp to GGX safe minimum 0.04", glassProfile.roughness >= 0.04f)
         assertTrue("Reflection map path must be detected", glassProfile.hasReflectionTexture)
 
-        val unlitChroma = FilamentMaterialProfile.fromMaterialData(
+        val unlitChroma = PbrMaterialProfile.fromMaterialData(
             MaterialData(unlit = true, cullMode = CullMode.BACK),
             hasChromaKey = true
         )
         assertTrue(unlitChroma.isUnlit)
         assertTrue(unlitChroma.isTransparent)
         assertTrue(unlitChroma.doubleSided)
+
+        // Verify OpenGL ES 3.0 fragment shader includes all Pro Studio rendering capabilities
+        val frag = ShaderLibrary.MESH_FRAGMENT_SHADER
+        assertTrue("Shader must include sRGB->linear decoding", frag.contains("srgbToLinear"))
+        assertTrue("Shader must include ACES tone mapping", frag.contains("acesToneMap"))
+        assertTrue("Shader must include linear->sRGB gamma encoding", frag.contains("linearToSrgb"))
+        assertTrue("Shader must include reflection map sampling", frag.contains("uReflectionMap"))
+        assertTrue("Shader must include unlit mode", frag.contains("uUnlit"))
+        assertTrue("Shader must include BLACK/GREEN chroma key", frag.contains("uChromaKeyMode"))
+        assertTrue("Shader must include atmospheric horizon fog", frag.contains("applyAtmosphericFog"))
+        assertTrue("Shader must include crisp orange selection highlight", frag.contains("SELECTION_ORANGE_SRGB"))
 
         // 2. Desi Hero Kurta/Tunic thigh-drape weighting prevents thighs clipping through lower kurta hem
         val aarav = CharacterMeshBuilder.buildRiggedCharacterNode(
@@ -1348,7 +1360,7 @@ class ExampleUnitTest {
     }
 
     @Test
-    fun filamentLightingBrightExposureAndBackdropSyncRegressionTest() {
+    fun openGlSkyLightingBrightExposureAndBackdropSyncRegressionTest() {
         // 1. Forest Meadow backdrop with default SkyEnvironmentConfig resolves to Bright Daylight
         val resolvedForest = SkyEnvironmentManager.resolveEffectiveSkyConfig(
             SkyEnvironmentConfig(),

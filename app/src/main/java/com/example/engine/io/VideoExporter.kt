@@ -21,7 +21,6 @@ import android.provider.MediaStore
 import android.view.Surface
 import com.example.engine.animation.AnimationEvaluator
 import com.example.engine.audio.TimelineAudioManager
-import com.example.engine.filament.FilamentSceneRenderer
 import com.example.engine.gl.GlSceneRenderer
 import com.example.engine.gl.RenderConfig
 import com.example.engine.model.ExportResolution
@@ -110,10 +109,7 @@ object VideoExporter {
                 var eglDisplay: EGLDisplay = EGL14.EGL_NO_DISPLAY
                 var eglContext: EGLContext = EGL14.EGL_NO_CONTEXT
                 var eglSurface: EGLSurface = EGL14.EGL_NO_SURFACE
-                val glFallbackRenderer = GlSceneRenderer()
-                var filamentExporter: FilamentSceneRenderer? = null
-                var filamentSwapChain: com.google.android.filament.SwapChain? = null
-                var usingFilament = false
+                val glRenderer = GlSceneRenderer()
 
                 try {
                     val caps = runCatching {
@@ -141,42 +137,23 @@ object VideoExporter {
                     inputSurface = encoder.createInputSurface()
                     encoder.start()
 
-                    // Try Google Filament offscreen SwapChain directly onto MediaCodec Surface first
-                    if (FilamentSceneRenderer.isNativeFilamentAvailable()) {
-                        val fRen = FilamentSceneRenderer()
-                        if (fRen.initEngine()) {
-                            val fSwap = fRen.createExportSwapChain(inputSurface)
-                            if (fSwap != null) {
-                                filamentExporter = fRen
-                                filamentSwapChain = fSwap
-                                usingFilament = true
-                            } else {
-                                fRen.release()
-                            }
-                        } else {
-                            fRen.release()
-                        }
+                    // Native offscreen EGL14 + OpenGL ES 3.0 hardware-accelerated rendering onto MediaCodec Surface
+                    eglDisplay = EGL14.eglGetDisplay(EGL14.EGL_DEFAULT_DISPLAY)
+                    val version = IntArray(2)
+                    if (!EGL14.eglInitialize(eglDisplay, version, 0, version, 1)) {
+                        error("Failed to initialize offscreen EGL14 display")
                     }
-
-                    // Fallback to proven EGL14 + OpenGL ES 3.0 if Filament unavailable
-                    if (!usingFilament) {
-                        eglDisplay = EGL14.eglGetDisplay(EGL14.EGL_DEFAULT_DISPLAY)
-                        val version = IntArray(2)
-                        if (!EGL14.eglInitialize(eglDisplay, version, 0, version, 1)) {
-                            error("Failed to initialize offscreen EGL14 display")
-                        }
-                        val eglConfig = chooseBestOffscreenEglConfig(eglDisplay, forRecordableWindow = true)
-                            ?: error("Unable to find recordable EGL config for video export")
-                        val ctxAttribs = intArrayOf(EGL14.EGL_CONTEXT_CLIENT_VERSION, 3, EGL14.EGL_NONE)
-                        eglContext = EGL14.eglCreateContext(eglDisplay, eglConfig, EGL14.EGL_NO_CONTEXT, ctxAttribs, 0)
-                        if (eglContext == EGL14.EGL_NO_CONTEXT) error("Failed to create OpenGL ES 3.0 export context")
-                        eglSurface = EGL14.eglCreateWindowSurface(eglDisplay, eglConfig, inputSurface, intArrayOf(EGL14.EGL_NONE), 0)
-                        if (eglSurface == EGL14.EGL_NO_SURFACE) error("Failed to create encoder EGL window surface")
-                        if (!EGL14.eglMakeCurrent(eglDisplay, eglSurface, eglSurface, eglContext)) {
-                            error("Failed to bind offscreen EGL surface")
-                        }
-                        glFallbackRenderer.initGl()
+                    val eglConfig = chooseBestOffscreenEglConfig(eglDisplay, forRecordableWindow = true)
+                        ?: error("Unable to find recordable EGL config for video export")
+                    val ctxAttribs = intArrayOf(EGL14.EGL_CONTEXT_CLIENT_VERSION, 3, EGL14.EGL_NONE)
+                    eglContext = EGL14.eglCreateContext(eglDisplay, eglConfig, EGL14.EGL_NO_CONTEXT, ctxAttribs, 0)
+                    if (eglContext == EGL14.EGL_NO_CONTEXT) error("Failed to create OpenGL ES 3.0 export context")
+                    eglSurface = EGL14.eglCreateWindowSurface(eglDisplay, eglConfig, inputSurface, intArrayOf(EGL14.EGL_NONE), 0)
+                    if (eglSurface == EGL14.EGL_NO_SURFACE) error("Failed to create encoder EGL window surface")
+                    if (!EGL14.eglMakeCurrent(eglDisplay, eglSurface, eglSurface, eglContext)) {
+                        error("Failed to bind offscreen EGL surface")
                     }
+                    glRenderer.initGl()
 
                     val activeMuxer = MediaMuxer(tempFile.absolutePath, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
                     muxer = activeMuxer
@@ -237,36 +214,20 @@ object VideoExporter {
                         val frameNum = (startF + i).toFloat()
                         val evaluated = AnimationEvaluator.evaluate(scene, frameNum)
                         val ptsNs = i * nsPerFrame
-                        if (usingFilament && filamentExporter != null && filamentSwapChain != null) {
-                            filamentExporter.renderExportFrame(
-                                exportSwapChain = filamentSwapChain,
-                                width = encWidth,
-                                height = encHeight,
-                                cfg = baseConfig,
-                                evaluated = evaluated,
-                                timestampNanos = ptsNs
-                            )
-                        } else {
-                            glFallbackRenderer.renderSceneFrame(encWidth, encHeight, baseConfig, evaluated, forExport = true)
-                            EGLExt.eglPresentationTimeANDROID(eglDisplay, eglSurface, ptsNs)
-                            EGL14.eglSwapBuffers(eglDisplay, eglSurface)
-                        }
+                        glRenderer.renderSceneFrame(encWidth, encHeight, baseConfig, evaluated, forExport = true)
+                        EGLExt.eglPresentationTimeANDROID(eglDisplay, eglSurface, ptsNs)
+                        EGL14.eglSwapBuffers(eglDisplay, eglSurface)
                         drainEncoder(false)
                         onProgress((i + 1).toFloat() / totalFrames.toFloat())
                     }
                     drainEncoder(true)
                 } finally {
-                    if (usingFilament) {
-                        filamentExporter?.destroyExportSwapChain(filamentSwapChain)
-                        filamentExporter?.release()
-                    } else {
-                        glFallbackRenderer.releaseGl()
-                        if (eglDisplay != EGL14.EGL_NO_DISPLAY) {
-                            EGL14.eglMakeCurrent(eglDisplay, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_CONTEXT)
-                            if (eglSurface != EGL14.EGL_NO_SURFACE) EGL14.eglDestroySurface(eglDisplay, eglSurface)
-                            if (eglContext != EGL14.EGL_NO_CONTEXT) EGL14.eglDestroyContext(eglDisplay, eglContext)
-                            EGL14.eglTerminate(eglDisplay)
-                        }
+                    glRenderer.releaseGl()
+                    if (eglDisplay != EGL14.EGL_NO_DISPLAY) {
+                        EGL14.eglMakeCurrent(eglDisplay, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_CONTEXT)
+                        if (eglSurface != EGL14.EGL_NO_SURFACE) EGL14.eglDestroySurface(eglDisplay, eglSurface)
+                        if (eglContext != EGL14.EGL_NO_CONTEXT) EGL14.eglDestroyContext(eglDisplay, eglContext)
+                        EGL14.eglTerminate(eglDisplay)
                     }
                     runCatching { encoder.stop() }
                     runCatching { encoder.release() }

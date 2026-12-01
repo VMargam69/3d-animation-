@@ -231,7 +231,7 @@ fun MaterialStripPanel(
                 }
             }
 
-            // 3. Live Filament PBR Property Controls
+            // 3. Live OpenGL ES 3.0 PBR Property Controls
             when (activeTab) {
                 MatPropTab.COLOR -> {
                     Row(

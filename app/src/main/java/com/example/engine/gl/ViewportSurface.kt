@@ -2,10 +2,8 @@ package com.example.engine.gl
 
 import android.annotation.SuppressLint
 import android.opengl.GLSurfaceView
-import android.view.Choreographer
 import android.view.MotionEvent
 import android.view.ScaleGestureDetector
-import android.view.SurfaceView
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -21,16 +19,15 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.example.engine.animation.AnimationEvaluator
-import com.example.engine.filament.FilamentSceneRenderer
-import com.example.engine.filament.GizmoAxisHit
 import com.example.engine.model.IkLimb
 import com.example.engine.model.TransformTool
 import com.example.engine.model.Vec3
 import kotlin.math.hypot
 
 /**
- * High-performance Google Filament PBR 3D Viewport Surface (with automatic graceful OpenGL ES 3.0
- * fallback on headless/Robolectric or legacy devices lacking native Filament `.so` support).
+ * Lightweight, native OpenGL ES 3.0 3D Viewport Surface backed by [GlSceneRenderer].
+ * Handles EGL context preservation/recovery across lifecycle pauses & rotation and full
+ * multi-touch viewport camera + 3D Gizmo + IK manipulation.
  *
  * Touch gesture contract:
  * - 1-finger tap: Pick object / bone / IK handle
@@ -69,151 +66,73 @@ fun ViewportSurface(
     val latestConfig by rememberUpdatedState(renderConfig)
     val lifecycleOwner = LocalLifecycleOwner.current
 
-    val useFilament = remember { FilamentSceneRenderer.isNativeFilamentAvailable() }
+    val glRenderer = remember { GlSceneRenderer() }
+    var glSurfaceRef by remember { mutableStateOf<GLSurfaceView?>(null) }
 
-    if (useFilament) {
-        val filamentRenderer = remember { FilamentSceneRenderer() }
-        var surfaceViewRef by remember { mutableStateOf<SurfaceView?>(null) }
-        var isResumed by remember { mutableStateOf(true) }
-
-        filamentRenderer.config = renderConfig
-
-        DisposableEffect(lifecycleOwner, filamentRenderer) {
-            val choreographer = Choreographer.getInstance()
-            val frameCallback = object : Choreographer.FrameCallback {
-                override fun doFrame(frameTimeNanos: Long) {
-                    if (isResumed) {
-                        filamentRenderer.renderLiveFrame(frameTimeNanos)
-                        choreographer.postFrameCallback(this)
-                    }
+    DisposableEffect(lifecycleOwner, glSurfaceRef) {
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_RESUME -> {
+                    glSurfaceRef?.onResume()
+                    glSurfaceRef?.requestRender()
                 }
-            }
-            val observer = LifecycleEventObserver { _, event ->
-                when (event) {
-                    Lifecycle.Event.ON_RESUME -> {
-                        isResumed = true
-                        choreographer.removeFrameCallback(frameCallback)
-                        choreographer.postFrameCallback(frameCallback)
-                    }
-                    Lifecycle.Event.ON_PAUSE -> {
-                        isResumed = false
-                        choreographer.removeFrameCallback(frameCallback)
-                    }
-                    else -> Unit
-                }
-            }
-            lifecycleOwner.lifecycle.addObserver(observer)
-            choreographer.postFrameCallback(frameCallback)
-            onDispose {
-                isResumed = false
-                choreographer.removeFrameCallback(frameCallback)
-                lifecycleOwner.lifecycle.removeObserver(observer)
-                filamentRenderer.release()
-                surfaceViewRef = null
+                Lifecycle.Event.ON_PAUSE -> glSurfaceRef?.onPause()
+                else -> Unit
             }
         }
-
-        AndroidView(
-            modifier = modifier
-                .fillMaxSize()
-                .testTag("viewport_3d_surface"),
-            factory = { ctx ->
-                SurfaceView(ctx).apply {
-                    filamentRenderer.attachToSurfaceView(this)
-                    attachTouchController(
-                        view = this,
-                        getConfig = { latestConfig },
-                        pickGizmoAxis = { x, y -> filamentRenderer.pickGizmoAxisAtScreenPoint(x, y) },
-                        pickIk = { x, y -> filamentRenderer.pickIkHandleAtScreenPoint(x, y) },
-                        getIkWorldPos = { nId, limb -> filamentRenderer.getIkHandleWorldPos(nId, limb) },
-                        pickObject = { x, y -> filamentRenderer.pickAtScreenPoint(x, y) },
-                        projectScreenDrag = { anchor, dx, dy -> filamentRenderer.projectScreenDragToWorldPoint(anchor, dx, dy) },
-                        projectAxisDrag = { anchor, axis, dx, dy -> filamentRenderer.projectAxisDragDelta(anchor, axis, dx, dy) },
-                        onOrbit = { dy, dp -> latestOrbit(dy, dp) },
-                        onPan = { dx, dy -> latestPan(dx, dy) },
-                        onZoom = { z -> latestZoom(z) },
-                        onSelect = { nId, bId -> latestSelect(nId, bId) },
-                        onSelectIk = { nId, limb -> latestSelectIk(nId, limb) },
-                        onDragIk = { nId, limb, target -> latestDragIk(nId, limb, target) },
-                        onDragGizmo = { axis, tool, wDelta, dx, dy -> latestDragGizmo(axis, tool, wDelta, dx, dy) },
-                        onDoubleTap = { latestDoubleTap() },
-                        onHint = { latestGestureHint(it) },
-                        requestRender = {}
-                    )
-                    surfaceViewRef = this
-                }
-            },
-            update = {
-                filamentRenderer.config = renderConfig
-            }
-        )
-    } else {
-        // Headless / Robolectric / Legacy OpenGL ES 3.0 Fallback
-        val glRenderer = remember { GlSceneRenderer() }
-        var glSurfaceRef by remember { mutableStateOf<GLSurfaceView?>(null) }
-
-        DisposableEffect(lifecycleOwner, glSurfaceRef) {
-            val observer = LifecycleEventObserver { _, event ->
-                when (event) {
-                    Lifecycle.Event.ON_RESUME -> glSurfaceRef?.onResume()
-                    Lifecycle.Event.ON_PAUSE -> glSurfaceRef?.onPause()
-                    else -> Unit
-                }
-            }
-            lifecycleOwner.lifecycle.addObserver(observer)
-            onDispose {
-                lifecycleOwner.lifecycle.removeObserver(observer)
-                glSurfaceRef?.queueEvent { glRenderer.releaseGl() }
-                glSurfaceRef?.onPause()
-                glSurfaceRef = null
-            }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+            glSurfaceRef?.queueEvent { glRenderer.releaseGl() }
+            glSurfaceRef?.onPause()
+            glSurfaceRef = null
         }
-
-        AndroidView(
-            modifier = modifier
-                .fillMaxSize()
-                .testTag("viewport_3d_surface"),
-            factory = { ctx ->
-                GLSurfaceView(ctx).apply {
-                    setEGLContextClientVersion(3)
-                    setEGLConfigChooser(8, 8, 8, 8, 24, 0)
-                    preserveEGLContextOnPause = true
-                    setRenderer(glRenderer)
-                    renderMode = GLSurfaceView.RENDERMODE_WHEN_DIRTY
-                    attachTouchController(
-                        view = this,
-                        getConfig = { latestConfig },
-                        pickGizmoAxis = { _, _ -> GizmoAxisHit.NONE },
-                        pickIk = { x, y -> glRenderer.pickIkHandleAtScreenPoint(x, y) },
-                        getIkWorldPos = { nId, limb -> glRenderer.getIkHandleWorldPos(nId, limb) },
-                        pickObject = { x, y -> glRenderer.pickAtScreenPoint(x, y) },
-                        projectScreenDrag = { anchor, dx, dy -> glRenderer.projectScreenDragToWorldPoint(anchor, dx, dy) },
-                        projectAxisDrag = { _, _, _, _ -> Vec3.ZERO },
-                        onOrbit = { dy, dp -> latestOrbit(dy, dp) },
-                        onPan = { dx, dy -> latestPan(dx, dy) },
-                        onZoom = { z -> latestZoom(z) },
-                        onSelect = { nId, bId -> latestSelect(nId, bId) },
-                        onSelectIk = { nId, limb -> latestSelectIk(nId, limb) },
-                        onDragIk = { nId, limb, target -> latestDragIk(nId, limb, target) },
-                        onDragGizmo = { axis, tool, wDelta, dx, dy -> latestDragGizmo(axis, tool, wDelta, dx, dy) },
-                        onDoubleTap = { latestDoubleTap() },
-                        onHint = { latestGestureHint(it) },
-                        requestRender = { requestRender() }
-                    )
-                    glSurfaceRef = this
-                }
-            },
-            update = { view ->
-                glRenderer.config = renderConfig
-                view.renderMode = if (isPlaying) {
-                    GLSurfaceView.RENDERMODE_CONTINUOUSLY
-                } else {
-                    GLSurfaceView.RENDERMODE_WHEN_DIRTY
-                }
-                view.requestRender()
-            }
-        )
     }
+
+    AndroidView(
+        modifier = modifier
+            .fillMaxSize()
+            .testTag("viewport_3d_surface"),
+        factory = { ctx ->
+            GLSurfaceView(ctx).apply {
+                setEGLContextClientVersion(3)
+                setEGLConfigChooser(8, 8, 8, 8, 24, 0)
+                preserveEGLContextOnPause = true
+                setRenderer(glRenderer)
+                renderMode = GLSurfaceView.RENDERMODE_WHEN_DIRTY
+                attachTouchController(
+                    view = this,
+                    getConfig = { latestConfig },
+                    pickGizmoAxis = { x, y -> glRenderer.pickGizmoAxisAtScreenPoint(x, y) },
+                    pickIk = { x, y -> glRenderer.pickIkHandleAtScreenPoint(x, y) },
+                    getIkWorldPos = { nId, limb -> glRenderer.getIkHandleWorldPos(nId, limb) },
+                    pickObject = { x, y -> glRenderer.pickAtScreenPoint(x, y) },
+                    projectScreenDrag = { anchor, dx, dy -> glRenderer.projectScreenDragToWorldPoint(anchor, dx, dy) },
+                    projectAxisDrag = { anchor, axis, dx, dy -> glRenderer.projectAxisDragDelta(anchor, axis, dx, dy) },
+                    onOrbit = { dy, dp -> latestOrbit(dy, dp) },
+                    onPan = { dx, dy -> latestPan(dx, dy) },
+                    onZoom = { z -> latestZoom(z) },
+                    onSelect = { nId, bId -> latestSelect(nId, bId) },
+                    onSelectIk = { nId, limb -> latestSelectIk(nId, limb) },
+                    onDragIk = { nId, limb, target -> latestDragIk(nId, limb, target) },
+                    onDragGizmo = { axis, tool, wDelta, dx, dy -> latestDragGizmo(axis, tool, wDelta, dx, dy) },
+                    onDoubleTap = { latestDoubleTap() },
+                    onHint = { latestGestureHint(it) },
+                    requestRender = { requestRender() }
+                )
+                glSurfaceRef = this
+            }
+        },
+        update = { view ->
+            glRenderer.config = renderConfig
+            view.renderMode = if (isPlaying) {
+                GLSurfaceView.RENDERMODE_CONTINUOUSLY
+            } else {
+                GLSurfaceView.RENDERMODE_WHEN_DIRTY
+            }
+            view.requestRender()
+        }
+    )
 }
 
 @SuppressLint("ClickableViewAccessibility")

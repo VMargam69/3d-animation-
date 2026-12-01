@@ -1,4 +1,4 @@
-package com.example.engine.filament
+package com.example.engine.gl
 
 import com.example.engine.model.BackdropPreset
 import com.example.engine.model.MeshData
@@ -30,7 +30,7 @@ data class EvaluatedSkyLighting(
 
 /**
  * Offline procedural Sky, Sun, IBL, Horizon Fog, and Silhouetted Hills generator
- * wired into Google Filament's IndirectLight, Directional Sun Light, Skybox, and FogOptions.
+ * wired into OpenGL ES 3.0 Sky Dome, Directional Sun Light, Rim Lighting, and Atmospheric Fog.
  */
 object SkyEnvironmentManager {
 
@@ -71,7 +71,7 @@ object SkyEnvironmentManager {
         val elevRad = Math.toRadians(config.sunElevationDeg.coerceIn(4f, 88f).toDouble()).toFloat()
         val azimRad = Math.toRadians(config.sunAzimuthDeg.toDouble()).toFloat()
 
-        // Vector FROM origin TO sun, then negate to get incoming directional ray vector for Filament
+        // Vector FROM origin TO sun, then negate to get incoming directional ray vector
         val toSun = Vec3(
             cos(elevRad) * sin(azimRad),
             sin(elevRad),

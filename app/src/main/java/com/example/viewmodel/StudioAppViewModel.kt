@@ -14,8 +14,8 @@ import com.example.engine.animation.AnimationEvaluator
 import com.example.engine.animation.AnimationPresetInfo
 import com.example.engine.animation.IkSolver
 import com.example.engine.audio.TimelineAudioManager
-import com.example.engine.filament.GizmoAxisHit
-import com.example.engine.filament.SkyEnvironmentManager
+import com.example.engine.gl.GizmoAxisHit
+import com.example.engine.gl.SkyEnvironmentManager
 import com.example.engine.io.GlbExporter
 import com.example.engine.io.MediaPlaneManager
 import com.example.engine.io.ModelImporter
