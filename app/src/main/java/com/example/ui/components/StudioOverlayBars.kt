@@ -14,7 +14,11 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.text.font.FontWeight
+
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.RotateRight
@@ -113,34 +117,75 @@ fun FloatingTransformCoordinatePill(
         TransformTool.ROTATE -> transform.rotation
         TransformTool.SCALE -> transform.scale
     }
-    val unitSuffix = if (tool == TransformTool.ROTATE) "°" else ""
-    val toolPrefix = when (tool) {
-        TransformTool.MOVE -> "Pos"
-        TransformTool.ROTATE -> "Rot"
-        TransformTool.SCALE -> "Scl"
+    val unitSuffix = when (tool) {
+        TransformTool.MOVE -> "m"
+        TransformTool.ROTATE -> "°"
+        TransformTool.SCALE -> "×"
         TransformTool.SELECT -> ""
     }
+    val toolPrefix = when (tool) {
+        TransformTool.MOVE -> "Move"
+        TransformTool.ROTATE -> "Rot"
+        TransformTool.SCALE -> "Scale"
+        TransformTool.SELECT -> ""
+    }
+    val toolIcon = when (tool) {
+        TransformTool.MOVE -> Icons.Rounded.OpenWith
+        TransformTool.ROTATE -> Icons.AutoMirrored.Rounded.RotateRight
+        TransformTool.SCALE -> Icons.Rounded.AspectRatio
+        TransformTool.SELECT -> Icons.Rounded.OpenWith
+    }
+    val toolTint = when (tool) {
+        TransformTool.MOVE -> StudioCyan
+        TransformTool.ROTATE -> KeyframeAmber
+        TransformTool.SCALE -> ElectricIndigo
+        TransformTool.SELECT -> TextMuted
+    }
 
-    fun formatVal(v: Float): String =
-        if (tool == TransformTool.ROTATE) String.format(Locale.US, "%.1f°", v)
-        else String.format(Locale.US, "%.2f", v)
+    fun formatVal(v: Float): String = when (tool) {
+        TransformTool.ROTATE -> String.format(Locale.US, "%.1f°", v)
+        TransformTool.SCALE -> String.format(Locale.US, "%.2f×", v)
+        else -> String.format(Locale.US, "%.2fm", v)
+    }
 
     Surface(
         color = PanelNearBlack.copy(alpha = 0.88f),
-        shape = RoundedCornerShape(12.dp),
-        border = BorderStroke(1.dp, HairlineBorder),
+        shape = RoundedCornerShape(14.dp),
+        border = BorderStroke(1.dp, HairlineBorder.copy(alpha = 0.85f)),
+        shadowElevation = 4.dp,
         modifier = modifier.testTag("floating_xyz_coordinate_pill")
     ) {
         Row(
-            modifier = Modifier.padding(horizontal = 6.dp, vertical = 4.dp),
+            modifier = Modifier.padding(horizontal = 7.dp, vertical = 5.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(4.dp)
+            horizontalArrangement = Arrangement.spacedBy(5.dp)
         ) {
-            Text(
-                text = toolPrefix,
-                style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
-                color = TextMuted,
-                modifier = Modifier.padding(horizontal = 4.dp)
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                modifier = Modifier.padding(start = 3.dp, end = 2.dp)
+            ) {
+                Icon(
+                    imageVector = toolIcon,
+                    contentDescription = toolPrefix,
+                    tint = toolTint,
+                    modifier = Modifier.size(13.dp)
+                )
+                Text(
+                    text = toolPrefix,
+                    style = MaterialTheme.typography.labelSmall.copy(
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        letterSpacing = 0.3.sp
+                    ),
+                    color = TextSecondary
+                )
+            }
+            Box(
+                modifier = Modifier
+                    .width(1.dp)
+                    .height(16.dp)
+                    .background(HairlineBorder)
             )
             AxisValueChip(
                 axis = "X",
@@ -238,9 +283,9 @@ private fun AxisValueChip(
 ) {
     Surface(
         onClick = onClick,
-        shape = RoundedCornerShape(8.dp),
-        color = SurfaceCard,
-        border = BorderStroke(1.dp, accent.copy(alpha = 0.45f)),
+        shape = RoundedCornerShape(9.dp),
+        color = accent.copy(alpha = 0.12f),
+        border = BorderStroke(1.dp, accent.copy(alpha = 0.48f)),
         modifier = Modifier.height(30.dp).testTag(testTag)
     ) {
         Row(
@@ -248,14 +293,28 @@ private fun AxisValueChip(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(4.dp)
         ) {
+            Box(
+                modifier = Modifier
+                    .size(6.dp)
+                    .clip(CircleShape)
+                    .background(accent)
+            )
             Text(
                 text = axis,
-                style = MaterialTheme.typography.labelSmall.copy(fontFamily = MonoFontFamily, fontSize = 11.sp),
+                style = MaterialTheme.typography.labelSmall.copy(
+                    fontFamily = MonoFontFamily,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Bold
+                ),
                 color = accent
             )
             Text(
                 text = valueText,
-                style = MaterialTheme.typography.labelSmall.copy(fontFamily = MonoFontFamily, fontSize = 11.sp),
+                style = MaterialTheme.typography.labelSmall.copy(
+                    fontFamily = MonoFontFamily,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Medium
+                ),
                 color = TextPrimary,
                 maxLines = 1,
                 softWrap = false

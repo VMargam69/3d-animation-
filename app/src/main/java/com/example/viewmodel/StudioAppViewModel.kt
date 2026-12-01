@@ -611,7 +611,7 @@ class StudioAppViewModel(application: Application) : AndroidViewModel(applicatio
             primitiveKind = kind,
             transform = Transform3D(position = Vec3(0f, yOffset, 0f)),
             mesh = mesh,
-            material = MaterialData(name = "${kind.label} Mat", baseColor = 0xFFD2D5DA, roughness = 0.62f, metallic = 0.04f)
+            material = MaterialData(name = "${kind.label} Mat", baseColor = 0xFFDCDCDC, roughness = 0.72f, metallic = 0.0f)
         )
         mutateScene { it.copy(nodes = it.nodes + node) }
         selectNode(node.id)
@@ -2095,7 +2095,15 @@ class StudioAppViewModel(application: Application) : AndroidViewModel(applicatio
         notify("Detached from parent")
     }
 
-    fun applyGizmoDrag(axis: GizmoAxisHit, tool: TransformTool, worldDelta: Vec3, dpDx: Float, dpDy: Float) {
+    fun applyGizmoDrag(
+        axis: GizmoAxisHit,
+        tool: TransformTool,
+        worldDelta: Vec3,
+        dpDx: Float,
+        dpDy: Float,
+        rotateDegDelta: Float? = null,
+        signedAxisDelta: Float? = null
+    ) {
         val sel = selectedNode() ?: return
         if (isNodeLocked(sel.id)) return
         if (axis == GizmoAxisHit.EYE_LOOK_AT && sel.skeleton != null) {
@@ -2125,7 +2133,16 @@ class StudioAppViewModel(application: Application) : AndroidViewModel(applicatio
             val sx = sel.transform.scale.x.let { if (kotlin.math.abs(it) < 0.05f) 1f else it }
             val sy = sel.transform.scale.y.let { if (kotlin.math.abs(it) < 0.05f) 1f else it }
             val sz = sel.transform.scale.z.let { if (kotlin.math.abs(it) < 0.05f) 1f else it }
-            val localDelta = Vec3(worldDelta.x / sx, worldDelta.y / sy, worldDelta.z / sz)
+            val localDelta = if (signedAxisDelta != null) {
+                when (axis) {
+                    GizmoAxisHit.X -> Vec3(signedAxisDelta / sx, 0f, 0f)
+                    GizmoAxisHit.Y -> Vec3(0f, signedAxisDelta / sy, 0f)
+                    GizmoAxisHit.Z -> Vec3(0f, 0f, signedAxisDelta / sz)
+                    else -> Vec3(worldDelta.x / sx, worldDelta.y / sy, worldDelta.z / sz)
+                }
+            } else {
+                Vec3(worldDelta.x / sx, worldDelta.y / sy, worldDelta.z / sz)
+            }
             val sub = ui.editSubMode
             val elemIdx = ui.selectedElementIndex
             mutateScene(recordUndo = false) { doc ->
@@ -2144,7 +2161,7 @@ class StudioAppViewModel(application: Application) : AndroidViewModel(applicatio
                 cur.copy(position = cur.position + worldDelta)
             }
             tool == TransformTool.ROTATE -> {
-                val degDelta = (dpDx - dpDy) * 1.15f
+                val degDelta = rotateDegDelta ?: ((dpDx - dpDy) * 1.15f)
                 val dRot = when (axis) {
                     GizmoAxisHit.X -> Vec3(degDelta, 0f, 0f)
                     GizmoAxisHit.Y -> Vec3(0f, degDelta, 0f)
@@ -2154,8 +2171,8 @@ class StudioAppViewModel(application: Application) : AndroidViewModel(applicatio
                 cur.copy(rotation = cur.rotation + dRot)
             }
             tool == TransformTool.SCALE -> {
-                // Project along the dragged world axis so outward drag ALWAYS scales up from any orbit angle
-                val axisDelta = when (axis) {
+                // Use signed local-axis projection so outward drag ALWAYS scales up even on rotated objects
+                val axisDelta = signedAxisDelta ?: when (axis) {
                     GizmoAxisHit.X -> worldDelta.x
                     GizmoAxisHit.Y -> worldDelta.y
                     GizmoAxisHit.Z -> worldDelta.z

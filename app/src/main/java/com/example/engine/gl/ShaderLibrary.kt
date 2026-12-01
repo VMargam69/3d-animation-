@@ -138,38 +138,36 @@ void main() {
     vec3 viewDir = toCam / max(dist, 0.001);
 
     // Smooth radial & grazing-angle horizon dissolve (zero box cutoff, zero moire)
-    float radialFade = 1.0 - smoothstep(10.0, 44.0, dist);
-    float grazingFade = smoothstep(0.015, 0.14, abs(viewDir.y));
+    float radialFade = 1.0 - smoothstep(8.0, 38.0, dist);
+    float grazingFade = smoothstep(0.018, 0.16, abs(viewDir.y));
     float masterFade = radialFade * grazingFade;
 
-    // Dual-level studio grid: 1.0m major tiles + subtle 0.25m sub-tiles near camera
-    float majorLine = computeGridMask(xz, 1.15);
-    float minorFade = 1.0 - smoothstep(4.5, 16.0, dist);
-    float minorLine = computeGridMask(xz * 4.0, 0.90) * minorFade * 0.32;
+    // Ultra-clean 1.0m pro studio floor grid (no noisy sub-grid clutter)
+    float majorLine = computeGridMask(xz, 1.08);
 
-    // Subtle anti-aliased X (red) and Z (blue) origin axes embedded right on the studio floor
+    // Subtle short X (red) and Z (blue) origin orientation hints right near world center
     vec2 fw = max(fwidth(xz), vec2(0.0005));
-    float xAxisMask = (1.0 - clamp(abs(xz.y) / (fw.y * 1.45), 0.0, 1.0)) * (1.0 - smoothstep(6.0, 22.0, abs(xz.x)));
-    float zAxisMask = (1.0 - clamp(abs(xz.x) / (fw.x * 1.45), 0.0, 1.0)) * (1.0 - smoothstep(6.0, 22.0, abs(xz.y)));
+    float xAxisMask = (1.0 - clamp(abs(xz.y) / (fw.y * 1.25), 0.0, 1.0)) * (1.0 - smoothstep(1.2, 5.5, abs(xz.x)));
+    float zAxisMask = (1.0 - clamp(abs(xz.x) / (fw.x * 1.25), 0.0, 1.0)) * (1.0 - smoothstep(1.2, 5.5, abs(xz.y)));
 
-    vec3 gridCol = vec3(0.42, 0.42, 0.44);
-    float gridAlpha = max(majorLine * 0.30, minorLine) * masterFade;
+    vec3 gridCol = vec3(0.42, 0.42, 0.43);
+    float gridAlpha = majorLine * 0.28 * masterFade;
 
     vec3 lineCol = gridCol;
     float lineAlpha = gridAlpha;
     if (xAxisMask > 0.01) {
-        float a = xAxisMask * 0.56 * masterFade;
-        lineCol = mix(lineCol, vec3(0.84, 0.30, 0.30), clamp(xAxisMask, 0.0, 1.0));
+        float a = xAxisMask * 0.42 * masterFade;
+        lineCol = mix(lineCol, vec3(0.76, 0.32, 0.32), clamp(xAxisMask * 0.85, 0.0, 1.0));
         lineAlpha = max(lineAlpha, a);
     }
     if (zAxisMask > 0.01) {
-        float a = zAxisMask * 0.56 * masterFade;
-        lineCol = mix(lineCol, vec3(0.28, 0.48, 0.88), clamp(zAxisMask, 0.0, 1.0));
+        float a = zAxisMask * 0.42 * masterFade;
+        lineCol = mix(lineCol, vec3(0.32, 0.48, 0.82), clamp(zAxisMask * 0.85, 0.0, 1.0));
         lineAlpha = max(lineAlpha, a);
     }
 
     // Soft grounded contact shadow cast by selected props & characters onto the studio floor
-    float floorShadow = sampleFloorShadow(vLightSpacePos) * 0.30 * radialFade;
+    float floorShadow = sampleFloorShadow(vLightSpacePos) * 0.26 * radialFade;
 
     // Composite shadow darkness + anti-aliased grid lines over seamless studio canvas
     float outAlpha = clamp(max(lineAlpha, floorShadow), 0.0, 1.0);
@@ -751,11 +749,12 @@ void main() {
     vec3 sssTint = vec3(0.95, 0.28, 0.16);
 
     // Sky-adaptive procedural IBL hemisphere diffuse + specular reflection + optional Reflection Map
+    // Neutral studio minimums prevent any lavender/blue color cast on neutral grey/white clay materials
     float hemi = N.y * 0.5 + 0.5;
-    vec3 envDiffuse = mix(max(uSkyGroundLinear, vec3(0.08, 0.09, 0.12)), max(uSkyZenithLinear, vec3(0.26, 0.30, 0.38)), hemi);
+    vec3 envDiffuse = mix(max(uSkyGroundLinear, vec3(0.095, 0.095, 0.098)), max(uSkyZenithLinear, vec3(0.32, 0.32, 0.325)), hemi);
     vec3 R = reflect(-V, N);
     float rHemi = R.y * 0.5 + 0.5;
-    vec3 envSpecColor = mix(max(uSkyGroundLinear * 0.85, vec3(0.06, 0.07, 0.10)), max(uSkyZenithLinear * 1.45, vec3(0.45, 0.50, 0.64)), smoothstep(0.15, 0.85, rHemi));
+    vec3 envSpecColor = mix(max(uSkyGroundLinear * 0.85, vec3(0.07, 0.07, 0.075)), max(uSkyZenithLinear * 1.45, vec3(0.46, 0.46, 0.48)), smoothstep(0.15, 0.85, rHemi));
 
     if (uHasReflectionMap == 1) {
         vec2 reflUv = vec2(atan(R.z, R.x) / (2.0 * PI) + 0.5, acos(clamp(R.y, -1.0, 1.0)) / PI);
@@ -764,7 +763,7 @@ void main() {
     }
 
     float softbox = smoothstep(0.65, 0.96, max(dot(R, normalize(uShadowLightDir)), 0.0));
-    envSpecColor += vec3(0.55, 0.58, 0.65) * softbox * (1.0 - rough * 0.85);
+    envSpecColor += vec3(0.56, 0.56, 0.58) * softbox * (1.0 - rough * 0.85);
 
     vec3 F_env = fresnelSchlickRoughness(NdotV, F0, rough);
     vec3 kD_env = (vec3(1.0) - F_env) * (1.0 - metal);
@@ -850,9 +849,9 @@ void main() {
         lit += sssTint * albedo * fresnelRim * sss * 0.14;
     }
 
-    // Subtle warm edge accent (paired with the dedicated crisp orange silhouette outline shader)
+    // Subtle warm edge accent (paired with the dedicated multi-pass orange glow silhouette outline)
     if (uIsSelected > 0) {
-        float rimBoost = (uIsSelected == 2) ? (0.08 + pow(1.0 - NdotV, 2.0) * 1.15) : (0.015 + fresnelRim * 0.20);
+        float rimBoost = (uIsSelected == 2) ? (0.02 + pow(1.0 - NdotV, 2.4) * 0.42) : (0.008 + fresnelRim * 0.12);
         lit += selectionOrange * rimBoost;
     }
 

@@ -370,19 +370,19 @@ class StudioRepository(private val context: Context) {
             primitiveKind = PrimitiveKind.CUBE,
             transform = Transform3D(position = Vec3(0f, 0.5f, 0f)),
             mesh = PrimitiveMeshFactory.createCube(1.0f),
-            material = MaterialData(name = "Studio Clay", baseColor = 0xFFD4D6DA, roughness = 0.62f, metallic = 0.04f)
+            material = MaterialData(name = "Studio Clay", baseColor = 0xFFDCDCDC, roughness = 0.72f, metallic = 0.0f)
         )
         val keyLight = SceneNode(
             name = "Key Light",
             nodeType = NodeType.LIGHT,
-            transform = Transform3D(position = Vec3(3.4f, 5.2f, 3.8f)),
-            light = LightData(LightType.POINT, 0xFFFFFBF4, 1.48f, range = 24f, castShadows = true)
+            transform = Transform3D(position = Vec3(2.8f, 6.2f, 3.6f)),
+            light = LightData(LightType.POINT, 0xFFFFFFFF, 1.52f, range = 24f, castShadows = true)
         )
         val fillLight = SceneNode(
             name = "Fill Light",
             nodeType = NodeType.LIGHT,
-            transform = Transform3D(position = Vec3(-3.8f, 2.4f, 2.6f)),
-            light = LightData(LightType.POINT, 0xFFDCE8FF, 0.48f, range = 20f, castShadows = false)
+            transform = Transform3D(position = Vec3(-3.8f, 2.2f, 2.2f)),
+            light = LightData(LightType.POINT, 0xFFF2F2F4, 0.36f, range = 20f, castShadows = false)
         )
         val cam = SceneNode(
             name = "Scene Camera",

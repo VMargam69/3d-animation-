@@ -128,10 +128,15 @@ class ViewportNavigationAndPickingTest {
             viewportCamera = ViewportCameraState(target = Vec3.ZERO, yawDeg = 32f, pitchDeg = 20f, distance = 5.5f)
         )
         val picker = setupPickerForScene(scene)
-        val gizmoScale = SceneViewportPicker.computeGizmoScale(Vec3.ZERO, picker.lastCameraPos)
-        val ringRad = 1.02f * gizmoScale * 0.88f
+        val aspect = picker.viewportW.toFloat() / picker.viewportH.toFloat()
+        val gizmoScale = SceneViewportPicker.computeGizmoScale(
+            gizmoOrigin = Vec3.ZERO,
+            cameraPos = picker.lastCameraPos,
+            viewportAspect = aspect
+        )
+        val ringRad = SceneViewportPicker.GIZMO_AXIS_LENGTH * gizmoScale * SceneViewportPicker.ROTATE_ARC_RADIUS_RATIO
 
-        // 45° diagonal point on the Y-rotation ring (XZ plane) — previously missed by 4-point cardinal check!
+        // 45° diagonal point on the camera-facing Y-rotation arc (XZ plane)
         val diag = (ringRad * 0.70710677f)
         val screenPt = picker.projectWorldToScreen(Vec3(diag, 0f, diag))
         assertNotNull(screenPt)
@@ -252,5 +257,111 @@ class ViewportNavigationAndPickingTest {
             "Studio Dark sky top should be neutral dark charcoal, got ($topR,$topG,$topB)",
             abs(topR - topG) <= 8 && abs(topG - topB) <= 8 && topR in 24..64
         )
+    }
+
+    @Test
+    fun portraitAspectAwareGizmoScaleAndCameraOctantRotateArcs_stayCompactAndPickable() {
+        val portraitScale = SceneViewportPicker.computeGizmoScale(
+            gizmoOrigin = Vec3.ZERO,
+            cameraPos = Vec3(0f, 0f, 6.0f),
+            viewportAspect = 0.45f
+        )
+        val landscapeScale = SceneViewportPicker.computeGizmoScale(
+            gizmoOrigin = Vec3.ZERO,
+            cameraPos = Vec3(0f, 0f, 6.0f),
+            viewportAspect = 1.77f
+        )
+        assertTrue(
+            "Portrait gizmo scale ($portraitScale) must be significantly more compact than landscape ($landscapeScale)",
+            portraitScale < landscapeScale * 0.75f
+        )
+
+        val (sx, sy, sz) = SceneViewportPicker.computeCameraOctantSigns(Vec3.ZERO, Vec3(-3f, 2f, 4f))
+        assertEquals(-1f, sx, 1e-4f)
+        assertEquals(1f, sy, 1e-4f)
+        assertEquals(1f, sz, 1e-4f)
+    }
+
+    @Test
+    fun orthonormalGizmoBasis_rotatesWithCharacterAndStripsNonUniformScale() {
+        val mat = Transform3D(
+            position = Vec3(1.5f, 0.0f, -2.0f),
+            rotation = Vec3(0f, 90f, 0f),
+            scale = Vec3(3.5f, 0.4f, 2.2f)
+        ).toMatrix()
+
+        val charBasis = SceneViewportPicker.extractOrthonormalGizmoBasis(mat, isRiggedCharacter = true)
+        assertEquals(1.5f, charBasis.origin.x, 1e-3f)
+        assertEquals(0.92f, charBasis.origin.y, 1e-3f)
+        assertEquals(-2.0f, charBasis.origin.z, 1e-3f)
+
+        // All axes must be unit length regardless of extreme non-uniform scale
+        assertEquals(1f, charBasis.axisX.length(), 1e-3f)
+        assertEquals(1f, charBasis.axisY.length(), 1e-3f)
+        assertEquals(1f, charBasis.axisZ.length(), 1e-3f)
+
+        // Mutually orthogonal
+        assertEquals(0f, charBasis.axisX.dot(charBasis.axisY), 1e-3f)
+        assertEquals(0f, charBasis.axisY.dot(charBasis.axisZ), 1e-3f)
+        assertEquals(0f, charBasis.axisZ.dot(charBasis.axisX), 1e-3f)
+
+        // Rotated +90° around Y: local +X points along world -Z, local +Z points along world +X
+        assertEquals(0f, charBasis.axisX.x, 1e-3f)
+        assertEquals(-1f, charBasis.axisX.z, 1e-3f)
+        assertEquals(1f, charBasis.axisY.y, 1e-3f)
+        assertEquals(1f, charBasis.axisZ.x, 1e-3f)
+        assertEquals(0f, charBasis.axisZ.z, 1e-3f)
+    }
+
+    @Test
+    fun localRotatedMoveAndRotateGizmo_picksOrientedAxisAndProjectsSignedAngularSweep() {
+        val rotatedCube = SceneNode(
+            id = "rot_cube",
+            name = "Rotated Cube",
+            nodeType = NodeType.MESH,
+            mesh = PrimitiveMeshFactory.createPrimitive(PrimitiveKind.CUBE),
+            transform = Transform3D(
+                position = Vec3(0f, 0f, 0f),
+                rotation = Vec3(0f, 90f, 0f),
+                scale = Vec3(2.5f, 0.5f, 1.5f)
+            )
+        )
+        val scene = SceneDocument(
+            nodes = listOf(rotatedCube),
+            viewportCamera = ViewportCameraState(target = Vec3.ZERO, yawDeg = 32f, pitchDeg = 22f, distance = 5.5f)
+        )
+        val picker = setupPickerForScene(scene)
+        val evaluated = AnimationEvaluator.evaluate(scene, 0f)
+        val st = evaluated.nodeStates["rot_cube"]!!
+        val basis = SceneViewportPicker.extractOrthonormalGizmoBasis(st.worldMatrix, isRiggedCharacter = false)
+        val aspect = picker.viewportW.toFloat() / picker.viewportH.toFloat()
+        val gizmoScale = SceneViewportPicker.computeGizmoScale(basis.origin, picker.lastCameraPos, viewportAspect = aspect)
+        val axisLen = SceneViewportPicker.GIZMO_AXIS_LENGTH * gizmoScale
+
+        // Tip of rotated local +X (which points along world -Z!) must pick GizmoAxisHit.X
+        val localXTipWorld = basis.origin + basis.axisX * (axisLen * 0.92f)
+        val tipScreen = picker.projectWorldToScreen(localXTipWorld)!!
+        val cfgMove = RenderConfig(
+            scene = scene,
+            selectedNodeId = "rot_cube",
+            transformTool = TransformTool.MOVE,
+            showGizmo = true
+        )
+        assertEquals(GizmoAxisHit.X, picker.pickGizmoAxisAtScreenPoint(cfgMove, tipScreen.first, tipScreen.second))
+
+        // Dragging along local +X screen vector moves along basis.axisX (world -Z) 1:1
+        val p0 = picker.projectWorldToScreen(basis.origin)!!
+        val p1 = picker.projectWorldToScreen(basis.origin + basis.axisX)!!
+        val worldDelta = picker.projectAxisDragDelta(basis.origin, GizmoAxisHit.X, p1.first - p0.first, p1.second - p0.second, basis.axisX)
+        assertTrue("Expected signed local-X drag ~+1.0, got ${worldDelta.dot(basis.axisX)}", abs(worldDelta.dot(basis.axisX) - 1f) < 0.08f)
+
+        // Screen-space rotation around Y produces opposite-signed finite degrees for opposite sweeps
+        val sA = picker.projectWorldToScreen(Vec3(0f, 0f, 1f))!!
+        val sB = picker.projectWorldToScreen(Vec3(1f, 0f, 0f))!!
+        val degForward = picker.projectRotateDragDegrees(Vec3.ZERO, Vec3(0f, 1f, 0f), sA.first, sA.second, sB.first, sB.second, density = 2f)
+        val degReverse = picker.projectRotateDragDegrees(Vec3.ZERO, Vec3(0f, 1f, 0f), sB.first, sB.second, sA.first, sA.second, density = 2f)
+        assertTrue("Forward sweep should be positive degrees, got $degForward", degForward > 5f)
+        assertTrue("Reverse sweep should be negative degrees, got $degReverse", degReverse < -5f)
+        assertEquals(-degForward, degReverse, 1e-2f)
     }
 }

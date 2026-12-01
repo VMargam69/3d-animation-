@@ -250,7 +250,9 @@ fun EditorScreen(
                 onSelectNodeOrBone = { nId, bId -> viewModel.selectNode(nId, bId) },
                 onSelectIkLimb = { nId, limb -> viewModel.selectIkLimb(nId, limb) },
                 onDragIkHandle = { nId, limb, worldPos -> viewModel.solveIkHandleTarget(nId, limb, worldPos) },
-                onDragGizmo = viewModel::applyGizmoDrag,
+                onDragGizmo = { axis, tool, wDelta, dpDx, dpDy, rotDeg, axisDelta ->
+                    viewModel.applyGizmoDrag(axis, tool, wDelta, dpDx, dpDy, rotDeg, axisDelta)
+                },
                 onBeginGestureUndo = viewModel::beginGestureUndoSnapshot,
                 onDoubleTapFocus = viewModel::focusSelectedObject,
                 onGestureHintChanged = viewModel::setActiveGestureHint
@@ -748,27 +750,82 @@ fun EditorScreen(
                 )
             }
 
-            // Subtle Gesture Hint Pill (only shown during active multi-touch gestures)
+            // Live Pro Studio Gizmo & Gesture HUD Pill (color-coded axis dot + live value readout)
             androidx.compose.animation.AnimatedVisibility(
                 visible = state.activeGestureHint != null && !hasBottomDrawer,
                 enter = fadeIn(),
                 exit = fadeOut(),
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
-                    .padding(bottom = 52.dp)
+                    .padding(bottom = 54.dp)
             ) {
+                val rawHint = state.activeGestureHint.orEmpty()
+                val axisAccent = when {
+                    rawHint.endsWith("• X") -> Color(0xFFEF4444)
+                    rawHint.endsWith("• Y") -> Color(0xFF22C55E)
+                    rawHint.endsWith("• Z") -> Color(0xFF3B82F6)
+                    rawHint.contains("Ground") || rawHint.contains("Head") || rawHint.startsWith("IK") -> KeyframeAmber
+                    rawHint.startsWith("Zoom") || rawHint.startsWith("Pan") -> StudioCyan
+                    else -> ElectricIndigo
+                }
+                val liveReadout = selectedNode?.transform?.let { tf ->
+                    when (rawHint) {
+                        "Move • X" -> String.format(Locale.US, "%+.2fm", tf.position.x)
+                        "Move • Y" -> String.format(Locale.US, "%+.2fm", tf.position.y)
+                        "Move • Z" -> String.format(Locale.US, "%+.2fm", tf.position.z)
+                        "Move • Ground" -> String.format(Locale.US, "%.2f, %.2f", tf.position.x, tf.position.z)
+                        "Rotate • X" -> String.format(Locale.US, "%.1f°", tf.rotation.x)
+                        "Rotate • Y" -> String.format(Locale.US, "%.1f°", tf.rotation.y)
+                        "Rotate • Z" -> String.format(Locale.US, "%.1f°", tf.rotation.z)
+                        "Scale • X" -> String.format(Locale.US, "%.2f×", tf.scale.x)
+                        "Scale • Y" -> String.format(Locale.US, "%.2f×", tf.scale.y)
+                        "Scale • Z" -> String.format(Locale.US, "%.2f×", tf.scale.z)
+                        else -> null
+                    }
+                }
                 Surface(
-                    color = PanelNearBlack.copy(alpha = 0.90f),
+                    color = PanelNearBlack.copy(alpha = 0.92f),
                     shape = RoundedCornerShape(999.dp),
-                    border = BorderStroke(1.dp, ElectricIndigo),
+                    border = BorderStroke(1.dp, axisAccent.copy(alpha = 0.72f)),
+                    shadowElevation = 6.dp,
                     modifier = Modifier.testTag("viewport_gesture_hint_pill")
                 ) {
-                    Text(
-                        text = state.activeGestureHint.orEmpty(),
-                        style = MaterialTheme.typography.labelSmall.copy(fontFamily = MonoFontFamily),
-                        color = TextPrimary,
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp)
-                    )
+                    Row(
+                        modifier = Modifier.padding(horizontal = 13.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(7.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(8.dp)
+                                .clip(CircleShape)
+                                .background(axisAccent)
+                        )
+                        Text(
+                            text = rawHint,
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontSize = 11.sp,
+                                letterSpacing = 0.3.sp
+                            ),
+                            color = TextPrimary
+                        )
+                        if (liveReadout != null) {
+                            Box(
+                                modifier = Modifier
+                                    .width(1.dp)
+                                    .height(11.dp)
+                                    .background(HairlineBorder)
+                            )
+                            Text(
+                                text = liveReadout,
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    fontFamily = MonoFontFamily,
+                                    fontSize = 11.5.sp
+                                ),
+                                color = axisAccent
+                            )
+                        }
+                    }
                 }
             }
 
