@@ -52,6 +52,7 @@ import com.example.engine.model.PhysicsBodyData
 import com.example.engine.model.PivotMode
 import com.example.engine.model.PrimitiveKind
 import com.example.engine.model.PrimitiveMeshFactory
+import com.example.engine.model.RenderAlgorithmMode
 import com.example.engine.model.RenderQuality
 import com.example.engine.model.SceneDocument
 import com.example.engine.model.SceneNode
@@ -66,6 +67,7 @@ import com.example.engine.model.Transform3D
 import com.example.engine.model.TransformAxis
 import com.example.engine.model.TransformTool
 import com.example.engine.model.Vec3
+import com.example.engine.model.VideoCodec
 import com.example.engine.physics.RigidBodyPhysicsEngine
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -1810,6 +1812,27 @@ class StudioAppViewModel(application: Application) : AndroidViewModel(applicatio
         }
     }
 
+    fun updateExportProSettings(
+        videoCodec: VideoCodec = _uiState.value.exportState.videoCodec,
+        algorithmMode: RenderAlgorithmMode = _uiState.value.exportState.algorithmMode,
+        sharpness: Float = _uiState.value.exportState.sharpness,
+        detailClarity: Float = _uiState.value.exportState.detailClarity,
+        cinemaTone: Boolean = _uiState.value.exportState.cinemaTone
+    ) {
+        _uiState.update {
+            it.copy(
+                exportState = it.exportState.copy(
+                    videoCodec = videoCodec,
+                    algorithmMode = algorithmMode,
+                    sharpness = sharpness.coerceIn(0f, 1f),
+                    detailClarity = detailClarity.coerceIn(0f, 1f),
+                    cinemaTone = cinemaTone,
+                    errorMessage = null
+                )
+            )
+        }
+    }
+
     fun startExport() {
         if (_uiState.value.exportState.isExporting) return
         stopPlayback()
@@ -1823,19 +1846,25 @@ class StudioAppViewModel(application: Application) : AndroidViewModel(applicatio
 
         exportJob = viewModelScope.launch {
             val result = try {
+                val exportReq = VideoExportRequest(
+                    resolution = cfg.resolution,
+                    fps = cfg.fps,
+                    startFrame = cfg.startFrame,
+                    endFrame = cfg.endFrame,
+                    quality = cfg.quality,
+                    shadingMode = currentShading,
+                    imageCodec = cfg.imageCodec,
+                    videoCodec = cfg.videoCodec,
+                    algorithmMode = cfg.algorithmMode,
+                    sharpness = cfg.sharpness,
+                    detailClarity = cfg.detailClarity,
+                    cinemaTone = cfg.cinemaTone
+                )
                 when (cfg.format) {
                     ExportFormat.MP4 -> VideoExporter.exportToMp4(
                         context = getApplication(),
                         scene = doc,
-                        request = VideoExportRequest(
-                            resolution = cfg.resolution,
-                            fps = cfg.fps,
-                            startFrame = cfg.startFrame,
-                            endFrame = cfg.endFrame,
-                            quality = cfg.quality,
-                            shadingMode = currentShading,
-                            imageCodec = cfg.imageCodec
-                        ),
+                        request = exportReq,
                         onProgress = { pct ->
                             _uiState.update { s -> s.copy(exportState = s.exportState.copy(progress = pct)) }
                         }
@@ -1843,15 +1872,7 @@ class StudioAppViewModel(application: Application) : AndroidViewModel(applicatio
                     ExportFormat.IMAGE_SEQUENCE -> VideoExporter.exportToImageSequence(
                         context = getApplication(),
                         scene = doc,
-                        request = VideoExportRequest(
-                            resolution = cfg.resolution,
-                            fps = cfg.fps,
-                            startFrame = cfg.startFrame,
-                            endFrame = cfg.endFrame,
-                            quality = cfg.quality,
-                            shadingMode = currentShading,
-                            imageCodec = cfg.imageCodec
-                        ),
+                        request = exportReq,
                         onProgress = { pct ->
                             _uiState.update { s -> s.copy(exportState = s.exportState.copy(progress = pct)) }
                         }

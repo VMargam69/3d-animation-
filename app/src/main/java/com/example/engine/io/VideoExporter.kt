@@ -25,9 +25,11 @@ import com.example.engine.gl.GlSceneRenderer
 import com.example.engine.gl.RenderConfig
 import com.example.engine.model.ExportResolution
 import com.example.engine.model.ImageSequenceCodec
+import com.example.engine.model.RenderAlgorithmMode
 import com.example.engine.model.RenderQuality
 import com.example.engine.model.SceneDocument
 import com.example.engine.model.ShadingMode
+import com.example.engine.model.VideoCodec
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
@@ -41,6 +43,7 @@ import java.util.Locale
 import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
 import kotlin.coroutines.coroutineContext
+import kotlin.math.pow
 import kotlin.math.roundToInt
 
 data class VideoExportRequest(
@@ -50,18 +53,36 @@ data class VideoExportRequest(
     val endFrame: Int = 120,
     val quality: RenderQuality = RenderQuality.HIGH,
     val shadingMode: ShadingMode = ShadingMode.MATERIAL,
-    val imageCodec: ImageSequenceCodec = ImageSequenceCodec.JPEG
+    val imageCodec: ImageSequenceCodec = ImageSequenceCodec.JPEG,
+    val videoCodec: VideoCodec = VideoCodec.AUTO,
+    val algorithmMode: RenderAlgorithmMode = RenderAlgorithmMode.CINEMA_PRO,
+    val sharpness: Float = RenderAlgorithmMode.CINEMA_PRO.defaultSharpness,
+    val detailClarity: Float = RenderAlgorithmMode.CINEMA_PRO.defaultDetailClarity,
+    val cinemaTone: Boolean = RenderAlgorithmMode.CINEMA_PRO.cinemaToneDefault
 )
 
 object VideoExporter {
 
     private const val EGL_RECORDABLE_ANDROID = 0x3142
     private const val EGL_OPENGL_ES3_BIT_KHR = 0x0040
-    private const val EOS_DRAIN_TIMEOUT_MS = 4_500L
+    private const val EOS_DRAIN_TIMEOUT_MS = 5_500L
 
     /**
-     * Computes codec-safe even dimensions that preserve exact 1080p (1920x1080) and other aspect ratios
-     * without cropping 1080 down to 1072.
+     * Resolves the internal SSAA supersampling multiplier from the chosen Render Algorithm and Quality tier.
+     * - CINEMA_PRO / ULTRA_MASTER render 720p internally at 2.5K (2560x1440) and 1080p internally at 4K (3840x2160).
+     */
+    internal fun resolveExportSupersampleScale(
+        quality: RenderQuality,
+        algorithmMode: RenderAlgorithmMode
+    ): Float = when (algorithmMode) {
+        RenderAlgorithmMode.BALANCED -> minOf(quality.supersampleScale, algorithmMode.maxSupersample).coerceIn(1.0f, 1.5f)
+        RenderAlgorithmMode.CINEMA_PRO -> maxOf(quality.supersampleScale, 1.75f).coerceIn(1.5f, 2.0f)
+        RenderAlgorithmMode.ULTRA_MASTER -> 2.0f
+    }
+
+    /**
+     * Computes codec-safe even dimensions that preserve exact 720p, 1080p, 2K, and 4K UHD aspect ratios
+     * without cropping 1080 down to 1072 or distorting 4K when a device caps encoder resolution.
      */
     internal fun computeAspectPreservingDimensions(
         targetWidth: Int,
@@ -84,22 +105,51 @@ object VideoExporter {
     }
 
     /**
-     * Computes a crisp, macroblock-free H.264 target bitrate scaled to resolution and frame rate
-     * (clamped against the device hardware encoder's supported bitrate range when available).
+     * Proportionally fits a requested export resolution inside a hardware codec's supported bounds
+     * without squashing or distorting the aspect ratio.
+     */
+    internal fun computeClampedAspectDimensions(
+        reqWidth: Int,
+        reqHeight: Int,
+        maxCodecW: Int,
+        maxCodecH: Int,
+        widthAlignment: Int = 2,
+        heightAlignment: Int = 2
+    ): Pair<Int, Int> {
+        val safeMaxW = maxCodecW.coerceAtLeast(256)
+        val safeMaxH = maxCodecH.coerceAtLeast(256)
+        val scale = minOf(
+            1.0,
+            safeMaxW.toDouble() / reqWidth.coerceAtLeast(1).toDouble(),
+            safeMaxH.toDouble() / reqHeight.coerceAtLeast(1).toDouble()
+        )
+        val fittedW = (reqWidth * scale).roundToInt().coerceAtLeast(64)
+        val fittedH = (reqHeight * scale).roundToInt().coerceAtLeast(64)
+        val (alignedW, alignedH) = computeAspectPreservingDimensions(fittedW, fittedH, widthAlignment, heightAlignment)
+        return alignedW.coerceAtMost(safeMaxW) to alignedH.coerceAtMost(safeMaxH)
+    }
+
+    /**
+     * Computes a razor-sharp, macroblock-free target bitrate tuned per resolution (480p/720p/1080p/2K/4K),
+     * frame rate (24/30/60 FPS), quality tier, and codec (H.264 High vs H.265 HEVC), clamped to hardware limits.
      */
     internal fun computeTargetExportBitrate(
         width: Int,
         height: Int,
         fps: Int,
         quality: RenderQuality,
-        maxSupportedBitrate: Int = 64_000_000
+        maxSupportedBitrate: Int = 100_000_000,
+        isHevc: Boolean = false
     ): Int {
-        val baseBps = quality.bitrateMbps.toLong() * 1_000_000L
-        val pixelFactor = ((width.toLong() * height.toLong()).toDouble() / (1920.0 * 1080.0)).coerceIn(0.45, 2.0)
-        val fpsFactor = (fps / 30.0).coerceIn(0.85, 1.65)
-        val scaled = (baseBps * pixelFactor * fpsFactor).roundToInt()
-        val safeMax = maxSupportedBitrate.coerceIn(6_000_000, 64_000_000)
-        return scaled.coerceIn(4_000_000, safeMax)
+        val baseBps = quality.bitrateMbps.toDouble() * 1_000_000.0
+        val pixelRatio = (width.toDouble() * height.toDouble()) / (1920.0 * 1080.0)
+        // Sub-linear perceptual curve keeps 720p crisp & generous while scaling cleanly up to 4K UHD
+        val pixelFactor = pixelRatio.coerceAtLeast(0.1).pow(0.82).coerceIn(0.42, 2.85)
+        val fpsFactor = (fps / 30.0).pow(0.75).coerceIn(0.84, 1.68)
+        val codecFactor = if (isHevc) 0.80 else 1.0
+        val scaled = (baseBps * pixelFactor * fpsFactor * codecFactor).roundToInt()
+        val safeMax = maxSupportedBitrate.coerceIn(6_000_000, 100_000_000)
+        return scaled.coerceIn(6_000_000, safeMax)
     }
 
     /**
@@ -122,7 +172,7 @@ object VideoExporter {
             val tempFile = File(context.cacheDir, "export_${System.currentTimeMillis()}.mp4")
             val muxedTempFile = File(context.cacheDir, "export_mux_${System.currentTimeMillis()}.mp4")
             try {
-                val encoder = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_VIDEO_AVC)
+                val (encoder, configuredFormat) = createAndConfigureBestEncoder(request, fps)
                 var inputSurface: Surface? = null
                 var muxer: MediaMuxer? = null
                 var eglDisplay: EGLDisplay = EGL14.EGL_NO_DISPLAY
@@ -131,32 +181,6 @@ object VideoExporter {
                 val glRenderer = GlSceneRenderer()
 
                 try {
-                    val caps = runCatching {
-                        encoder.codecInfo.getCapabilitiesForType(MediaFormat.MIMETYPE_VIDEO_AVC)?.videoCapabilities
-                    }.getOrNull()
-                    val wAlign = caps?.widthAlignment?.coerceIn(2, 16) ?: 2
-                    val hAlign = caps?.heightAlignment?.coerceIn(2, 16) ?: 2
-                    val maxCodecW = caps?.supportedWidths?.upper ?: 3840
-                    val maxCodecH = caps?.supportedHeights?.upper ?: 2160
-                    val cappedReqW = request.resolution.width.coerceAtMost(maxCodecW)
-                    val cappedReqH = request.resolution.height.coerceAtMost(maxCodecH)
-                    val (width, height) = computeAspectPreservingDimensions(
-                        cappedReqW,
-                        cappedReqH,
-                        wAlign,
-                        hAlign
-                    )
-
-                    val maxSupportedBitrate = caps?.bitrateRange?.upper ?: 64_000_000
-                    val targetBitrate = computeTargetExportBitrate(
-                        width = width,
-                        height = height,
-                        fps = fps,
-                        quality = request.quality,
-                        maxSupportedBitrate = maxSupportedBitrate
-                    )
-
-                    val configuredFormat = configureEncoderWithProfileFallback(encoder, width, height, fps, targetBitrate)
                     val encWidth = configuredFormat.getInteger(MediaFormat.KEY_WIDTH)
                     val encHeight = configuredFormat.getInteger(MediaFormat.KEY_HEIGHT)
 
@@ -180,8 +204,11 @@ object VideoExporter {
                         error("Failed to bind offscreen EGL surface")
                     }
                     glRenderer.exportHighQuality = true
-                    glRenderer.exportSupersampleScale = request.quality.supersampleScale
-                    glRenderer.exportSharpness = request.quality.sharpness
+                    glRenderer.exportSupersampleScale = resolveExportSupersampleScale(request.quality, request.algorithmMode)
+                    glRenderer.exportSharpness = request.sharpness.coerceIn(0f, 1.0f)
+                    glRenderer.exportDetailClarity = request.detailClarity.coerceIn(0f, 1.0f)
+                    glRenderer.exportCinemaTone = request.cinemaTone
+                    glRenderer.exportShadowMapTarget = request.algorithmMode.shadowMapTarget
                     glRenderer.initGl()
 
                     val activeMuxer = MediaMuxer(tempFile.absolutePath, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
@@ -295,8 +322,8 @@ object VideoExporter {
         onProgress: (Float) -> Unit
     ): Result<Pair<Uri, String>> = withContext(Dispatchers.Default) {
         runCatching {
-            val width = request.resolution.width.coerceIn(256, 2560)
-            val height = request.resolution.height.coerceIn(256, 2560)
+            val width = request.resolution.width.coerceIn(256, 3840)
+            val height = request.resolution.height.coerceIn(256, 3840)
             val startF = request.startFrame.coerceAtLeast(0)
             val endF = request.endFrame.coerceAtLeast(startF)
             val totalFrames = (endF - startF + 1).coerceAtLeast(1)
@@ -331,8 +358,11 @@ object VideoExporter {
                 }
 
                 renderer.exportHighQuality = true
-                renderer.exportSupersampleScale = request.quality.supersampleScale
-                renderer.exportSharpness = request.quality.sharpness
+                renderer.exportSupersampleScale = resolveExportSupersampleScale(request.quality, request.algorithmMode)
+                renderer.exportSharpness = request.sharpness.coerceIn(0f, 1.0f)
+                renderer.exportDetailClarity = request.detailClarity.coerceIn(0f, 1.0f)
+                renderer.exportCinemaTone = request.cinemaTone
+                renderer.exportShadowMapTarget = request.algorithmMode.shadowMapTarget
                 renderer.initGl()
 
                 val baseConfig = RenderConfig(
@@ -467,28 +497,127 @@ object VideoExporter {
         return null
     }
 
+    /**
+     * Selects the optimal hardware video encoder (H.265 HEVC Main Profile or H.264 High Profile)
+     * for the requested resolution (720p / 1080p / 2K / 4K UHD) with graceful multi-tier fallback.
+     */
+    private fun createAndConfigureBestEncoder(
+        request: VideoExportRequest,
+        fps: Int
+    ): Pair<MediaCodec, MediaFormat> {
+        val isHighRes = request.resolution.width >= 2560 || request.resolution.height >= 2560
+        val preferredMimes = when (request.videoCodec) {
+            VideoCodec.HEVC_H265 -> listOf(MediaFormat.MIMETYPE_VIDEO_HEVC, MediaFormat.MIMETYPE_VIDEO_AVC)
+            VideoCodec.H264_HIGH -> listOf(MediaFormat.MIMETYPE_VIDEO_AVC, MediaFormat.MIMETYPE_VIDEO_HEVC)
+            VideoCodec.AUTO -> if (isHighRes) {
+                listOf(MediaFormat.MIMETYPE_VIDEO_HEVC, MediaFormat.MIMETYPE_VIDEO_AVC)
+            } else {
+                listOf(MediaFormat.MIMETYPE_VIDEO_AVC, MediaFormat.MIMETYPE_VIDEO_HEVC)
+            }
+        }
+
+        var lastError: Throwable? = null
+        for (mime in preferredMimes) {
+            var encoder: MediaCodec? = null
+            try {
+                encoder = MediaCodec.createEncoderByType(mime)
+                val isHevc = mime == MediaFormat.MIMETYPE_VIDEO_HEVC
+                val codecCaps = runCatching { encoder.codecInfo.getCapabilitiesForType(mime) }.getOrNull()
+                val videoCaps = codecCaps?.videoCapabilities
+                val encCaps = codecCaps?.encoderCapabilities
+
+                // If user asked for 4K/2K in H.264 but this device's H.264 encoder caps below target while HEVC is next, skip to HEVC
+                if (!isHevc && isHighRes && preferredMimes.size > 1 && videoCaps != null &&
+                    !videoCaps.isSizeSupported(request.resolution.width, request.resolution.height) &&
+                    request.videoCodec == VideoCodec.AUTO
+                ) {
+                    runCatching { encoder.release() }
+                    continue
+                }
+
+                val wAlign = videoCaps?.widthAlignment?.coerceIn(2, 16) ?: 2
+                val hAlign = videoCaps?.heightAlignment?.coerceIn(2, 16) ?: 2
+                val maxCodecW = videoCaps?.supportedWidths?.upper ?: 3840
+                val maxCodecH = videoCaps?.supportedHeights?.upper ?: 2160
+                val (width, height) = computeClampedAspectDimensions(
+                    reqWidth = request.resolution.width,
+                    reqHeight = request.resolution.height,
+                    maxCodecW = maxCodecW,
+                    maxCodecH = maxCodecH,
+                    widthAlignment = wAlign,
+                    heightAlignment = hAlign
+                )
+
+                val maxSupportedBitrate = videoCaps?.bitrateRange?.upper ?: 100_000_000
+                val targetBitrate = computeTargetExportBitrate(
+                    width = width,
+                    height = height,
+                    fps = fps,
+                    quality = request.quality,
+                    maxSupportedBitrate = maxSupportedBitrate,
+                    isHevc = isHevc
+                )
+                val maxComplexity = encCaps?.complexityRange?.upper
+                val configuredFormat = configureEncoderWithProfileFallback(
+                    encoder = encoder,
+                    mime = mime,
+                    width = width,
+                    height = height,
+                    fps = fps,
+                    bitrate = targetBitrate,
+                    maxComplexity = maxComplexity
+                )
+                return encoder to configuredFormat
+            } catch (t: Throwable) {
+                lastError = t
+                runCatching { encoder?.release() }
+            }
+        }
+        throw lastError ?: IllegalStateException("Unable to configure hardware video encoder on this device")
+    }
+
     private fun configureEncoderWithProfileFallback(
         encoder: MediaCodec,
+        mime: String,
         width: Int,
         height: Int,
         fps: Int,
-        bitrate: Int
+        bitrate: Int,
+        maxComplexity: Int?
     ): MediaFormat {
+        val isHevc = mime == MediaFormat.MIMETYPE_VIDEO_HEVC
         val pixels = width.toLong() * height.toLong()
-        val targetLevel = when {
-            width >= 2560 || height >= 2560 || pixels > 2_200_000L -> MediaCodecInfo.CodecProfileLevel.AVCLevel51
-            pixels >= 1_900_000L && fps >= 50 -> MediaCodecInfo.CodecProfileLevel.AVCLevel42
-            else -> MediaCodecInfo.CodecProfileLevel.AVCLevel41
+        val targetLevel = if (isHevc) {
+            when {
+                pixels >= 7_000_000L && fps >= 50 -> MediaCodecInfo.CodecProfileLevel.HEVCMainTierLevel51
+                pixels >= 3_500_000L -> MediaCodecInfo.CodecProfileLevel.HEVCMainTierLevel5
+                pixels >= 1_900_000L && fps >= 50 -> MediaCodecInfo.CodecProfileLevel.HEVCMainTierLevel41
+                else -> MediaCodecInfo.CodecProfileLevel.HEVCMainTierLevel4
+            }
+        } else {
+            when {
+                pixels >= 7_000_000L && fps >= 50 -> MediaCodecInfo.CodecProfileLevel.AVCLevel52
+                width >= 2560 || height >= 2560 || pixels > 2_200_000L -> MediaCodecInfo.CodecProfileLevel.AVCLevel51
+                pixels >= 1_900_000L && fps >= 50 -> MediaCodecInfo.CodecProfileLevel.AVCLevel42
+                else -> MediaCodecInfo.CodecProfileLevel.AVCLevel41
+            }
         }
 
-        fun buildFormat(w: Int, h: Int, profile: Int?, useVbr: Boolean): MediaFormat =
-            MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, w, h).apply {
+        fun buildFormat(w: Int, h: Int, profile: Int?, useVbr: Boolean, useComplexity: Boolean): MediaFormat =
+            MediaFormat.createVideoFormat(mime, w, h).apply {
                 setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)
                 setInteger(MediaFormat.KEY_BIT_RATE, bitrate)
                 setInteger(MediaFormat.KEY_FRAME_RATE, fps)
                 setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1)
                 if (useVbr) {
                     setInteger(MediaFormat.KEY_BITRATE_MODE, MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_VBR)
+                }
+                if (useComplexity && maxComplexity != null) {
+                    setInteger(MediaFormat.KEY_COMPLEXITY, maxComplexity)
+                }
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    // Zero B-frame reordering prevents MediaMuxer PTS glitches on strict hardware encoders
+                    setInteger(MediaFormat.KEY_MAX_B_FRAMES, 0)
                 }
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
                     setInteger(MediaFormat.KEY_COLOR_STANDARD, MediaFormat.COLOR_STANDARD_BT709)
@@ -502,16 +631,27 @@ object VideoExporter {
                 }
             }
 
-        // Attempt 1: H.264 High Profile (8x8 DCT + CABAC) + VBR + BT.709 Full-Range (maximum clarity)
-        val attempts = listOf(
-            Triple(width to height, MediaCodecInfo.CodecProfileLevel.AVCProfileHigh, true),
-            Triple(width to height, MediaCodecInfo.CodecProfileLevel.AVCProfileHigh, false),
-            Triple(width to height, MediaCodecInfo.CodecProfileLevel.AVCProfileMain, true),
-            Triple(width to height, null, true),
-            Triple(width to height, null, false)
-        )
-        for ((dims, profile, useVbr) in attempts) {
-            val fmt = buildFormat(dims.first, dims.second, profile, useVbr)
+        data class ConfigAttempt(val profile: Int?, val useVbr: Boolean, val useComplexity: Boolean)
+        val primaryProfile = if (isHevc) {
+            MediaCodecInfo.CodecProfileLevel.HEVCProfileMain
+        } else {
+            MediaCodecInfo.CodecProfileLevel.AVCProfileHigh
+        }
+        val secondaryProfile = if (isHevc) null else MediaCodecInfo.CodecProfileLevel.AVCProfileMain
+
+        val attempts = buildList {
+            add(ConfigAttempt(primaryProfile, useVbr = true, useComplexity = true))
+            add(ConfigAttempt(primaryProfile, useVbr = true, useComplexity = false))
+            add(ConfigAttempt(primaryProfile, useVbr = false, useComplexity = false))
+            if (secondaryProfile != null) {
+                add(ConfigAttempt(secondaryProfile, useVbr = true, useComplexity = false))
+            }
+            add(ConfigAttempt(null, useVbr = true, useComplexity = false))
+            add(ConfigAttempt(null, useVbr = false, useComplexity = false))
+        }
+
+        for (attempt in attempts) {
+            val fmt = buildFormat(width, height, attempt.profile, attempt.useVbr, attempt.useComplexity)
             try {
                 encoder.configure(fmt, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
                 return fmt
@@ -522,7 +662,7 @@ object VideoExporter {
 
         // Final Fallback: 16-aligned aspect-preserving dimensions for strict legacy hardware encoders
         val (safeW, safeH) = computeAspectPreservingDimensions(width, height, 16, 16)
-        val fallbackFmt = buildFormat(safeW, safeH, profile = null, useVbr = false)
+        val fallbackFmt = buildFormat(safeW, safeH, profile = null, useVbr = false, useComplexity = false)
         encoder.configure(fallbackFmt, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
         return fallbackFmt
     }

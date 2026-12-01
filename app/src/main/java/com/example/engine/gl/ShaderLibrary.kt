@@ -204,7 +204,9 @@ uniform sampler2D uReflectionMap;
 uniform int uHasShadowMap;
 uniform sampler2D uShadowMap;
 uniform vec3 uShadowLightDir; // Direction from surface toward primary shadow-casting light
-uniform float uShadowTexelSize; // 1.0 / shadowMapResolution (1024 live, 2048 export)
+uniform float uShadowTexelSize; // 1.0 / shadowMapResolution (1024 live, 2048/4096 export)
+uniform int uHighQualityExport; // 0 = live viewport, 1 = pro export (16-tap Poisson shadows, specular AA, sharp LOD)
+uniform float uTextureLodBias;  // 0.0 live, -0.40 export for razor-sharp texture detail
 
 uniform int uShadingMode; // 0 = Solid Clay, 1 = PBR Material, 2 = Wireframe, 3 = Toon
 uniform int uUnlit;       // 1 = Unlit material / VFX plane / Horizon hills
@@ -314,7 +316,32 @@ vec3 perturbNormal(vec3 N, vec3 worldPos, vec2 uv, vec3 mapSample, float strengt
     return normalize(tbn * mapN);
 }
 
-// Soft 3x3 PCF Directional Shadow Map sampling with slope-scaled bias
+// Interleaved Gradient Noise (Jimenez 2014) for artifact-free rotated shadow disk & dithering
+float interleavedGradientNoise(vec2 fragPos) {
+    vec3 magic = vec3(0.06711056, 0.00583715, 52.9829189);
+    return fract(magic.z * fract(dot(fragPos, magic.xy)));
+}
+
+const vec2 POISSON_DISK[16] = vec2[16](
+    vec2(-0.94201624, -0.39906216),
+    vec2( 0.94558609, -0.76890725),
+    vec2(-0.09418410, -0.92938870),
+    vec2( 0.34495938,  0.29387760),
+    vec2(-0.91588581,  0.45771432),
+    vec2(-0.81544232, -0.87912464),
+    vec2(-0.38277543,  0.27676845),
+    vec2( 0.97484398,  0.75648379),
+    vec2( 0.44323325, -0.97511554),
+    vec2( 0.53742981, -0.47373420),
+    vec2(-0.26496911, -0.41893023),
+    vec2( 0.79197514,  0.19090188),
+    vec2(-0.24188840,  0.99706507),
+    vec2(-0.81409955,  0.91437590),
+    vec2( 0.19984126,  0.78641367),
+    vec2( 0.14383161, -0.14100790)
+);
+
+// Pro Directional Shadow Map sampling: 16-tap Rotated Poisson Disk in Export, 3x3 PCF in Live Viewport
 float computeShadowFactor(vec4 lightSpacePos, vec3 N, vec3 lightDir) {
     if (uHasShadowMap == 0) return 1.0;
     vec3 projCoords = lightSpacePos.xyz / max(lightSpacePos.w, 0.0001);
@@ -323,20 +350,37 @@ float computeShadowFactor(vec4 lightSpacePos, vec3 N, vec3 lightDir) {
         return 1.0;
     }
     float ndl = max(dot(N, lightDir), 0.0);
-    float bias = max(0.0028 * (1.0 - ndl), 0.0009);
     float texel = (uShadowTexelSize > 0.00001) ? uShadowTexelSize : (1.0 / 1024.0);
-    vec2 texelSize = vec2(texel);
     float shadow = 0.0;
-    for (int x = -1; x <= 1; x++) {
-        for (int y = -1; y <= 1; y++) {
-            float pcfDepth = texture(uShadowMap, projCoords.xy + vec2(float(x), float(y)) * texelSize).r;
+
+    if (uHighQualityExport == 1) {
+        float bias = max(0.0018 * (1.0 - ndl), 0.00045);
+        float angle = interleavedGradientNoise(gl_FragCoord.xy) * 6.2831853;
+        float ca = cos(angle);
+        float sa = sin(angle);
+        mat2 rot = mat2(ca, -sa, sa, ca);
+        float radius = texel * 1.85;
+        for (int i = 0; i < 16; i++) {
+            vec2 offset = (rot * POISSON_DISK[i]) * radius;
+            float pcfDepth = texture(uShadowMap, projCoords.xy + offset).r;
             shadow += (projCoords.z - bias > pcfDepth) ? 1.0 : 0.0;
         }
+        shadow /= 16.0;
+    } else {
+        float bias = max(0.0028 * (1.0 - ndl), 0.0009);
+        vec2 texelSize = vec2(texel);
+        for (int x = -1; x <= 1; x++) {
+            for (int y = -1; y <= 1; y++) {
+                float pcfDepth = texture(uShadowMap, projCoords.xy + vec2(float(x), float(y)) * texelSize).r;
+                shadow += (projCoords.z - bias > pcfDepth) ? 1.0 : 0.0;
+            }
+        }
+        shadow /= 9.0;
     }
-    shadow /= 9.0;
+
     vec2 edge = smoothstep(vec2(0.0), vec2(0.06), projCoords.xy) * smoothstep(vec2(0.0), vec2(0.06), 1.0 - projCoords.xy);
     float fade = edge.x * edge.y;
-    return 1.0 - shadow * fade * 0.58;
+    return 1.0 - shadow * fade * 0.62;
 }
 
 void main() {
@@ -367,9 +411,10 @@ void main() {
     vec3 emissionLinear = srgbToLinear(uEmissionColor) * uEmissionStrength;
 
     // Sample albedo / media plane texture & evaluate BLACK / GREEN chroma-key transparency
+    float lodBias = (uHighQualityExport == 1) ? uTextureLodBias : 0.0;
     vec3 albedo = baseLinear;
     if (uHasTexture == 1) {
-        vec4 texSample = texture(uTexture, tiledUv);
+        vec4 texSample = texture(uTexture, tiledUv, lodBias);
         alpha *= texSample.a;
         if (uChromaKeyMode == 1) {
             // BLACK-KEY (for fire, smoke, sparks, magic VFX planes)
@@ -403,14 +448,20 @@ void main() {
 
     // Normal map perturbation (active in Material and Toon modes)
     if (uShadingMode != 0 && uHasNormalMap == 1 && uNormalStrength > 0.001) {
-        vec3 normalSample = texture(uNormalMap, tiledUv).rgb;
+        vec3 normalSample = texture(uNormalMap, tiledUv, lodBias).rgb;
         N = perturbNormal(N, vWorldPos, tiledUv, normalSample, uNormalStrength);
         NdotV = max(dot(N, V), 0.001);
         fresnelRim = pow(1.0 - NdotV, 2.8);
     }
 
-    // Subtle ground contact ambient occlusion so characters & props sit grounded on the stage
-    float groundContactAo = mix(0.78, 1.0, smoothstep(0.0, 0.36, max(vLocalHeight, 0.0)));
+    // Subtle ground contact ambient occlusion + Pro micro-curvature depth so 3D forms read crisp
+    float groundContactAo = mix(0.76, 1.0, smoothstep(0.0, 0.36, max(vLocalHeight, 0.0)));
+    if (uHighQualityExport == 1) {
+        vec3 dNx = dFdx(N);
+        vec3 dNy = dFdy(N);
+        float curv = clamp(length(dNx) + length(dNy), 0.0, 1.0);
+        groundContactAo *= mix(1.0, 0.92, curv * 0.35);
+    }
     float shadowVis = computeShadowFactor(vLightSpacePos, N, normalize(uShadowLightDir));
 
     // 2. SOLID Clay Mode (uShadingMode == 0): neutral Blender-style sculpted clay matcap
@@ -436,12 +487,19 @@ void main() {
     // Sample PBR Roughness & Metallic channel maps (stored linearly)
     float rough = clamp(uRoughness, 0.04, 1.0);
     if (uHasRoughnessMap == 1) {
-        float rSample = texture(uRoughnessMap, tiledUv).g;
+        float rSample = texture(uRoughnessMap, tiledUv, lodBias).g;
         rough = clamp(rSample * rough, 0.04, 1.0);
+    }
+    // Geometric Specular Anti-Aliasing (Kaplanyan/Tokuyoshi): prevents shimmering specular pixels in 720p/1080p/4K video
+    if (uHighQualityExport == 1) {
+        vec3 dNdx = dFdx(N);
+        vec3 dNdy = dFdy(N);
+        float normalVariance = 0.22 * (dot(dNdx, dNdx) + dot(dNdy, dNdy));
+        rough = sqrt(clamp(rough * rough + min(normalVariance, 0.16), 0.0016, 1.0));
     }
     float metal = clamp(uMetallic, 0.0, 1.0);
     if (uHasMetallicMap == 1) {
-        float mSample = texture(uMetallicMap, tiledUv).b;
+        float mSample = texture(uMetallicMap, tiledUv, lodBias).b;
         metal = clamp(mSample * max(metal, 0.25), 0.0, 1.0);
     }
     float sss = clamp(uSubsurface, 0.0, 1.0);
@@ -520,6 +578,9 @@ void main() {
     vec3 kD_env = (vec3(1.0) - F_env) * (1.0 - metal);
     vec3 ambient = (kD_env * albedo * envDiffuse + F_env * envSpecColor * (1.0 - rough * 0.62)) * groundContactAo;
 
+    // Energy-conserving multi-scatter specular boost so rough metals & fabrics stay rich and lifelike
+    vec3 multiScatterComp = (uHighQualityExport == 1) ? (vec3(1.0) + F0 * (rough * 0.28)) : vec3(1.0);
+
     vec3 Lo = vec3(0.0);
     int count = clamp(uLightCount, 0, 4);
 
@@ -531,7 +592,7 @@ void main() {
         float D = distributionGGX(N, H, rough);
         float G = geometrySmith(NdotV, max(NdotL, 0.001), rough);
         vec3 F = fresnelSchlick(HdotV, F0);
-        vec3 spec = (D * G * F) / max(4.0 * NdotV * max(NdotL, 0.001), 0.001);
+        vec3 spec = ((D * G * F) / max(4.0 * NdotV * max(NdotL, 0.001), 0.001)) * multiScatterComp;
         vec3 kD = (vec3(1.0) - F) * (1.0 - metal);
         vec3 radiance = vec3(2.25) * shadowVis;
         Lo += (kD * albedo / PI + spec) * radiance * NdotL;
@@ -570,7 +631,7 @@ void main() {
             float G = geometrySmith(NdotV, max(NdotL, 0.001), rough);
             vec3 F = fresnelSchlick(HdotV, F0);
 
-            vec3 specular = (D * G * F) / max(4.0 * NdotV * max(NdotL, 0.001), 0.001);
+            vec3 specular = ((D * G * F) / max(4.0 * NdotV * max(NdotL, 0.001), 0.001)) * multiScatterComp;
             vec3 kD = (vec3(1.0) - F) * (1.0 - metal);
 
             float sVis = (i == 0) ? shadowVis : 1.0;
@@ -640,12 +701,13 @@ void main() {
 """
 
     /**
-     * Studio Ultra-Clarity Post-Process Pass for HD / Full HD / 2K Video & Image Sequence Export.
-     * Downsamples the 4x MSAA + Supersampled scene resolve texture with:
-     * 1. High-precision bicubic-like 5-tap filter
-     * 2. Contrast-Adaptive Sharpening (CAS) that crisps facial features, cloth textures, and edges without ringing halos
-     * 3. Subtle studio micro-contrast clarity punch
-     * 4. Sub-LSB triangular dithering to eliminate 8-bit H.264 sky gradient banding
+     * Pro Cinema 4K-Grade Reconstruction & Clarity Post-Process Engine for 720p / 1080p / 2K / 4K Export:
+     * 1. High-Order 9-Tap Lanczos-2 / Mitchell-Netravali Supersample Downsampling (with anti-ringing clamp)
+     *    so 720p (from 2.5K) and 1080p (from 4K) retain optical razor-sharpness instead of bilinear blur.
+     * 2. FXAA-Lite Luminance Edge-Directed Sub-Pixel Anti-Aliasing for silky smooth diagonal silhouettes.
+     * 3. Dual-Frequency Output-Grid Contrast-Adaptive Sharpening (CAS) + Mid-Frequency Detail Clarity.
+     * 4. Optional Pro Cinema Polish (subtle highlight bloom glow, filmic S-curve micro-contrast & vibrance).
+     * 5. Interleaved Gradient Noise (IGN) Triangular Sub-LSB Dithering to eliminate 8-bit H.264/H.265 banding.
      */
     const val POST_CLARITY_VERTEX_SHADER = """#version 300 es
 precision highp float;
@@ -665,63 +727,160 @@ precision highp float;
 in vec2 vUv;
 
 uniform sampler2D uSceneTex;
-uniform vec2 uTexelSize;     // 1.0 / resolveTexSize
-uniform float uSharpness;    // 0.0..0.75 CAS sharpening strength
+uniform vec2 uTexelSize;     // 1.0 / internalResolveTexSize (source texel)
+uniform vec2 uOutTexelSize;  // 1.0 / finalOutputVideoSize (output pixel)
+uniform float uScaleRatio;   // internalRenderW / outputW (1.0..2.0)
+uniform float uSharpness;    // 0.0..1.0 CAS sharpening strength
+uniform float uDetailClarity;// 0.0..1.0 local micro-contrast detail punch
+uniform int uCinemaTone;     // 1 = subtle highlight bloom glow + filmic micro-contrast + vibrance
 
 out vec4 fragColor;
 
 float luma(vec3 c) {
-    return dot(c, vec3(0.299, 0.587, 0.114));
+    return dot(c, vec3(0.2126, 0.7152, 0.0722));
+}
+
+float ign(vec2 p) {
+    vec3 m = vec3(0.06711056, 0.00583715, 52.9829189);
+    return fract(m.z * fract(dot(p, m.xy)));
+}
+
+// High-order Lanczos-like crisp downsampling tap centered around uv when supersampled
+vec3 sampleReconstructed(vec2 uv) {
+    if (uScaleRatio <= 1.05) {
+        return texture(uSceneTex, uv).rgb;
+    }
+    vec2 sub = uOutTexelSize * 0.36;
+    vec2 outer = uOutTexelSize * 0.88;
+    vec3 c0 = texture(uSceneTex, uv).rgb;
+    vec3 q1 = texture(uSceneTex, uv + vec2( sub.x,  sub.y)).rgb;
+    vec3 q2 = texture(uSceneTex, uv + vec2(-sub.x,  sub.y)).rgb;
+    vec3 q3 = texture(uSceneTex, uv + vec2( sub.x, -sub.y)).rgb;
+    vec3 q4 = texture(uSceneTex, uv + vec2(-sub.x, -sub.y)).rgb;
+    vec3 innerAvg = c0 * 0.36 + (q1 + q2 + q3 + q4) * 0.16;
+
+    // Gentle negative Lanczos-2 outer lobe restores optical crispness during 2x/1.5x downsampling
+    vec3 o1 = texture(uSceneTex, uv + vec2( outer.x, 0.0)).rgb;
+    vec3 o2 = texture(uSceneTex, uv + vec2(-outer.x, 0.0)).rgb;
+    vec3 o3 = texture(uSceneTex, uv + vec2(0.0,  outer.y)).rgb;
+    vec3 o4 = texture(uSceneTex, uv + vec2(0.0, -outer.y)).rgb;
+    vec3 outerAvg = (o1 + o2 + o3 + o4) * 0.25;
+
+    float lobe = clamp((uScaleRatio - 1.0) * 0.16, 0.0, 0.15);
+    vec3 lanczos = innerAvg * (1.0 + lobe) - outerAvg * lobe;
+
+    // Strict anti-ringing clamp against inner neighborhood envelope
+    vec3 mn = min(c0, min(min(q1, q2), min(q3, q4)));
+    vec3 mx = max(c0, max(max(q1, q2), max(q3, q4)));
+    return clamp(lanczos, mn * 0.97, mx * 1.03);
 }
 
 void main() {
-    vec2 dx = vec2(uTexelSize.x, 0.0);
-    vec2 dy = vec2(0.0, uTexelSize.y);
+    vec2 outStep = max(uOutTexelSize, uTexelSize);
+    vec2 dx = vec2(outStep.x, 0.0);
+    vec2 dy = vec2(0.0, outStep.y);
 
-    vec4 centerSample = texture(uSceneTex, vUv);
-    vec3 c  = centerSample.rgb;
-    vec3 n  = texture(uSceneTex, vUv + dy).rgb;
-    vec3 s  = texture(uSceneTex, vUv - dy).rgb;
-    vec3 e  = texture(uSceneTex, vUv + dx).rgb;
-    vec3 w  = texture(uSceneTex, vUv - dx).rgb;
+    float outAlpha = texture(uSceneTex, vUv).a;
+    vec3 c  = sampleReconstructed(vUv);
+    vec3 n  = sampleReconstructed(vUv + dy);
+    vec3 s  = sampleReconstructed(vUv - dy);
+    vec3 e  = sampleReconstructed(vUv + dx);
+    vec3 w  = sampleReconstructed(vUv - dx);
 
-    // 4-corner diagonal neighborhood for smooth anti-ringing clamp bounds
     vec3 ne = texture(uSceneTex, vUv + dx + dy).rgb;
     vec3 nw = texture(uSceneTex, vUv - dx + dy).rgb;
     vec3 se = texture(uSceneTex, vUv + dx - dy).rgb;
     vec3 sw = texture(uSceneTex, vUv - dx - dy).rgb;
 
-    // Contrast-Adaptive Sharpening (CAS) weight scaled inversely by local contrast to prevent halos
-    vec3 mnRgb = min(min(min(n, s), min(e, w)), c);
-    vec3 mxRgb = max(max(max(n, s), max(e, w)), c);
+    // Stage 2: FXAA-Lite Edge-Directed Anti-Aliasing on high-contrast diagonal silhouettes
+    float lC  = luma(c);
+    float lNW = luma(nw);
+    float lNE = luma(ne);
+    float lSW = luma(sw);
+    float lSE = luma(se);
+    float lMin = min(lC, min(min(lNW, lNE), min(lSW, lSE)));
+    float lMax = max(lC, max(max(lNW, lNE), max(lSW, lSE)));
+    float edgeRange = lMax - lMin;
+    vec3 baseCol = c;
+    if (edgeRange > max(0.045, lMax * 0.12)) {
+        vec2 dir;
+        dir.x = -((lNW + lNE) - (lSW + lSE));
+        dir.y =  ((lNW + lSW) - (lNE + lSE));
+        float dirReduce = max((lNW + lNE + lSW + lSE) * 0.03125, 0.0078125);
+        float rcpDirMin = 1.0 / (min(abs(dir.x), abs(dir.y)) + dirReduce);
+        dir = clamp(dir * rcpDirMin, vec2(-2.0), vec2(2.0)) * outStep;
+        vec3 aaA = 0.5 * (
+            texture(uSceneTex, vUv + dir * (1.0 / 3.0 - 0.5)).rgb +
+            texture(uSceneTex, vUv + dir * (2.0 / 3.0 - 0.5)).rgb
+        );
+        float lA = luma(aaA);
+        if (lA >= lMin && lA <= lMax) {
+            // Subtle edge blend (stronger when not supersampled, light polish when 2x SSAA)
+            float aaAmt = mix(0.42, 0.16, clamp(uScaleRatio - 1.0, 0.0, 1.0));
+            baseCol = mix(c, aaA, aaAmt);
+        }
+    }
+
+    // Stage 3: Dual-Frequency Output-Grid Contrast-Adaptive Sharpening (CAS)
+    vec3 mnRgb = min(min(min(n, s), min(e, w)), baseCol);
+    vec3 mxRgb = max(max(max(n, s), max(e, w)), baseCol);
     vec3 mnRgb2 = min(mnRgb, min(min(ne, nw), min(se, sw)));
     vec3 mxRgb2 = max(mxRgb, max(max(ne, nw), max(se, sw)));
     mnRgb = (mnRgb + mnRgb2) * 0.5;
     mxRgb = (mxRgb + mxRgb2) * 0.5;
 
+    float sharpAmt = clamp(uSharpness, 0.0, 1.0);
     vec3 rcpMx = 1.0 / max(mxRgb, vec3(0.0001));
-    vec3 amp = clamp(min(mnRgb, 1.0 - mxRgb) * rcpMx, 0.0, 1.0);
-    amp = sqrt(amp);
+    vec3 amp = sqrt(clamp(min(mnRgb, 1.0 - mxRgb) * rcpMx, 0.0, 1.0));
 
-    float peak = -1.0 / mix(8.0, 5.0, clamp(uSharpness, 0.0, 1.0));
-    vec3 weight = amp * peak * clamp(uSharpness * 1.15, 0.0, 0.85);
+    float peak = -1.0 / mix(8.0, 4.4, sharpAmt);
+    vec3 weight = amp * peak * clamp(sharpAmt * 1.12, 0.0, 0.92);
     vec3 rcpWeight = 1.0 / (1.0 + 4.0 * weight);
 
-    vec3 sharp = (c + (n + s + e + w) * weight) * rcpWeight;
+    vec3 sharp = (baseCol + (n + s + e + w) * weight) * rcpWeight;
     sharp = clamp(sharp, mnRgb * 0.96, mxRgb * 1.04);
 
-    // Subtle local micro-contrast clarity boost so fine 3D details pop after H.264 4:2:0 encoding
-    vec3 localAvg = (n + s + e + w + ne + nw + se + sw) * 0.125;
+    // Mid-Frequency Local Micro-Contrast Clarity (restores fine 3D depth that survives MP4 4:2:0)
+    vec3 localAvg = (n + s + e + w) * 0.175 + (ne + nw + se + sw) * 0.075;
     vec3 highPass = sharp - localAvg;
-    float hpMask = smoothstep(0.008, 0.14, abs(luma(highPass)));
-    vec3 clarity = sharp + highPass * (0.14 * clamp(uSharpness, 0.0, 0.75) * hpMask);
+    float hpMask = smoothstep(0.005, 0.12, abs(luma(highPass)));
+    float detailStrength = clamp(uDetailClarity, 0.0, 1.0) * 0.34;
+    vec3 outCol = sharp + highPass * (detailStrength * hpMask);
 
-    // Gentle saturation preservation + sub-LSB triangular dither against 8-bit H.264 banding
-    float n1 = fract(sin(dot(gl_FragCoord.xy, vec2(12.9898, 78.233))) * 43758.5453);
-    float n2 = fract(sin(dot(gl_FragCoord.xy + vec2(1.7, 3.1), vec2(39.3468, 11.135))) * 43758.5453);
-    float dither = (n1 + n2 - 1.0) * (0.55 / 255.0);
+    // Stage 4: Optional Pro Cinema Polish (subtle highlight glow + micro S-curve + vibrance)
+    if (uCinemaTone == 1) {
+        // Soft highlight sheen from bright specular taps without washing out shadows
+        vec3 b0 = max(c  - vec3(0.80), vec3(0.0));
+        vec3 b1 = max(n  - vec3(0.80), vec3(0.0));
+        vec3 b2 = max(s  - vec3(0.80), vec3(0.0));
+        vec3 b3 = max(e  - vec3(0.80), vec3(0.0));
+        vec3 b4 = max(w  - vec3(0.80), vec3(0.0));
+        vec3 b5 = max(ne - vec3(0.80), vec3(0.0));
+        vec3 b6 = max(nw - vec3(0.80), vec3(0.0));
+        vec3 b7 = max(se - vec3(0.80), vec3(0.0));
+        vec3 b8 = max(sw - vec3(0.80), vec3(0.0));
+        vec3 bloomGlow = (b0 * 2.0 + b1 + b2 + b3 + b4 + (b5 + b6 + b7 + b8) * 0.6) * (0.042);
+        outCol = clamp(outCol + bloomGlow, 0.0, 1.0);
 
-    fragColor = vec4(clamp(clarity + vec3(dither), 0.0, 1.0), centerSample.a);
+        // Gentle studio filmic S-curve micro-contrast (protects shadow detail & highlight rolloff)
+        vec3 scurve = outCol * outCol * (3.0 - 2.0 * outCol);
+        outCol = mix(outCol, scurve, 0.14);
+
+        // Subtle vibrance boost (lifts muted tones slightly to compensate for YUV 4:2:0 subsampling)
+        float lum = luma(outCol);
+        float maxC = max(outCol.r, max(outCol.g, outCol.b));
+        float minC = min(outCol.r, min(outCol.g, outCol.b));
+        float sat = maxC - minC;
+        float vibBoost = (1.0 - sat) * 0.09;
+        outCol = clamp(mix(vec3(lum), outCol, 1.0 + vibBoost), 0.0, 1.0);
+    }
+
+    // Stage 5: Interleaved Gradient Noise Triangular Sub-LSB Dithering (zero 8-bit banding)
+    float r1 = ign(gl_FragCoord.xy);
+    float r2 = ign(gl_FragCoord.xy + vec2(5.588238, 7.123456));
+    float dither = (r1 + r2 - 1.0) * (0.65 / 255.0);
+
+    fragColor = vec4(clamp(outCol + vec3(dither), 0.0, 1.0), outAlpha);
 }
 """
 

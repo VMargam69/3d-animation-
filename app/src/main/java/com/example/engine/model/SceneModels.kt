@@ -395,24 +395,45 @@ enum class IkLimb(
     RIGHT_FOOT("Right Foot IK", "R Foot", "r_thigh", "r_shin", Vec3(0.15f, 0f, 1f), 0xFFF59E0B)
 }
 
+enum class VideoCodec(val label: String, val shortLabel: String) {
+    AUTO("Auto Pro (H.265 / H.264)", "Auto Pro"),
+    H264_HIGH("H.264 High Pro", "H.264 High"),
+    HEVC_H265("H.265 HEVC (4K Ultra)", "H.265 4K")
+}
+
+enum class RenderAlgorithmMode(
+    val label: String,
+    val shortLabel: String,
+    val maxSupersample: Float,
+    val defaultSharpness: Float,
+    val defaultDetailClarity: Float,
+    val shadowMapTarget: Int,
+    val cinemaToneDefault: Boolean
+) {
+    BALANCED("Balanced HD", "Balanced", 1.5f, 0.42f, 0.30f, 2048, false),
+    CINEMA_PRO("Pro Sharp (4K SSAA)", "Pro Sharp", 2.0f, 0.62f, 0.48f, 2048, true),
+    ULTRA_MASTER("Master 4K Ultra", "4K Master", 2.0f, 0.74f, 0.62f, 4096, true)
+}
+
 enum class RenderQuality(
     val label: String,
     val bitrateMbps: Int,
     val jpegQuality: Int,
-    val supersampleScale: Float = 1.0f,
-    val sharpness: Float = 0.35f
+    val supersampleScale: Float = 1.25f,
+    val sharpness: Float = 0.48f
 ) {
-    LOW("Standard (10 Mbps)", 10, 86, 1.0f, 0.28f),
-    MEDIUM("HD Clear (18 Mbps)", 18, 93, 1.25f, 0.38f),
-    HIGH("Full HD Pro (32 Mbps)", 32, 97, 1.5f, 0.48f),
-    ULTRA("Master Ultra (50 Mbps)", 50, 100, 1.5f, 0.56f)
+    LOW("HD Standard (14 Mbps)", 14, 88, 1.25f, 0.36f),
+    MEDIUM("HD Fine (24 Mbps)", 24, 94, 1.5f, 0.48f),
+    HIGH("Full HD Pro (40 Mbps)", 40, 98, 2.0f, 0.62f),
+    ULTRA("4K Master (68 Mbps)", 68, 100, 2.0f, 0.74f)
 }
 
 enum class ExportResolution(val label: String, val width: Int, val height: Int) {
     SD_480("480p (854×480)", 854, 480),
     HD_720("720p (1280×720)", 1280, 720),
     FHD_1080("1080p (1920×1080)", 1920, 1080),
-    QHD_1440("2K QHD (2560×1440)", 2560, 1440),
+    QHD_1440("2K (2560×1440)", 2560, 1440),
+    UHD_4K("4K (3840×2160)", 3840, 2160),
     REEL_1080("9:16 (1080×1920)", 1080, 1920),
     SQUARE_1080("1:1 (1080×1080)", 1080, 1080)
 }

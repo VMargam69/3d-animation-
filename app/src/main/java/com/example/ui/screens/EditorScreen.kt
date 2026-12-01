@@ -1498,6 +1498,7 @@ fun EditorScreen(
                 state = state.exportState,
                 totalFrames = state.scene.timeline.totalFrames,
                 onUpdateConfig = viewModel::updateExportConfig,
+                onUpdateProSettings = viewModel::updateExportProSettings,
                 onStartExport = viewModel::startExport,
                 onCancelExport = viewModel::cancelExport,
                 onDismiss = viewModel::closeModal

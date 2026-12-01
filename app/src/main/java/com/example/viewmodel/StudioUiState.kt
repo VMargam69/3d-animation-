@@ -11,11 +11,13 @@ import com.example.engine.model.ImageSequenceCodec
 import com.example.engine.model.ImportInspectionReport
 import com.example.engine.model.Keyframe
 import com.example.engine.model.PbrChannelSlot
+import com.example.engine.model.RenderAlgorithmMode
 import com.example.engine.model.RenderQuality
 import com.example.engine.model.SceneDocument
 import com.example.engine.model.ShadingMode
 import com.example.engine.model.TransformAxis
 import com.example.engine.model.TransformTool
+import com.example.engine.model.VideoCodec
 
 enum class AppDestination {
     HUB,
@@ -65,6 +67,11 @@ data class ExportUiState(
     val endFrame: Int = 120,
     val quality: RenderQuality = RenderQuality.HIGH,
     val imageCodec: ImageSequenceCodec = ImageSequenceCodec.JPEG,
+    val videoCodec: VideoCodec = VideoCodec.AUTO,
+    val algorithmMode: RenderAlgorithmMode = RenderAlgorithmMode.CINEMA_PRO,
+    val sharpness: Float = RenderAlgorithmMode.CINEMA_PRO.defaultSharpness,
+    val detailClarity: Float = RenderAlgorithmMode.CINEMA_PRO.defaultDetailClarity,
+    val cinemaTone: Boolean = RenderAlgorithmMode.CINEMA_PRO.cinemaToneDefault,
     val isExporting: Boolean = false,
     val progress: Float = 0f,
     val completedUri: Uri? = null,

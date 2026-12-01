@@ -18,6 +18,7 @@ import com.example.engine.animation.PreviewAngleTab
 import com.example.engine.animation.SpeakingMode
 import com.example.engine.animation.UniversalBoneMapper
 import com.example.engine.audio.TimelineAudioManager
+import com.example.engine.gl.GlSceneRenderer
 import com.example.engine.gl.PbrMaterialProfile
 import com.example.engine.gl.ShaderLibrary
 import com.example.engine.gl.SkyEnvironmentManager
@@ -52,12 +53,14 @@ import com.example.engine.model.PhysicsBodyData
 import com.example.engine.model.PhysicsBodyType
 import com.example.engine.model.PrimitiveKind
 import com.example.engine.model.PrimitiveMeshFactory
+import com.example.engine.model.RenderAlgorithmMode
 import com.example.engine.model.RenderQuality
 import com.example.engine.model.SceneDocument
 import com.example.engine.model.SceneNode
 import com.example.engine.model.SkeletonData
 import com.example.engine.model.SkyEnvironmentConfig
 import com.example.engine.model.SkyEnvironmentPreset
+import com.example.engine.model.VideoCodec
 import com.example.engine.model.Text3DData
 import com.example.engine.model.Text3DMeshFactory
 import com.example.engine.model.TimelineState
@@ -1393,7 +1396,7 @@ class ExampleUnitTest {
 
     @Test
     fun highClarityVideoExportPipelineScalesBitrateResolutionAndShadersCorrectly() {
-        // 1. 2K QHD preset preserves exact 2560x1440 dimensions
+        // 1. 2K QHD and 4K UHD presets preserve exact dimensions + proportional aspect clamping
         val (w2k, h2k) = VideoExporter.computeAspectPreservingDimensions(
             ExportResolution.QHD_1440.width,
             ExportResolution.QHD_1440.height,
@@ -1402,36 +1405,86 @@ class ExampleUnitTest {
         )
         assertEquals(2560, w2k)
         assertEquals(1440, h2k)
-        assertEquals(6, ExportResolution.entries.size)
 
-        // 2. RenderQuality presets monotonically increase bitrate, supersampling, and CAS clarity
+        val (w4k, h4k) = VideoExporter.computeAspectPreservingDimensions(
+            ExportResolution.UHD_4K.width,
+            ExportResolution.UHD_4K.height,
+            2,
+            2
+        )
+        assertEquals(3840, w4k)
+        assertEquals(2160, h4k)
+        assertEquals(7, ExportResolution.entries.size)
+
+        // Proportional clamping of 4K inside a 1080p hardware codec limit preserves exact 16:9
+        val (clampedW, clampedH) = VideoExporter.computeClampedAspectDimensions(3840, 2160, 1920, 1080, 16, 16)
+        assertEquals(1920, clampedW)
+        assertEquals(1080, clampedH)
+
+        // 2. Internal SSAA resolution upgrades 720p -> 2.5K (2560x1440) and 1080p -> 4K (3840x2160)
+        val (ss720W, ss720H) = GlSceneRenderer.computeExportInternalResolution(1280, 720, 2.0f, 4096)
+        assertEquals(2560, ss720W)
+        assertEquals(1440, ss720H)
+        val (ss1080W, ss1080H) = GlSceneRenderer.computeExportInternalResolution(1920, 1080, 2.0f, 4096)
+        assertEquals(3840, ss1080W)
+        assertEquals(2160, ss1080H)
+        val (ss4kW, ss4kH) = GlSceneRenderer.computeExportInternalResolution(3840, 2160, 2.0f, 4096)
+        assertEquals(3840, ss4kW)
+        assertEquals(2160, ss4kH)
+
+        // 3. RenderQuality & RenderAlgorithmMode presets monotonically increase fidelity
         val qualities = listOf(RenderQuality.LOW, RenderQuality.MEDIUM, RenderQuality.HIGH, RenderQuality.ULTRA)
         for (i in 1 until qualities.size) {
             assertTrue("Bitrate should increase for ${qualities[i]}", qualities[i].bitrateMbps > qualities[i - 1].bitrateMbps)
             assertTrue("Supersample scale should be >= previous for ${qualities[i]}", qualities[i].supersampleScale >= qualities[i - 1].supersampleScale)
             assertTrue("Sharpness should be >= previous for ${qualities[i]}", qualities[i].sharpness >= qualities[i - 1].sharpness)
         }
-        assertTrue("HIGH quality should supersample above 1.0x", RenderQuality.HIGH.supersampleScale >= 1.5f)
-        assertTrue("ULTRA quality should target >= 50 Mbps", RenderQuality.ULTRA.bitrateMbps >= 50)
+        assertTrue("HIGH quality should supersample at 2.0x for ultra-sharp 720p/1080p", RenderQuality.HIGH.supersampleScale >= 2.0f)
+        assertTrue("ULTRA quality should target >= 60 Mbps", RenderQuality.ULTRA.bitrateMbps >= 60)
 
-        // 3. Target bitrate scales with resolution and FPS and respects hardware codec upper bound
-        val br720p30 = VideoExporter.computeTargetExportBitrate(1280, 720, 30, RenderQuality.HIGH, 64_000_000)
-        val br1080p30 = VideoExporter.computeTargetExportBitrate(1920, 1080, 30, RenderQuality.HIGH, 64_000_000)
-        val br1080p60 = VideoExporter.computeTargetExportBitrate(1920, 1080, 60, RenderQuality.HIGH, 64_000_000)
-        val br2k30 = VideoExporter.computeTargetExportBitrate(2560, 1440, 30, RenderQuality.HIGH, 64_000_000)
+        assertEquals(3, RenderAlgorithmMode.entries.size)
+        assertEquals(3, VideoCodec.entries.size)
+        assertTrue(RenderAlgorithmMode.ULTRA_MASTER.shadowMapTarget >= 4096)
+        assertTrue(RenderAlgorithmMode.ULTRA_MASTER.defaultSharpness > RenderAlgorithmMode.BALANCED.defaultSharpness)
+        assertTrue(RenderAlgorithmMode.ULTRA_MASTER.defaultDetailClarity > RenderAlgorithmMode.BALANCED.defaultDetailClarity)
+        assertTrue(
+            "Pro Sharp 1080p HIGH should resolve to 2.0x internal SSAA",
+            VideoExporter.resolveExportSupersampleScale(RenderQuality.HIGH, RenderAlgorithmMode.CINEMA_PRO) >= 1.99f
+        )
+
+        // 4. Target bitrate scales with resolution (720p < 1080p < 2K < 4K), FPS, codec efficiency, and respects hardware cap
+        val br720p30 = VideoExporter.computeTargetExportBitrate(1280, 720, 30, RenderQuality.HIGH, 100_000_000, isHevc = false)
+        val br1080p30 = VideoExporter.computeTargetExportBitrate(1920, 1080, 30, RenderQuality.HIGH, 100_000_000, isHevc = false)
+        val br1080p60 = VideoExporter.computeTargetExportBitrate(1920, 1080, 60, RenderQuality.HIGH, 100_000_000, isHevc = false)
+        val br2k30 = VideoExporter.computeTargetExportBitrate(2560, 1440, 30, RenderQuality.HIGH, 100_000_000, isHevc = false)
+        val br4k30 = VideoExporter.computeTargetExportBitrate(3840, 2160, 30, RenderQuality.HIGH, 100_000_000, isHevc = false)
+        val br4k30Hevc = VideoExporter.computeTargetExportBitrate(3840, 2160, 30, RenderQuality.HIGH, 100_000_000, isHevc = true)
+        assertTrue("720p30 HIGH should deliver generous >= 18 Mbps ($br720p30)", br720p30 >= 18_000_000)
         assertTrue("1080p30 bitrate ($br1080p30) should exceed 720p30 ($br720p30)", br1080p30 > br720p30)
         assertTrue("1080p60 bitrate ($br1080p60) should exceed 1080p30 ($br1080p30)", br1080p60 > br1080p30)
         assertTrue("2K QHD bitrate ($br2k30) should exceed 1080p30 ($br1080p30)", br2k30 > br1080p30)
-        assertTrue("1080p30 HIGH should deliver >= 24 Mbps for crystal-clear output", br1080p30 >= 24_000_000)
+        assertTrue("4K UHD bitrate ($br4k30) should exceed 2K QHD ($br2k30)", br4k30 > br2k30)
+        assertTrue("1080p30 HIGH should deliver >= 35 Mbps for crystal-clear output", br1080p30 >= 35_000_000)
+        assertTrue("HEVC 4K bitrate ($br4k30Hevc) should be more efficient than H.264 4K ($br4k30)", br4k30Hevc < br4k30 && br4k30Hevc >= 45_000_000)
 
         // Codec cap clamping
-        val capped = VideoExporter.computeTargetExportBitrate(2560, 1440, 60, RenderQuality.ULTRA, 20_000_000)
+        val capped = VideoExporter.computeTargetExportBitrate(3840, 2160, 60, RenderQuality.ULTRA, 20_000_000, isHevc = false)
         assertTrue("Bitrate must clamp to hardware codec ceiling", capped <= 20_000_000 && capped >= 18_000_000)
 
-        // 4. CAS post-clarity shader & dynamic shadow texel size uniform present in ShaderLibrary
+        // 5. Pro Render Algorithm shaders: 16-tap Poisson shadows, specular AA, negative LOD bias, Lanczos-2 + CAS + micro-detail + IGN dither
         assertTrue(ShaderLibrary.MESH_FRAGMENT_SHADER.contains("uShadowTexelSize"))
+        assertTrue(ShaderLibrary.MESH_FRAGMENT_SHADER.contains("uHighQualityExport"))
+        assertTrue(ShaderLibrary.MESH_FRAGMENT_SHADER.contains("uTextureLodBias"))
+        assertTrue(ShaderLibrary.MESH_FRAGMENT_SHADER.contains("POISSON_DISK"))
+        assertTrue(ShaderLibrary.MESH_FRAGMENT_SHADER.contains("dFdx"))
         assertTrue(ShaderLibrary.POST_CLARITY_VERTEX_SHADER.contains("vUv"))
         assertTrue(ShaderLibrary.POST_CLARITY_FRAGMENT_SHADER.contains("uSharpness"))
         assertTrue(ShaderLibrary.POST_CLARITY_FRAGMENT_SHADER.contains("uTexelSize"))
+        assertTrue(ShaderLibrary.POST_CLARITY_FRAGMENT_SHADER.contains("uOutTexelSize"))
+        assertTrue(ShaderLibrary.POST_CLARITY_FRAGMENT_SHADER.contains("uScaleRatio"))
+        assertTrue(ShaderLibrary.POST_CLARITY_FRAGMENT_SHADER.contains("uDetailClarity"))
+        assertTrue(ShaderLibrary.POST_CLARITY_FRAGMENT_SHADER.contains("uCinemaTone"))
+        assertTrue(ShaderLibrary.POST_CLARITY_FRAGMENT_SHADER.contains("sampleReconstructed"))
+        assertTrue(ShaderLibrary.POST_CLARITY_FRAGMENT_SHADER.contains("ign"))
     }
 }
