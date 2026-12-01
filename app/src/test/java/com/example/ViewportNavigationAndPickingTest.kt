@@ -2,9 +2,12 @@ package com.example
 
 import com.example.engine.animation.AnimationEvaluator
 import com.example.engine.gl.GizmoAxisHit
+import com.example.engine.gl.GlSceneRenderer
 import com.example.engine.gl.RenderConfig
 import com.example.engine.gl.SceneViewportPicker
+import com.example.engine.gl.ShaderLibrary
 import com.example.engine.model.Aabb3D
+import com.example.engine.model.BackdropPreset
 import com.example.engine.model.CameraPreset
 import com.example.engine.model.CharacterBuildSpec
 import com.example.engine.model.CharacterMeshBuilder
@@ -20,11 +23,13 @@ import com.example.engine.model.TransformTool
 import com.example.engine.model.Vec3
 import com.example.engine.model.ViewportCameraState
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import kotlin.math.abs
+import kotlin.math.sqrt
 
 /**
  * Verifies the upgraded 3D viewport navigation, pinch-to-zoom bounds, distance-invariant gizmo scaling,
@@ -124,7 +129,7 @@ class ViewportNavigationAndPickingTest {
         )
         val picker = setupPickerForScene(scene)
         val gizmoScale = SceneViewportPicker.computeGizmoScale(Vec3.ZERO, picker.lastCameraPos)
-        val ringRad = 0.98f * gizmoScale * 0.88f
+        val ringRad = 1.02f * gizmoScale * 0.88f
 
         // 45° diagonal point on the Y-rotation ring (XZ plane) — previously missed by 4-point cardinal check!
         val diag = (ringRad * 0.70710677f)
@@ -197,5 +202,55 @@ class ViewportNavigationAndPickingTest {
         assertEquals(45f to 86f, SceneViewportPicker.resolveOrbitAngles(CameraPreset.TOP, 45f, 30f))
         assertEquals(45f to -86f, SceneViewportPicker.resolveOrbitAngles(CameraPreset.BOTTOM, 45f, 30f))
         assertEquals(45f to 88f, SceneViewportPicker.resolveOrbitAngles(CameraPreset.FREE, 45f, 99f))
+    }
+
+    @Test
+    fun smoothOutlineNormals_onSharpCube_areWatertightUnitDiagonals() {
+        val cube = PrimitiveMeshFactory.createPrimitive(PrimitiveKind.CUBE)
+        val vertCount = cube.vertices.size / 3
+        assertEquals(24, vertCount)
+
+        val smooth = GlSceneRenderer.computePositionAveragedSmoothNormals(
+            vertices = cube.vertices,
+            normals = cube.normals,
+            vertexCount = vertCount
+        )
+        assertEquals(cube.normals.size, smooth.size)
+
+        val invSqrt3 = 1f / sqrt(3f)
+        for (i in 0 until vertCount) {
+            val nx = smooth[i * 3]
+            val ny = smooth[i * 3 + 1]
+            val nz = smooth[i * 3 + 2]
+            val len = sqrt(nx * nx + ny * ny + nz * nz)
+            assertEquals("Smooth normal $i must be unit length", 1f, len, 1e-3f)
+            assertEquals("Cube corner normal |nx| should be 1/sqrt(3)", invSqrt3, abs(nx), 0.02f)
+            assertEquals("Cube corner normal |ny| should be 1/sqrt(3)", invSqrt3, abs(ny), 0.02f)
+            assertEquals("Cube corner normal |nz| should be 1/sqrt(3)", invSqrt3, abs(nz), 0.02f)
+        }
+    }
+
+    @Test
+    fun studioCanvasShadersAndDarkPalette_preserveSeamlessGridOutlineAndNeutralBackdrop() {
+        assertTrue(ShaderLibrary.INFINITE_GRID_FRAGMENT_SHADER.contains("fwidth"))
+        assertTrue(ShaderLibrary.INFINITE_GRID_FRAGMENT_SHADER.contains("uShadowMap"))
+        assertTrue(ShaderLibrary.OUTLINE_VERTEX_SHADER.contains("aSmoothNormal"))
+        assertTrue(ShaderLibrary.OUTLINE_VERTEX_SHADER.contains("uOutlinePx"))
+        assertTrue(ShaderLibrary.SKY_FRAGMENT_SHADER.contains("uSunStrength"))
+        assertTrue(ShaderLibrary.SKY_FRAGMENT_SHADER.contains("uAspect"))
+        assertFalse(
+            "Sky shader must not have the 0.72 horizon seam discontinuity",
+            ShaderLibrary.SKY_FRAGMENT_SHADER.contains("uHorizonColor * 0.72")
+        )
+
+        val studioDark = BackdropPreset.STUDIO_DARK
+        val topHex = studioDark.zenithHex.toInt()
+        val topR = (topHex shr 16) and 0xFF
+        val topG = (topHex shr 8) and 0xFF
+        val topB = topHex and 0xFF
+        assertTrue(
+            "Studio Dark sky top should be neutral dark charcoal, got ($topR,$topG,$topB)",
+            abs(topR - topG) <= 8 && abs(topG - topB) <= 8 && topR in 24..64
+        )
     }
 }

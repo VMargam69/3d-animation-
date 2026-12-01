@@ -229,6 +229,7 @@ class StudioAppViewModel(application: Application) : AndroidViewModel(applicatio
                 selectedBoneId = firstNode?.skeleton?.bones?.firstOrNull()?.id,
                 selectedKeyframeId = null,
                 editorMode = EditorMode.OBJECT,
+                transformTool = TransformTool.MOVE,
                 canUndo = false,
                 canRedo = false,
                 isDirty = false,
@@ -610,7 +611,7 @@ class StudioAppViewModel(application: Application) : AndroidViewModel(applicatio
             primitiveKind = kind,
             transform = Transform3D(position = Vec3(0f, yOffset, 0f)),
             mesh = mesh,
-            material = MaterialData(name = "${kind.label} Mat", baseColor = 0xFF6366F1)
+            material = MaterialData(name = "${kind.label} Mat", baseColor = 0xFFD2D5DA, roughness = 0.62f, metallic = 0.04f)
         )
         mutateScene { it.copy(nodes = it.nodes + node) }
         selectNode(node.id)

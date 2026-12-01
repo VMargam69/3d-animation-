@@ -117,7 +117,7 @@ object SkyEnvironmentManager {
         }
 
         val clearRgba = when (preset) {
-            SkyEnvironmentPreset.STUDIO_DARK_GRID -> floatArrayOf(0.045f, 0.058f, 0.088f, 1.0f)
+            SkyEnvironmentPreset.STUDIO_DARK_GRID -> floatArrayOf(0.078f, 0.078f, 0.082f, 1.0f)
             SkyEnvironmentPreset.NIGHT_MOON -> floatArrayOf(0.032f, 0.062f, 0.155f, 1.0f)
             else -> floatArrayOf(
                 (horizonLin[0] * 0.62f + zenithLin[0] * 0.38f).coerceAtLeast(0.04f),

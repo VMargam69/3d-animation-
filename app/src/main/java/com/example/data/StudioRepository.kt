@@ -365,18 +365,24 @@ class StudioRepository(private val context: Context) {
     suspend fun createBlankProject(title: String): SceneDocument = withContext(Dispatchers.IO) {
         val id = UUID.randomUUID().toString()
         val cube = SceneNode(
-            name = "Studio Cube",
+            name = "Cube",
             nodeType = NodeType.MESH,
             primitiveKind = PrimitiveKind.CUBE,
             transform = Transform3D(position = Vec3(0f, 0.5f, 0f)),
             mesh = PrimitiveMeshFactory.createCube(1.0f),
-            material = MaterialData(name = "Indigo Clay", baseColor = 0xFF6366F1, roughness = 0.45f, metallic = 0.15f)
+            material = MaterialData(name = "Studio Clay", baseColor = 0xFFD4D6DA, roughness = 0.62f, metallic = 0.04f)
         )
         val keyLight = SceneNode(
             name = "Key Light",
             nodeType = NodeType.LIGHT,
-            transform = Transform3D(position = Vec3(3.0f, 4.2f, 3.2f)),
-            light = LightData(LightType.POINT, 0xFFFFFFFF, 1.6f)
+            transform = Transform3D(position = Vec3(3.4f, 5.2f, 3.8f)),
+            light = LightData(LightType.POINT, 0xFFFFFBF4, 1.48f, range = 24f, castShadows = true)
+        )
+        val fillLight = SceneNode(
+            name = "Fill Light",
+            nodeType = NodeType.LIGHT,
+            transform = Transform3D(position = Vec3(-3.8f, 2.4f, 2.6f)),
+            light = LightData(LightType.POINT, 0xFFDCE8FF, 0.48f, range = 20f, castShadows = false)
         )
         val cam = SceneNode(
             name = "Scene Camera",
@@ -387,7 +393,7 @@ class StudioRepository(private val context: Context) {
         val doc = SceneDocument(
             projectId = id,
             projectName = title.ifBlank { "New 3D Project" },
-            nodes = listOf(cube, keyLight, cam),
+            nodes = listOf(cube, keyLight, fillLight, cam),
             timeline = TimelineState(fps = 30, totalFrames = 120),
             backdropPreset = BackdropPreset.STUDIO_DARK
         )

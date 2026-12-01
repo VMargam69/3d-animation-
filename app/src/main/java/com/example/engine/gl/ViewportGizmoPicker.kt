@@ -210,8 +210,8 @@ class SceneViewportPicker {
 
         // 1. Transform Gizmo Axis Check (Move / Rotate / Scale) — highest priority when active
         if (cfg.transformTool != TransformTool.SELECT) {
-            val axisLen = 0.98f * gizmoScale
-            val hitRadius = 0.23f * gizmoScale
+            val axisLen = 1.02f * gizmoScale
+            val hitRadius = 0.24f * gizmoScale
 
             val candidates = if (cfg.transformTool == TransformTool.ROTATE) {
                 val rad = axisLen * 0.88f
@@ -234,10 +234,10 @@ class SceneViewportPicker {
             } else {
                 fun axisHit(dir: Vec3): Float {
                     var best = Float.POSITIVE_INFINITY
-                    val fracs = floatArrayOf(0.32f, 0.58f, 0.82f, 1.0f)
+                    val fracs = floatArrayOf(0.42f, 0.64f, 0.86f, 1.06f)
                     for (f in fracs) {
                         val pt = gizmoOrigin + dir * (axisLen * f)
-                        val r = if (f >= 0.8f) hitRadius else hitRadius * 0.82f
+                        val r = if (f >= 0.8f) hitRadius else hitRadius * 0.84f
                         val d = Math3D.raySphereHitDistance(ray, pt, r)
                         if (d != null && d < best) best = d
                     }

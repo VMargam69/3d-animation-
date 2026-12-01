@@ -34,6 +34,8 @@ uniform vec3 uSunColor;
 uniform float uHorizonShift;
 uniform float uSunAzimuthShift;
 uniform float uSunElevShift;
+uniform float uSunStrength;
+uniform float uAspect;
 
 out vec4 fragColor;
 
@@ -43,21 +45,208 @@ void main() {
     vec3 col;
     if (h >= horizonLine) {
         float t = clamp((h - horizonLine) / (1.0 - horizonLine), 0.0, 1.0);
-        col = mix(uHorizonColor, uZenithColor, pow(t, 0.68));
+        col = mix(uHorizonColor, uZenithColor, pow(t, 0.72));
     } else {
         float t = clamp((horizonLine - h) / horizonLine, 0.0, 1.0);
-        col = mix(uHorizonColor * 0.72, uGroundColor, pow(t, 0.62));
+        col = mix(uHorizonColor, uGroundColor, pow(t, 0.68));
     }
-    float band = exp(-pow((h - horizonLine) * 6.5, 2.0));
-    col += uSunColor * band * 0.22;
-    vec2 sunUv = vec2(
-        clamp(0.50 + uSunAzimuthShift, 0.08, 0.92),
-        clamp(horizonLine + uSunElevShift - uHorizonShift, 0.12, 0.92)
-    );
-    float dSun = length((vUv - sunUv) * vec2(1.4, 1.0));
-    float sunGlow = exp(-dSun * 6.0) * 0.38 + smoothstep(0.065, 0.024, dSun) * 0.42;
-    col += uSunColor * sunGlow;
+    float sunAmt = clamp(uSunStrength, 0.0, 1.0);
+    if (sunAmt > 0.005) {
+        float band = exp(-pow((h - horizonLine) * 6.5, 2.0));
+        col += uSunColor * band * 0.20 * sunAmt;
+        vec2 sunUv = vec2(
+            clamp(0.50 + uSunAzimuthShift, 0.08, 0.92),
+            clamp(horizonLine + uSunElevShift - uHorizonShift, 0.12, 0.92)
+        );
+        vec2 diff = (vUv - sunUv) * vec2(max(uAspect, 0.45), 1.0);
+        float dSun = length(diff);
+        float sunGlow = exp(-dSun * 6.5) * 0.34 + smoothstep(0.055, 0.022, dSun) * 0.46;
+        col += uSunColor * sunGlow * sunAmt;
+    }
     fragColor = vec4(clamp(col, 0.0, 1.0), 1.0);
+}
+"""
+
+    /**
+     * Infinite, procedural, derivative anti-aliased (fwidth) dual-scale 3D Studio Floor Grid shader.
+     * Eliminates finite grid box cutoffs, jagged GL_LINES aliasing, and distracting vertical poles,
+     * while receiving soft real-time directional shadows directly on the studio floor.
+     */
+    const val INFINITE_GRID_VERTEX_SHADER = """#version 300 es
+precision highp float;
+
+layout(location = 0) in vec2 aPlaneXZ;
+
+uniform vec2 uSnapOriginXZ;
+uniform mat4 uViewProj;
+uniform mat4 uLightSpaceMatrix;
+
+out vec3 vWorldPos;
+out vec4 vLightSpacePos;
+
+void main() {
+    vec3 worldPos = vec3(aPlaneXZ.x + uSnapOriginXZ.x, 0.0, aPlaneXZ.y + uSnapOriginXZ.y);
+    vWorldPos = worldPos;
+    vLightSpacePos = uLightSpaceMatrix * vec4(worldPos, 1.0);
+    gl_Position = uViewProj * vec4(worldPos, 1.0);
+}
+"""
+
+    const val INFINITE_GRID_FRAGMENT_SHADER = """#version 300 es
+precision highp float;
+
+in vec3 vWorldPos;
+in vec4 vLightSpacePos;
+
+uniform vec3 uCameraPos;
+uniform vec3 uBgColor;
+uniform int uHasShadowMap;
+uniform sampler2D uShadowMap;
+uniform float uShadowTexelSize;
+
+out vec4 fragColor;
+
+float computeGridMask(vec2 coord, float lineWidth) {
+    vec2 grid = abs(fract(coord - 0.5) - 0.5) / max(fwidth(coord), vec2(0.0002));
+    float line = min(grid.x, grid.y);
+    return 1.0 - clamp(line / max(lineWidth, 0.5), 0.0, 1.0);
+}
+
+float sampleFloorShadow(vec4 lightSpacePos) {
+    if (uHasShadowMap == 0) return 0.0;
+    vec3 proj = lightSpacePos.xyz / max(lightSpacePos.w, 0.0001);
+    proj = proj * 0.5 + 0.5;
+    if (proj.z > 1.0 || proj.x < 0.0 || proj.x > 1.0 || proj.y < 0.0 || proj.y > 1.0) return 0.0;
+    float texel = (uShadowTexelSize > 0.00001) ? uShadowTexelSize : (1.0 / 1024.0);
+    float bias = 0.0022;
+    float s = 0.0;
+    for (int x = -1; x <= 1; x++) {
+        for (int y = -1; y <= 1; y++) {
+            float d = texture(uShadowMap, proj.xy + vec2(float(x), float(y)) * texel * 1.35).r;
+            s += (proj.z - bias > d) ? 1.0 : 0.0;
+        }
+    }
+    s /= 9.0;
+    vec2 edge = smoothstep(vec2(0.0), vec2(0.08), proj.xy) * smoothstep(vec2(0.0), vec2(0.08), 1.0 - proj.xy);
+    return s * edge.x * edge.y;
+}
+
+void main() {
+    vec2 xz = vWorldPos.xz;
+    vec3 toCam = uCameraPos - vWorldPos;
+    float dist = length(toCam);
+    vec3 viewDir = toCam / max(dist, 0.001);
+
+    // Smooth radial & grazing-angle horizon dissolve (zero box cutoff, zero moire)
+    float radialFade = 1.0 - smoothstep(10.0, 44.0, dist);
+    float grazingFade = smoothstep(0.015, 0.14, abs(viewDir.y));
+    float masterFade = radialFade * grazingFade;
+
+    // Dual-level studio grid: 1.0m major tiles + subtle 0.25m sub-tiles near camera
+    float majorLine = computeGridMask(xz, 1.15);
+    float minorFade = 1.0 - smoothstep(4.5, 16.0, dist);
+    float minorLine = computeGridMask(xz * 4.0, 0.90) * minorFade * 0.32;
+
+    // Subtle anti-aliased X (red) and Z (blue) origin axes embedded right on the studio floor
+    vec2 fw = max(fwidth(xz), vec2(0.0005));
+    float xAxisMask = (1.0 - clamp(abs(xz.y) / (fw.y * 1.45), 0.0, 1.0)) * (1.0 - smoothstep(6.0, 22.0, abs(xz.x)));
+    float zAxisMask = (1.0 - clamp(abs(xz.x) / (fw.x * 1.45), 0.0, 1.0)) * (1.0 - smoothstep(6.0, 22.0, abs(xz.y)));
+
+    vec3 gridCol = vec3(0.42, 0.42, 0.44);
+    float gridAlpha = max(majorLine * 0.30, minorLine) * masterFade;
+
+    vec3 lineCol = gridCol;
+    float lineAlpha = gridAlpha;
+    if (xAxisMask > 0.01) {
+        float a = xAxisMask * 0.56 * masterFade;
+        lineCol = mix(lineCol, vec3(0.84, 0.30, 0.30), clamp(xAxisMask, 0.0, 1.0));
+        lineAlpha = max(lineAlpha, a);
+    }
+    if (zAxisMask > 0.01) {
+        float a = zAxisMask * 0.56 * masterFade;
+        lineCol = mix(lineCol, vec3(0.28, 0.48, 0.88), clamp(zAxisMask, 0.0, 1.0));
+        lineAlpha = max(lineAlpha, a);
+    }
+
+    // Soft grounded contact shadow cast by selected props & characters onto the studio floor
+    float floorShadow = sampleFloorShadow(vLightSpacePos) * 0.30 * radialFade;
+
+    // Composite shadow darkness + anti-aliased grid lines over seamless studio canvas
+    float outAlpha = clamp(max(lineAlpha, floorShadow), 0.0, 1.0);
+    if (outAlpha < 0.004) discard;
+    vec3 shadowCol = uBgColor * 0.32;
+    vec3 finalCol = mix(shadowCol, lineCol, clamp(lineAlpha / max(outAlpha, 0.001), 0.0, 1.0));
+    fragColor = vec4(finalCol, outAlpha);
+}
+"""
+
+    /**
+     * Crisp, uniform screen-pixel silhouette selection outline shader (supports 4-bone skinning).
+     * Uses position-averaged smooth normals (attribute 6) extruded in clip space so sharp-edged
+     * cubes, cylinders, 3D text, and animated rigged characters get a seamless, watertight glowing
+     * orange contour with zero corner splits at any zoom level.
+     */
+    const val OUTLINE_VERTEX_SHADER = """#version 300 es
+precision highp float;
+
+layout(location = 0) in vec3 aPosition;
+layout(location = 3) in vec4 aJointIndices;
+layout(location = 4) in vec4 aJointWeights;
+layout(location = 6) in vec3 aSmoothNormal;
+
+uniform mat4 uModel;
+uniform mat3 uNormalMatrix;
+uniform mat4 uView;
+uniform mat4 uProjection;
+uniform int uUseSkinning;
+uniform mat4 uBoneMatrices[32];
+uniform vec2 uViewportSize;
+uniform float uOutlinePx;
+
+void main() {
+    vec4 localPos = vec4(aPosition, 1.0);
+    vec3 localNorm = aSmoothNormal;
+    if (uUseSkinning == 1) {
+        ivec4 jIdx = ivec4(aJointIndices);
+        float wSum = aJointWeights.x + aJointWeights.y + aJointWeights.z + aJointWeights.w;
+        mat4 skinMat;
+        if (wSum > 0.0001) {
+            vec4 w = aJointWeights / wSum;
+            skinMat =
+                w.x * uBoneMatrices[clamp(jIdx.x, 0, 31)] +
+                w.y * uBoneMatrices[clamp(jIdx.y, 0, 31)] +
+                w.z * uBoneMatrices[clamp(jIdx.z, 0, 31)] +
+                w.w * uBoneMatrices[clamp(jIdx.w, 0, 31)];
+        } else {
+            skinMat = uBoneMatrices[clamp(jIdx.x, 0, 31)];
+        }
+        localPos = skinMat * localPos;
+        vec3 sn = mat3(skinMat) * localNorm;
+        float sl = length(sn);
+        localNorm = (sl > 0.0001) ? (sn / sl) : localNorm;
+    }
+    vec4 worldPos = uModel * localPos;
+    vec3 worldNorm = normalize(uNormalMatrix * localNorm);
+    vec4 clipPos = uProjection * uView * worldPos;
+    vec3 viewNorm = mat3(uView) * worldNorm;
+    vec2 clipNorm = (uProjection * vec4(viewNorm, 0.0)).xy;
+    float cnLen = length(clipNorm);
+    vec2 dir = (cnLen > 0.0001) ? (clipNorm / cnLen) : vec2(0.0, 1.0);
+    vec2 pxToNdc = 2.0 / max(uViewportSize, vec2(1.0));
+    clipPos.xy += dir * uOutlinePx * pxToNdc * max(clipPos.w, 0.001);
+    clipPos.z += 0.00035 * max(clipPos.w, 0.001);
+    gl_Position = clipPos;
+}
+"""
+
+    const val OUTLINE_FRAGMENT_SHADER = """#version 300 es
+precision highp float;
+
+uniform vec4 uOutlineColor;
+out vec4 fragColor;
+
+void main() {
+    fragColor = uOutlineColor;
 }
 """
 
@@ -661,9 +850,9 @@ void main() {
         lit += sssTint * albedo * fresnelRim * sss * 0.14;
     }
 
-    // Crisp orange selection rim highlight in editor (subtle in Object mode, luminous orange glow in Modeling mode)
+    // Subtle warm edge accent (paired with the dedicated crisp orange silhouette outline shader)
     if (uIsSelected > 0) {
-        float rimBoost = (uIsSelected == 2) ? (0.12 + pow(1.0 - NdotV, 1.9) * 1.55) : (0.04 + fresnelRim * 0.52);
+        float rimBoost = (uIsSelected == 2) ? (0.08 + pow(1.0 - NdotV, 2.0) * 1.15) : (0.015 + fresnelRim * 0.20);
         lit += selectionOrange * rimBoost;
     }
 

@@ -354,7 +354,7 @@ enum class BackdropPreset(
     val groundHex: Long,
     val sunColorHex: Long
 ) {
-    STUDIO_DARK("Studio Dark", 0xFF1E2433, 0xFF2B3448, 0xFF181E2B, 0xFFFFFBF2),
+    STUDIO_DARK("Studio Dark", 0xFF28282B, 0xFF323235, 0xFF262629, 0xFFFFFBF2),
     VILLAGE_SUNSET("Village Sunset", 0xFF432357, 0xFFF59E0B, 0xFF5C3A21, 0xFFFDE68A),
     TWILIGHT_CITY("Twilight City", 0xFF182952, 0xFF3B66A8, 0xFF1B2A44, 0xFFE0F2FE),
     FOREST_MEADOW("Forest Meadow", 0xFF2563EB, 0xFF93C5FD, 0xFF2D5A36, 0xFFFFFBE0),

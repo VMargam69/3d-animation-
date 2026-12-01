@@ -139,6 +139,59 @@ class GlSceneRenderer : GLSurfaceView.Renderer {
             targetH = ((targetH / 2) * 2).coerceAtLeast(64)
             return targetW to targetH
         }
+
+        /**
+         * Computes watertight position-averaged smooth normals per vertex so back-face/clip-space
+         * silhouette outlines wrap sharp-edged cubes, cylinders, 3D text, and characters seamlessly
+         * with zero corner gaps.
+         */
+        internal fun computePositionAveragedSmoothNormals(
+            vertices: FloatArray,
+            normals: FloatArray,
+            vertexCount: Int
+        ): FloatArray {
+            val vc = vertexCount.coerceAtLeast(0)
+            val out = FloatArray(vc * 3)
+            if (vc == 0) return out
+            val accMap = HashMap<Long, FloatArray>(vc)
+            val keys = LongArray(vc)
+            for (i in 0 until vc) {
+                val base = i * 3
+                val px = if (base < vertices.size) vertices[base] else 0f
+                val py = if (base + 1 < vertices.size) vertices[base + 1] else 0f
+                val pz = if (base + 2 < vertices.size) vertices[base + 2] else 0f
+                val kx = (kotlin.math.round(px * 1000f).toLong() + 500_000L) and 0xFFFFFL
+                val ky = (kotlin.math.round(py * 1000f).toLong() + 500_000L) and 0xFFFFFL
+                val kz = (kotlin.math.round(pz * 1000f).toLong() + 500_000L) and 0xFFFFFL
+                val key = (kx shl 40) or (ky shl 20) or kz
+                keys[i] = key
+                val nx = if (base < normals.size) normals[base] else 0f
+                val ny = if (base + 1 < normals.size) normals[base + 1] else 1f
+                val nz = if (base + 2 < normals.size) normals[base + 2] else 0f
+                val acc = accMap.getOrPut(key) { FloatArray(3) }
+                acc[0] += nx
+                acc[1] += ny
+                acc[2] += nz
+            }
+            for (i in 0 until vc) {
+                val base = i * 3
+                val acc = accMap[keys[i]]
+                val sx = acc?.get(0) ?: 0f
+                val sy = acc?.get(1) ?: 1f
+                val sz = acc?.get(2) ?: 0f
+                val len = sqrt(sx * sx + sy * sy + sz * sz)
+                if (len > 1e-5f) {
+                    out[base] = sx / len
+                    out[base + 1] = sy / len
+                    out[base + 2] = sz / len
+                } else {
+                    out[base] = if (base < normals.size) normals[base] else 0f
+                    out[base + 1] = if (base + 1 < normals.size) normals[base + 1] else 1f
+                    out[base + 2] = if (base + 2 < normals.size) normals[base + 2] else 0f
+                }
+            }
+            return out
+        }
     }
 
     @Volatile
@@ -168,6 +221,8 @@ class GlSceneRenderer : GLSurfaceView.Renderer {
     var exportShadowMapTarget: Int = EXPORT_SHADOW_MAP_SIZE
 
     private var skyProgram = 0
+    private var infiniteGridProgram = 0
+    private var outlineProgram = 0
     private var shadowProgram = 0
     private var meshProgram = 0
     private var lineProgram = 0
@@ -217,6 +272,29 @@ class GlSceneRenderer : GLSurfaceView.Renderer {
     private var uSkyShift = -1
     private var uSkySunAzimuthShift = -1
     private var uSkySunElevShift = -1
+    private var uSkySunStrength = -1
+    private var uSkyAspect = -1
+
+    // Cached uniform locations for infiniteGridProgram
+    private var uGridSnapOriginXZ = -1
+    private var uGridViewProj = -1
+    private var uGridLightSpace = -1
+    private var uGridCameraPos = -1
+    private var uGridBgColor = -1
+    private var uGridHasShadowMap = -1
+    private var uGridShadowMap = -1
+    private var uGridShadowTexelSize = -1
+
+    // Cached uniform locations for outlineProgram
+    private var uOutlineModel = -1
+    private var uOutlineNormalMat = -1
+    private var uOutlineView = -1
+    private var uOutlineProj = -1
+    private var uOutlineUseSkinning = -1
+    private var uOutlineBoneMatrices = -1
+    private var uOutlineViewportSize = -1
+    private var uOutlinePx = -1
+    private var uOutlineColor = -1
 
     // Cached uniform locations for shadowProgram
     private var uShadowModel = -1
@@ -352,6 +430,14 @@ class GlSceneRenderer : GLSurfaceView.Renderer {
     fun initGl() {
         if (initialized) return
         skyProgram = ShaderLibrary.compileProgram(ShaderLibrary.SKY_VERTEX_SHADER, ShaderLibrary.SKY_FRAGMENT_SHADER)
+        infiniteGridProgram = ShaderLibrary.compileProgram(
+            ShaderLibrary.INFINITE_GRID_VERTEX_SHADER,
+            ShaderLibrary.INFINITE_GRID_FRAGMENT_SHADER
+        )
+        outlineProgram = ShaderLibrary.compileProgram(
+            ShaderLibrary.OUTLINE_VERTEX_SHADER,
+            ShaderLibrary.OUTLINE_FRAGMENT_SHADER
+        )
         shadowProgram = ShaderLibrary.compileProgram(ShaderLibrary.SHADOW_VERTEX_SHADER, ShaderLibrary.SHADOW_FRAGMENT_SHADER)
         meshProgram = ShaderLibrary.compileProgram(ShaderLibrary.MESH_VERTEX_SHADER, ShaderLibrary.MESH_FRAGMENT_SHADER)
         lineProgram = ShaderLibrary.compileProgram(ShaderLibrary.LINE_VERTEX_SHADER, ShaderLibrary.LINE_FRAGMENT_SHADER)
@@ -370,6 +456,29 @@ class GlSceneRenderer : GLSurfaceView.Renderer {
         uSkyShift = GLES30.glGetUniformLocation(skyProgram, "uHorizonShift")
         uSkySunAzimuthShift = GLES30.glGetUniformLocation(skyProgram, "uSunAzimuthShift")
         uSkySunElevShift = GLES30.glGetUniformLocation(skyProgram, "uSunElevShift")
+        uSkySunStrength = GLES30.glGetUniformLocation(skyProgram, "uSunStrength")
+        uSkyAspect = GLES30.glGetUniformLocation(skyProgram, "uAspect")
+
+        // Cache infinite studio floor grid uniforms
+        uGridSnapOriginXZ = GLES30.glGetUniformLocation(infiniteGridProgram, "uSnapOriginXZ")
+        uGridViewProj = GLES30.glGetUniformLocation(infiniteGridProgram, "uViewProj")
+        uGridLightSpace = GLES30.glGetUniformLocation(infiniteGridProgram, "uLightSpaceMatrix")
+        uGridCameraPos = GLES30.glGetUniformLocation(infiniteGridProgram, "uCameraPos")
+        uGridBgColor = GLES30.glGetUniformLocation(infiniteGridProgram, "uBgColor")
+        uGridHasShadowMap = GLES30.glGetUniformLocation(infiniteGridProgram, "uHasShadowMap")
+        uGridShadowMap = GLES30.glGetUniformLocation(infiniteGridProgram, "uShadowMap")
+        uGridShadowTexelSize = GLES30.glGetUniformLocation(infiniteGridProgram, "uShadowTexelSize")
+
+        // Cache silhouette selection outline uniforms
+        uOutlineModel = GLES30.glGetUniformLocation(outlineProgram, "uModel")
+        uOutlineNormalMat = GLES30.glGetUniformLocation(outlineProgram, "uNormalMatrix")
+        uOutlineView = GLES30.glGetUniformLocation(outlineProgram, "uView")
+        uOutlineProj = GLES30.glGetUniformLocation(outlineProgram, "uProjection")
+        uOutlineUseSkinning = GLES30.glGetUniformLocation(outlineProgram, "uUseSkinning")
+        uOutlineBoneMatrices = GLES30.glGetUniformLocation(outlineProgram, "uBoneMatrices")
+        uOutlineViewportSize = GLES30.glGetUniformLocation(outlineProgram, "uViewportSize")
+        uOutlinePx = GLES30.glGetUniformLocation(outlineProgram, "uOutlinePx")
+        uOutlineColor = GLES30.glGetUniformLocation(outlineProgram, "uOutlineColor")
 
         // Cache shadow pass uniforms
         uShadowModel = GLES30.glGetUniformLocation(shadowProgram, "uModel")
@@ -819,6 +928,8 @@ class GlSceneRenderer : GLSurfaceView.Renderer {
         if (shadowFbo != 0) GLES30.glDeleteFramebuffers(1, intArrayOf(shadowFbo), 0)
         if (shadowDepthTex != 0) GLES30.glDeleteTextures(1, intArrayOf(shadowDepthTex), 0)
         if (skyProgram != 0) GLES30.glDeleteProgram(skyProgram)
+        if (infiniteGridProgram != 0) GLES30.glDeleteProgram(infiniteGridProgram)
+        if (outlineProgram != 0) GLES30.glDeleteProgram(outlineProgram)
         if (shadowProgram != 0) GLES30.glDeleteProgram(shadowProgram)
         if (meshProgram != 0) GLES30.glDeleteProgram(meshProgram)
         if (lineProgram != 0) GLES30.glDeleteProgram(lineProgram)
@@ -838,6 +949,8 @@ class GlSceneRenderer : GLSurfaceView.Renderer {
         shadowDepthTex = 0
         shadowFboReady = false
         skyProgram = 0
+        infiniteGridProgram = 0
+        outlineProgram = 0
         shadowProgram = 0
         meshProgram = 0
         lineProgram = 0
@@ -868,6 +981,8 @@ class GlSceneRenderer : GLSurfaceView.Renderer {
         shadowDepthTex = 0
         shadowFboReady = false
         skyProgram = 0
+        infiniteGridProgram = 0
+        outlineProgram = 0
         shadowProgram = 0
         meshProgram = 0
         lineProgram = 0
@@ -1085,24 +1200,22 @@ class GlSceneRenderer : GLSurfaceView.Renderer {
         GLES30.glClearColor(0.055f, 0.063f, 0.086f, 1.0f)
         GLES30.glClear(GLES30.GL_COLOR_BUFFER_BIT or GLES30.GL_DEPTH_BUFFER_BIT)
 
-        // 0. Live 3D Sky Dome Gradient Backdrop (tracks active SkyEnvironmentConfig)
+        // 0. Live 3D Sky Dome / Neutral Matte Studio Canvas Backdrop
         drawSkyBackdrop(
             preset = effectiveSky.preset.backdrop,
             cameraPitchDeg = cfg.scene.viewportCamera.pitchDeg,
             sunAzimuthDeg = effectiveSky.sunAzimuthDeg,
-            sunElevationDeg = effectiveSky.sunElevationDeg
+            sunElevationDeg = effectiveSky.sunElevationDeg,
+            aspect = aspect
         )
 
-        // 1. Infinite Dark Studio Floor Grid & World XYZ Axes
-        if (cfg.showGrid && !forExport && litSky.showStudioGrid && gridVao != 0 && lineProgram != 0) {
-            GLES30.glUseProgram(lineProgram)
-            GLES30.glUniformMatrix4fv(uLineViewProj, 1, false, tempViewProj, 0)
-            GLES30.glUniform1f(uLinePointSize, 1.5f)
-            GLES30.glUniform1i(uLineIsPoint, 0)
-            GLES30.glLineWidth(1.5f)
-            GLES30.glBindVertexArray(gridVao)
-            GLES30.glDrawArrays(GLES30.GL_LINES, 0, gridVertexCount)
-            GLES30.glBindVertexArray(0)
+        // 1. Infinite Anti-Aliased Studio Floor Grid + Grounded Shadow Receiver
+        if (cfg.showGrid && !forExport && litSky.showStudioGrid) {
+            drawInfiniteStudioGrid(
+                camPos = camPos,
+                bgHex = effectiveSky.preset.backdrop.groundHex,
+                useShadows = useShadows
+            )
         }
 
         if (meshProgram == 0) return
@@ -1283,7 +1396,26 @@ class GlSceneRenderer : GLSurfaceView.Renderer {
             GLES30.glDepthMask(true)
         }
 
-        // 3c. Pro Onion Skinning Ghost Pass (-6f Cyan, +6f Amber) for rigged characters
+        // 3c. Crisp Glowing Orange Silhouette Outline for Selected Object (Blender/Prisma3D style)
+        if (!forExport && shadingInt != 2 && cfg.selectedNodeId != null && outlineProgram != 0) {
+            val selectedEntry = opaqueDraws.firstOrNull { it.node.id == cfg.selectedNodeId }
+                ?: transparentDraws.firstOrNull { it.node.id == cfg.selectedNodeId }
+            if (selectedEntry != null) {
+                val drawWorld = resolveBillboardWorldMatrix(selectedEntry.node, selectedEntry.state.worldMatrix, camPos)
+                drawSelectionOutlinePass(
+                    cacheKey = selectedEntry.node.id,
+                    mesh = selectedEntry.mesh,
+                    worldMatrix = drawWorld,
+                    skeleton = selectedEntry.node.skeleton,
+                    bonePose = selectedEntry.state.boneRotations,
+                    viewportWidth = safeW,
+                    viewportHeight = safeH,
+                    isEditMode = cfg.editorMode == EditorMode.EDIT
+                )
+            }
+        }
+
+        // 3d. Pro Onion Skinning Ghost Pass (-6f Cyan, +6f Amber) for rigged characters
         if (!forExport && cfg.showOnionSkin && shadingInt != 2) {
             drawOnionSkinGhosts(cfg)
         }
@@ -1563,7 +1695,8 @@ class GlSceneRenderer : GLSurfaceView.Renderer {
         preset: BackdropPreset,
         cameraPitchDeg: Float,
         sunAzimuthDeg: Float,
-        sunElevationDeg: Float
+        sunElevationDeg: Float,
+        aspect: Float
     ) {
         if (skyProgram == 0 || skyVao == 0) return
         GLES30.glDisable(GLES30.GL_DEPTH_TEST)
@@ -1577,14 +1710,114 @@ class GlSceneRenderer : GLSurfaceView.Renderer {
         val pitchShift = (cameraPitchDeg / 180f).coerceIn(-0.35f, 0.35f)
         val azimShift = (sin(Math.toRadians(sunAzimuthDeg.toDouble())).toFloat() * 0.38f).coerceIn(-0.42f, 0.42f)
         val elevShift = ((sunElevationDeg.coerceIn(4f, 88f) / 90f) * 0.44f).coerceIn(0.04f, 0.44f)
+        val sunStrength = if (preset == BackdropPreset.STUDIO_DARK) 0.0f else 1.0f
         GLES30.glUniform1f(uSkyShift, pitchShift)
         GLES30.glUniform1f(uSkySunAzimuthShift, azimShift)
         GLES30.glUniform1f(uSkySunElevShift, elevShift)
+        GLES30.glUniform1f(uSkySunStrength, sunStrength)
+        GLES30.glUniform1f(uSkyAspect, aspect.coerceIn(0.45f, 3.2f))
         GLES30.glBindVertexArray(skyVao)
         GLES30.glDrawArrays(GLES30.GL_TRIANGLES, 0, 3)
         GLES30.glBindVertexArray(0)
         GLES30.glDepthMask(true)
         GLES30.glEnable(GLES30.GL_DEPTH_TEST)
+    }
+
+    private fun drawInfiniteStudioGrid(
+        camPos: Vec3,
+        bgHex: Long,
+        useShadows: Boolean
+    ) {
+        if (infiniteGridProgram == 0 || gridVao == 0) return
+        GLES30.glEnable(GLES30.GL_DEPTH_TEST)
+        GLES30.glDepthMask(false)
+        GLES30.glDisable(GLES30.GL_CULL_FACE)
+        GLES30.glEnable(GLES30.GL_BLEND)
+        GLES30.glBlendFunc(GLES30.GL_SRC_ALPHA, GLES30.GL_ONE_MINUS_SRC_ALPHA)
+
+        GLES30.glUseProgram(infiniteGridProgram)
+        val snapX = kotlin.math.floor(camPos.x.toDouble()).toFloat()
+        val snapZ = kotlin.math.floor(camPos.z.toDouble()).toFloat()
+        GLES30.glUniform2f(uGridSnapOriginXZ, snapX, snapZ)
+        GLES30.glUniformMatrix4fv(uGridViewProj, 1, false, tempViewProj, 0)
+        GLES30.glUniformMatrix4fv(uGridLightSpace, 1, false, shadowLightSpace, 0)
+        GLES30.glUniform3f(uGridCameraPos, camPos.x, camPos.y, camPos.z)
+        setColorUniform(uGridBgColor, bgHex)
+        GLES30.glUniform1f(uGridShadowTexelSize, 1f / activeShadowMapSize.toFloat())
+        if (useShadows) {
+            GLES30.glActiveTexture(GLES30.GL_TEXTURE4)
+            GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, shadowDepthTex)
+            GLES30.glUniform1i(uGridShadowMap, 4)
+            GLES30.glUniform1i(uGridHasShadowMap, 1)
+        } else {
+            if (defaultWhiteTex != 0) {
+                GLES30.glActiveTexture(GLES30.GL_TEXTURE4)
+                GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, defaultWhiteTex)
+            }
+            GLES30.glUniform1i(uGridShadowMap, 4)
+            GLES30.glUniform1i(uGridHasShadowMap, 0)
+        }
+
+        GLES30.glBindVertexArray(gridVao)
+        GLES30.glDrawArrays(GLES30.GL_TRIANGLES, 0, gridVertexCount)
+        GLES30.glBindVertexArray(0)
+        GLES30.glDepthMask(true)
+    }
+
+    /**
+     * Renders a crisp, watertight 2-pass glowing orange silhouette contour around the selected
+     * 3D object (soft outer glow halo + sharp luminous core border) matching Prisma3D / Blender.
+     */
+    private fun drawSelectionOutlinePass(
+        cacheKey: String,
+        mesh: MeshData,
+        worldMatrix: FloatArray,
+        skeleton: SkeletonData?,
+        bonePose: Map<String, Vec3>,
+        viewportWidth: Int,
+        viewportHeight: Int,
+        isEditMode: Boolean
+    ) {
+        if (outlineProgram == 0) return
+        val gpuMesh = getOrUploadGpuMesh(cacheKey, mesh)
+        GLES30.glUseProgram(outlineProgram)
+        GLES30.glUniformMatrix4fv(uOutlineModel, 1, false, worldMatrix, 0)
+        computeNormalMatrix3x3(worldMatrix, tempNormalMat)
+        GLES30.glUniformMatrix3fv(uOutlineNormalMat, 1, false, tempNormalMat, 0)
+        GLES30.glUniformMatrix4fv(uOutlineView, 1, false, tempViewMat, 0)
+        GLES30.glUniformMatrix4fv(uOutlineProj, 1, false, tempProjMat, 0)
+        GLES30.glUniform2f(uOutlineViewportSize, viewportWidth.toFloat(), viewportHeight.toFloat())
+
+        val useSkinning = skeleton != null && skeleton.bones.isNotEmpty()
+        GLES30.glUniform1i(uOutlineUseSkinning, if (useSkinning) 1 else 0)
+        if (useSkinning) {
+            val palette = skeleton.computeSkinningPalette(bonePose)
+            GLES30.glUniformMatrix4fv(uOutlineBoneMatrices, SkeletonData.MAX_BONES, false, palette, 0)
+        }
+
+        GLES30.glEnable(GLES30.GL_DEPTH_TEST)
+        GLES30.glDepthMask(false)
+        GLES30.glEnable(GLES30.GL_BLEND)
+        GLES30.glBlendFunc(GLES30.GL_SRC_ALPHA, GLES30.GL_ONE_MINUS_SRC_ALPHA)
+        GLES30.glEnable(GLES30.GL_CULL_FACE)
+        GLES30.glCullFace(GLES30.GL_FRONT)
+
+        GLES30.glBindVertexArray(gpuMesh.vaoId)
+        val auraScale = if (isEditMode) 1.25f else 1.0f
+        // Pass 1: Soft outer warm-orange glow aura
+        GLES30.glUniform1f(uOutlinePx, 6.2f * auraScale)
+        GLES30.glUniform4f(uOutlineColor, 1.0f, 0.56f, 0.14f, 0.34f)
+        GLES30.glDrawElements(GLES30.GL_TRIANGLES, gpuMesh.indexCount, GLES30.GL_UNSIGNED_INT, 0)
+
+        // Pass 2: Crisp luminous orange silhouette border
+        GLES30.glUniform1f(uOutlinePx, 2.6f * auraScale)
+        GLES30.glUniform4f(uOutlineColor, 1.0f, 0.66f, 0.22f, 0.96f)
+        GLES30.glDrawElements(GLES30.GL_TRIANGLES, gpuMesh.indexCount, GLES30.GL_UNSIGNED_INT, 0)
+
+        GLES30.glBindVertexArray(0)
+        GLES30.glCullFace(GLES30.GL_BACK)
+        GLES30.glDisable(GLES30.GL_CULL_FACE)
+        GLES30.glDepthMask(true)
     }
 
     private fun drawOnionSkinGhosts(cfg: RenderConfig) {
@@ -1852,8 +2085,8 @@ class GlSceneRenderer : GLSurfaceView.Renderer {
         val vaoArr = IntArray(1)
         GLES30.glGenVertexArrays(1, vaoArr, 0)
         val vao = vaoArr[0]
-        val vbos = IntArray(7)
-        GLES30.glGenBuffers(7, vbos, 0)
+        val vbos = IntArray(8)
+        GLES30.glGenBuffers(8, vbos, 0)
 
         GLES30.glBindVertexArray(vao)
 
@@ -1899,12 +2132,15 @@ class GlSceneRenderer : GLSurfaceView.Renderer {
             }
         }
 
+        val smoothNormArr = computePositionAveragedSmoothNormals(posArr, normArr, vc)
+
         uploadFloatAttr(vbos[0], 0, 3, posArr)
         uploadFloatAttr(vbos[1], 1, 3, normArr)
         uploadFloatAttr(vbos[2], 2, 2, uvArr)
         uploadFloatAttr(vbos[3], 3, 4, jIdxFloats)
         uploadFloatAttr(vbos[4], 4, 4, jWgtArr)
         uploadFloatAttr(vbos[5], 5, 3, cArr)
+        uploadFloatAttr(vbos[6], 6, 3, smoothNormArr)
 
         val safeIndices = IntArray(mesh.indices.size) { i ->
             mesh.indices[i].coerceIn(0, vc - 1)
@@ -1913,7 +2149,7 @@ class GlSceneRenderer : GLSurfaceView.Renderer {
             put(safeIndices)
             position(0)
         }
-        GLES30.glBindBuffer(GLES30.GL_ELEMENT_ARRAY_BUFFER, vbos[6])
+        GLES30.glBindBuffer(GLES30.GL_ELEMENT_ARRAY_BUFFER, vbos[7])
         GLES30.glBufferData(GLES30.GL_ELEMENT_ARRAY_BUFFER, safeIndices.size * 4, iBuf, GLES30.GL_STATIC_DRAW)
 
         GLES30.glBindVertexArray(0)
@@ -2298,19 +2534,22 @@ class GlSceneRenderer : GLSurfaceView.Renderer {
             when (node.nodeType) {
                 NodeType.LIGHT -> {
                     val r = if (sel) 0.13f else 0.96f
-                    val g = if (sel) 0.83f else 0.62f
-                    val b = if (sel) 0.93f else 0.04f
-                    val s = 0.24f
-                    putSeg(buf, p + Vec3(-s, 0f, 0f), p + Vec3(s, 0f, 0f), r, g, b, 1f)
-                    putSeg(buf, p + Vec3(0f, -s, 0f), p + Vec3(0f, s, 0f), r, g, b, 1f)
-                    putSeg(buf, p + Vec3(0f, 0f, -s), p + Vec3(0f, 0f, s), r, g, b, 1f)
-                    putSeg(buf, p, Vec3(p.x, 0f, p.z), r * 0.45f, g * 0.45f, b * 0.45f, 1f)
-                    written += 8
-                    // Show aim direction ray for Directional & Spot lights
-                    if (node.light?.lightType == LightType.DIRECTIONAL || node.light?.lightType == LightType.SPOT) {
-                        val aimDir = extractForwardFromMatrix(wm)
-                        putSeg(buf, p, p + aimDir * 1.4f, r, g, b, 1f)
+                    val g = if (sel) 0.83f else 0.72f
+                    val b = if (sel) 0.93f else 0.22f
+                    val s = 0.20f
+                    putSeg(buf, p + Vec3(-s, 0f, 0f), p + Vec3(s, 0f, 0f), r, g, b, 0.85f)
+                    putSeg(buf, p + Vec3(0f, -s, 0f), p + Vec3(0f, s, 0f), r, g, b, 0.85f)
+                    putSeg(buf, p + Vec3(0f, 0f, -s), p + Vec3(0f, 0f, s), r, g, b, 0.85f)
+                    written += 6
+                    // Only show floor drop-line & aim ray when the light itself is selected (keeps viewport clean)
+                    if (sel) {
+                        putSeg(buf, p, Vec3(p.x, 0f, p.z), r * 0.55f, g * 0.55f, b * 0.55f, 0.65f)
                         written += 2
+                        if (node.light?.lightType == LightType.DIRECTIONAL || node.light?.lightType == LightType.SPOT) {
+                            val aimDir = extractForwardFromMatrix(wm)
+                            putSeg(buf, p, p + aimDir * 1.4f, r, g, b, 1f)
+                            written += 2
+                        }
                     }
                 }
                 NodeType.CAMERA -> {
@@ -2459,10 +2698,10 @@ class GlSceneRenderer : GLSurfaceView.Renderer {
     }
 
     /**
-     * Draws bold, studio-grade interactive 3D Viewport Gizmos:
-     * - MOVE: Vibrant RGB shafts with solid filled 3D cone arrowheads
-     * - ROTATE: Smooth RGB curved rotation rings with solid double-headed arrow tips
-     * - SCALE: Vibrant RGB shafts with solid filled 3D cube end-caps
+     * Draws bold, Prisma3D / Blender-grade interactive 3D Viewport Gizmos:
+     * - MOVE: Floating offset solid 3D cylindrical RGB shafts + bold 3D cone arrowheads + subtle center ring
+     * - ROTATE: Smooth solid 3D ribbon RGB rotation rings with bold double-headed tangential arrowheads
+     * - SCALE: Floating offset solid 3D cylindrical RGB shafts + solid 3D shaded cube end-caps
      */
     private fun drawTransformGizmo(
         origin: Vec3,
@@ -2471,10 +2710,15 @@ class GlSceneRenderer : GLSurfaceView.Renderer {
         gizmoScale: Float,
         viewProj: FloatArray
     ) {
-        val len = 0.98f * gizmoScale
+        val len = 1.02f * gizmoScale
         val xBright = activeAxis == TransformAxis.ALL || activeAxis == TransformAxis.X
         val yBright = activeAxis == TransformAxis.ALL || activeAxis == TransformAxis.Y
         val zBright = activeAxis == TransformAxis.ALL || activeAxis == TransformAxis.Z
+
+        // Vivid studio gizmo palette (matches Blender / Prisma3D)
+        val xR = 0.88f; val xG = 0.22f; val xB = 0.22f
+        val yR = 0.14f; val yG = 0.80f; val yB = 0.36f
+        val zR = 0.16f; val zG = 0.46f; val zB = 0.96f
 
         fun putTri(buf: FloatBuffer, a: Vec3, b: Vec3, c: Vec3, r: Float, g: Float, bl: Float, alpha: Float) {
             buf.put(a.x).put(a.y).put(a.z).put(r).put(g).put(bl).put(alpha)
@@ -2482,38 +2726,50 @@ class GlSceneRenderer : GLSurfaceView.Renderer {
             buf.put(c.x).put(c.y).put(c.z).put(r).put(g).put(bl).put(alpha)
         }
 
-        if (tool == TransformTool.ROTATE) {
-            val segs = 36
-            val lineBuf = ensureDynamicBuffer(segs * 6 * 7)
-            var lineVerts = 0
-            val rad = len * 0.88f
+        // Subtle translucent white pivot ring inside object center (matches Prisma3D canvas feel)
+        run {
+            val ringSegs = 28
+            val ringRad = 0.26f * gizmoScale
+            val ringBuf = ensureDynamicBuffer(ringSegs * 2 * 7)
+            for (i in 0 until ringSegs) {
+                val a0 = (i.toDouble() / ringSegs.toDouble()) * 2.0 * PI
+                val a1 = ((i + 1).toDouble() / ringSegs.toDouble()) * 2.0 * PI
+                val p0 = origin + Vec3((cos(a0) * ringRad).toFloat(), 0f, (sin(a0) * ringRad).toFloat())
+                val p1 = origin + Vec3((cos(a1) * ringRad).toFloat(), 0f, (sin(a1) * ringRad).toFloat())
+                putSeg(ringBuf, p0, p1, 0.94f, 0.95f, 0.98f, 0.34f)
+            }
+            ringBuf.position(0)
+            drawDynamicLines(ringBuf, ringSegs * 2, viewProj, GLES30.GL_LINES, 2.0f)
+        }
 
-            fun addRing(u: Vec3, v: Vec3, r: Float, g: Float, b: Float, bright: Boolean) {
+        if (tool == TransformTool.ROTATE) {
+            val segs = 40
+            val rad = len * 0.88f
+            val ribbonHalfW = 0.022f * gizmoScale
+            val triBuf = ensureDynamicBuffer((segs * 3 * 6 + 36) * 7)
+            var triVerts = 0
+
+            fun addSolidRing(u: Vec3, v: Vec3, r: Float, g: Float, b: Float, bright: Boolean) {
                 val boost = if (bright) 1.0f else 0.42f
+                val cr = r * boost; val cg = g * boost; val cb = b * boost
+                val innerR = rad - ribbonHalfW
+                val outerR = rad + ribbonHalfW
                 for (i in 0 until segs) {
                     val a0 = (i.toDouble() / segs.toDouble()) * 2.0 * PI
                     val a1 = ((i + 1).toDouble() / segs.toDouble()) * 2.0 * PI
-                    val p0 = origin + u * (cos(a0).toFloat() * rad) + v * (sin(a0).toFloat() * rad)
-                    val p1 = origin + u * (cos(a1).toFloat() * rad) + v * (sin(a1).toFloat() * rad)
-                    putSeg(lineBuf, p0, p1, r * boost, g * boost, b * boost, 1f)
-                    lineVerts += 2
+                    val d0 = u * cos(a0).toFloat() + v * sin(a0).toFloat()
+                    val d1 = u * cos(a1).toFloat() + v * sin(a1).toFloat()
+                    val p0In = origin + d0 * innerR
+                    val p0Out = origin + d0 * outerR
+                    val p1In = origin + d1 * innerR
+                    val p1Out = origin + d1 * outerR
+                    putTri(triBuf, p0In, p0Out, p1Out, cr, cg, cb, 0.96f)
+                    putTri(triBuf, p0In, p1Out, p1In, cr, cg, cb, 0.96f)
+                    triVerts += 6
                 }
-            }
-            addRing(Vec3(0f, 1f, 0f), Vec3(0f, 0f, 1f), 0.98f, 0.30f, 0.30f, xBright) // X Red
-            addRing(Vec3(1f, 0f, 0f), Vec3(0f, 0f, 1f), 0.18f, 0.86f, 0.44f, yBright) // Y Green
-            addRing(Vec3(1f, 0f, 0f), Vec3(0f, 1f, 0f), 0.26f, 0.58f, 1.0f, zBright)  // Z Blue
-            lineBuf.position(0)
-            drawDynamicLines(lineBuf, lineVerts, viewProj, GLES30.GL_LINES, 5.2f)
-
-            // Solid curved double-headed arrow tips along each rotation ring
-            val triBuf = ensureDynamicBuffer(36 * 7)
-            var triVerts = 0
-            fun addRingArrows(u: Vec3, v: Vec3, r: Float, g: Float, b: Float, bright: Boolean) {
-                val boost = if (bright) 1.0f else 0.45f
-                val cr = r * boost; val cg = g * boost; val cb = b * boost
                 val angles = floatArrayOf(0.52f, 2.62f, 3.66f, 5.76f)
-                val tipLen = 0.13f * gizmoScale
-                val wingW = 0.065f * gizmoScale
+                val tipLen = 0.145f * gizmoScale
+                val wingW = 0.072f * gizmoScale
                 for ((idx, ang) in angles.withIndex()) {
                     val c = cos(ang.toDouble()).toFloat()
                     val s = sin(ang.toDouble()).toFloat()
@@ -2527,37 +2783,47 @@ class GlSceneRenderer : GLSurfaceView.Renderer {
                     triVerts += 3
                 }
             }
-            addRingArrows(Vec3(0f, 1f, 0f), Vec3(0f, 0f, 1f), 0.98f, 0.30f, 0.30f, xBright)
-            addRingArrows(Vec3(1f, 0f, 0f), Vec3(0f, 0f, 1f), 0.18f, 0.86f, 0.44f, yBright)
-            addRingArrows(Vec3(1f, 0f, 0f), Vec3(0f, 1f, 0f), 0.26f, 0.58f, 1.0f, zBright)
+            addSolidRing(Vec3(0f, 1f, 0f), Vec3(0f, 0f, 1f), xR, xG, xB, xBright) // X Red
+            addSolidRing(Vec3(1f, 0f, 0f), Vec3(0f, 0f, 1f), yR, yG, yB, yBright) // Y Green
+            addSolidRing(Vec3(1f, 0f, 0f), Vec3(0f, 1f, 0f), zR, zG, zB, zBright) // Z Blue
             triBuf.position(0)
             drawDynamicLines(triBuf, triVerts, viewProj, GLES30.GL_TRIANGLES, 1.0f)
             return
         }
 
-        // Bold RGB Axis Shafts
-        val shaftBuf = ensureDynamicBuffer(6 * 7)
-        val xBoost = if (xBright) 1.0f else 0.42f
-        val yBoost = if (yBright) 1.0f else 0.42f
-        val zBoost = if (zBright) 1.0f else 0.42f
-        val shaftLen = if (tool == TransformTool.SCALE) len * 0.92f else len * 0.84f
-        putSeg(shaftBuf, origin, origin + Vec3(shaftLen, 0f, 0f), 0.98f * xBoost, 0.30f * xBoost, 0.30f * xBoost, 1f)
-        putSeg(shaftBuf, origin, origin + Vec3(0f, shaftLen, 0f), 0.18f * yBoost, 0.86f * yBoost, 0.44f * yBoost, 1f)
-        putSeg(shaftBuf, origin, origin + Vec3(0f, 0f, shaftLen), 0.26f * zBoost, 0.58f * zBoost, 1.0f * zBoost, 1f)
-        shaftBuf.position(0)
-        drawDynamicLines(shaftBuf, 6, viewProj, GLES30.GL_LINES, 5.8f)
-
-        // Solid Filled 3D Arrow Cones (MOVE) or Solid 3D Cubes (SCALE)
-        val triBuf = ensureDynamicBuffer(216 * 7)
+        // Solid 3D Floating Cylindrical Shafts + Solid 3D Shaded Cone Arrowheads (MOVE) or Cubes (SCALE)
+        // Generous capacity: 3 axes * (8 cylinder sides * 6 verts + 12 cone sides * 6 verts)
+        val triBuf = ensureDynamicBuffer(512 * 7)
         var triVerts = 0
+        val shaftStart = len * 0.36f
+        val shaftEnd = if (tool == TransformTool.SCALE) len * 0.94f else len * 0.80f
+        val shaftRad = 0.028f * gizmoScale
+
+        fun addSolidShaft(dir: Vec3, sideA: Vec3, sideB: Vec3, r: Float, g: Float, b: Float, bright: Boolean) {
+            val boost = if (bright) 1.0f else 0.45f
+            val cr = r * boost; val cg = g * boost; val cb = b * boost
+            val pStart = origin + dir * shaftStart
+            val pEnd = origin + dir * shaftEnd
+            val sides = 8
+            for (i in 0 until sides) {
+                val a0 = (i.toDouble() / sides.toDouble()) * 2.0 * PI
+                val a1 = ((i + 1).toDouble() / sides.toDouble()) * 2.0 * PI
+                val off0 = sideA * (cos(a0).toFloat() * shaftRad) + sideB * (sin(a0).toFloat() * shaftRad)
+                val off1 = sideA * (cos(a1).toFloat() * shaftRad) + sideB * (sin(a1).toFloat() * shaftRad)
+                val shade = if (i % 2 == 0) 0.98f else 0.84f
+                putTri(triBuf, pStart + off0, pEnd + off0, pEnd + off1, cr * shade, cg * shade, cb * shade, 1f)
+                putTri(triBuf, pStart + off0, pEnd + off1, pStart + off1, cr * shade, cg * shade, cb * shade, 1f)
+                triVerts += 6
+            }
+        }
 
         fun addSolidCone(dir: Vec3, sideA: Vec3, sideB: Vec3, r: Float, g: Float, b: Float, bright: Boolean) {
             val boost = if (bright) 1.0f else 0.45f
             val cr = r * boost; val cg = g * boost; val cb = b * boost
-            val tip = origin + dir * (len * 1.05f)
+            val tip = origin + dir * (len * 1.12f)
             val baseCenter = origin + dir * (len * 0.78f)
-            val rad = 0.082f * gizmoScale
-            val sides = 10
+            val rad = 0.105f * gizmoScale
+            val sides = 12
             for (i in 0 until sides) {
                 val a0 = (i.toDouble() / sides.toDouble()) * 2.0 * PI
                 val a1 = ((i + 1).toDouble() / sides.toDouble()) * 2.0 * PI
@@ -2565,7 +2831,7 @@ class GlSceneRenderer : GLSurfaceView.Renderer {
                 val p1 = baseCenter + sideA * (cos(a1).toFloat() * rad) + sideB * (sin(a1).toFloat() * rad)
                 val shade = if (i % 2 == 0) 1.0f else 0.86f
                 putTri(triBuf, tip, p0, p1, cr * shade, cg * shade, cb * shade, 1f)
-                putTri(triBuf, baseCenter, p1, p0, cr * 0.72f, cg * 0.72f, cb * 0.72f, 1f)
+                putTri(triBuf, baseCenter, p1, p0, cr * 0.70f, cg * 0.70f, cb * 0.70f, 1f)
                 triVerts += 6
             }
         }
@@ -2573,7 +2839,7 @@ class GlSceneRenderer : GLSurfaceView.Renderer {
         fun addSolidCube(center: Vec3, dir: Vec3, sideA: Vec3, sideB: Vec3, r: Float, g: Float, b: Float, bright: Boolean) {
             val boost = if (bright) 1.0f else 0.45f
             val cr = r * boost; val cg = g * boost; val cb = b * boost
-            val s = 0.082f * gizmoScale
+            val s = 0.088f * gizmoScale
             val f1 = center + dir * s + sideA * s + sideB * s
             val f2 = center + dir * s - sideA * s + sideB * s
             val f3 = center + dir * s - sideA * s - sideB * s
@@ -2595,23 +2861,21 @@ class GlSceneRenderer : GLSurfaceView.Renderer {
             quad(f2, b2, b3, f3, 0.82f)
         }
 
+        addSolidShaft(Vec3(1f, 0f, 0f), Vec3(0f, 1f, 0f), Vec3(0f, 0f, 1f), xR, xG, xB, xBright)
+        addSolidShaft(Vec3(0f, 1f, 0f), Vec3(1f, 0f, 0f), Vec3(0f, 0f, 1f), yR, yG, yB, yBright)
+        addSolidShaft(Vec3(0f, 0f, 1f), Vec3(1f, 0f, 0f), Vec3(0f, 1f, 0f), zR, zG, zB, zBright)
+
         if (tool == TransformTool.SCALE) {
-            addSolidCube(origin + Vec3(len, 0f, 0f), Vec3(1f, 0f, 0f), Vec3(0f, 1f, 0f), Vec3(0f, 0f, 1f), 0.98f, 0.30f, 0.30f, xBright)
-            addSolidCube(origin + Vec3(0f, len, 0f), Vec3(0f, 1f, 0f), Vec3(1f, 0f, 0f), Vec3(0f, 0f, 1f), 0.18f, 0.86f, 0.44f, yBright)
-            addSolidCube(origin + Vec3(0f, 0f, len), Vec3(0f, 0f, 1f), Vec3(1f, 0f, 0f), Vec3(0f, 1f, 0f), 0.26f, 0.58f, 1.0f, zBright)
+            addSolidCube(origin + Vec3(len, 0f, 0f), Vec3(1f, 0f, 0f), Vec3(0f, 1f, 0f), Vec3(0f, 0f, 1f), xR, xG, xB, xBright)
+            addSolidCube(origin + Vec3(0f, len, 0f), Vec3(0f, 1f, 0f), Vec3(1f, 0f, 0f), Vec3(0f, 0f, 1f), yR, yG, yB, yBright)
+            addSolidCube(origin + Vec3(0f, 0f, len), Vec3(0f, 0f, 1f), Vec3(1f, 0f, 0f), Vec3(0f, 1f, 0f), zR, zG, zB, zBright)
         } else {
-            addSolidCone(Vec3(1f, 0f, 0f), Vec3(0f, 1f, 0f), Vec3(0f, 0f, 1f), 0.98f, 0.30f, 0.30f, xBright)
-            addSolidCone(Vec3(0f, 1f, 0f), Vec3(1f, 0f, 0f), Vec3(0f, 0f, 1f), 0.18f, 0.86f, 0.44f, yBright)
-            addSolidCone(Vec3(0f, 0f, 1f), Vec3(1f, 0f, 0f), Vec3(0f, 1f, 0f), 0.26f, 0.58f, 1.0f, zBright)
+            addSolidCone(Vec3(1f, 0f, 0f), Vec3(0f, 1f, 0f), Vec3(0f, 0f, 1f), xR, xG, xB, xBright)
+            addSolidCone(Vec3(0f, 1f, 0f), Vec3(1f, 0f, 0f), Vec3(0f, 0f, 1f), yR, yG, yB, yBright)
+            addSolidCone(Vec3(0f, 0f, 1f), Vec3(1f, 0f, 0f), Vec3(0f, 1f, 0f), zR, zG, zB, zBright)
         }
         triBuf.position(0)
         drawDynamicLines(triBuf, triVerts, viewProj, GLES30.GL_TRIANGLES, 1.0f)
-
-        // Crisp white circular center origin pivot dot
-        val ptBuf = ensureDynamicBuffer(7)
-        ptBuf.put(origin.x).put(origin.y).put(origin.z).put(0.98f).put(0.99f).put(1.0f).put(1.0f)
-        ptBuf.position(0)
-        drawDynamicLines(ptBuf, 1, viewProj, GLES30.GL_POINTS, 13.0f)
     }
 
     private fun drawDynamicLines(
@@ -2645,25 +2909,18 @@ class GlSceneRenderer : GLSurfaceView.Renderer {
     }
 
     private fun initStaticGridVao() {
-        val list = ArrayList<Float>()
-        val half = 16
-        fun addLine(x1: Float, y1: Float, z1: Float, x2: Float, y2: Float, z2: Float, r: Float, g: Float, b: Float, a: Float) {
-            list.add(x1); list.add(y1); list.add(z1); list.add(r); list.add(g); list.add(b); list.add(a)
-            list.add(x2); list.add(y2); list.add(z2); list.add(r); list.add(g); list.add(b); list.add(a)
-        }
-        for (i in -half..half) {
-            if (i == 0) continue
-            val alpha = if (abs(i) % 4 == 0) 0.42f else 0.16f
-            addLine(i.toFloat(), 0f, -half.toFloat(), i.toFloat(), 0f, half.toFloat(), 0.25f, 0.30f, 0.42f, alpha)
-            addLine(-half.toFloat(), 0f, i.toFloat(), half.toFloat(), 0f, i.toFloat(), 0.25f, 0.30f, 0.42f, alpha)
-        }
-        addLine(-half.toFloat(), 0.002f, 0f, half.toFloat(), 0.002f, 0f, 0.92f, 0.27f, 0.27f, 0.88f)
-        addLine(0f, 0.002f, -half.toFloat(), 0f, 0.002f, half.toFloat(), 0.23f, 0.51f, 0.96f, 0.88f)
-        addLine(0f, 0f, 0f, 0f, 2.2f, 0f, 0.14f, 0.80f, 0.38f, 0.72f)
-
-        gridVertexCount = list.size / 7
-        val arr = list.toFloatArray()
-        val buf = allocateDirectFloatBuffer(arr.size).apply { put(arr); position(0) }
+        // Large camera-snapped XZ plane quad for the procedural infinite fwidth studio floor grid
+        val extent = 96f
+        val quadXZ = floatArrayOf(
+            -extent, -extent,
+             extent, -extent,
+             extent,  extent,
+            -extent, -extent,
+             extent,  extent,
+            -extent,  extent
+        )
+        gridVertexCount = 6
+        val buf = allocateDirectFloatBuffer(quadXZ.size).apply { put(quadXZ); position(0) }
 
         val vaoArr = IntArray(1)
         val vboArr = IntArray(1)
@@ -2672,14 +2929,11 @@ class GlSceneRenderer : GLSurfaceView.Renderer {
         gridVao = vaoArr[0]
         gridVbo = vboArr[0]
 
-        val stride = 7 * 4
         GLES30.glBindVertexArray(gridVao)
         GLES30.glBindBuffer(GLES30.GL_ARRAY_BUFFER, gridVbo)
-        GLES30.glBufferData(GLES30.GL_ARRAY_BUFFER, arr.size * 4, buf, GLES30.GL_STATIC_DRAW)
+        GLES30.glBufferData(GLES30.GL_ARRAY_BUFFER, quadXZ.size * 4, buf, GLES30.GL_STATIC_DRAW)
         GLES30.glEnableVertexAttribArray(0)
-        GLES30.glVertexAttribPointer(0, 3, GLES30.GL_FLOAT, false, stride, 0)
-        GLES30.glEnableVertexAttribArray(1)
-        GLES30.glVertexAttribPointer(1, 4, GLES30.GL_FLOAT, false, stride, 3 * 4)
+        GLES30.glVertexAttribPointer(0, 2, GLES30.GL_FLOAT, false, 0, 0)
         GLES30.glBindVertexArray(0)
         GLES30.glBindBuffer(GLES30.GL_ARRAY_BUFFER, 0)
     }
