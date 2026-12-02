@@ -110,7 +110,7 @@ private val AxisBlue = Color(0xFF4D94FF)
  */
 @Composable
 fun FloatingGizmoAxisLabelsOverlay(
-    labels: GizmoScreenLabels,
+    labelsProvider: () -> GizmoScreenLabels,
     activeAxis: GizmoAxisHit,
     tool: TransformTool,
     modifier: Modifier = Modifier
@@ -122,6 +122,7 @@ fun FloatingGizmoAxisLabelsOverlay(
     val marginPx = with(density) { 12.dp.toPx() }
 
     BoxWithConstraints(modifier = modifier.fillMaxSize()) {
+        val labels = labelsProvider()
         val boxW = constraints.maxWidth.toFloat().coerceAtLeast(1f)
         val boxH = constraints.maxHeight.toFloat().coerceAtLeast(1f)
         val scaleX = boxW / labels.viewportW.coerceAtLeast(1).toFloat()

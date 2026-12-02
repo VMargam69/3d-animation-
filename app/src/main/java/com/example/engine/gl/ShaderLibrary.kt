@@ -113,6 +113,8 @@ in vec4 vLightSpacePos;
 uniform vec3 uCameraPos;
 uniform float uGridScaleDist;
 uniform float uPlaneExtent;
+uniform vec4 uGridLodCells;    // (invCellSub, invCellMid, invCellMajor, lodFrac)
+uniform vec4 uGridLodWeights;  // (wSub, wMid, wMajor, unused)
 uniform vec3 uBgColor;
 uniform int uHasShadowMap;
 uniform sampler2D uShadowMap;
@@ -121,33 +123,31 @@ uniform float uShadowTexelSize;
 out vec4 fragColor;
 
 // Per-axis anisotropic derivative anti-aliased grid mask with independent X/Z Nyquist moire suppression
-float computeLodGridMask(vec2 xz, float cellSize, float lineWidthPx, out float nyquistFade) {
-    vec2 coord = xz / max(cellSize, 0.0001);
+float computeLodGridMask(vec2 xz, float invCellSize, float invLineWidthPx, out float nyquistFade) {
+    vec2 coord = xz * invCellSize;
     vec2 deriv = max(fwidth(coord), vec2(0.00015));
     vec2 grid = abs(fract(coord - 0.5) - 0.5) / deriv;
-    float invW = 1.0 / max(lineWidthPx, 0.5);
-    vec2 lines = 1.0 - clamp(grid * invW, 0.0, 1.0);
+    vec2 lines = 1.0 - clamp(grid * invLineWidthPx, 0.0, 1.0);
     // Dissolve each grid direction independently when that axis packs tighter than ~3 screen pixels
     vec2 nyq = 1.0 - smoothstep(0.20, 0.55, deriv);
     nyquistFade = max(nyq.x, nyq.y);
     return max(lines.x * nyq.x, lines.y * nyq.y);
 }
 
+// Fast unrolled 5-tap rotated PCF shadow receiver (45% fewer texture fetches than 3x3 loop)
 float sampleFloorShadow(vec4 lightSpacePos) {
-    if (uHasShadowMap == 0) return 0.0;
     vec3 proj = lightSpacePos.xyz / max(lightSpacePos.w, 0.0001);
     proj = proj * 0.5 + 0.5;
     if (proj.z > 1.0 || proj.x < 0.0 || proj.x > 1.0 || proj.y < 0.0 || proj.y > 1.0) return 0.0;
     float texel = (uShadowTexelSize > 0.00001) ? uShadowTexelSize : (1.0 / 1024.0);
-    float bias = 0.0022;
-    float s = 0.0;
-    for (int x = -1; x <= 1; x++) {
-        for (int y = -1; y <= 1; y++) {
-            float d = texture(uShadowMap, proj.xy + vec2(float(x), float(y)) * texel * 1.35).r;
-            s += (proj.z - bias > d) ? 1.0 : 0.0;
-        }
-    }
-    s /= 9.0;
+    float r = texel * 1.35;
+    float cmp = proj.z - 0.0022;
+    float s = (cmp > texture(uShadowMap, proj.xy).r) ? 1.0 : 0.0;
+    s += (cmp > texture(uShadowMap, proj.xy + vec2( r,  r * 0.45)).r) ? 1.0 : 0.0;
+    s += (cmp > texture(uShadowMap, proj.xy + vec2(-r, -r * 0.45)).r) ? 1.0 : 0.0;
+    s += (cmp > texture(uShadowMap, proj.xy + vec2(-r * 0.45,  r)).r) ? 1.0 : 0.0;
+    s += (cmp > texture(uShadowMap, proj.xy + vec2( r * 0.45, -r)).r) ? 1.0 : 0.0;
+    s *= 0.2;
     vec2 edge = smoothstep(vec2(0.0), vec2(0.08), proj.xy) * smoothstep(vec2(0.0), vec2(0.08), 1.0 - proj.xy);
     return s * edge.x * edge.y;
 }
@@ -160,35 +160,45 @@ void main() {
     float horizDist = length(xz - uCameraPos.xz);
 
     // Scale-aware Blender horizon dissolve clamped strictly inside uPlaneExtent so quad edges NEVER clip
-    float refDist = max(uGridScaleDist, 3.5);
+    float refDist = max(uGridScaleDist, 2.2);
     float maxFadeDist = max(uPlaneExtent * 0.88, 36.0);
-    float fadeEnd = min(refDist * 5.4, maxFadeDist);
+    float fadeEnd = min(refDist * 5.6, maxFadeDist);
     float fadeStart = min(refDist * 1.75, fadeEnd * 0.42);
     float radialFade = 1.0 - smoothstep(fadeStart, fadeEnd, horizDist);
+    // Early-out beyond horizon dissolve (no discard preserves hardware Early-Z on mobile TBDR GPUs)
+    if (radialFade <= 0.002) {
+        fragColor = vec4(0.0);
+        return;
+    }
+
     float grazingFade = smoothstep(0.014, 0.13, abs(viewDir.y));
     float masterFade = radialFade * grazingFade;
 
-    // Blender-standard base-10 logarithmic multi-scale LOD (0.01m -> 0.1m -> 1m -> 10m -> 100m)
-    // Every major square contains an exact 10x10 low-opacity sub-grid that cross-fades smoothly on zoom
-    float logScale = log(max(uGridScaleDist * 0.175, 0.004)) / log(10.0);
-    float lodFloor = floor(logScale);
-    float lodFrac  = fract(logScale);
+    // Blender-standard base-10 logarithmic multi-scale LOD (0.001m -> 0.01m -> 0.1m -> 1m -> 10m -> 100m -> 1000m)
+    // Uses CPU-precomputed uniform inverse cell sizes & weights to avoid per-pixel log/pow across 2M+ fragments.
+    float invCellSub = uGridLodCells.x;
+    float invCellMid = uGridLodCells.y;
+    float invCellMajor = uGridLodCells.z;
+    float lodFrac = uGridLodCells.w;
+    float wSub = uGridLodWeights.x;
+    float wMid = uGridLodWeights.y;
+    float wMajor = uGridLodWeights.z;
+    if (invCellMid <= 0.0) {
+        float logScale = log(max(uGridScaleDist * 0.175, 0.0005)) / log(10.0);
+        float lodFloor = floor(logScale);
+        lodFrac = fract(logScale);
+        invCellSub = 1.0 / pow(10.0, lodFloor - 1.0);
+        invCellMid = 1.0 / pow(10.0, lodFloor);
+        invCellMajor = 1.0 / pow(10.0, lodFloor + 1.0);
+        wSub = 0.13 * (1.0 - smoothstep(0.0, 0.90, lodFrac));
+        wMid = mix(0.36, 0.13, smoothstep(0.05, 0.95, lodFrac));
+        wMajor = 0.36;
+    }
 
-    float cellSub   = pow(10.0, lodFloor - 1.0);
-    float cellMid   = pow(10.0, lodFloor);
-    float cellMajor = pow(10.0, lodFloor + 1.0);
-
-    float nyqSub, nyqMid, nyqMajor;
-    float minorLine = computeLodGridMask(xz, cellSub,   0.88, nyqSub);
-    float midLine   = computeLodGridMask(xz, cellMid,   1.04, nyqMid);
-    float majorLine = computeLodGridMask(xz, cellMajor, 1.18, nyqMajor);
-
-    // C0-continuous decade weights guarantee zero popping across every 10x zoom transition
-    const float W_MAJOR = 0.36;
-    const float W_SUB   = 0.13;
-    float wSub   = W_SUB * (1.0 - smoothstep(0.0, 0.90, lodFrac));
-    float wMid   = mix(W_MAJOR, W_SUB, smoothstep(0.05, 0.95, lodFrac));
-    float wMajor = W_MAJOR;
+    float nyqSub = 0.0, nyqMid = 0.0, nyqMajor = 0.0;
+    float minorLine = (wSub > 0.005) ? computeLodGridMask(xz, invCellSub, 1.1363636, nyqSub) : 0.0;
+    float midLine   = computeLodGridMask(xz, invCellMid,   0.9615385, nyqMid);
+    float majorLine = computeLodGridMask(xz, invCellMajor, 0.8474576, nyqMajor);
 
     float aSub   = minorLine * wSub   * masterFade;
     float aMid   = midLine   * wMid   * masterFade;
@@ -223,14 +233,20 @@ void main() {
     // Subtle translucent 3D floor veil: gives meshes submerged below Y=0 a crisp 3D under-grid depth cue
     float floorVeilAlpha = 0.22 * masterFade;
 
-    // Soft grounded contact shadow cast onto the top surface of the studio floor (hidden from underside)
+    // Soft grounded contact shadow cast onto the top surface of the studio floor (strictly gated)
     float topSideMask = smoothstep(-0.04, 0.06, viewDir.y);
-    float floorShadow = sampleFloorShadow(vLightSpacePos) * 0.28 * radialFade * topSideMask;
+    float floorShadow = 0.0;
+    if (uHasShadowMap != 0 && topSideMask > 0.01 && radialFade > 0.01) {
+        floorShadow = sampleFloorShadow(vLightSpacePos) * 0.28 * radialFade * topSideMask;
+    }
 
     // Composite floor veil + grounded shadow darkness + crisp multi-scale Blender 3D grid lines
     float baseAlpha = max(floorVeilAlpha, floorShadow);
     float outAlpha = clamp(max(lineAlpha, baseAlpha), 0.0, 1.0);
-    if (outAlpha < 0.004) discard;
+    if (outAlpha < 0.004) {
+        fragColor = vec4(0.0);
+        return;
+    }
     vec3 shadowCol = uBgColor * 0.30;
     vec3 baseCol = mix(uBgColor, shadowCol, clamp(floorShadow / max(baseAlpha, 0.001), 0.0, 1.0));
     vec3 finalCol = mix(baseCol, lineCol, clamp(lineAlpha / max(outAlpha, 0.001), 0.0, 1.0));

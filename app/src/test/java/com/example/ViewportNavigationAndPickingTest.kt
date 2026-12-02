@@ -6,6 +6,7 @@ import com.example.engine.gl.GlSceneRenderer
 import com.example.engine.gl.RenderConfig
 import com.example.engine.gl.SceneViewportPicker
 import com.example.engine.gl.ShaderLibrary
+import com.example.engine.gl.ViewportCameraMath
 import com.example.engine.model.Aabb3D
 import com.example.engine.model.BackdropPreset
 import com.example.engine.model.CameraPreset
@@ -62,21 +63,21 @@ class ViewportNavigationAndPickingTest {
 
     @Test
     fun gizmoScale_staysConstantRelativeToDistanceAndClampsCleanly() {
-        assertTrue("MIN_CAMERA_DISTANCE should support macro zoom <= 0.2m", SceneViewportPicker.MIN_CAMERA_DISTANCE <= 0.2f)
-        assertTrue("MAX_CAMERA_DISTANCE should support wide studio zoom >= 200m", SceneViewportPicker.MAX_CAMERA_DISTANCE >= 200f)
+        assertTrue("MIN_CAMERA_DISTANCE should support macro zoom <= 0.06m", SceneViewportPicker.MIN_CAMERA_DISTANCE <= 0.06f)
+        assertTrue("MAX_CAMERA_DISTANCE should support wide aerial zoom >= 1000m", SceneViewportPicker.MAX_CAMERA_DISTANCE >= 1000f)
         assertTrue("MIN_NODE_SCALE should support miniature scale <= 0.02x", SceneViewportPicker.MIN_NODE_SCALE <= 0.02f)
         assertTrue("MAX_NODE_SCALE should support giant scale >= 50x", SceneViewportPicker.MAX_NODE_SCALE >= 50f)
 
-        val macroScale = SceneViewportPicker.computeGizmoScale(Vec3.ZERO, Vec3(0f, 0f, 0.15f))
+        val macroScale = SceneViewportPicker.computeGizmoScale(Vec3.ZERO, Vec3(0f, 0f, 0.05f))
         val nearScale = SceneViewportPicker.computeGizmoScale(Vec3.ZERO, Vec3(0f, 0f, 0.8f))
         val midScale = SceneViewportPicker.computeGizmoScale(Vec3.ZERO, Vec3(0f, 0f, 6.0f))
         val farScale = SceneViewportPicker.computeGizmoScale(Vec3.ZERO, Vec3(0f, 0f, 30.0f))
-        val maxScale = SceneViewportPicker.computeGizmoScale(Vec3.ZERO, Vec3(0f, 0f, 250.0f))
-        assertTrue("Macro scale should clamp >= 0.06f, got $macroScale", macroScale >= 0.06f)
+        val maxScale = SceneViewportPicker.computeGizmoScale(Vec3.ZERO, Vec3(0f, 0f, 1000.0f))
+        assertTrue("Macro scale should clamp >= 0.02f, got $macroScale", macroScale >= 0.02f)
         assertTrue("Near scale ($nearScale) should exceed macro scale ($macroScale)", nearScale > macroScale)
         assertTrue("Mid scale ($midScale) should exceed near scale ($nearScale)", midScale > nearScale)
         assertTrue("Far scale ($farScale) should exceed mid scale ($midScale)", farScale > midScale)
-        assertTrue("Max distance scale ($maxScale) should clamp <= 45.0f", maxScale in 44.9f..45.1f)
+        assertTrue("Max distance scale ($maxScale) should clamp <= 160.0f", maxScale in 159.9f..160.1f)
 
         val orthoScale = SceneViewportPicker.computeGizmoScale(
             gizmoOrigin = Vec3.ZERO,
@@ -477,5 +478,57 @@ class ViewportNavigationAndPickingTest {
         val r5 = SceneViewportPicker.computeCharacterRootRingRadius(Math3D.createTrsMatrix(Vec3.ZERO, Vec3.ZERO, Vec3(5f, 5f, 5f)))
         assertEquals(0.44f, r1, 1e-3f)
         assertEquals(2.20f, r5, 1e-2f)
+    }
+
+    @Test
+    fun focalPointPinchZoom_pinsWorldPointUnderFingersAndGridShaderPreservesEarlyZ() {
+        val w = 1080
+        val h = 1920
+        val startCam = ViewportCameraState(target = Vec3.ZERO, yawDeg = 32f, pitchDeg = 22f, distance = 12f)
+        val startScene = SceneDocument(nodes = emptyList(), viewportCamera = startCam)
+        val beforePicker = setupPickerForScene(startScene, w, h)
+
+        // Pick an off-center world point on the camera's target depth plane (right & slightly above center)
+        val yawRad = 32f * Math3D.DEG_TO_RAD
+        val pitchRad = 22f * Math3D.DEG_TO_RAD
+        val right = Vec3(kotlin.math.cos(yawRad), 0f, -kotlin.math.sin(yawRad))
+        val camUp = Vec3(-kotlin.math.sin(pitchRad) * kotlin.math.sin(yawRad), kotlin.math.cos(pitchRad), -kotlin.math.sin(pitchRad) * kotlin.math.cos(yawRad))
+        val worldAnchor = right * 2.2f + camUp * 1.4f
+        val screenBefore = beforePicker.projectWorldToScreen(worldAnchor)!!
+
+        val normFocusX = (screenBefore.first - w * 0.5f) / h.toFloat()
+        val normFocusY = (screenBefore.second - h * 0.5f) / h.toFloat()
+
+        // Pinch zoom IN 2x around that exact off-center screen point
+        val zoomedCam = ViewportCameraMath.applyPinchZoomAndPan(
+            cam = startCam,
+            zoomFactor = 2.0f,
+            normFocusX = normFocusX,
+            normFocusY = normFocusY,
+            normPanX = 0f,
+            normPanY = 0f
+        )
+        assertEquals(6.0f, zoomedCam.distance, 1e-3f)
+        val afterPicker = setupPickerForScene(startScene.copy(viewportCamera = zoomedCam), w, h)
+        val screenAfter = afterPicker.projectWorldToScreen(worldAnchor)!!
+
+        assertEquals("Focal-point pinch zoom must keep X pinned under fingers", screenBefore.first, screenAfter.first, 2.0f)
+        assertEquals("Focal-point pinch zoom must keep Y pinned under fingers", screenBefore.second, screenAfter.second, 2.0f)
+
+        // Verify extreme macro (0.05m) and aerial (1000m) zoom clamping & non-finite safety
+        var c = startCam
+        repeat(20) { c = ViewportCameraMath.applyZoom(c, 2.5f) }
+        assertEquals(SceneViewportPicker.MIN_CAMERA_DISTANCE, c.distance, 1e-4f)
+        repeat(30) { c = ViewportCameraMath.applyZoom(c, 0.4f) }
+        assertEquals(SceneViewportPicker.MAX_CAMERA_DISTANCE, c.distance, 1e-3f)
+        assertEquals(c, ViewportCameraMath.applyZoom(c, Float.NaN))
+
+        // Verify optimized 3D floor grid shader uses CPU-hoisted LOD uniforms and preserves Early-Z (no discard)
+        assertTrue(ShaderLibrary.INFINITE_GRID_FRAGMENT_SHADER.contains("uGridLodCells"))
+        assertTrue(ShaderLibrary.INFINITE_GRID_FRAGMENT_SHADER.contains("uGridLodWeights"))
+        assertFalse(
+            "Infinite grid fragment shader must avoid 'discard' so mobile GPUs preserve hardware Early-Z culling",
+            ShaderLibrary.INFINITE_GRID_FRAGMENT_SHADER.contains("discard;")
+        )
     }
 }

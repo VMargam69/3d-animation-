@@ -170,14 +170,14 @@ fun EditorScreen(
     var viewportMenuExpanded by remember { mutableStateOf(false) }
     var smoothnessBarOpen by remember { mutableStateOf(false) }
     var skyBarOpen by remember { mutableStateOf(false) }
-    var gizmoLabels by remember { mutableStateOf(GizmoScreenLabels()) }
+    val gizmoLabelsState = remember { mutableStateOf(GizmoScreenLabels()) }
     var activeDragAxis by remember { mutableStateOf(GizmoAxisHit.NONE) }
     val mainHandler = remember { Handler(Looper.getMainLooper()) }
 
     LaunchedEffect(state.selectedNodeId, state.transformTool) {
         if (state.selectedNodeId == null) smoothnessBarOpen = false
         if (state.selectedNodeId == null || state.transformTool == TransformTool.SELECT) {
-            gizmoLabels = GizmoScreenLabels()
+            gizmoLabelsState.value = GizmoScreenLabels()
             activeDragAxis = GizmoAxisHit.NONE
         }
     }
@@ -229,7 +229,7 @@ fun EditorScreen(
             showOnionSkin = state.showOnionSkin,
             onFpsSample = viewModel::updateViewportFps,
             onGizmoLabelsUpdated = { next ->
-                mainHandler.post { gizmoLabels = next }
+                mainHandler.post { gizmoLabelsState.value = next }
             }
         )
     }
@@ -263,6 +263,7 @@ fun EditorScreen(
                 onOrbit = { dy, dp -> viewModel.orbitCamera(dy, dp) },
                 onPan = { dx, dy -> viewModel.panCamera(dx, dy) },
                 onZoom = { z -> viewModel.zoomCamera(z) },
+                onCommitCamera = viewModel::commitViewportCamera,
                 onSelectNodeOrBone = { nId, bId -> viewModel.selectNode(nId, bId) },
                 onSelectIkLimb = { nId, limb -> viewModel.selectIkLimb(nId, limb) },
                 onDragIkHandle = { nId, limb, worldPos -> viewModel.solveIkHandleTarget(nId, limb, worldPos) },
@@ -279,7 +280,7 @@ fun EditorScreen(
                 !hasBottomDrawer
             ) {
                 FloatingGizmoAxisLabelsOverlay(
-                    labels = gizmoLabels,
+                    labelsProvider = { gizmoLabelsState.value },
                     activeAxis = activeDragAxis,
                     tool = state.transformTool,
                     modifier = Modifier.fillMaxSize()

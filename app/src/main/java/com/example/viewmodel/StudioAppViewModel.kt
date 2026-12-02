@@ -17,6 +17,7 @@ import com.example.engine.audio.TimelineAudioManager
 import com.example.engine.gl.GizmoAxisHit
 import com.example.engine.gl.SceneViewportPicker
 import com.example.engine.gl.SkyEnvironmentManager
+import com.example.engine.gl.ViewportCameraMath
 import com.example.engine.io.GlbExporter
 import com.example.engine.io.MediaPlaneManager
 import com.example.engine.io.ModelImporter
@@ -70,6 +71,7 @@ import com.example.engine.model.TransformAxis
 import com.example.engine.model.TransformTool
 import com.example.engine.model.Vec3
 import com.example.engine.model.VideoCodec
+import com.example.engine.model.ViewportCameraState
 import com.example.engine.physics.RigidBodyPhysicsEngine
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -339,21 +341,7 @@ class StudioAppViewModel(application: Application) : AndroidViewModel(applicatio
     fun orbitCamera(deltaYaw: Float, deltaPitch: Float) {
         if (!deltaYaw.isFinite() || !deltaPitch.isFinite()) return
         mutateScene(recordUndo = false) { doc ->
-            val cam = doc.viewportCamera
-            val (baseYaw, basePitch) = SceneViewportPicker.resolveOrbitAngles(cam.preset, cam.yawDeg, cam.pitchDeg)
-            val rawYaw = (baseYaw + deltaYaw) % 360f
-            val wrappedYaw = when {
-                rawYaw > 180f -> rawYaw - 360f
-                rawYaw < -180f -> rawYaw + 360f
-                else -> rawYaw
-            }
-            doc.copy(
-                viewportCamera = cam.copy(
-                    yawDeg = wrappedYaw,
-                    pitchDeg = (basePitch + deltaPitch).coerceIn(-88f, 88f),
-                    preset = CameraPreset.FREE
-                )
-            )
+            doc.copy(viewportCamera = ViewportCameraMath.applyOrbit(doc.viewportCamera, deltaYaw, deltaPitch))
         }
     }
 
@@ -365,63 +353,28 @@ class StudioAppViewModel(application: Application) : AndroidViewModel(applicatio
     fun panCamera(normDeltaX: Float, normDeltaY: Float) {
         if (!normDeltaX.isFinite() || !normDeltaY.isFinite()) return
         mutateScene(recordUndo = false) { doc ->
-            val cam = doc.viewportCamera
-            val (effYaw, effPitch) = SceneViewportPicker.resolveOrbitAngles(cam.preset, cam.yawDeg, cam.pitchDeg)
-            val yawRad = effYaw * (Math.PI / 180.0).toFloat()
-            val pitchRad = effPitch * (Math.PI / 180.0).toFloat()
-            val cosY = cos(yawRad)
-            val sinY = sin(yawRad)
-            val cosP = cos(pitchRad)
-            val sinP = sin(pitchRad)
-
-            // True camera basis vectors derived from orbit eye offset (+sinY*cosP, +sinP, +cosY*cosP)
-            val right = Vec3(cosY, 0f, -sinY)
-            val camUp = Vec3(-sinP * sinY, cosP, -sinP * cosY)
-
-            // Exact visible world height at the camera's target depth plane:
-            // Perspective: 2 * d * tan(FOV/2) with FOV=45° -> 2 * tan(22.5°) = 0.8284271
-            // Orthographic: 2 * d * ORTHO_HALF_HEIGHT_FACTOR
-            val dist = cam.distance.coerceIn(
-                SceneViewportPicker.MIN_CAMERA_DISTANCE,
-                SceneViewportPicker.MAX_CAMERA_DISTANCE
-            )
-            val worldSpanH = if (cam.orthographic) {
-                dist * (SceneViewportPicker.ORTHO_HALF_HEIGHT_FACTOR * 2f)
-            } else {
-                dist * 0.8284271f
-            }
-            val dx = normDeltaX.coerceIn(-0.45f, 0.45f)
-            val dy = normDeltaY.coerceIn(-0.45f, 0.45f)
-            val move = right * (-dx * worldSpanH) + camUp * (dy * worldSpanH)
-            val nextTarget = cam.target + move
-            val clampedTarget = Vec3(
-                nextTarget.x.coerceIn(-1000f, 1000f),
-                nextTarget.y.coerceIn(-250f, 500f),
-                nextTarget.z.coerceIn(-1000f, 1000f)
-            )
-            doc.copy(
-                viewportCamera = cam.copy(
-                    target = clampedTarget,
-                    yawDeg = effYaw,
-                    pitchDeg = effPitch,
-                    preset = if (cam.preset == CameraPreset.CAMERA_VIEW) CameraPreset.FREE else cam.preset
-                )
-            )
+            doc.copy(viewportCamera = ViewportCameraMath.applyPan(doc.viewportCamera, normDeltaX, normDeltaY))
         }
     }
 
     fun zoomCamera(factor: Float) {
         if (!factor.isFinite() || factor <= 0.05f) return
         mutateScene(recordUndo = false) { doc ->
-            val cam = doc.viewportCamera
-            val nextDist = (cam.distance / factor.coerceIn(0.55f, 1.85f))
-                .coerceIn(SceneViewportPicker.MIN_CAMERA_DISTANCE, SceneViewportPicker.MAX_CAMERA_DISTANCE)
-            doc.copy(
-                viewportCamera = cam.copy(
-                    distance = nextDist,
-                    preset = if (cam.preset == CameraPreset.CAMERA_VIEW) CameraPreset.FREE else cam.preset
-                )
-            )
+            doc.copy(viewportCamera = ViewportCameraMath.applyZoom(doc.viewportCamera, factor))
+        }
+    }
+
+    /**
+     * Commits the final camera state once when a direct zero-lag GL touch gesture finishes
+     * (pinch-to-zoom, 2/3-finger pan, or 1-finger orbit), eliminating 60-120Hz Compose recompositions.
+     */
+    fun commitViewportCamera(camera: ViewportCameraState) {
+        _uiState.update { state ->
+            if (state.scene.viewportCamera == camera) {
+                state
+            } else {
+                state.copy(scene = state.scene.copy(viewportCamera = camera))
+            }
         }
     }
 

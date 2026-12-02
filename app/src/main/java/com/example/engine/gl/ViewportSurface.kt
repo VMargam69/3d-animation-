@@ -21,6 +21,8 @@ import com.example.engine.model.IkLimb
 import com.example.engine.model.NodeType
 import com.example.engine.model.TransformTool
 import com.example.engine.model.Vec3
+import com.example.engine.model.ViewportCameraState
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
 import javax.microedition.khronos.egl.EGL10
 import javax.microedition.khronos.egl.EGLConfig
@@ -51,6 +53,7 @@ fun ViewportSurface(
     onOrbit: (deltaYaw: Float, deltaPitch: Float) -> Unit,
     onPan: (normDeltaX: Float, normDeltaY: Float) -> Unit,
     onZoom: (factor: Float) -> Unit,
+    onCommitCamera: ((ViewportCameraState) -> Unit)? = null,
     onSelectNodeOrBone: (nodeId: String?, boneId: String?) -> Unit,
     onSelectIkLimb: (nodeId: String, limb: IkLimb) -> Unit = { _, _ -> },
     onDragIkHandle: (nodeId: String, limb: IkLimb, worldTarget: Vec3) -> Unit = { _, _, _ -> },
@@ -64,6 +67,7 @@ fun ViewportSurface(
     val latestOrbit by rememberUpdatedState(onOrbit)
     val latestPan by rememberUpdatedState(onPan)
     val latestZoom by rememberUpdatedState(onZoom)
+    val latestCommitCamera by rememberUpdatedState(onCommitCamera)
     val latestSelect by rememberUpdatedState(onSelectNodeOrBone)
     val latestSelectIk by rememberUpdatedState(onSelectIkLimb)
     val latestDragIk by rememberUpdatedState(onDragIkHandle)
@@ -77,6 +81,8 @@ fun ViewportSurface(
 
     val glRenderer = remember { GlSceneRenderer() }
     val glSurfaceHolder = remember { AtomicReference<GLSurfaceView?>(null) }
+    val isCameraGestureActive = remember { AtomicBoolean(false) }
+    val lastAppliedConfigCamera = remember { AtomicReference<ViewportCameraState?>(null) }
 
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
@@ -105,6 +111,7 @@ fun ViewportSurface(
             .testTag("viewport_3d_surface"),
         factory = { ctx ->
             glRenderer.config = latestConfig
+            lastAppliedConfigCamera.set(latestConfig.scene.viewportCamera)
             GLSurfaceView(ctx).apply {
                 setEGLContextClientVersion(3)
                 setEGLConfigChooser(SafeEglConfigChooser())
@@ -118,6 +125,11 @@ fun ViewportSurface(
                 attachTouchController(
                     view = this,
                     getConfig = { latestConfig },
+                    getLiveCamera = { glRenderer.liveCameraOverride ?: latestConfig.scene.viewportCamera },
+                    setLiveCamera = { cam -> glRenderer.liveCameraOverride = cam },
+                    setCameraGestureActive = { active -> isCameraGestureActive.set(active) },
+                    hasDirectCameraCommit = { latestCommitCamera != null },
+                    onCommitCamera = { cam -> latestCommitCamera?.invoke(cam) },
                     pickGizmoAxis = { x, y -> glRenderer.pickGizmoAxisAtScreenPoint(x, y) },
                     getGizmoBasis = { glRenderer.computeSelectedGizmoBasis() },
                     pickIk = { x, y -> glRenderer.pickIkHandleAtScreenPoint(x, y) },
@@ -151,6 +163,13 @@ fun ViewportSurface(
         },
         update = { view ->
             glRenderer.config = renderConfig
+            val incomingCam = renderConfig.scene.viewportCamera
+            if (incomingCam != lastAppliedConfigCamera.get()) {
+                lastAppliedConfigCamera.set(incomingCam)
+                if (!isCameraGestureActive.get()) {
+                    glRenderer.liveCameraOverride = null
+                }
+            }
             view.renderMode = if (isPlaying) {
                 GLSurfaceView.RENDERMODE_CONTINUOUSLY
             } else {
@@ -217,6 +236,11 @@ private class SafeEglConfigChooser : GLSurfaceView.EGLConfigChooser {
 private fun attachTouchController(
     view: android.view.View,
     getConfig: () -> RenderConfig,
+    getLiveCamera: () -> ViewportCameraState,
+    setLiveCamera: (ViewportCameraState) -> Unit,
+    setCameraGestureActive: (Boolean) -> Unit,
+    hasDirectCameraCommit: () -> Boolean,
+    onCommitCamera: (ViewportCameraState) -> Unit,
     pickGizmoAxis: (Float, Float) -> GizmoAxisHit,
     getGizmoBasis: () -> GizmoBasis?,
     pickIk: (Float, Float) -> Pair<String, IkLimb>?,
@@ -241,6 +265,7 @@ private fun attachTouchController(
     val density = view.resources.displayMetrics.density.coerceAtLeast(1f)
     val touchSlop = ViewConfiguration.get(view.context).scaledTouchSlop.toFloat().coerceIn(8f * density, 24f * density)
     val doubleTapRadiusPx = 38f * density
+    val minPinchSpanPx = 10f * density
 
     var lastX = 0f
     var lastY = 0f
@@ -249,6 +274,9 @@ private fun attachTouchController(
     var lastMultiX = 0f
     var lastMultiY = 0f
     var lastPinchSpan = 0f
+    var smoothedPinchSpan = 0f
+    var pinchPointerId0 = -1
+    var pinchPointerId1 = -1
     var moved = false
     var maxPointersInGesture = 1
     var lastTapTime = 0L
@@ -257,11 +285,68 @@ private fun attachTouchController(
     var gestureUndoPushed = false
     var ikSelectedInGesture = false
     var lastEmittedHint: String? = null
+    var liveGestureCam: ViewportCameraState? = null
+    var liveCameraDirty = false
 
     fun emitHint(text: String?) {
         if (lastEmittedHint != text) {
             lastEmittedHint = text
             onHint(text)
+        }
+    }
+
+    fun ensureLiveCamera(): ViewportCameraState {
+        val existing = liveGestureCam
+        if (existing != null) return existing
+        val initial = getLiveCamera()
+        liveGestureCam = initial
+        setCameraGestureActive(true)
+        return initial
+    }
+
+    fun commitLiveCameraIfNeeded() {
+        val pending = liveGestureCam
+        val dirty = liveCameraDirty
+        liveGestureCam = null
+        liveCameraDirty = false
+        setCameraGestureActive(false)
+        if (dirty && pending != null && hasDirectCameraCommit()) {
+            onCommitCamera(pending)
+        }
+    }
+
+    fun resetPinchPointers(ev: MotionEvent, excludeIndex: Int = -1) {
+        var id0 = -1
+        var id1 = -1
+        var x0 = 0f; var y0 = 0f
+        var x1 = 0f; var y1 = 0f
+        for (i in 0 until ev.pointerCount) {
+            if (i == excludeIndex) continue
+            if (id0 == -1) {
+                id0 = ev.getPointerId(i)
+                x0 = ev.getX(i); y0 = ev.getY(i)
+            } else if (id1 == -1) {
+                id1 = ev.getPointerId(i)
+                x1 = ev.getX(i); y1 = ev.getY(i)
+                break
+            }
+        }
+        pinchPointerId0 = id0
+        pinchPointerId1 = id1
+        val span = if (id0 != -1 && id1 != -1) hypot(x1 - x0, y1 - y0) else 0f
+        lastPinchSpan = span
+        smoothedPinchSpan = span
+    }
+
+    fun currentTrackedPinchSpan(ev: MotionEvent): Float {
+        if (ev.pointerCount < 2) return 0f
+        val idx0 = if (pinchPointerId0 != -1) ev.findPointerIndex(pinchPointerId0) else -1
+        val idx1 = if (pinchPointerId1 != -1) ev.findPointerIndex(pinchPointerId1) else -1
+        return if (idx0 >= 0 && idx1 >= 0) {
+            hypot(ev.getX(idx1) - ev.getX(idx0), ev.getY(idx1) - ev.getY(idx0))
+        } else {
+            resetPinchPointers(ev)
+            lastPinchSpan
         }
     }
 
@@ -288,6 +373,12 @@ private fun attachTouchController(
                 gestureUndoPushed = false
                 ikSelectedInGesture = false
                 lastPinchSpan = 0f
+                smoothedPinchSpan = 0f
+                pinchPointerId0 = ev.getPointerId(0)
+                pinchPointerId1 = -1
+                liveGestureCam = null
+                liveCameraDirty = false
+                setCameraGestureActive(false)
 
                 val ikHit = pickIk(ev.x, ev.y)
                 if (ikHit != null) {
@@ -342,8 +433,12 @@ private fun attachTouchController(
                 val (cx, cy) = pointerCentroid(ev)
                 lastMultiX = cx
                 lastMultiY = cy
-                lastPinchSpan = pointerSpan(ev)
+                resetPinchPointers(ev)
                 moved = true
+                if (hasDirectCameraCommit()) {
+                    ensureLiveCamera()
+                }
+                // Keep hint stable throughout multi-touch gesture to avoid mid-pinch Compose recompositions
                 emitHint(if (pointerCount >= 3) "Pan • 3-Finger Drag" else "Pinch Zoom / Pan")
             }
 
@@ -351,56 +446,75 @@ private fun attachTouchController(
                 if (pointerCount >= 2) {
                     maxPointersInGesture = maxOf(maxPointersInGesture, pointerCount)
                     val (cx, cy) = pointerCentroid(ev)
-                    val curSpan = pointerSpan(ev)
+                    val rawSpan = currentTrackedPinchSpan(ev)
+                    val curSpan = if (smoothedPinchSpan <= 0f || rawSpan <= 0f) {
+                        rawSpan
+                    } else {
+                        // Gentle 25% low-pass suppresses 120Hz capacitive jitter with <3ms latency
+                        smoothedPinchSpan * 0.25f + rawSpan * 0.75f
+                    }
+                    smoothedPinchSpan = curSpan
+
                     val dx = cx - lastMultiX
                     val dy = cy - lastMultiY
+                    val viewW = view.width.coerceAtLeast(1).toFloat()
                     val viewH = view.height.coerceAtLeast(1).toFloat()
 
+                    var zoomFactor = 1f
                     var didZoom = false
+                    var normPanX = 0f
+                    var normPanY = 0f
                     var didPan = false
 
-                    // 1. Direct zero-lag Pinch-to-Zoom (2 fingers) with smooth exponential response
-                    if (pointerCount == 2 && lastPinchSpan >= 16f && curSpan >= 16f) {
+                    // 1. Direct zero-lag Focal-Point Pinch-to-Zoom (2 fingers) with smooth exponential gain
+                    if (pointerCount == 2 && lastPinchSpan >= minPinchSpanPx && curSpan >= minPinchSpanPx) {
                         val rawRatio = curSpan / lastPinchSpan
-                        if (rawRatio.isFinite() && abs(rawRatio - 1f) > 0.0015f) {
-                            val boosted = rawRatio.pow(1.22f)
-                            val clampedFactor = boosted.coerceIn(0.55f, 1.85f)
-                            onZoom(clampedFactor)
+                        if (rawRatio.isFinite() && abs(rawRatio - 1f) > 0.0012f) {
+                            zoomFactor = rawRatio.pow(1.28f).coerceIn(0.35f, 2.85f)
                             didZoom = true
                         }
                     }
 
-                    // 2. 1:1 Screen-Plane Normalized Pan (2 or 3 fingers simultaneously with zoom)
+                    // 2. Simultaneous 1:1 Screen-Plane Normalized Pan (2 or 3 fingers)
                     val moveDist = hypot(dx, dy)
-                    if (moveDist > 0.75f) {
-                        val normDx = (dx / viewH).coerceIn(-0.45f, 0.45f)
-                        val normDy = (dy / viewH).coerceIn(-0.45f, 0.45f)
-                        onPan(normDx, normDy)
+                    if (moveDist > 0.5f) {
+                        normPanX = (dx / viewH).coerceIn(-0.6f, 0.6f)
+                        normPanY = (dy / viewH).coerceIn(-0.6f, 0.6f)
                         didPan = true
                     }
 
-                    // Only advance anchors when a delta was applied (or initializing) so
-                    // slow 60-120Hz micro-pinches and slow 2-finger pans accumulate cleanly.
-                    if (didPan) {
-                        lastMultiX = cx
-                        lastMultiY = cy
-                    }
-                    if (didZoom || (lastPinchSpan < 16f && curSpan >= 16f)) {
+                    if (didZoom || didPan) {
+                        if (hasDirectCameraCommit()) {
+                            // Zero-lag direct OpenGL fast path: updates renderer immediately with ZERO Compose recomposition!
+                            val normFocusX = (cx - viewW * 0.5f) / viewH
+                            val normFocusY = (cy - viewH * 0.5f) / viewH
+                            val updated = ViewportCameraMath.applyPinchZoomAndPan(
+                                cam = ensureLiveCamera(),
+                                zoomFactor = zoomFactor,
+                                normFocusX = normFocusX,
+                                normFocusY = normFocusY,
+                                normPanX = normPanX,
+                                normPanY = normPanY
+                            )
+                            liveGestureCam = updated
+                            liveCameraDirty = true
+                            setLiveCamera(updated)
+                        } else {
+                            if (didZoom) onZoom(zoomFactor)
+                            if (didPan) onPan(normPanX, normPanY)
+                        }
+                        if (didPan) {
+                            lastMultiX = cx
+                            lastMultiY = cy
+                        }
+                        if (didZoom || (lastPinchSpan < minPinchSpanPx && curSpan >= minPinchSpanPx)) {
+                            lastPinchSpan = curSpan
+                        }
+                        requestRender()
+                    } else if (lastPinchSpan < minPinchSpanPx && curSpan >= minPinchSpanPx) {
                         lastPinchSpan = curSpan
                     }
                     moved = true
-
-                    if (didZoom || didPan) {
-                        emitHint(
-                            when {
-                                pointerCount >= 3 -> "Pan • 3-Finger Drag"
-                                didZoom && didPan && moveDist > 4f -> "Zoom & Pan"
-                                didZoom -> "Zoom • Pinch"
-                                else -> "Pan • 2-Finger Drag"
-                            }
-                        )
-                        requestRender()
-                    }
                 } else if (pointerCount == 1 && maxPointersInGesture == 1) {
                     val dx = ev.x - lastX
                     val dy = ev.y - lastY
@@ -469,7 +583,18 @@ private fun attachTouchController(
                         moved -> {
                             val dpDx = dx / density
                             val dpDy = dy / density
-                            onOrbit(-dpDx * 0.52f, dpDy * 0.44f)
+                            if (hasDirectCameraCommit()) {
+                                val updated = ViewportCameraMath.applyOrbit(
+                                    cam = ensureLiveCamera(),
+                                    deltaYaw = -dpDx * 0.52f,
+                                    deltaPitch = dpDy * 0.44f
+                                )
+                                liveGestureCam = updated
+                                liveCameraDirty = true
+                                setLiveCamera(updated)
+                            } else {
+                                onOrbit(-dpDx * 0.52f, dpDy * 0.44f)
+                            }
                             emitHint("Orbit • 1-Finger Drag")
                             requestRender()
                         }
@@ -486,12 +611,16 @@ private fun attachTouchController(
                     val (cx, cy) = pointerCentroidExcluding(ev, upIndex)
                     lastMultiX = cx
                     lastMultiY = cy
-                    lastPinchSpan = pointerSpanExcluding(ev, upIndex)
+                    resetPinchPointers(ev, excludeIndex = upIndex)
+                    emitHint(if (remaining >= 3) "Pan • 3-Finger Drag" else "Pinch Zoom / Pan")
                 } else if (remaining == 1) {
                     val remainingIdx = if (upIndex == 0) 1 else 0
                     lastX = ev.getX(remainingIdx)
                     lastY = ev.getY(remainingIdx)
                     lastPinchSpan = 0f
+                    smoothedPinchSpan = 0f
+                    pinchPointerId0 = ev.getPointerId(remainingIdx)
+                    pinchPointerId1 = -1
                 }
             }
 
@@ -510,6 +639,10 @@ private fun attachTouchController(
                 gestureUndoPushed = false
                 ikSelectedInGesture = false
                 lastPinchSpan = 0f
+                smoothedPinchSpan = 0f
+                pinchPointerId0 = -1
+                pinchPointerId1 = -1
+                commitLiveCameraIfNeeded()
                 emitHint(null)
                 if (hadAxis) requestRender()
 
@@ -565,23 +698,4 @@ private fun pointerCentroidExcluding(ev: MotionEvent, excludeIndex: Int): Pair<F
     }
     val safeCount = count.coerceAtLeast(1)
     return (sx / safeCount) to (sy / safeCount)
-}
-
-private fun pointerSpan(ev: MotionEvent): Float {
-    if (ev.pointerCount < 2) return 0f
-    return hypot(ev.getX(1) - ev.getX(0), ev.getY(1) - ev.getY(0))
-}
-
-private fun pointerSpanExcluding(ev: MotionEvent, excludeIndex: Int): Float {
-    var firstIdx = -1
-    var secondIdx = -1
-    for (i in 0 until ev.pointerCount) {
-        if (i == excludeIndex) continue
-        if (firstIdx == -1) firstIdx = i else {
-            secondIdx = i
-            break
-        }
-    }
-    if (firstIdx == -1 || secondIdx == -1) return 0f
-    return hypot(ev.getX(secondIdx) - ev.getX(firstIdx), ev.getY(secondIdx) - ev.getY(firstIdx))
 }

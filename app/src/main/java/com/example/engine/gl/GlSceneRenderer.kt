@@ -36,6 +36,7 @@ import com.example.engine.model.TimelineState
 import com.example.engine.model.TransformAxis
 import com.example.engine.model.TransformTool
 import com.example.engine.model.Vec3
+import com.example.engine.model.ViewportCameraState
 import java.io.File
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
@@ -45,6 +46,9 @@ import javax.microedition.khronos.opengles.GL10
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.cos
+import kotlin.math.floor
+import kotlin.math.log10
+import kotlin.math.pow
 import kotlin.math.sin
 import kotlin.math.sqrt
 
@@ -200,6 +204,14 @@ class GlSceneRenderer : GLSurfaceView.Renderer {
     var config: RenderConfig = RenderConfig()
 
     /**
+     * Zero-lag real-time camera override written directly from [ViewportSurface] during active
+     * pinch-to-zoom, pan, and orbit gestures so the GL thread renders at full 60-120fps without
+     * waiting for Compose recomposition or ViewModel StateFlow round-trips.
+     */
+    @Volatile
+    var liveCameraOverride: ViewportCameraState? = null
+
+    /**
      * Enable Pro 4K-Grade offline render pipeline (4x MSAA + up to 2.0x 4K Supersampled FBO +
      * 16-tap rotated Poisson 2K/4K shadows + 16x Anisotropic 4K textures + Lanczos-2 + FXAA-lite +
      * Dual-Frequency CAS + Micro-Detail Clarity + Cinema Polish + IGN dithering).
@@ -284,6 +296,8 @@ class GlSceneRenderer : GLSurfaceView.Renderer {
     private var uGridLightSpace = -1
     private var uGridCameraPos = -1
     private var uGridScaleDist = -1
+    private var uGridLodCells = -1
+    private var uGridLodWeights = -1
     private var uGridBgColor = -1
     private var uGridHasShadowMap = -1
     private var uGridShadowMap = -1
@@ -493,6 +507,8 @@ class GlSceneRenderer : GLSurfaceView.Renderer {
         uGridLightSpace = GLES30.glGetUniformLocation(infiniteGridProgram, "uLightSpaceMatrix")
         uGridCameraPos = GLES30.glGetUniformLocation(infiniteGridProgram, "uCameraPos")
         uGridScaleDist = GLES30.glGetUniformLocation(infiniteGridProgram, "uGridScaleDist")
+        uGridLodCells = GLES30.glGetUniformLocation(infiniteGridProgram, "uGridLodCells")
+        uGridLodWeights = GLES30.glGetUniformLocation(infiniteGridProgram, "uGridLodWeights")
         uGridBgColor = GLES30.glGetUniformLocation(infiniteGridProgram, "uBgColor")
         uGridHasShadowMap = GLES30.glGetUniformLocation(infiniteGridProgram, "uHasShadowMap")
         uGridShadowMap = GLES30.glGetUniformLocation(infiniteGridProgram, "uShadowMap")
@@ -1102,7 +1118,8 @@ class GlSceneRenderer : GLSurfaceView.Renderer {
         val safeW = width.coerceAtLeast(1)
         val safeH = height.coerceAtLeast(1)
         val aspect = safeW.toFloat() / safeH.toFloat()
-        val camPos = computeCameraMatricesInto(cfg.scene, evaluated, aspect, forExport, tempViewMat, tempProjMat)
+        val activeCam = if (!forExport) (liveCameraOverride ?: cfg.scene.viewportCamera) else cfg.scene.viewportCamera
+        val camPos = computeCameraMatricesInto(cfg.scene, activeCam, evaluated, aspect, forExport, tempViewMat, tempProjMat)
         lastCameraPos = camPos
         System.arraycopy(tempViewMat, 0, lastViewMatrix, 0, 16)
         System.arraycopy(tempProjMat, 0, lastProjMatrix, 0, 16)
@@ -1283,7 +1300,7 @@ class GlSceneRenderer : GLSurfaceView.Renderer {
         // 0. Live 3D Sky Dome / Neutral Matte Studio Canvas Backdrop
         drawSkyBackdrop(
             preset = effectiveSky.preset.backdrop,
-            cameraPitchDeg = cfg.scene.viewportCamera.pitchDeg,
+            cameraPitchDeg = activeCam.pitchDeg,
             sunAzimuthDeg = effectiveSky.sunAzimuthDeg,
             sunElevationDeg = effectiveSky.sunElevationDeg,
             aspect = aspect
@@ -1449,10 +1466,10 @@ class GlSceneRenderer : GLSurfaceView.Renderer {
         // Drawn AFTER opaque meshes & opaque outline with hardware GL_DEPTH_TEST so objects above Y=0 cleanly
         // occlude the grid while objects dragged below Y=0 physically sink THROUGH the 3D grid!
         if (cfg.showGrid && !forExport && litSky.showStudioGrid) {
-            val effectiveGridCamDist = if (cfg.scene.viewportCamera.preset == CameraPreset.CAMERA_VIEW) {
+            val effectiveGridCamDist = if (activeCam.preset == CameraPreset.CAMERA_VIEW) {
                 maxOf(abs(camPos.y) * 1.8f, 3.5f)
             } else {
-                cfg.scene.viewportCamera.distance
+                activeCam.distance
             }
             drawInfiniteStudioGrid(
                 camPos = camPos,
@@ -1561,8 +1578,8 @@ class GlSceneRenderer : GLSurfaceView.Renderer {
                         worldMatrix = state.worldMatrix,
                         bonePose = state.boneRotations,
                         camPos = camPos,
-                        orthographic = cfg.scene.viewportCamera.orthographic,
-                        orthoDistance = cfg.scene.viewportCamera.distance,
+                        orthographic = activeCam.orthographic,
+                        orthoDistance = activeCam.distance,
                         viewportAspect = safeW.toFloat() / safeH.coerceAtLeast(1).toFloat(),
                         viewProj = tempViewProj
                     )
@@ -1596,8 +1613,8 @@ class GlSceneRenderer : GLSurfaceView.Renderer {
                     val gizmoScale = SceneViewportPicker.computeGizmoScale(
                         gizmoOrigin = basis.origin,
                         cameraPos = camPos,
-                        orthographic = cfg.scene.viewportCamera.orthographic,
-                        orthoDistance = cfg.scene.viewportCamera.distance,
+                        orthographic = activeCam.orthographic,
+                        orthoDistance = activeCam.distance,
                         viewportAspect = safeW.toFloat() / safeH.coerceAtLeast(1).toFloat()
                     )
                     val effectiveAxis = when (activeDragAxisOverride) {
@@ -1868,16 +1885,43 @@ class GlSceneRenderer : GLSurfaceView.Renderer {
         GLES30.glPolygonOffset(1.0f, 1.0f)
 
         GLES30.glUseProgram(infiniteGridProgram)
-        val lodScaleDist = maxOf(camDistance, abs(camPos.y) * 1.15f).coerceIn(0.15f, 300f)
-        val planeExtent = (lodScaleDist * 6.8f).coerceIn(56f, 1850f)
-        val snapX = kotlin.math.floor(camPos.x.toDouble()).toFloat()
-        val snapZ = kotlin.math.floor(camPos.z.toDouble()).toFloat()
+        val lodScaleDist = maxOf(camDistance, abs(camPos.y) * 1.15f).coerceIn(0.04f, 1200f)
+        val planeExtent = (lodScaleDist * 7.2f).coerceIn(56f, 7500f)
+
+        // Precompute Blender base-10 logarithmic decade LOD once on CPU (0.001m .. 1000m)
+        val logScale = log10(maxOf(lodScaleDist * 0.175, 0.0005))
+        val lodFloor = floor(logScale)
+        val lodFrac = (logScale - lodFloor).toFloat().coerceIn(0f, 1f)
+        val cellSub = 10.0.pow(lodFloor - 1.0)
+        val cellMid = 10.0.pow(lodFloor)
+        val cellMajor = 10.0.pow(lodFloor + 1.0)
+        fun smoothstep(e0: Float, e1: Float, x: Float): Float {
+            val t = ((x - e0) / (e1 - e0)).coerceIn(0f, 1f)
+            return t * t * (3f - 2f * t)
+        }
+        val wSub = 0.13f * (1f - smoothstep(0.0f, 0.90f, lodFrac))
+        val wMid = 0.36f + (0.13f - 0.36f) * smoothstep(0.05f, 0.95f, lodFrac)
+        val wMajor = 0.36f
+
+        // Snap the quad origin to the current major grid step to eliminate far-zoom vertex jitter
+        val snapStep = maxOf(1.0, cellMajor)
+        val snapX = (floor(camPos.x.toDouble() / snapStep) * snapStep).toFloat()
+        val snapZ = (floor(camPos.z.toDouble() / snapStep) * snapStep).toFloat()
+
         GLES30.glUniform2f(uGridSnapOriginXZ, snapX, snapZ)
         GLES30.glUniform1f(uGridPlaneExtent, planeExtent)
         GLES30.glUniformMatrix4fv(uGridViewProj, 1, false, tempViewProj, 0)
         GLES30.glUniformMatrix4fv(uGridLightSpace, 1, false, shadowLightSpace, 0)
         GLES30.glUniform3f(uGridCameraPos, camPos.x, camPos.y, camPos.z)
         GLES30.glUniform1f(uGridScaleDist, lodScaleDist)
+        GLES30.glUniform4f(
+            uGridLodCells,
+            (1.0 / cellSub).toFloat(),
+            (1.0 / cellMid).toFloat(),
+            (1.0 / cellMajor).toFloat(),
+            lodFrac
+        )
+        GLES30.glUniform4f(uGridLodWeights, wSub, wMid, wMajor, 0f)
         setColorUniform(uGridBgColor, bgHex)
         GLES30.glUniform1f(uGridShadowTexelSize, 1f / activeShadowMapSize.toFloat())
         if (useShadows) {
@@ -2132,11 +2176,17 @@ class GlSceneRenderer : GLSurfaceView.Renderer {
         )
     }
 
+    private fun effectiveConfigForPicking(): RenderConfig {
+        val cfg = config
+        val override = liveCameraOverride ?: return cfg
+        return cfg.copy(scene = cfg.scene.copy(viewportCamera = override))
+    }
+
     /**
      * Picks a 3D Transform Gizmo axis, Eye Look-At target diamond, or Ground Root Ring.
      */
     fun pickGizmoAxisAtScreenPoint(touchX: Float, touchY: Float): GizmoAxisHit =
-        picker.pickGizmoAxisAtScreenPoint(config, touchX, touchY)
+        picker.pickGizmoAxisAtScreenPoint(effectiveConfigForPicking(), touchX, touchY)
 
     /**
      * Projects a 2D drag delta along the picked 3D Gizmo axis or ground plane.
@@ -2190,7 +2240,7 @@ class GlSceneRenderer : GLSurfaceView.Renderer {
         fun pairChanged(a: Pair<Float, Float>?, b: Pair<Float, Float>?): Boolean {
             if ((a == null) != (b == null)) return true
             if (a == null || b == null) return false
-            return abs(a.first - b.first) >= 0.75f || abs(a.second - b.second) >= 0.75f
+            return abs(a.first - b.first) >= 1.25f || abs(a.second - b.second) >= 1.25f
         }
         val changed = prev == null ||
             prev.viewportW != next.viewportW ||
@@ -2208,7 +2258,7 @@ class GlSceneRenderer : GLSurfaceView.Renderer {
      * Picks an interactive 3D IK handle (diamond) if touch lands within generous touch radius.
      */
     fun pickIkHandleAtScreenPoint(touchX: Float, touchY: Float): Pair<String, IkLimb>? =
-        picker.pickIkHandleAtScreenPoint(config, touchX, touchY)
+        picker.pickIkHandleAtScreenPoint(effectiveConfigForPicking(), touchX, touchY)
 
     fun getIkHandleWorldPos(nodeId: String, limb: IkLimb): Vec3? =
         picker.getIkHandleWorldPos(config, nodeId, limb)
@@ -2224,7 +2274,7 @@ class GlSceneRenderer : GLSurfaceView.Renderer {
      * Unprojects a screen touch (x, y) into a 3D world ray and picks the nearest visible object or bone.
      */
     fun pickAtScreenPoint(touchX: Float, touchY: Float): Pair<String?, String?> =
-        picker.pickAtScreenPoint(config, touchX, touchY)
+        picker.pickAtScreenPoint(effectiveConfigForPicking(), touchX, touchY)
 
     /**
      * Computes view and projection matrices.
@@ -2233,13 +2283,13 @@ class GlSceneRenderer : GLSurfaceView.Renderer {
      */
     private fun computeCameraMatricesInto(
         scene: SceneDocument,
+        cam: ViewportCameraState,
         evaluated: EvaluatedScene,
         aspect: Float,
         forExport: Boolean,
         viewMat: FloatArray,
         projMat: FloatArray
     ): Vec3 {
-        val cam = scene.viewportCamera
         val activeSceneCam = scene.nodes.firstOrNull { it.nodeType == NodeType.CAMERA && (it.camera?.isActive == true) }
         if ((cam.preset == CameraPreset.CAMERA_VIEW || forExport) && activeSceneCam != null) {
             val camState = evaluated.nodeStates[activeSceneCam.id]
@@ -2266,10 +2316,10 @@ class GlSceneRenderer : GLSurfaceView.Renderer {
         val eye = Math3D.orbitCameraPosition(cam.target, yaw, pitch, dist)
         Matrix.setLookAtM(viewMat, 0, eye.x, eye.y, eye.z, cam.target.x, cam.target.y, cam.target.z, 0f, 1f, 0f)
 
-        val dynamicNear = (dist * 0.01f).coerceIn(0.015f, 0.5f)
-        val dynamicFar = maxOf(SceneViewportPicker.CAMERA_FAR, dist * 8f).coerceIn(360f, 2400f)
+        val dynamicNear = (dist * 0.006f).coerceIn(0.005f, 1.5f)
+        val dynamicFar = maxOf(SceneViewportPicker.CAMERA_FAR, dist * 9f).coerceIn(360f, 9500f)
         if (cam.orthographic) {
-            val halfH = (dist * SceneViewportPicker.ORTHO_HALF_HEIGHT_FACTOR).coerceAtLeast(0.06f)
+            val halfH = (dist * SceneViewportPicker.ORTHO_HALF_HEIGHT_FACTOR).coerceAtLeast(0.02f)
             val halfW = halfH * aspect
             Matrix.orthoM(projMat, 0, -halfW, halfW, -halfH, halfH, dynamicNear, dynamicFar)
         } else {

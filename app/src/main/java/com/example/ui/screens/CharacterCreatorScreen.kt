@@ -208,7 +208,7 @@ fun CharacterCreatorScreen(
                     previewPitch = (previewPitch + dp).coerceIn(-65f, 75f)
                 },
                 onPan = { _, _ -> },
-                onZoom = { z -> previewDist = (previewDist / z).coerceIn(2.2f, 8.5f) },
+                onZoom = { z -> previewDist = (previewDist / z).coerceIn(1.2f, 14.0f) },
                 onSelectNodeOrBone = { _, _ -> },
                 onDoubleTapFocus = {
                     previewYaw = 24f; previewPitch = 14f; previewDist = 4.2f
