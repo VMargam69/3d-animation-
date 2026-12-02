@@ -151,16 +151,29 @@ void main() {
     float grazingFade = smoothstep(0.018, 0.16, abs(viewDir.y));
     float masterFade = radialFade * grazingFade;
 
-    // Ultra-clean 1.0m pro studio floor grid (no noisy sub-grid clutter)
-    float majorLine = computeGridMask(xz, 1.08);
+    // Dual-scale pro 3D studio floor grid:
+    // Crisp 1.0m major cells + subtle low-opacity 5x5 (0.2m) minor sub-grid inside every major cell
+    float majorLine = computeGridMask(xz, 1.10);
+    vec2 minorCoord = xz * 5.0;
+    vec2 minorFw = max(fwidth(minorCoord), vec2(0.0002));
+    vec2 minorGrid = abs(fract(minorCoord - 0.5) - 0.5) / minorFw;
+    float minorLine = 1.0 - clamp(min(minorGrid.x, minorGrid.y) / 0.88, 0.0, 1.0);
+    // Smooth distance + pixel-density dissolve prevents horizon shimmer/moire on mobile GPUs
+    float minorDensityFade = 1.0 - smoothstep(0.14, 0.38, max(minorFw.x, minorFw.y));
+    float minorRadialFade = 1.0 - smoothstep(4.0, 16.5, dist);
+    float minorFade = masterFade * minorDensityFade * minorRadialFade;
 
     // Subtle short X (red) and Z (blue) origin orientation hints right near world center
     vec2 fw = max(fwidth(xz), vec2(0.0005));
     float xAxisMask = (1.0 - clamp(abs(xz.y) / (fw.y * 1.25), 0.0, 1.0)) * (1.0 - smoothstep(1.2, 5.5, abs(xz.x)));
     float zAxisMask = (1.0 - clamp(abs(xz.x) / (fw.x * 1.25), 0.0, 1.0)) * (1.0 - smoothstep(1.2, 5.5, abs(xz.y)));
 
-    vec3 gridCol = vec3(0.45, 0.45, 0.47);
-    float gridAlpha = majorLine * 0.34 * masterFade;
+    vec3 majorCol = vec3(0.46, 0.46, 0.48);
+    vec3 minorCol = vec3(0.42, 0.42, 0.44);
+    float majorAlpha = majorLine * 0.34 * masterFade;
+    float minorAlpha = minorLine * 0.15 * minorFade;
+    float gridAlpha = max(majorAlpha, minorAlpha);
+    vec3 gridCol = mix(minorCol, majorCol, clamp(majorAlpha / max(gridAlpha, 0.001), 0.0, 1.0));
 
     vec3 lineCol = gridCol;
     float lineAlpha = gridAlpha;
