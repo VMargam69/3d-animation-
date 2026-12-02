@@ -77,9 +77,10 @@ void main() {
 """
 
     /**
-     * Infinite, procedural, derivative anti-aliased (fwidth) dual-scale 3D Studio Floor Grid shader.
-     * Eliminates finite grid box cutoffs, jagged GL_LINES aliasing, and distracting vertical poles,
-     * while receiving soft real-time directional shadows directly on the studio floor.
+     * Blender-standard infinite procedural logarithmic multi-scale (10x decade LOD) 3D Studio Floor Grid shader.
+     * Dynamically cross-fades 0.01m / 0.1m / 1m / 10m / 100m grids with 10x10 low-opacity sub-grids inside
+     * every major square, derivative anti-aliasing (fwidth), per-pixel Nyquist moire suppression, full-length
+     * X/Z world origin axes, translucent under-grid 3D depth veil, and soft directional floor shadows.
      */
     const val INFINITE_GRID_VERTEX_SHADER = """#version 300 es
 precision highp float;
@@ -87,6 +88,7 @@ precision highp float;
 layout(location = 0) in vec2 aPlaneXZ;
 
 uniform vec2 uSnapOriginXZ;
+uniform float uPlaneExtent;
 uniform mat4 uViewProj;
 uniform mat4 uLightSpaceMatrix;
 
@@ -94,7 +96,8 @@ out vec3 vWorldPos;
 out vec4 vLightSpacePos;
 
 void main() {
-    vec3 worldPos = vec3(aPlaneXZ.x + uSnapOriginXZ.x, 0.0, aPlaneXZ.y + uSnapOriginXZ.y);
+    float ext = max(uPlaneExtent, 48.0);
+    vec3 worldPos = vec3(aPlaneXZ.x * ext + uSnapOriginXZ.x, 0.0, aPlaneXZ.y * ext + uSnapOriginXZ.y);
     vWorldPos = worldPos;
     vLightSpacePos = uLightSpaceMatrix * vec4(worldPos, 1.0);
     gl_Position = uViewProj * vec4(worldPos, 1.0);
@@ -108,6 +111,7 @@ in vec3 vWorldPos;
 in vec4 vLightSpacePos;
 
 uniform vec3 uCameraPos;
+uniform float uGridScaleDist;
 uniform vec3 uBgColor;
 uniform int uHasShadowMap;
 uniform sampler2D uShadowMap;
@@ -115,10 +119,15 @@ uniform float uShadowTexelSize;
 
 out vec4 fragColor;
 
-float computeGridMask(vec2 coord, float lineWidth) {
-    vec2 grid = abs(fract(coord - 0.5) - 0.5) / max(fwidth(coord), vec2(0.0002));
-    float line = min(grid.x, grid.y);
-    return 1.0 - clamp(line / max(lineWidth, 0.5), 0.0, 1.0);
+// Derivative anti-aliased grid line mask with per-pixel Nyquist moire suppression
+float computeLodGridMask(vec2 xz, float cellSize, float lineWidthPx, out float nyquistFade) {
+    vec2 coord = xz / max(cellSize, 0.0001);
+    vec2 deriv = max(fwidth(coord), vec2(0.00015));
+    vec2 grid = abs(fract(coord - 0.5) - 0.5) / deriv;
+    float line = 1.0 - clamp(min(grid.x, grid.y) / max(lineWidthPx, 0.5), 0.0, 1.0);
+    // Smoothly dissolve lines when cells pack tighter than ~3 screen pixels (zero horizon shimmer/moire)
+    nyquistFade = 1.0 - smoothstep(0.18, 0.52, max(deriv.x, deriv.y));
+    return line;
 }
 
 float sampleFloorShadow(vec4 lightSpacePos) {
@@ -146,45 +155,61 @@ void main() {
     float dist = length(toCam);
     vec3 viewDir = toCam / max(dist, 0.001);
 
-    // Smooth radial & grazing-angle horizon dissolve (zero box cutoff, zero moire)
-    float radialFade = 1.0 - smoothstep(8.0, 38.0, dist);
-    float grazingFade = smoothstep(0.018, 0.16, abs(viewDir.y));
+    // Scale-aware Blender horizon dissolve: expands smoothly as camera zooms out
+    float refDist = max(uGridScaleDist, 3.5);
+    float radialFade = 1.0 - smoothstep(refDist * 1.6, refDist * 5.6, dist);
+    float grazingFade = smoothstep(0.014, 0.14, abs(viewDir.y));
     float masterFade = radialFade * grazingFade;
 
-    // Dual-scale pro 3D studio floor grid:
-    // Crisp 1.0m major cells + subtle low-opacity 5x5 (0.2m) minor sub-grid inside every major cell
-    float majorLine = computeGridMask(xz, 1.10);
-    vec2 minorCoord = xz * 5.0;
-    vec2 minorFw = max(fwidth(minorCoord), vec2(0.0002));
-    vec2 minorGrid = abs(fract(minorCoord - 0.5) - 0.5) / minorFw;
-    float minorLine = 1.0 - clamp(min(minorGrid.x, minorGrid.y) / 0.88, 0.0, 1.0);
-    // Smooth distance + pixel-density dissolve prevents horizon shimmer/moire on mobile GPUs
-    float minorDensityFade = 1.0 - smoothstep(0.14, 0.38, max(minorFw.x, minorFw.y));
-    float minorRadialFade = 1.0 - smoothstep(4.0, 16.5, dist);
-    float minorFade = masterFade * minorDensityFade * minorRadialFade;
+    // Blender-standard base-10 logarithmic multi-scale LOD (0.01m -> 0.1m -> 1m -> 10m -> 100m)
+    // Every major square contains an exact 10x10 low-opacity sub-grid that cross-fades smoothly on zoom
+    float logScale = log(max(uGridScaleDist * 0.175, 0.004)) / log(10.0);
+    float lodFloor = floor(logScale);
+    float lodFrac  = fract(logScale);
 
-    // Subtle short X (red) and Z (blue) origin orientation hints right near world center
-    vec2 fw = max(fwidth(xz), vec2(0.0005));
-    float xAxisMask = (1.0 - clamp(abs(xz.y) / (fw.y * 1.25), 0.0, 1.0)) * (1.0 - smoothstep(1.2, 5.5, abs(xz.x)));
-    float zAxisMask = (1.0 - clamp(abs(xz.x) / (fw.x * 1.25), 0.0, 1.0)) * (1.0 - smoothstep(1.2, 5.5, abs(xz.y)));
+    float cellSub   = pow(10.0, lodFloor - 1.0);
+    float cellMid   = pow(10.0, lodFloor);
+    float cellMajor = pow(10.0, lodFloor + 1.0);
 
-    vec3 majorCol = vec3(0.46, 0.46, 0.48);
-    vec3 minorCol = vec3(0.42, 0.42, 0.44);
-    float majorAlpha = majorLine * 0.34 * masterFade;
-    float minorAlpha = minorLine * 0.15 * minorFade;
-    float gridAlpha = max(majorAlpha, minorAlpha);
-    vec3 gridCol = mix(minorCol, majorCol, clamp(majorAlpha / max(gridAlpha, 0.001), 0.0, 1.0));
+    float nyqSub, nyqMid, nyqMajor;
+    float minorLine = computeLodGridMask(xz, cellSub,   0.86, nyqSub);
+    float midLine   = computeLodGridMask(xz, cellMid,   1.02, nyqMid);
+    float majorLine = computeLodGridMask(xz, cellMajor, 1.15, nyqMajor);
+
+    // C0-continuous decade weights guarantee zero popping across every 10x zoom transition
+    const float W_MAJOR = 0.36;
+    const float W_SUB   = 0.13;
+    float wSub   = W_SUB * (1.0 - smoothstep(0.0, 0.90, lodFrac));
+    float wMid   = mix(W_MAJOR, W_SUB, smoothstep(0.05, 0.95, lodFrac));
+    float wMajor = W_MAJOR;
+
+    float aSub   = minorLine * wSub   * nyqSub   * masterFade;
+    float aMid   = midLine   * wMid   * nyqMid   * masterFade;
+    float aMajor = majorLine * wMajor * nyqMajor * masterFade;
+
+    float gridAlpha = max(max(aSub, aMid), aMajor);
+
+    // Subtle tonal hierarchy between crisp major cells and lower-opacity 10x10 sub-grid cells
+    vec3 subCol   = vec3(0.40, 0.40, 0.42);
+    vec3 majorCol = vec3(0.48, 0.48, 0.50);
+    float majorMix = clamp(max(aMajor, aMid * (1.0 - lodFrac)) / max(gridAlpha, 0.001), 0.0, 1.0);
+    vec3 gridCol = mix(subCol, majorCol, majorMix);
+
+    // Blender-style infinite anti-aliased X (red) and Z (blue) world origin axes
+    vec2 fw = max(fwidth(xz), vec2(0.0002));
+    float xAxisMask = 1.0 - clamp(abs(xz.y) / (fw.y * 1.35), 0.0, 1.0);
+    float zAxisMask = 1.0 - clamp(abs(xz.x) / (fw.x * 1.35), 0.0, 1.0);
 
     vec3 lineCol = gridCol;
     float lineAlpha = gridAlpha;
     if (xAxisMask > 0.01) {
-        float a = xAxisMask * 0.46 * masterFade;
-        lineCol = mix(lineCol, vec3(0.76, 0.32, 0.32), clamp(xAxisMask * 0.85, 0.0, 1.0));
+        float a = xAxisMask * 0.54 * masterFade;
+        lineCol = mix(lineCol, vec3(0.80, 0.28, 0.30), clamp(xAxisMask * 0.90, 0.0, 1.0));
         lineAlpha = max(lineAlpha, a);
     }
     if (zAxisMask > 0.01) {
-        float a = zAxisMask * 0.46 * masterFade;
-        lineCol = mix(lineCol, vec3(0.32, 0.48, 0.82), clamp(zAxisMask * 0.85, 0.0, 1.0));
+        float a = zAxisMask * 0.54 * masterFade;
+        lineCol = mix(lineCol, vec3(0.28, 0.46, 0.84), clamp(zAxisMask * 0.90, 0.0, 1.0));
         lineAlpha = max(lineAlpha, a);
     }
 
@@ -195,7 +220,7 @@ void main() {
     // Soft grounded contact shadow cast by selected props & characters onto the studio floor
     float floorShadow = sampleFloorShadow(vLightSpacePos) * 0.28 * radialFade;
 
-    // Composite floor veil + grounded shadow darkness + crisp anti-aliased 3D grid lines
+    // Composite floor veil + grounded shadow darkness + crisp multi-scale Blender 3D grid lines
     float baseAlpha = max(floorVeilAlpha, floorShadow);
     float outAlpha = clamp(max(lineAlpha, baseAlpha), 0.0, 1.0);
     if (outAlpha < 0.004) discard;

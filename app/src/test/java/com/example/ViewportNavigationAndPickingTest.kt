@@ -390,10 +390,13 @@ class ViewportNavigationAndPickingTest {
         val selectLabels = picker.computeGizmoScreenLabels(basis, TransformTool.SELECT, gizmoScale)
         assertNull(selectLabels.xPos)
 
-        // Verify silky studio cyclorama anti-banding dithering, 3D floor veil, and dual-scale minor sub-grid
+        // Verify silky studio cyclorama anti-banding dithering, 3D floor veil, and Blender base-10 LOD grid
         assertTrue(ShaderLibrary.SKY_FRAGMENT_SHADER.contains("dither"))
         assertTrue(ShaderLibrary.MESH_FRAGMENT_SHADER.contains("dither"))
         assertTrue(ShaderLibrary.INFINITE_GRID_FRAGMENT_SHADER.contains("floorVeilAlpha"))
         assertTrue(ShaderLibrary.INFINITE_GRID_FRAGMENT_SHADER.contains("minorLine"))
+        assertTrue(ShaderLibrary.INFINITE_GRID_FRAGMENT_SHADER.contains("uGridScaleDist"))
+        assertTrue(ShaderLibrary.INFINITE_GRID_FRAGMENT_SHADER.contains("log(10.0)"))
+        assertTrue(ShaderLibrary.INFINITE_GRID_FRAGMENT_SHADER.contains("nyquistFade"))
     }
 }

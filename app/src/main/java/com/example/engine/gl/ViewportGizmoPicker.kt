@@ -580,7 +580,7 @@ class SceneViewportPicker {
         const val MAX_CAMERA_DISTANCE = 60f
         const val CAMERA_FOV_DEG = 45f
         const val CAMERA_NEAR = 0.05f
-        const val CAMERA_FAR = 220f
+        const val CAMERA_FAR = 360f
         const val ORTHO_HALF_HEIGHT_FACTOR = 0.42f
 
         const val GIZMO_AXIS_LENGTH = 0.94f

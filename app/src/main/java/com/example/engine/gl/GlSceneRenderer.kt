@@ -279,9 +279,11 @@ class GlSceneRenderer : GLSurfaceView.Renderer {
 
     // Cached uniform locations for infiniteGridProgram
     private var uGridSnapOriginXZ = -1
+    private var uGridPlaneExtent = -1
     private var uGridViewProj = -1
     private var uGridLightSpace = -1
     private var uGridCameraPos = -1
+    private var uGridScaleDist = -1
     private var uGridBgColor = -1
     private var uGridHasShadowMap = -1
     private var uGridShadowMap = -1
@@ -486,9 +488,11 @@ class GlSceneRenderer : GLSurfaceView.Renderer {
 
         // Cache infinite studio floor grid uniforms
         uGridSnapOriginXZ = GLES30.glGetUniformLocation(infiniteGridProgram, "uSnapOriginXZ")
+        uGridPlaneExtent = GLES30.glGetUniformLocation(infiniteGridProgram, "uPlaneExtent")
         uGridViewProj = GLES30.glGetUniformLocation(infiniteGridProgram, "uViewProj")
         uGridLightSpace = GLES30.glGetUniformLocation(infiniteGridProgram, "uLightSpaceMatrix")
         uGridCameraPos = GLES30.glGetUniformLocation(infiniteGridProgram, "uCameraPos")
+        uGridScaleDist = GLES30.glGetUniformLocation(infiniteGridProgram, "uGridScaleDist")
         uGridBgColor = GLES30.glGetUniformLocation(infiniteGridProgram, "uBgColor")
         uGridHasShadowMap = GLES30.glGetUniformLocation(infiniteGridProgram, "uHasShadowMap")
         uGridShadowMap = GLES30.glGetUniformLocation(infiniteGridProgram, "uShadowMap")
@@ -1428,6 +1432,7 @@ class GlSceneRenderer : GLSurfaceView.Renderer {
         if (cfg.showGrid && !forExport && litSky.showStudioGrid) {
             drawInfiniteStudioGrid(
                 camPos = camPos,
+                camDistance = cfg.scene.viewportCamera.distance,
                 bgHex = effectiveSky.preset.backdrop.groundHex,
                 useShadows = useShadows
             )
@@ -1815,6 +1820,7 @@ class GlSceneRenderer : GLSurfaceView.Renderer {
 
     private fun drawInfiniteStudioGrid(
         camPos: Vec3,
+        camDistance: Float,
         bgHex: Long,
         useShadows: Boolean
     ) {
@@ -1829,12 +1835,16 @@ class GlSceneRenderer : GLSurfaceView.Renderer {
         GLES30.glPolygonOffset(1.0f, 1.0f)
 
         GLES30.glUseProgram(infiniteGridProgram)
+        val lodScaleDist = maxOf(camDistance, abs(camPos.y) * 1.15f).coerceIn(0.35f, 120f)
+        val planeExtent = (lodScaleDist * 6.5f).coerceIn(64f, 300f)
         val snapX = kotlin.math.floor(camPos.x.toDouble()).toFloat()
         val snapZ = kotlin.math.floor(camPos.z.toDouble()).toFloat()
         GLES30.glUniform2f(uGridSnapOriginXZ, snapX, snapZ)
+        GLES30.glUniform1f(uGridPlaneExtent, planeExtent)
         GLES30.glUniformMatrix4fv(uGridViewProj, 1, false, tempViewProj, 0)
         GLES30.glUniformMatrix4fv(uGridLightSpace, 1, false, shadowLightSpace, 0)
         GLES30.glUniform3f(uGridCameraPos, camPos.x, camPos.y, camPos.z)
+        GLES30.glUniform1f(uGridScaleDist, lodScaleDist)
         setColorUniform(uGridBgColor, bgHex)
         GLES30.glUniform1f(uGridShadowTexelSize, 1f / activeShadowMapSize.toFloat())
         if (useShadows) {
@@ -3159,15 +3169,14 @@ class GlSceneRenderer : GLSurfaceView.Renderer {
     }
 
     private fun initStaticGridVao() {
-        // Large camera-snapped XZ plane quad for the procedural infinite fwidth studio floor grid
-        val extent = 96f
+        // Unit XZ plane quad scaled dynamically in the vertex shader by uPlaneExtent for true infinite zoom range
         val quadXZ = floatArrayOf(
-            -extent, -extent,
-             extent, -extent,
-             extent,  extent,
-            -extent, -extent,
-             extent,  extent,
-            -extent,  extent
+            -1f, -1f,
+             1f, -1f,
+             1f,  1f,
+            -1f, -1f,
+             1f,  1f,
+            -1f,  1f
         )
         gridVertexCount = 6
         val buf = allocateDirectFloatBuffer(quadXZ.size).apply { put(quadXZ); position(0) }
