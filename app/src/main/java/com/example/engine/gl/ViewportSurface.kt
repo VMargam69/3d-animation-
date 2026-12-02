@@ -53,15 +53,8 @@ fun ViewportSurface(
     onSelectNodeOrBone: (nodeId: String?, boneId: String?) -> Unit,
     onSelectIkLimb: (nodeId: String, limb: IkLimb) -> Unit = { _, _ -> },
     onDragIkHandle: (nodeId: String, limb: IkLimb, worldTarget: Vec3) -> Unit = { _, _, _ -> },
-    onDragGizmo: (
-        axis: GizmoAxisHit,
-        tool: TransformTool,
-        worldDelta: Vec3,
-        dpDx: Float,
-        dpDy: Float,
-        rotateDegDelta: Float?,
-        signedAxisDelta: Float?
-    ) -> Unit = { _, _, _, _, _, _, _ -> },
+    onDragGizmo: (axis: GizmoAxisHit, tool: TransformTool, worldDelta: Vec3, dpDx: Float, dpDy: Float, rotateAngleDeg: Float) -> Unit = { _, _, _, _, _, _ -> },
+    onActiveDragAxisChanged: (GizmoAxisHit) -> Unit = {},
     onBeginGestureUndo: () -> Unit = {},
     onDoubleTapFocus: () -> Unit,
     onGestureHintChanged: (String?) -> Unit = {},
@@ -74,6 +67,7 @@ fun ViewportSurface(
     val latestSelectIk by rememberUpdatedState(onSelectIkLimb)
     val latestDragIk by rememberUpdatedState(onDragIkHandle)
     val latestDragGizmo by rememberUpdatedState(onDragGizmo)
+    val latestActiveAxis by rememberUpdatedState(onActiveDragAxisChanged)
     val latestBeginUndo by rememberUpdatedState(onBeginGestureUndo)
     val latestDoubleTap by rememberUpdatedState(onDoubleTapFocus)
     val latestGestureHint by rememberUpdatedState(onGestureHintChanged)
@@ -123,18 +117,19 @@ fun ViewportSurface(
                 attachTouchController(
                     view = this,
                     getConfig = { latestConfig },
-                    getSelectedGizmoBasis = { glRenderer.getSelectedGizmoBasis() },
-                    setActiveDragAxis = { axis -> glRenderer.activeDragAxis = axis },
                     pickGizmoAxis = { x, y -> glRenderer.pickGizmoAxisAtScreenPoint(x, y) },
+                    getGizmoBasis = { glRenderer.computeSelectedGizmoBasis() },
                     pickIk = { x, y -> glRenderer.pickIkHandleAtScreenPoint(x, y) },
                     getIkWorldPos = { nId, limb -> glRenderer.getIkHandleWorldPos(nId, limb) },
                     pickObject = { x, y -> glRenderer.pickAtScreenPoint(x, y) },
                     projectScreenDrag = { anchor, dx, dy -> glRenderer.projectScreenDragToWorldPoint(anchor, dx, dy) },
-                    projectAxisDrag = { anchor, axis, dx, dy, dirOverride ->
-                        glRenderer.projectAxisDragDelta(anchor, axis, dx, dy, dirOverride)
+                    projectAxisDrag = { anchor, axis, dx, dy -> glRenderer.projectAxisDragDelta(anchor, axis, dx, dy) },
+                    computeRotateAngle = { basis, axis, px, py, cx, cy ->
+                        glRenderer.computeRotateAxisAngleDeltaDeg(basis, axis, px, py, cx, cy)
                     },
-                    projectRotateDrag = { origin, axisDir, px, py, cx, cy, dens ->
-                        glRenderer.projectRotateDragDegrees(origin, axisDir, px, py, cx, cy, dens)
+                    onActiveAxisChanged = { axis ->
+                        glRenderer.activeDragAxisOverride = axis
+                        latestActiveAxis(axis)
                     },
                     onOrbit = { dy, dp -> latestOrbit(dy, dp) },
                     onPan = { nx, ny -> latestPan(nx, ny) },
@@ -142,8 +137,8 @@ fun ViewportSurface(
                     onSelect = { nId, bId -> latestSelect(nId, bId) },
                     onSelectIk = { nId, limb -> latestSelectIk(nId, limb) },
                     onDragIk = { nId, limb, target -> latestDragIk(nId, limb, target) },
-                    onDragGizmo = { axis, tool, wDelta, dpDx, dpDy, rotDeg, axisDelta ->
-                        latestDragGizmo(axis, tool, wDelta, dpDx, dpDy, rotDeg, axisDelta)
+                    onDragGizmo = { axis, tool, wDelta, dpDx, dpDy, rotDeg ->
+                        latestDragGizmo(axis, tool, wDelta, dpDx, dpDy, rotDeg)
                     },
                     onBeginUndo = { latestBeginUndo() },
                     onDoubleTap = { latestDoubleTap() },
@@ -221,22 +216,22 @@ private class SafeEglConfigChooser : GLSurfaceView.EGLConfigChooser {
 private fun attachTouchController(
     view: android.view.View,
     getConfig: () -> RenderConfig,
-    getSelectedGizmoBasis: () -> GizmoBasis?,
-    setActiveDragAxis: (GizmoAxisHit) -> Unit,
     pickGizmoAxis: (Float, Float) -> GizmoAxisHit,
+    getGizmoBasis: () -> GizmoBasis?,
     pickIk: (Float, Float) -> Pair<String, IkLimb>?,
     getIkWorldPos: (String, IkLimb) -> Vec3?,
     pickObject: (Float, Float) -> Pair<String?, String?>,
     projectScreenDrag: (Vec3, Float, Float) -> Vec3,
-    projectAxisDrag: (Vec3, GizmoAxisHit, Float, Float, Vec3?) -> Vec3,
-    projectRotateDrag: (Vec3, Vec3, Float, Float, Float, Float, Float) -> Float,
+    projectAxisDrag: (Vec3, GizmoAxisHit, Float, Float) -> Vec3,
+    computeRotateAngle: (GizmoBasis, GizmoAxisHit, Float, Float, Float, Float) -> Float,
+    onActiveAxisChanged: (GizmoAxisHit) -> Unit,
     onOrbit: (Float, Float) -> Unit,
     onPan: (Float, Float) -> Unit,
     onZoom: (Float) -> Unit,
     onSelect: (String?, String?) -> Unit,
     onSelectIk: (String, IkLimb) -> Unit,
     onDragIk: (String, IkLimb, Vec3) -> Unit,
-    onDragGizmo: (GizmoAxisHit, TransformTool, Vec3, Float, Float, Float?, Float?) -> Unit,
+    onDragGizmo: (GizmoAxisHit, TransformTool, Vec3, Float, Float, Float) -> Unit,
     onBeginUndo: () -> Unit,
     onDoubleTap: () -> Unit,
     onHint: (String?) -> Unit,
@@ -262,10 +257,10 @@ private fun attachTouchController(
     var ikSelectedInGesture = false
     var lastEmittedHint: String? = null
 
-    fun emitHint(hint: String?) {
-        if (lastEmittedHint != hint) {
-            lastEmittedHint = hint
-            onHint(hint)
+    fun emitHint(text: String?) {
+        if (lastEmittedHint != text) {
+            lastEmittedHint = text
+            onHint(text)
         }
     }
 
@@ -274,8 +269,8 @@ private fun attachTouchController(
     var activeIkAnchorWorld: Vec3? = null
 
     var activeGizmoAxis: GizmoAxisHit = GizmoAxisHit.NONE
-    var activeGizmoAnchorWorld: Vec3? = null
     var activeGizmoBasis: GizmoBasis? = null
+    var activeGizmoAnchorWorld: Vec3? = null
 
     view.setOnTouchListener { _, ev ->
         val pointerCount = ev.pointerCount
@@ -299,41 +294,34 @@ private fun attachTouchController(
                     activeIkDragLimb = ikHit.second
                     activeIkAnchorWorld = getIkWorldPos(ikHit.first, ikHit.second)
                     activeGizmoAxis = GizmoAxisHit.NONE
-                    activeGizmoAnchorWorld = null
                     activeGizmoBasis = null
-                    setActiveDragAxis(GizmoAxisHit.NONE)
+                    activeGizmoAnchorWorld = null
+                    onActiveAxisChanged(GizmoAxisHit.NONE)
                 } else {
                     activeIkDragNodeId = null
                     activeIkDragLimb = null
                     activeIkAnchorWorld = null
                     val gizmoHit = pickGizmoAxis(ev.x, ev.y)
                     if (gizmoHit != GizmoAxisHit.NONE) {
-                        val cfg = getConfig()
-                        val selId = cfg.selectedNodeId
-                        val selNode = cfg.scene.nodes.firstOrNull { it.id == selId }
-                        val isRiggedChar = selNode?.nodeType == NodeType.CHARACTER && selNode.skeleton != null
-                        // O(1) lock-free read from the last rendered frame avoids UI-thread scene evaluation stalls
-                        val resolvedBasis = getSelectedGizmoBasis() ?: run {
+                        val basis = getGizmoBasis()
+                        activeGizmoAxis = gizmoHit
+                        activeGizmoBasis = basis
+                        activeGizmoAnchorWorld = if (gizmoHit == GizmoAxisHit.ROOT_RING) {
+                            val cfg = getConfig()
+                            val selId = cfg.selectedNodeId
                             val evaluated = AnimationEvaluator.evaluate(cfg.scene, cfg.scene.timeline.currentFrame)
                             val st = selId?.let { evaluated.nodeStates[it] }
-                            st?.let { SceneViewportPicker.extractOrthonormalGizmoBasis(it.worldMatrix, isRiggedChar) }
+                            st?.let { Vec3(it.worldMatrix[12], it.worldMatrix[13], it.worldMatrix[14]) } ?: basis?.origin
+                        } else {
+                            basis?.origin
                         }
-                        activeGizmoAxis = gizmoHit
-                        activeGizmoBasis = resolvedBasis
-                        activeGizmoAnchorWorld = resolvedBasis?.let { basis ->
-                            if (gizmoHit == GizmoAxisHit.ROOT_RING && isRiggedChar) {
-                                basis.origin - Vec3(0f, 0.92f, 0f)
-                            } else {
-                                basis.origin
-                            }
-                        }
-                        setActiveDragAxis(gizmoHit)
+                        onActiveAxisChanged(gizmoHit)
                         requestRender()
                     } else {
                         activeGizmoAxis = GizmoAxisHit.NONE
-                        activeGizmoAnchorWorld = null
                         activeGizmoBasis = null
-                        setActiveDragAxis(GizmoAxisHit.NONE)
+                        activeGizmoAnchorWorld = null
+                        onActiveAxisChanged(GizmoAxisHit.NONE)
                     }
                 }
             }
@@ -344,13 +332,10 @@ private fun attachTouchController(
                 activeIkDragNodeId = null
                 activeIkDragLimb = null
                 activeIkAnchorWorld = null
-                if (activeGizmoAxis != GizmoAxisHit.NONE) {
-                    setActiveDragAxis(GizmoAxisHit.NONE)
-                    requestRender()
-                }
                 activeGizmoAxis = GizmoAxisHit.NONE
-                activeGizmoAnchorWorld = null
                 activeGizmoBasis = null
+                activeGizmoAnchorWorld = null
+                onActiveAxisChanged(GizmoAxisHit.NONE)
                 gestureUndoPushed = false
                 ikSelectedInGesture = false
                 val (cx, cy) = pointerCentroid(ev)
@@ -438,7 +423,7 @@ private fun attachTouchController(
                                 }
                                 val targetWorld = projectScreenDrag(ikAnchor, ev.x - downX, ev.y - downY)
                                 onDragIk(ikNode, ikLimb, targetWorld)
-                                emitHint("IK • ${ikLimb.shortLabel}")
+                                emitHint("Dragging ${ikLimb.shortLabel} IK")
                                 requestRender()
                             }
                         }
@@ -449,41 +434,28 @@ private fun attachTouchController(
                                     onBeginUndo()
                                 }
                                 val cfg = getConfig()
+                                val worldDelta = projectAxisDrag(gAnchor, activeGizmoAxis, dx, dy)
                                 val dpDx = dx / density
                                 val dpDy = dy / density
-                                // Refresh live local basis so Move & Rotate track the character continuously
-                                val liveBasis = getSelectedGizmoBasis() ?: activeGizmoBasis
-                                val isAxisHandle = activeGizmoAxis == GizmoAxisHit.X ||
-                                    activeGizmoAxis == GizmoAxisHit.Y ||
-                                    activeGizmoAxis == GizmoAxisHit.Z
-                                val localAxisDir = if (isAxisHandle) liveBasis?.axisDirection(activeGizmoAxis) else null
-
-                                if (cfg.transformTool == TransformTool.ROTATE && isAxisHandle) {
-                                    val rotOrigin = liveBasis?.origin ?: gAnchor
-                                    val rotAxis = localAxisDir ?: when (activeGizmoAxis) {
-                                        GizmoAxisHit.X -> Vec3(1f, 0f, 0f)
-                                        GizmoAxisHit.Y -> Vec3(0f, 1f, 0f)
-                                        else -> Vec3(0f, 0f, 1f)
-                                    }
-                                    val rotDeg = projectRotateDrag(rotOrigin, rotAxis, lastX, lastY, ev.x, ev.y, density)
-                                    onDragGizmo(activeGizmoAxis, cfg.transformTool, Vec3.ZERO, dpDx, dpDy, rotDeg, null)
-                                } else {
-                                    val worldDelta = projectAxisDrag(gAnchor, activeGizmoAxis, dx, dy, localAxisDir)
-                                    val signedAxisDelta = localAxisDir?.let { worldDelta.dot(it) }
-                                    onDragGizmo(activeGizmoAxis, cfg.transformTool, worldDelta, dpDx, dpDy, null, signedAxisDelta)
-                                    if (cfg.transformTool == TransformTool.MOVE || activeGizmoAxis == GizmoAxisHit.ROOT_RING) {
-                                        activeGizmoAnchorWorld = gAnchor + worldDelta
-                                        activeGizmoBasis = liveBasis?.copy(origin = liveBasis.origin + worldDelta)
-                                    }
+                                val liveBasis = activeGizmoBasis ?: GizmoBasis(gAnchor)
+                                val rotAngleDeg = if (cfg.transformTool == TransformTool.ROTATE) {
+                                    computeRotateAngle(liveBasis, activeGizmoAxis, lastX, lastY, ev.x, ev.y)
+                                } else 0f
+                                onDragGizmo(activeGizmoAxis, cfg.transformTool, worldDelta, dpDx, dpDy, rotAngleDeg)
+                                if (cfg.transformTool == TransformTool.MOVE || activeGizmoAxis == GizmoAxisHit.ROOT_RING) {
+                                    val nextOrigin = gAnchor + worldDelta
+                                    activeGizmoAnchorWorld = nextOrigin
+                                    activeGizmoBasis = liveBasis.copy(origin = nextOrigin)
                                 }
-
-                                emitHint(
-                                    when (activeGizmoAxis) {
-                                        GizmoAxisHit.ROOT_RING -> "Move • Ground"
-                                        GizmoAxisHit.EYE_LOOK_AT -> "Look • Head"
-                                        else -> "${cfg.transformTool.label} • ${activeGizmoAxis.name}"
-                                    }
-                                )
+                                val axisLabel = when (activeGizmoAxis) {
+                                    GizmoAxisHit.X -> "X"
+                                    GizmoAxisHit.Y -> "Y"
+                                    GizmoAxisHit.Z -> "Z"
+                                    GizmoAxisHit.ROOT_RING -> "Ground"
+                                    GizmoAxisHit.EYE_LOOK_AT -> "Gaze"
+                                    GizmoAxisHit.NONE -> ""
+                                }
+                                emitHint("${cfg.transformTool.label} • $axisLabel")
                                 requestRender()
                             }
                         }
@@ -520,19 +492,19 @@ private fun attachTouchController(
                 view.parent?.requestDisallowInterceptTouchEvent(false)
                 val tappedIkNode = activeIkDragNodeId
                 val tappedIkLimb = activeIkDragLimb
-                val hadGizmoHighlight = activeGizmoAxis != GizmoAxisHit.NONE
+                val hadAxis = activeGizmoAxis != GizmoAxisHit.NONE
                 activeIkDragNodeId = null
                 activeIkDragLimb = null
                 activeIkAnchorWorld = null
                 activeGizmoAxis = GizmoAxisHit.NONE
-                activeGizmoAnchorWorld = null
                 activeGizmoBasis = null
-                setActiveDragAxis(GizmoAxisHit.NONE)
+                activeGizmoAnchorWorld = null
+                onActiveAxisChanged(GizmoAxisHit.NONE)
                 gestureUndoPushed = false
                 ikSelectedInGesture = false
                 lastPinchSpan = 0f
                 emitHint(null)
-                if (hadGizmoHighlight) requestRender()
+                if (hadAxis) requestRender()
 
                 if (ev.actionMasked == MotionEvent.ACTION_UP && !moved && maxPointersInGesture == 1) {
                     if (tappedIkNode != null && tappedIkLimb != null) {

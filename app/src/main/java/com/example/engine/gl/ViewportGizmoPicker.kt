@@ -30,31 +30,28 @@ enum class GizmoAxisHit {
 }
 
 /**
- * Orthonormal right-handed 3D orientation frame for viewport gizmos extracted from a node's
- * evaluated world matrix (object scale is stripped so gizmos never stretch or squash).
+ * Live 3D coordinate frame for the active transform gizmo:
+ * - [origin] tracks the character's live animated body/hips center (or object pivot) in real time.
+ * - [xAxis], [yAxis], [zAxis] rotate with the character/object in ROTATE mode so the gizmo
+ *   spins smoothly with the character, while remaining clean orthogonal axes in MOVE/SCALE.
  */
 data class GizmoBasis(
     val origin: Vec3,
-    val axisX: Vec3,
-    val axisY: Vec3,
-    val axisZ: Vec3
-) {
-    fun axisDirection(hit: GizmoAxisHit): Vec3 = when (hit) {
-        GizmoAxisHit.X -> axisX
-        GizmoAxisHit.Y -> axisY
-        GizmoAxisHit.Z -> axisZ
-        else -> Vec3(0f, 1f, 0f)
-    }
+    val xAxis: Vec3 = Vec3(1f, 0f, 0f),
+    val yAxis: Vec3 = Vec3(0f, 1f, 0f),
+    val zAxis: Vec3 = Vec3(0f, 0f, 1f)
+)
 
-    companion object {
-        fun world(origin: Vec3): GizmoBasis = GizmoBasis(
-            origin = origin,
-            axisX = Vec3(1f, 0f, 0f),
-            axisY = Vec3(0f, 1f, 0f),
-            axisZ = Vec3(0f, 0f, 1f)
-        )
-    }
-}
+/**
+ * Projected 2D viewport screen coordinates (in pixels) for floating X / Y / Z gizmo axis badges.
+ */
+data class GizmoScreenLabels(
+    val xPos: Pair<Float, Float>? = null,
+    val yPos: Pair<Float, Float>? = null,
+    val zPos: Pair<Float, Float>? = null,
+    val viewportW: Int = 1,
+    val viewportH: Int = 1
+)
 
 /**
  * Headless-safe, platform-independent descriptor of how a DraftRig [MaterialData] maps to
@@ -232,7 +229,7 @@ class SceneViewportPicker {
         val ray = Math3D.unprojectRay(touchX, touchY, viewportW, viewportH, viewMat, projMat)
 
         val isRiggedChar = node.nodeType == NodeType.CHARACTER && node.skeleton != null
-        val basis = extractOrthonormalGizmoBasis(state.worldMatrix, isRiggedChar)
+        val basis = computeGizmoBasis(node, state, cfg.transformTool)
         val gizmoOrigin = basis.origin
         val aspect = viewportW.toFloat() / viewportH.coerceAtLeast(1).toFloat()
         val gizmoScale = computeGizmoScale(
@@ -246,11 +243,11 @@ class SceneViewportPicker {
         // 1. Transform Gizmo Axis Check (Move / Rotate / Scale) — highest priority when active
         if (cfg.transformTool != TransformTool.SELECT) {
             val axisLen = GIZMO_AXIS_LENGTH * gizmoScale
-            val hitRadius = 0.22f * gizmoScale
+            val hitRadius = 0.23f * gizmoScale
 
             val candidates = if (cfg.transformTool == TransformTool.ROTATE) {
                 val rad = axisLen * ROTATE_ARC_RADIUS_RATIO
-                val (sx, sy, sz) = computeCameraOctantSigns(basis, camPos)
+                val (sx, sy, sz) = computeCameraOctantSigns(gizmoOrigin, camPos, basis)
 
                 fun arcAndRingHit(u: Vec3, v: Vec3, signU: Float, signV: Float): Float {
                     val uFace = u * signU
@@ -274,21 +271,21 @@ class SceneViewportPicker {
                     for (i in 0 until samples) {
                         val ang = (i.toDouble() / samples.toDouble()) * 2.0 * Math.PI
                         val pt = gizmoOrigin + u * (cos(ang).toFloat() * rad) + v * (sin(ang).toFloat() * rad)
-                        val d = Math3D.raySphereHitDistance(ray, pt, hitRadius * 0.80f)
+                        val d = Math3D.raySphereHitDistance(ray, pt, hitRadius * 0.82f)
                         if (d != null && d < bestRing) bestRing = d
                     }
                     return if (bestRing.isFinite()) bestRing + 0.15f else Float.POSITIVE_INFINITY
                 }
 
                 listOf(
-                    GizmoAxisHit.X to arcAndRingHit(basis.axisY, basis.axisZ, sy, sz),
-                    GizmoAxisHit.Y to arcAndRingHit(basis.axisX, basis.axisZ, sx, sz),
-                    GizmoAxisHit.Z to arcAndRingHit(basis.axisX, basis.axisY, sx, sy)
+                    GizmoAxisHit.X to arcAndRingHit(basis.yAxis, basis.zAxis, sy, sz),
+                    GizmoAxisHit.Y to arcAndRingHit(basis.xAxis, basis.zAxis, sx, sz),
+                    GizmoAxisHit.Z to arcAndRingHit(basis.xAxis, basis.yAxis, sx, sy)
                 )
             } else {
                 fun axisHit(dir: Vec3): Float {
                     var best = Float.POSITIVE_INFINITY
-                    val fracs = floatArrayOf(0.36f, 0.56f, 0.76f, 0.96f)
+                    val fracs = floatArrayOf(0.38f, 0.58f, 0.78f, 0.96f)
                     for (f in fracs) {
                         val pt = gizmoOrigin + dir * (axisLen * f)
                         val r = if (f >= 0.72f) hitRadius else hitRadius * 0.82f
@@ -298,9 +295,9 @@ class SceneViewportPicker {
                     return best
                 }
                 listOf(
-                    GizmoAxisHit.X to axisHit(basis.axisX),
-                    GizmoAxisHit.Y to axisHit(basis.axisY),
-                    GizmoAxisHit.Z to axisHit(basis.axisZ)
+                    GizmoAxisHit.X to axisHit(basis.xAxis),
+                    GizmoAxisHit.Y to axisHit(basis.yAxis),
+                    GizmoAxisHit.Z to axisHit(basis.zAxis)
                 )
             }
             val best = candidates.minByOrNull { it.second }
@@ -440,17 +437,11 @@ class SceneViewportPicker {
         return anchorWorld + right * (deltaX * scale) + up * (-deltaY * scale)
     }
 
-    fun projectAxisDragDelta(
-        anchorWorld: Vec3,
-        axis: GizmoAxisHit,
-        deltaX: Float,
-        deltaY: Float,
-        axisDirOverride: Vec3? = null
-    ): Vec3 {
+    fun projectAxisDragDelta(anchorWorld: Vec3, axis: GizmoAxisHit, deltaX: Float, deltaY: Float): Vec3 {
         val axisDir = when (axis) {
-            GizmoAxisHit.X -> axisDirOverride?.normalized() ?: Vec3(1f, 0f, 0f)
-            GizmoAxisHit.Y -> axisDirOverride?.normalized() ?: Vec3(0f, 1f, 0f)
-            GizmoAxisHit.Z -> axisDirOverride?.normalized() ?: Vec3(0f, 0f, 1f)
+            GizmoAxisHit.X -> Vec3(1f, 0f, 0f)
+            GizmoAxisHit.Y -> Vec3(0f, 1f, 0f)
+            GizmoAxisHit.Z -> Vec3(0f, 0f, 1f)
             GizmoAxisHit.ROOT_RING -> {
                 val worldNext = projectScreenDragToWorldPoint(anchorWorld, deltaX, deltaY)
                 val free = worldNext - anchorWorld
@@ -462,7 +453,7 @@ class SceneViewportPicker {
             GizmoAxisHit.NONE -> return Vec3.ZERO
         }
 
-        // Exact 1:1 screen-space projection along the active 3D axis vector (world or local character axis)
+        // Exact 1:1 screen-space projection along the 3D axis vector (works at all camera angles & zoom levels)
         val viewMat = lastViewMatrix
         val projMat = lastProjMatrix
         val p0 = projectWorldToScreen(anchorWorld, viewMat, projMat)
@@ -482,65 +473,100 @@ class SceneViewportPicker {
     }
 
     /**
-     * Computes exact signed screen-space angular sweep (in degrees) around [axisDir] centered at
-     * [origin], accounting for camera viewing side so dragging any curved Rotate arrow turns the
-     * object 1:1 with the user's finger at every orbit angle.
+     * Computes exact 1:1 circular screen-space rotation delta (in degrees) around the selected
+     * object's projected center, automatically sign-corrected for whether the camera is looking
+     * down +axis or -axis so dragging any Rotate arc spins the object in lockstep with the finger.
      */
-    fun projectRotateDragDegrees(
-        origin: Vec3,
-        axisDir: Vec3,
-        prevScreenX: Float,
-        prevScreenY: Float,
-        curScreenX: Float,
-        curScreenY: Float,
-        density: Float = 1f
+    fun computeRotateAxisAngleDeltaDeg(
+        basis: GizmoBasis,
+        axis: GizmoAxisHit,
+        prevX: Float,
+        prevY: Float,
+        curX: Float,
+        curY: Float
     ): Float {
-        val safeDensity = density.coerceAtLeast(1f)
-        val safeAxis = axisDir.normalized()
-        val toCam = (lastCameraPos - origin).normalized()
-        val axisDotCam = safeAxis.dot(toCam)
-        val center = projectWorldToScreen(origin, lastViewMatrix, lastProjMatrix)
+        val axisDir = when (axis) {
+            GizmoAxisHit.X -> basis.xAxis
+            GizmoAxisHit.Y -> basis.yAxis
+            GizmoAxisHit.Z -> basis.zAxis
+            else -> return 0f
+        }.normalized()
+        val toCam = (lastCameraPos - basis.origin).normalized()
+        val facingDot = axisDir.dot(toCam)
+        val facingSign = if (facingDot >= 0f) 1f else -1f
 
-        // When the rotation plane is viewed nearly edge-on (e.g. Front/Side view), angular
-        // sweep around screen center collapses; project screen drag onto the perpendicular
-        // right-handed tangent of the projected 3D axis for butter-smooth 1:1 control.
-        if (center != null && abs(axisDotCam) < 0.28f) {
-            val axisTip = projectWorldToScreen(origin + safeAxis, lastViewMatrix, lastProjMatrix)
-            if (axisTip != null) {
-                val ax2 = axisTip.first - center.first
-                val ay2 = axisTip.second - center.second
-                val aLen = kotlin.math.hypot(ax2, ay2)
-                if (aLen > 1f) {
-                    val tx = -ay2 / aLen
-                    val ty = ax2 / aLen
-                    val dragDp = ((curScreenX - prevScreenX) * tx + (curScreenY - prevScreenY) * ty) / safeDensity
-                    val deg = dragDp * 0.92f
-                    if (deg.isFinite()) return deg.coerceIn(-45f, 45f)
-                }
-            }
-        }
-
-        // If axis points toward camera, counter-clockwise on screen (negative screen Y cross) = +deg
-        val facingSign = if (axisDotCam >= 0f) -1f else 1f
+        val center = projectWorldToScreen(basis.origin)
         if (center != null) {
-            val rx0 = prevScreenX - center.first
-            val ry0 = prevScreenY - center.second
-            val rx1 = curScreenX - center.first
-            val ry1 = curScreenY - center.second
-            val r0Sq = rx0 * rx0 + ry0 * ry0
-            val r1Sq = rx1 * rx1 + ry1 * ry1
-            val minR = 16f * safeDensity
-            if (r0Sq > minR * minR && r1Sq > minR * minR) {
-                val cross = rx0 * ry1 - ry0 * rx1
-                val dot = rx0 * rx1 + ry0 * ry1
+            val vx0 = prevX - center.first
+            val vy0 = prevY - center.second
+            val vx1 = curX - center.first
+            val vy1 = curY - center.second
+            val r0 = kotlin.math.hypot(vx0, vy0)
+            val r1 = kotlin.math.hypot(vx1, vy1)
+            // When viewing the ring at a reasonable angle & away from pivot center, track true circular sweep
+            if (r0 > 18f && r1 > 18f && abs(facingDot) > 0.14f) {
+                val cross = vx0 * vy1 - vy0 * vx1
+                val dot = vx0 * vx1 + vy0 * vy1
                 val radDelta = kotlin.math.atan2(cross.toDouble(), dot.toDouble()).toFloat()
-                val deg = (radDelta * (180f / Math.PI.toFloat())) * facingSign
-                if (deg.isFinite()) return deg.coerceIn(-45f, 45f)
+                // Screen Y points downward, so clockwise screen sweep is positive atan2 -> negative RH angle around +toCam
+                val degDelta = (-radDelta * (180f / Math.PI.toFloat())) * facingSign
+                if (degDelta.isFinite()) return degDelta.coerceIn(-45f, 45f)
             }
         }
-        val dxDp = (curScreenX - prevScreenX) / safeDensity
-        val dyDp = (curScreenY - prevScreenY) / safeDensity
-        return ((dxDp - dyDp) * 0.92f).coerceIn(-45f, 45f)
+        // Grazing-angle fallback (when looking almost edge-on at a rotation ring): project along screen tangent
+        val p0 = projectWorldToScreen(basis.origin)
+        val p1 = projectWorldToScreen(basis.origin + axisDir)
+        if (p0 != null && p1 != null) {
+            val ax = p1.first - p0.first
+            val ay = p1.second - p0.second
+            val aLen = kotlin.math.hypot(ax, ay)
+            if (aLen > 4f) {
+                // Perpendicular screen tangent direction
+                val tx = -ay / aLen
+                val ty = ax / aLen
+                val dTan = (curX - prevX) * tx + (curY - prevY) * ty
+                return (dTan * 0.48f).coerceIn(-45f, 45f)
+            }
+        }
+        return ((curX - prevX) * 0.45f).coerceIn(-45f, 45f)
+    }
+
+    /**
+     * Projects clean screen-space anchor positions for the floating X / Y / Z gizmo axis badges.
+     */
+    fun computeGizmoScreenLabels(
+        basis: GizmoBasis,
+        tool: TransformTool,
+        gizmoScale: Float,
+        viewMatrix: FloatArray = lastViewMatrix,
+        projMatrix: FloatArray = lastProjMatrix
+    ): GizmoScreenLabels {
+        if (tool == TransformTool.SELECT) return GizmoScreenLabels(viewportW = viewportW, viewportH = viewportH)
+        val len = GIZMO_AXIS_LENGTH * gizmoScale
+        return if (tool == TransformTool.ROTATE) {
+            val rad = len * ROTATE_ARC_RADIUS_RATIO * 1.18f
+            val (sx, sy, sz) = computeCameraOctantSigns(basis.origin, lastCameraPos, basis)
+            val mid = 0.70710677f
+            val xPt = basis.origin + (basis.yAxis * sy + basis.zAxis * sz) * (rad * mid)
+            val yPt = basis.origin + (basis.xAxis * sx + basis.zAxis * sz) * (rad * mid)
+            val zPt = basis.origin + (basis.xAxis * sx + basis.yAxis * sy) * (rad * mid)
+            GizmoScreenLabels(
+                xPos = projectWorldToScreen(xPt, viewMatrix, projMatrix),
+                yPos = projectWorldToScreen(yPt, viewMatrix, projMatrix),
+                zPos = projectWorldToScreen(zPt, viewMatrix, projMatrix),
+                viewportW = viewportW,
+                viewportH = viewportH
+            )
+        } else {
+            val tipReach = if (tool == TransformTool.SCALE) len * 1.06f else len * 1.12f
+            GizmoScreenLabels(
+                xPos = projectWorldToScreen(basis.origin + basis.xAxis * tipReach, viewMatrix, projMatrix),
+                yPos = projectWorldToScreen(basis.origin + basis.yAxis * tipReach, viewMatrix, projMatrix),
+                zPos = projectWorldToScreen(basis.origin + basis.zAxis * tipReach, viewMatrix, projMatrix),
+                viewportW = viewportW,
+                viewportH = viewportH
+            )
+        }
     }
 
     companion object {
@@ -570,49 +596,67 @@ class SceneViewportPicker {
             if (isRiggedCharacter) worldOrigin + Vec3(0f, 0.92f, 0f) else worldOrigin
 
         /**
-         * Extracts a clean, right-handed orthonormal local orientation basis (axisX, axisY, axisZ)
-         * from [worldMatrix], stripping object scale so Move & Rotate gizmos travel and rotate 1:1
-         * with the character/object while remaining rigid and unstretched.
+         * Builds the live gizmo coordinate frame:
+         * - Tracks a rigged character's live animated pelvis/hips position so Move & Rotate gizmos
+         *   always move smoothly WITH the character during drags AND animation playback.
+         * - Rotates the X/Y/Z axes with the character/object's live world rotation matrix in ROTATE mode
+         *   so the Rotate gizmo rotates right along with the character (while SCALE & MOVE stay clean).
          */
-        fun extractOrthonormalGizmoBasis(worldMatrix: FloatArray, isRiggedCharacter: Boolean): GizmoBasis {
-            if (worldMatrix.size < 16) return GizmoBasis.world(Vec3.ZERO)
-            val rawOrigin = Vec3(worldMatrix[12], worldMatrix[13], worldMatrix[14])
-            val colX = Vec3(worldMatrix[0], worldMatrix[1], worldMatrix[2])
-            val colY = Vec3(worldMatrix[4], worldMatrix[5], worldMatrix[6])
-            val colZ = Vec3(worldMatrix[8], worldMatrix[9], worldMatrix[10])
-
-            val ax = if (colX.length() > 1e-4f) colX.normalized() else Vec3(1f, 0f, 0f)
-            // Gram-Schmidt orthogonalize Y against X
-            val yOrtho = colY - ax * colY.dot(ax)
-            val ay = if (yOrtho.length() > 1e-4f) {
-                yOrtho.normalized()
+        fun computeGizmoBasis(
+            node: com.example.engine.model.SceneNode,
+            state: com.example.engine.animation.EvaluatedNodeState,
+            tool: TransformTool
+        ): GizmoBasis {
+            val wm = state.worldMatrix
+            val rawOrigin = Vec3(wm[12], wm[13], wm[14])
+            val isRiggedChar = node.nodeType == NodeType.CHARACTER && node.skeleton != null
+            val liveOrigin = if (isRiggedChar) {
+                val skel = node.skeleton
+                val hipsId = skel.bones.firstOrNull { it.id == "hips" || it.parentId == null }?.id
+                val jointPos = if (hipsId != null) {
+                    skel.computeWorldJointPositions(state.boneRotations)[hipsId]?.first
+                } else null
+                if (jointPos != null) {
+                    val worldHips = Math3D.transformPoint(wm, jointPos)
+                    if (worldHips.x.isFinite() && worldHips.y.isFinite() && worldHips.z.isFinite()) {
+                        worldHips
+                    } else computeGizmoOrigin(rawOrigin, true)
+                } else {
+                    computeGizmoOrigin(rawOrigin, true)
+                }
             } else {
-                val fallback = if (abs(ax.y) < 0.9f) Vec3(0f, 1f, 0f) else Vec3(0f, 0f, 1f)
-                (fallback - ax * fallback.dot(ax)).normalized()
+                rawOrigin
             }
-            // Right-handed Z = X × Y (preserving reflection sign if negative scale was used)
-            val zCross = ax.cross(ay).normalized()
-            val az = if (colZ.length() > 1e-4f && zCross.dot(colZ) < 0f) zCross * -1f else zCross
 
-            val origin = if (isRiggedCharacter) rawOrigin + ay * 0.92f else rawOrigin
-            return GizmoBasis(origin = origin, axisX = ax, axisY = ay, axisZ = az)
+            if (tool != TransformTool.ROTATE) {
+                return GizmoBasis(origin = liveOrigin)
+            }
+
+            // Orthonormalize the 3x3 rotation columns of worldMatrix so Scale never skews the Rotate gizmo
+            val c0 = Vec3(wm[0], wm[1], wm[2])
+            val c1 = Vec3(wm[4], wm[5], wm[6])
+            val c2 = Vec3(wm[8], wm[9], wm[10])
+            val xAxis = if (c0.length() > 1e-4f) c0.normalized() else Vec3(1f, 0f, 0f)
+            val yOrtho = c1 - xAxis * c1.dot(xAxis)
+            val yAxis = if (yOrtho.length() > 1e-4f) yOrtho.normalized() else Vec3(0f, 1f, 0f)
+            val zCross = xAxis.cross(yAxis)
+            val zAxis = if (zCross.length() > 1e-4f) zCross.normalized() else (if (c2.length() > 1e-4f) c2.normalized() else Vec3(0f, 0f, 1f))
+            return GizmoBasis(origin = liveOrigin, xAxis = xAxis, yAxis = yAxis, zAxis = zAxis)
         }
 
         /**
-         * Determines the camera-facing octant signs (+1/-1 along world X, Y, Z) around [gizmoOrigin].
+         * Determines the camera-facing octant signs (+1/-1 on X, Y, Z) in [basis] space so
+         * compact Rotate arcs always hug the front-facing corner of the selected object cleanly.
          */
-        fun computeCameraOctantSigns(gizmoOrigin: Vec3, cameraPos: Vec3): Triple<Float, Float, Float> =
-            computeCameraOctantSigns(GizmoBasis.world(gizmoOrigin), cameraPos)
-
-        /**
-         * Determines the camera-facing octant signs (+1/-1 along local [basis] axes) so compact
-         * Rotate arcs always face the camera cleanly even as the character/object rotates 360°.
-         */
-        fun computeCameraOctantSigns(basis: GizmoBasis, cameraPos: Vec3): Triple<Float, Float, Float> {
-            val toCam = cameraPos - basis.origin
-            val sx = if (toCam.dot(basis.axisX) >= 0f) 1f else -1f
-            val sy = if (toCam.dot(basis.axisY) >= 0f) 1f else -1f
-            val sz = if (toCam.dot(basis.axisZ) >= 0f) 1f else -1f
+        fun computeCameraOctantSigns(
+            gizmoOrigin: Vec3,
+            cameraPos: Vec3,
+            basis: GizmoBasis = GizmoBasis(gizmoOrigin)
+        ): Triple<Float, Float, Float> {
+            val toCam = cameraPos - gizmoOrigin
+            val sx = if (toCam.dot(basis.xAxis) >= 0f) 1f else -1f
+            val sy = if (toCam.dot(basis.yAxis) >= 0f) 1f else -1f
+            val sz = if (toCam.dot(basis.zAxis) >= 0f) 1f else -1f
             return Triple(sx, sy, sz)
         }
 

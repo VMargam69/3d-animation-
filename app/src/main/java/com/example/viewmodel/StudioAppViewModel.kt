@@ -2101,8 +2101,7 @@ class StudioAppViewModel(application: Application) : AndroidViewModel(applicatio
         worldDelta: Vec3,
         dpDx: Float,
         dpDy: Float,
-        rotateDegDelta: Float? = null,
-        signedAxisDelta: Float? = null
+        rotateAngleDeg: Float = 0f
     ) {
         val sel = selectedNode() ?: return
         if (isNodeLocked(sel.id)) return
@@ -2133,16 +2132,7 @@ class StudioAppViewModel(application: Application) : AndroidViewModel(applicatio
             val sx = sel.transform.scale.x.let { if (kotlin.math.abs(it) < 0.05f) 1f else it }
             val sy = sel.transform.scale.y.let { if (kotlin.math.abs(it) < 0.05f) 1f else it }
             val sz = sel.transform.scale.z.let { if (kotlin.math.abs(it) < 0.05f) 1f else it }
-            val localDelta = if (signedAxisDelta != null) {
-                when (axis) {
-                    GizmoAxisHit.X -> Vec3(signedAxisDelta / sx, 0f, 0f)
-                    GizmoAxisHit.Y -> Vec3(0f, signedAxisDelta / sy, 0f)
-                    GizmoAxisHit.Z -> Vec3(0f, 0f, signedAxisDelta / sz)
-                    else -> Vec3(worldDelta.x / sx, worldDelta.y / sy, worldDelta.z / sz)
-                }
-            } else {
-                Vec3(worldDelta.x / sx, worldDelta.y / sy, worldDelta.z / sz)
-            }
+            val localDelta = Vec3(worldDelta.x / sx, worldDelta.y / sy, worldDelta.z / sz)
             val sub = ui.editSubMode
             val elemIdx = ui.selectedElementIndex
             mutateScene(recordUndo = false) { doc ->
@@ -2161,7 +2151,12 @@ class StudioAppViewModel(application: Application) : AndroidViewModel(applicatio
                 cur.copy(position = cur.position + worldDelta)
             }
             tool == TransformTool.ROTATE -> {
-                val degDelta = rotateDegDelta ?: ((dpDx - dpDy) * 1.15f)
+                val rawDeg = if (rotateAngleDeg != 0f && rotateAngleDeg.isFinite()) {
+                    rotateAngleDeg
+                } else {
+                    (dpDx - dpDy) * 1.15f
+                }
+                val degDelta = rawDeg.coerceIn(-45f, 45f)
                 val dRot = when (axis) {
                     GizmoAxisHit.X -> Vec3(degDelta, 0f, 0f)
                     GizmoAxisHit.Y -> Vec3(0f, degDelta, 0f)
@@ -2171,8 +2166,8 @@ class StudioAppViewModel(application: Application) : AndroidViewModel(applicatio
                 cur.copy(rotation = cur.rotation + dRot)
             }
             tool == TransformTool.SCALE -> {
-                // Use signed local-axis projection so outward drag ALWAYS scales up even on rotated objects
-                val axisDelta = signedAxisDelta ?: when (axis) {
+                // Project along the dragged world axis so outward drag ALWAYS scales up from any orbit angle
+                val axisDelta = when (axis) {
                     GizmoAxisHit.X -> worldDelta.x
                     GizmoAxisHit.Y -> worldDelta.y
                     GizmoAxisHit.Z -> worldDelta.z

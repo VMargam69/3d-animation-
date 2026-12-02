@@ -62,7 +62,16 @@ void main() {
         float dSun = length(diff);
         float sunGlow = exp(-dSun * 6.5) * 0.34 + smoothstep(0.055, 0.022, dSun) * 0.46;
         col += uSunColor * sunGlow * sunAmt;
+    } else {
+        // Silky pro studio cyclorama soft radial spotlight lift + subtle outer vignette
+        vec2 centered = (vUv - vec2(0.5, 0.48)) * vec2(max(uAspect, 0.55), 1.0);
+        float r2 = dot(centered, centered);
+        float studioLift = exp(-r2 * 3.2) * 0.028 - smoothstep(0.18, 0.85, r2) * 0.022;
+        col += vec3(studioLift);
     }
+    // Sub-LSB Interleaved Gradient Noise dither eliminates 8-bit gradient banding on dark studio backdrops
+    float ignNoise = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))));
+    col += vec3((ignNoise - 0.5) * (0.85 / 255.0));
     fragColor = vec4(clamp(col, 0.0, 1.0), 1.0);
 }
 """
@@ -855,10 +864,14 @@ void main() {
         lit += selectionOrange * rimBoost;
     }
 
-    // Atmospheric distance horizon fog -> Exposure -> ACES Filmic tone mapping -> sRGB gamma encoding
+    // Atmospheric distance horizon fog -> Exposure -> ACES Filmic tone mapping -> sRGB gamma + IGN dither
     lit = applyAtmosphericFog(lit);
     vec3 mapped = acesToneMap(lit * exposure);
     vec3 srgbOut = linearToSrgb(mapped);
+    if (uHighQualityExport == 0) {
+        float d = (interleavedGradientNoise(gl_FragCoord.xy) - 0.5) * (0.75 / 255.0);
+        srgbOut = clamp(srgbOut + vec3(d), 0.0, 1.0);
+    }
     fragColor = vec4(srgbOut, alpha);
 }
 """

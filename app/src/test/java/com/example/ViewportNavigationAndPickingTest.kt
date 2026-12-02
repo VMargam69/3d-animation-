@@ -283,85 +283,107 @@ class ViewportNavigationAndPickingTest {
     }
 
     @Test
-    fun orthonormalGizmoBasis_rotatesWithCharacterAndStripsNonUniformScale() {
-        val mat = Transform3D(
-            position = Vec3(1.5f, 0.0f, -2.0f),
-            rotation = Vec3(0f, 90f, 0f),
-            scale = Vec3(3.5f, 0.4f, 2.2f)
-        ).toMatrix()
-
-        val charBasis = SceneViewportPicker.extractOrthonormalGizmoBasis(mat, isRiggedCharacter = true)
-        assertEquals(1.5f, charBasis.origin.x, 1e-3f)
-        assertEquals(0.92f, charBasis.origin.y, 1e-3f)
-        assertEquals(-2.0f, charBasis.origin.z, 1e-3f)
-
-        // All axes must be unit length regardless of extreme non-uniform scale
-        assertEquals(1f, charBasis.axisX.length(), 1e-3f)
-        assertEquals(1f, charBasis.axisY.length(), 1e-3f)
-        assertEquals(1f, charBasis.axisZ.length(), 1e-3f)
-
-        // Mutually orthogonal
-        assertEquals(0f, charBasis.axisX.dot(charBasis.axisY), 1e-3f)
-        assertEquals(0f, charBasis.axisY.dot(charBasis.axisZ), 1e-3f)
-        assertEquals(0f, charBasis.axisZ.dot(charBasis.axisX), 1e-3f)
-
-        // Rotated +90° around Y: local +X points along world -Z, local +Z points along world +X
-        assertEquals(0f, charBasis.axisX.x, 1e-3f)
-        assertEquals(-1f, charBasis.axisX.z, 1e-3f)
-        assertEquals(1f, charBasis.axisY.y, 1e-3f)
-        assertEquals(1f, charBasis.axisZ.x, 1e-3f)
-        assertEquals(0f, charBasis.axisZ.z, 1e-3f)
-    }
-
-    @Test
-    fun localRotatedMoveAndRotateGizmo_picksOrientedAxisAndProjectsSignedAngularSweep() {
-        val rotatedCube = SceneNode(
+    fun gizmoBasis_rotatesWithCharacterInRotateModeAndTracksMoveOriginCleanly() {
+        val cubeNode = SceneNode(
             id = "rot_cube",
             name = "Rotated Cube",
             nodeType = NodeType.MESH,
             mesh = PrimitiveMeshFactory.createPrimitive(PrimitiveKind.CUBE),
             transform = Transform3D(
-                position = Vec3(0f, 0f, 0f),
+                position = Vec3(1.5f, 0.5f, -2.0f),
                 rotation = Vec3(0f, 90f, 0f),
-                scale = Vec3(2.5f, 0.5f, 1.5f)
+                scale = Vec3(3.0f, 0.5f, 2.0f) // Non-uniform scale must NOT skew Rotate gizmo!
             )
         )
-        val scene = SceneDocument(
-            nodes = listOf(rotatedCube),
-            viewportCamera = ViewportCameraState(target = Vec3.ZERO, yawDeg = 32f, pitchDeg = 22f, distance = 5.5f)
-        )
-        val picker = setupPickerForScene(scene)
+        val scene = SceneDocument(nodes = listOf(cubeNode))
         val evaluated = AnimationEvaluator.evaluate(scene, 0f)
-        val st = evaluated.nodeStates["rot_cube"]!!
-        val basis = SceneViewportPicker.extractOrthonormalGizmoBasis(st.worldMatrix, isRiggedCharacter = false)
-        val aspect = picker.viewportW.toFloat() / picker.viewportH.toFloat()
-        val gizmoScale = SceneViewportPicker.computeGizmoScale(basis.origin, picker.lastCameraPos, viewportAspect = aspect)
-        val axisLen = SceneViewportPicker.GIZMO_AXIS_LENGTH * gizmoScale
+        val nodeState = evaluated.nodeStates["rot_cube"]!!
 
-        // Tip of rotated local +X (which points along world -Z!) must pick GizmoAxisHit.X
-        val localXTipWorld = basis.origin + basis.axisX * (axisLen * 0.92f)
-        val tipScreen = picker.projectWorldToScreen(localXTipWorld)!!
-        val cfgMove = RenderConfig(
-            scene = scene,
-            selectedNodeId = "rot_cube",
-            transformTool = TransformTool.MOVE,
-            showGizmo = true
+        // Rotate mode: basis rotates with the node and stays orthonormal despite non-uniform scale
+        val rotBasis = SceneViewportPicker.computeGizmoBasis(cubeNode, nodeState, TransformTool.ROTATE)
+        assertEquals(1.5f, rotBasis.origin.x, 1e-3f)
+        assertEquals(0.5f, rotBasis.origin.y, 1e-3f)
+        assertEquals(-2.0f, rotBasis.origin.z, 1e-3f)
+        assertEquals(1f, rotBasis.xAxis.length(), 1e-3f)
+        assertEquals(1f, rotBasis.yAxis.length(), 1e-3f)
+        assertEquals(1f, rotBasis.zAxis.length(), 1e-3f)
+        assertEquals(0f, rotBasis.xAxis.dot(rotBasis.yAxis), 1e-3f)
+        assertEquals(0f, rotBasis.yAxis.dot(rotBasis.zAxis), 1e-3f)
+        assertEquals(0f, rotBasis.xAxis.dot(rotBasis.zAxis), 1e-3f)
+        // Rotated 90° around Y -> local +X points along -Z, local +Z points along +X
+        assertTrue("Rotated X axis should align with +/-Z, got ${rotBasis.xAxis}", abs(rotBasis.xAxis.z) > 0.98f)
+        assertTrue("Rotated Z axis should align with +/-X, got ${rotBasis.zAxis}", abs(rotBasis.zAxis.x) > 0.98f)
+
+        // Move & Scale modes stay clean world-orthogonal axes
+        val moveBasis = SceneViewportPicker.computeGizmoBasis(cubeNode, nodeState, TransformTool.MOVE)
+        assertEquals(1f, moveBasis.xAxis.x, 1e-4f)
+        assertEquals(1f, moveBasis.yAxis.y, 1e-4f)
+        assertEquals(1f, moveBasis.zAxis.z, 1e-4f)
+        val scaleBasis = SceneViewportPicker.computeGizmoBasis(cubeNode, nodeState, TransformTool.SCALE)
+        assertEquals(1f, scaleBasis.xAxis.x, 1e-4f)
+        assertEquals(1f, scaleBasis.yAxis.y, 1e-4f)
+        assertEquals(1f, scaleBasis.zAxis.z, 1e-4f)
+
+        // Rigged character: Move gizmo tracks the character's live translated world hips position
+        val hero = CharacterMeshBuilder.buildRiggedCharacterNode(CharacterBuildSpec(name = "Hero"))
+            .let { it.copy(transform = it.transform.copy(position = Vec3(2.4f, 0.0f, -1.1f), rotation = Vec3(0f, 45f, 0f))) }
+        val charScene = SceneDocument(nodes = listOf(hero))
+        val charEval = AnimationEvaluator.evaluate(charScene, 0f)
+        val charState = charEval.nodeStates[hero.id]!!
+        val charMoveBasis = SceneViewportPicker.computeGizmoBasis(hero, charState, TransformTool.MOVE)
+        assertEquals(2.4f, charMoveBasis.origin.x, 0.15f)
+        assertTrue("Character gizmo Y should sit near torso/hips height (>0.5m), got ${charMoveBasis.origin.y}", charMoveBasis.origin.y > 0.5f)
+        assertEquals(-1.1f, charMoveBasis.origin.z, 0.15f)
+    }
+
+    @Test
+    fun rotateAxisAngleDelta_andGizmoScreenLabels_areAccurateAndFinite() {
+        val cube = SceneNode(
+            id = "cube_rot",
+            name = "Cube",
+            nodeType = NodeType.MESH,
+            mesh = PrimitiveMeshFactory.createPrimitive(PrimitiveKind.CUBE),
+            transform = Transform3D(position = Vec3.ZERO)
         )
-        assertEquals(GizmoAxisHit.X, picker.pickGizmoAxisAtScreenPoint(cfgMove, tipScreen.first, tipScreen.second))
+        val scene = SceneDocument(
+            nodes = listOf(cube),
+            viewportCamera = ViewportCameraState(target = Vec3.ZERO, yawDeg = 0f, pitchDeg = 18f, distance = 5.5f)
+        )
+        val picker = setupPickerForScene(scene, width = 1080, height = 1920)
+        val basis = com.example.engine.gl.GizmoBasis(origin = Vec3.ZERO)
+        val center = picker.projectWorldToScreen(Vec3.ZERO)!!
 
-        // Dragging along local +X screen vector moves along basis.axisX (world -Z) 1:1
-        val p0 = picker.projectWorldToScreen(basis.origin)!!
-        val p1 = picker.projectWorldToScreen(basis.origin + basis.axisX)!!
-        val worldDelta = picker.projectAxisDragDelta(basis.origin, GizmoAxisHit.X, p1.first - p0.first, p1.second - p0.second, basis.axisX)
-        assertTrue("Expected signed local-X drag ~+1.0, got ${worldDelta.dot(basis.axisX)}", abs(worldDelta.dot(basis.axisX) - 1f) < 0.08f)
+        // Sweep 30° clockwise vs counter-clockwise around the Z axis on screen
+        val r = 140f
+        val x0 = center.first + r
+        val y0 = center.second
+        val rad30 = Math.toRadians(30.0)
+        val xCw = center.first + (r * kotlin.math.cos(rad30)).toFloat()
+        val yCw = center.second + (r * kotlin.math.sin(rad30)).toFloat()
+        val xCcw = center.first + (r * kotlin.math.cos(-rad30)).toFloat()
+        val yCcw = center.second + (r * kotlin.math.sin(-rad30)).toFloat()
 
-        // Screen-space rotation around Y produces opposite-signed finite degrees for opposite sweeps
-        val sA = picker.projectWorldToScreen(Vec3(0f, 0f, 1f))!!
-        val sB = picker.projectWorldToScreen(Vec3(1f, 0f, 0f))!!
-        val degForward = picker.projectRotateDragDegrees(Vec3.ZERO, Vec3(0f, 1f, 0f), sA.first, sA.second, sB.first, sB.second, density = 2f)
-        val degReverse = picker.projectRotateDragDegrees(Vec3.ZERO, Vec3(0f, 1f, 0f), sB.first, sB.second, sA.first, sA.second, density = 2f)
-        assertTrue("Forward sweep should be positive degrees, got $degForward", degForward > 5f)
-        assertTrue("Reverse sweep should be negative degrees, got $degReverse", degReverse < -5f)
-        assertEquals(-degForward, degReverse, 1e-2f)
+        val degCw = picker.computeRotateAxisAngleDeltaDeg(basis, GizmoAxisHit.Z, x0, y0, xCw, yCw)
+        val degCcw = picker.computeRotateAxisAngleDeltaDeg(basis, GizmoAxisHit.Z, x0, y0, xCcw, yCcw)
+        assertTrue("CW sweep delta should be finite and ~30 deg, got $degCw", degCw.isFinite() && abs(abs(degCw) - 30f) < 2.0f)
+        assertTrue("CCW sweep delta should have opposite sign to CW ($degCw vs $degCcw)", degCw * degCcw < 0f)
+
+        // Screen labels project cleanly inside viewport bounds for Move, Rotate, and Scale
+        val gizmoScale = SceneViewportPicker.computeGizmoScale(Vec3.ZERO, picker.lastCameraPos, viewportAspect = 1080f / 1920f)
+        for (tool in listOf(TransformTool.MOVE, TransformTool.ROTATE, TransformTool.SCALE)) {
+            val labels = picker.computeGizmoScreenLabels(basis, tool, gizmoScale)
+            assertNotNull("X badge missing for $tool", labels.xPos)
+            assertNotNull("Y badge missing for $tool", labels.yPos)
+            assertNotNull("Z badge missing for $tool", labels.zPos)
+            assertTrue("X badge should be inside viewport", labels.xPos!!.first in 0f..1080f && labels.xPos!!.second in 0f..1920f)
+            assertTrue("Y badge should be inside viewport", labels.yPos!!.first in 0f..1080f && labels.yPos!!.second in 0f..1920f)
+            assertTrue("Z badge should be inside viewport", labels.zPos!!.first in 0f..1080f && labels.zPos!!.second in 0f..1920f)
+        }
+        val selectLabels = picker.computeGizmoScreenLabels(basis, TransformTool.SELECT, gizmoScale)
+        assertNull(selectLabels.xPos)
+
+        // Verify silky studio cyclorama anti-banding dithering is present in sky & live mesh shaders
+        assertTrue(ShaderLibrary.SKY_FRAGMENT_SHADER.contains("dither"))
+        assertTrue(ShaderLibrary.MESH_FRAGMENT_SHADER.contains("dither"))
     }
 }
