@@ -27,6 +27,7 @@ import javax.microedition.khronos.egl.EGLConfig
 import javax.microedition.khronos.egl.EGLDisplay
 import kotlin.math.abs
 import kotlin.math.hypot
+import kotlin.math.pow
 
 /**
  * Lightweight, native OpenGL ES 3.0 3D Viewport Surface backed by [GlSceneRenderer].
@@ -358,11 +359,12 @@ private fun attachTouchController(
                     var didZoom = false
                     var didPan = false
 
-                    // 1. Direct zero-lag Pinch-to-Zoom (2 fingers)
-                    if (pointerCount == 2 && lastPinchSpan >= 20f && curSpan >= 20f) {
+                    // 1. Direct zero-lag Pinch-to-Zoom (2 fingers) with smooth exponential response
+                    if (pointerCount == 2 && lastPinchSpan >= 16f && curSpan >= 16f) {
                         val rawRatio = curSpan / lastPinchSpan
-                        if (rawRatio.isFinite() && abs(rawRatio - 1f) > 0.0022f) {
-                            val clampedFactor = rawRatio.coerceIn(0.72f, 1.38f)
+                        if (rawRatio.isFinite() && abs(rawRatio - 1f) > 0.0015f) {
+                            val boosted = rawRatio.pow(1.22f)
+                            val clampedFactor = boosted.coerceIn(0.55f, 1.85f)
                             onZoom(clampedFactor)
                             didZoom = true
                         }
@@ -383,7 +385,7 @@ private fun attachTouchController(
                         lastMultiX = cx
                         lastMultiY = cy
                     }
-                    if (didZoom || (lastPinchSpan < 20f && curSpan >= 20f)) {
+                    if (didZoom || (lastPinchSpan < 16f && curSpan >= 16f)) {
                         lastPinchSpan = curSpan
                     }
                     moved = true

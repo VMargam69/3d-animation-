@@ -486,9 +486,29 @@ private fun TransformInspectorContent(
     AxisSliderRow("Z", tr.rotation.z, -180f..180f, { onUpdateTransform(tr.copy(rotation = tr.rotation.copy(z = it))) }, unit = "°", defaultValue = 0f)
 
     Text("Scale", style = MaterialTheme.typography.labelLarge, color = TextPrimary)
-    AxisSliderRow("X", tr.scale.x, 0.1f..4f, { onUpdateTransform(tr.copy(scale = tr.scale.copy(x = it))) }, defaultValue = 1f)
-    AxisSliderRow("Y", tr.scale.y, 0.1f..4f, { onUpdateTransform(tr.copy(scale = tr.scale.copy(y = it))) }, defaultValue = 1f)
-    AxisSliderRow("Z", tr.scale.z, 0.1f..4f, { onUpdateTransform(tr.copy(scale = tr.scale.copy(z = it))) }, defaultValue = 1f)
+    val avgScale = ((tr.scale.x + tr.scale.y + tr.scale.z) / 3f).coerceIn(0.05f, 25f)
+    AxisSliderRow(
+        "All",
+        avgScale,
+        0.05f..25f,
+        { nextUniform ->
+            val ratio = (nextUniform / avgScale.coerceAtLeast(0.01f)).coerceIn(0.02f, 50f)
+            onUpdateTransform(
+                tr.copy(
+                    scale = Vec3(
+                        (tr.scale.x * ratio).coerceIn(0.01f, 100f),
+                        (tr.scale.y * ratio).coerceAtLeast(0.01f).coerceIn(0.01f, 100f),
+                        (tr.scale.z * ratio).coerceIn(0.01f, 100f)
+                    )
+                )
+            )
+        },
+        axisColor = ElectricIndigo,
+        defaultValue = 1f
+    )
+    AxisSliderRow("X", tr.scale.x, 0.05f..25f, { onUpdateTransform(tr.copy(scale = tr.scale.copy(x = it))) }, defaultValue = 1f)
+    AxisSliderRow("Y", tr.scale.y, 0.05f..25f, { onUpdateTransform(tr.copy(scale = tr.scale.copy(y = it))) }, defaultValue = 1f)
+    AxisSliderRow("Z", tr.scale.z, 0.05f..25f, { onUpdateTransform(tr.copy(scale = tr.scale.copy(z = it))) }, defaultValue = 1f)
 
     Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
         OutlinedButton(

@@ -62,12 +62,21 @@ class ViewportNavigationAndPickingTest {
 
     @Test
     fun gizmoScale_staysConstantRelativeToDistanceAndClampsCleanly() {
+        assertTrue("MIN_CAMERA_DISTANCE should support macro zoom <= 0.2m", SceneViewportPicker.MIN_CAMERA_DISTANCE <= 0.2f)
+        assertTrue("MAX_CAMERA_DISTANCE should support wide studio zoom >= 200m", SceneViewportPicker.MAX_CAMERA_DISTANCE >= 200f)
+        assertTrue("MIN_NODE_SCALE should support miniature scale <= 0.02x", SceneViewportPicker.MIN_NODE_SCALE <= 0.02f)
+        assertTrue("MAX_NODE_SCALE should support giant scale >= 50x", SceneViewportPicker.MAX_NODE_SCALE >= 50f)
+
+        val macroScale = SceneViewportPicker.computeGizmoScale(Vec3.ZERO, Vec3(0f, 0f, 0.15f))
         val nearScale = SceneViewportPicker.computeGizmoScale(Vec3.ZERO, Vec3(0f, 0f, 0.8f))
         val midScale = SceneViewportPicker.computeGizmoScale(Vec3.ZERO, Vec3(0f, 0f, 6.0f))
         val farScale = SceneViewportPicker.computeGizmoScale(Vec3.ZERO, Vec3(0f, 0f, 30.0f))
-        assertTrue("Near scale should clamp >= 0.42f, got $nearScale", nearScale >= 0.42f)
+        val maxScale = SceneViewportPicker.computeGizmoScale(Vec3.ZERO, Vec3(0f, 0f, 250.0f))
+        assertTrue("Macro scale should clamp >= 0.06f, got $macroScale", macroScale >= 0.06f)
+        assertTrue("Near scale ($nearScale) should exceed macro scale ($macroScale)", nearScale > macroScale)
         assertTrue("Mid scale ($midScale) should exceed near scale ($nearScale)", midScale > nearScale)
-        assertTrue("Far scale ($farScale) should clamp <= 3.4f", farScale in 3.39f..3.41f)
+        assertTrue("Far scale ($farScale) should exceed mid scale ($midScale)", farScale > midScale)
+        assertTrue("Max distance scale ($maxScale) should clamp <= 45.0f", maxScale in 44.9f..45.1f)
 
         val orthoScale = SceneViewportPicker.computeGizmoScale(
             gizmoOrigin = Vec3.ZERO,

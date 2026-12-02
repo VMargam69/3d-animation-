@@ -394,9 +394,9 @@ class StudioAppViewModel(application: Application) : AndroidViewModel(applicatio
             val move = right * (-dx * worldSpanH) + camUp * (dy * worldSpanH)
             val nextTarget = cam.target + move
             val clampedTarget = Vec3(
-                nextTarget.x.coerceIn(-120f, 120f),
-                nextTarget.y.coerceIn(-40f, 120f),
-                nextTarget.z.coerceIn(-120f, 120f)
+                nextTarget.x.coerceIn(-1000f, 1000f),
+                nextTarget.y.coerceIn(-250f, 500f),
+                nextTarget.z.coerceIn(-1000f, 1000f)
             )
             doc.copy(
                 viewportCamera = cam.copy(
@@ -413,7 +413,7 @@ class StudioAppViewModel(application: Application) : AndroidViewModel(applicatio
         if (!factor.isFinite() || factor <= 0.05f) return
         mutateScene(recordUndo = false) { doc ->
             val cam = doc.viewportCamera
-            val nextDist = (cam.distance / factor.coerceIn(0.6f, 1.6f))
+            val nextDist = (cam.distance / factor.coerceIn(0.55f, 1.85f))
                 .coerceIn(SceneViewportPicker.MIN_CAMERA_DISTANCE, SceneViewportPicker.MAX_CAMERA_DISTANCE)
             doc.copy(
                 viewportCamera = cam.copy(
@@ -455,7 +455,7 @@ class StudioAppViewModel(application: Application) : AndroidViewModel(applicatio
             val localBounds = sel.mesh?.computeLocalBounds()
             val (targetCenter, focusDist) = if (localBounds != null && st != null) {
                 val worldAabb = SceneViewportPicker.computeWorldAabbFrom8Corners(localBounds, st.worldMatrix)
-                worldAabb.center to (worldAabb.radius * 2.85f).coerceIn(1.6f, 32f)
+                worldAabb.center to (worldAabb.radius * 2.85f).coerceIn(0.35f, 200f)
             } else {
                 val origin = st?.let { Vec3(it.worldMatrix[12], it.worldMatrix[13], it.worldMatrix[14]) }
                     ?: sel.transform.position
@@ -2166,22 +2166,31 @@ class StudioAppViewModel(application: Application) : AndroidViewModel(applicatio
                 cur.copy(rotation = cur.rotation + dRot)
             }
             tool == TransformTool.SCALE -> {
-                // Project along the dragged world axis so outward drag ALWAYS scales up from any orbit angle
+                // Proportional (exponential) scaling normalized by camera distance so scaling feels
+                // silky and predictable from 0.01x miniature props up to 100x giant characters!
                 val axisDelta = when (axis) {
                     GizmoAxisHit.X -> worldDelta.x
                     GizmoAxisHit.Y -> worldDelta.y
                     GizmoAxisHit.Z -> worldDelta.z
-                    else -> (dpDx - dpDy) * 0.012f
+                    else -> (dpDx - dpDy) * 0.015f
                 }
-                val scaleStep = (axisDelta * 0.85f).coerceIn(-0.45f, 0.45f)
+                val camDist = ui.scene.viewportCamera.distance.coerceIn(
+                    SceneViewportPicker.MIN_CAMERA_DISTANCE,
+                    SceneViewportPicker.MAX_CAMERA_DISTANCE
+                )
+                val refSpan = (camDist * 0.22f).coerceAtLeast(0.18f)
+                val logStep = (axisDelta / refSpan).coerceIn(-0.45f, 0.45f)
+                val mult = kotlin.math.exp(logStep)
+                val minS = SceneViewportPicker.MIN_NODE_SCALE
+                val maxS = SceneViewportPicker.MAX_NODE_SCALE
                 val nextScale = when (axis) {
-                    GizmoAxisHit.X -> Vec3((cur.scale.x + scaleStep).coerceIn(0.1f, 8f), cur.scale.y, cur.scale.z)
-                    GizmoAxisHit.Y -> Vec3(cur.scale.x, (cur.scale.y + scaleStep).coerceIn(0.1f, 8f), cur.scale.z)
-                    GizmoAxisHit.Z -> Vec3(cur.scale.x, cur.scale.y, (cur.scale.z + scaleStep).coerceIn(0.1f, 8f))
+                    GizmoAxisHit.X -> Vec3((cur.scale.x * mult).coerceIn(minS, maxS), cur.scale.y, cur.scale.z)
+                    GizmoAxisHit.Y -> Vec3(cur.scale.x, (cur.scale.y * mult).coerceIn(minS, maxS), cur.scale.z)
+                    GizmoAxisHit.Z -> Vec3(cur.scale.x, cur.scale.y, (cur.scale.z * mult).coerceIn(minS, maxS))
                     else -> Vec3(
-                        (cur.scale.x + scaleStep).coerceIn(0.1f, 8f),
-                        (cur.scale.y + scaleStep).coerceIn(0.1f, 8f),
-                        (cur.scale.z + scaleStep).coerceIn(0.1f, 8f)
+                        (cur.scale.x * mult).coerceIn(minS, maxS),
+                        (cur.scale.y * mult).coerceIn(minS, maxS),
+                        (cur.scale.z * mult).coerceIn(minS, maxS)
                     )
                 }
                 cur.copy(scale = nextScale)

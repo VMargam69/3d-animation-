@@ -181,12 +181,14 @@ class SceneViewportPicker {
             val dist = cam.distance.coerceIn(MIN_CAMERA_DISTANCE, MAX_CAMERA_DISTANCE)
             val eye = Math3D.orbitCameraPosition(cam.target, yaw, pitch, dist)
             setLookAt(viewOut, eye, cam.target, Vec3(0f, 1f, 0f))
+            val dynamicNear = (dist * 0.01f).coerceIn(0.015f, 0.5f)
+            val dynamicFar = maxOf(CAMERA_FAR, dist * 8f).coerceIn(360f, 2400f)
             if (cam.orthographic) {
-                val halfH = (dist * ORTHO_HALF_HEIGHT_FACTOR).coerceAtLeast(0.25f)
+                val halfH = (dist * ORTHO_HALF_HEIGHT_FACTOR).coerceAtLeast(0.06f)
                 val halfW = halfH * safeAspect
-                setOrtho(projOut, -halfW, halfW, -halfH, halfH, CAMERA_NEAR, CAMERA_FAR)
+                setOrtho(projOut, -halfW, halfW, -halfH, halfH, dynamicNear, dynamicFar)
             } else {
-                setPerspective(projOut, CAMERA_FOV_DEG, safeAspect, CAMERA_NEAR, CAMERA_FAR)
+                setPerspective(projOut, CAMERA_FOV_DEG, safeAspect, dynamicNear, dynamicFar)
             }
             eye
         }
@@ -469,7 +471,8 @@ class SceneViewportPicker {
             val ay = p1.second - p0.second
             val lenSq = ax * ax + ay * ay
             if (lenSq > 25f) {
-                val worldDist = ((deltaX * ax + deltaY * ay) / lenSq).coerceIn(-6f, 6f)
+                val maxStep = maxOf(6f, (anchorWorld - lastCameraPos).length() * 0.45f)
+                val worldDist = ((deltaX * ax + deltaY * ay) / lenSq).coerceIn(-maxStep, maxStep)
                 if (worldDist.isFinite()) return axisDir * worldDist
             }
         }
@@ -576,12 +579,15 @@ class SceneViewportPicker {
     }
 
     companion object {
-        const val MIN_CAMERA_DISTANCE = 0.65f
-        const val MAX_CAMERA_DISTANCE = 60f
+        const val MIN_CAMERA_DISTANCE = 0.15f
+        const val MAX_CAMERA_DISTANCE = 250f
         const val CAMERA_FOV_DEG = 45f
-        const val CAMERA_NEAR = 0.05f
-        const val CAMERA_FAR = 360f
+        const val CAMERA_NEAR = 0.02f
+        const val CAMERA_FAR = 1200f
         const val ORTHO_HALF_HEIGHT_FACTOR = 0.42f
+
+        const val MIN_NODE_SCALE = 0.01f
+        const val MAX_NODE_SCALE = 100f
 
         const val GIZMO_AXIS_LENGTH = 0.94f
         const val ROTATE_ARC_RADIUS_RATIO = 0.72f
@@ -687,7 +693,7 @@ class SceneViewportPicker {
             } else {
                 1.0f
             }
-            return (refDist * 0.19f * aspectFactor).coerceIn(0.42f, 3.4f)
+            return (refDist * 0.19f * aspectFactor).coerceIn(0.06f, 45.0f)
         }
 
         /**

@@ -365,7 +365,7 @@ fun FloatingTransformCoordinatePill(
                     onClick = {
                         val parsed = draftValue.trim().toFloatOrNull()
                         if (parsed != null) {
-                            val clamped = if (tool == TransformTool.SCALE) parsed.coerceIn(0.05f, 20f) else parsed
+                            val clamped = if (tool == TransformTool.SCALE) parsed.coerceIn(0.01f, 100f) else parsed
                             val nextVec = when (axis) {
                                 "X" -> Vec3(clamped, activeVec.y, activeVec.z)
                                 "Y" -> Vec3(activeVec.x, clamped, activeVec.z)

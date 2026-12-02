@@ -1675,7 +1675,7 @@ class GlSceneRenderer : GLSurfaceView.Renderer {
             val dy = (focusMaxY - focusMinY) * 0.5f
             val dz = (focusMaxZ - focusMinZ) * 0.5f
             val radius = sqrt(dx * dx + dy * dy + dz * dz)
-            orthoHalf = (radius * 1.18f).coerceIn(2.6f, 9.5f)
+            orthoHalf = (radius * 1.18f).coerceIn(2.6f, 28.0f)
         } else {
             centerX = 0f; centerY = 0.7f; centerZ = 0f
             orthoHalf = 6.5f
@@ -1835,8 +1835,8 @@ class GlSceneRenderer : GLSurfaceView.Renderer {
         GLES30.glPolygonOffset(1.0f, 1.0f)
 
         GLES30.glUseProgram(infiniteGridProgram)
-        val lodScaleDist = maxOf(camDistance, abs(camPos.y) * 1.15f).coerceIn(0.35f, 120f)
-        val planeExtent = (lodScaleDist * 6.5f).coerceIn(64f, 300f)
+        val lodScaleDist = maxOf(camDistance, abs(camPos.y) * 1.15f).coerceIn(0.15f, 300f)
+        val planeExtent = (lodScaleDist * 6.5f).coerceIn(48f, 900f)
         val snapX = kotlin.math.floor(camPos.x.toDouble()).toFloat()
         val snapZ = kotlin.math.floor(camPos.z.toDouble()).toFloat()
         GLES30.glUniform2f(uGridSnapOriginXZ, snapX, snapZ)
@@ -2233,12 +2233,14 @@ class GlSceneRenderer : GLSurfaceView.Renderer {
         val eye = Math3D.orbitCameraPosition(cam.target, yaw, pitch, dist)
         Matrix.setLookAtM(viewMat, 0, eye.x, eye.y, eye.z, cam.target.x, cam.target.y, cam.target.z, 0f, 1f, 0f)
 
+        val dynamicNear = (dist * 0.01f).coerceIn(0.015f, 0.5f)
+        val dynamicFar = maxOf(SceneViewportPicker.CAMERA_FAR, dist * 8f).coerceIn(360f, 2400f)
         if (cam.orthographic) {
-            val halfH = (dist * SceneViewportPicker.ORTHO_HALF_HEIGHT_FACTOR).coerceAtLeast(0.25f)
+            val halfH = (dist * SceneViewportPicker.ORTHO_HALF_HEIGHT_FACTOR).coerceAtLeast(0.06f)
             val halfW = halfH * aspect
-            Matrix.orthoM(projMat, 0, -halfW, halfW, -halfH, halfH, SceneViewportPicker.CAMERA_NEAR, SceneViewportPicker.CAMERA_FAR)
+            Matrix.orthoM(projMat, 0, -halfW, halfW, -halfH, halfH, dynamicNear, dynamicFar)
         } else {
-            Matrix.perspectiveM(projMat, 0, SceneViewportPicker.CAMERA_FOV_DEG, aspect, SceneViewportPicker.CAMERA_NEAR, SceneViewportPicker.CAMERA_FAR)
+            Matrix.perspectiveM(projMat, 0, SceneViewportPicker.CAMERA_FOV_DEG, aspect, dynamicNear, dynamicFar)
         }
         return eye
     }
