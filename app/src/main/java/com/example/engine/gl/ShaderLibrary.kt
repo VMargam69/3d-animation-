@@ -159,30 +159,36 @@ void main() {
     float xAxisMask = (1.0 - clamp(abs(xz.y) / (fw.y * 1.25), 0.0, 1.0)) * (1.0 - smoothstep(1.2, 5.5, abs(xz.x)));
     float zAxisMask = (1.0 - clamp(abs(xz.x) / (fw.x * 1.25), 0.0, 1.0)) * (1.0 - smoothstep(1.2, 5.5, abs(xz.y)));
 
-    vec3 gridCol = vec3(0.42, 0.42, 0.43);
-    float gridAlpha = majorLine * 0.28 * masterFade;
+    vec3 gridCol = vec3(0.45, 0.45, 0.47);
+    float gridAlpha = majorLine * 0.34 * masterFade;
 
     vec3 lineCol = gridCol;
     float lineAlpha = gridAlpha;
     if (xAxisMask > 0.01) {
-        float a = xAxisMask * 0.42 * masterFade;
+        float a = xAxisMask * 0.46 * masterFade;
         lineCol = mix(lineCol, vec3(0.76, 0.32, 0.32), clamp(xAxisMask * 0.85, 0.0, 1.0));
         lineAlpha = max(lineAlpha, a);
     }
     if (zAxisMask > 0.01) {
-        float a = zAxisMask * 0.42 * masterFade;
+        float a = zAxisMask * 0.46 * masterFade;
         lineCol = mix(lineCol, vec3(0.32, 0.48, 0.82), clamp(zAxisMask * 0.85, 0.0, 1.0));
         lineAlpha = max(lineAlpha, a);
     }
 
-    // Soft grounded contact shadow cast by selected props & characters onto the studio floor
-    float floorShadow = sampleFloorShadow(vLightSpacePos) * 0.26 * radialFade;
+    // Subtle translucent 3D floor veil: invisible over the matching dark studio canvas,
+    // while giving meshes submerged below Y=0 an unmistakable 3D under-grid depth cue
+    float floorVeilAlpha = 0.24 * masterFade;
 
-    // Composite shadow darkness + anti-aliased grid lines over seamless studio canvas
-    float outAlpha = clamp(max(lineAlpha, floorShadow), 0.0, 1.0);
+    // Soft grounded contact shadow cast by selected props & characters onto the studio floor
+    float floorShadow = sampleFloorShadow(vLightSpacePos) * 0.28 * radialFade;
+
+    // Composite floor veil + grounded shadow darkness + crisp anti-aliased 3D grid lines
+    float baseAlpha = max(floorVeilAlpha, floorShadow);
+    float outAlpha = clamp(max(lineAlpha, baseAlpha), 0.0, 1.0);
     if (outAlpha < 0.004) discard;
-    vec3 shadowCol = uBgColor * 0.32;
-    vec3 finalCol = mix(shadowCol, lineCol, clamp(lineAlpha / max(outAlpha, 0.001), 0.0, 1.0));
+    vec3 shadowCol = uBgColor * 0.30;
+    vec3 baseCol = mix(uBgColor, shadowCol, clamp(floorShadow / max(baseAlpha, 0.001), 0.0, 1.0));
+    vec3 finalCol = mix(baseCol, lineCol, clamp(lineAlpha / max(outAlpha, 0.001), 0.0, 1.0));
     fragColor = vec4(finalCol, outAlpha);
 }
 """

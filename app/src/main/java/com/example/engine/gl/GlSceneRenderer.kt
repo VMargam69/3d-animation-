@@ -1285,15 +1285,6 @@ class GlSceneRenderer : GLSurfaceView.Renderer {
             aspect = aspect
         )
 
-        // 1. Infinite Anti-Aliased Studio Floor Grid + Grounded Shadow Receiver
-        if (cfg.showGrid && !forExport && litSky.showStudioGrid) {
-            drawInfiniteStudioGrid(
-                camPos = camPos,
-                bgHex = effectiveSky.preset.backdrop.groundHex,
-                useShadows = useShadows
-            )
-        }
-
         if (meshProgram == 0) return
 
         // 2. Bind shared PBR lighting, shadow, sky IBL, warm rim, and horizon fog uniforms
@@ -1428,6 +1419,20 @@ class GlSceneRenderer : GLSurfaceView.Renderer {
             }
             if (shadingInt != 2 && entry.state.facialState.active) {
                 drawProceduralFaceOverlay(entry.node, entry.state, resolveNodeShadingMode(shadingInt, entry.node.material))
+            }
+        }
+
+        // 3a-bis. Infinite Anti-Aliased 3D Studio Floor Grid + Grounded Shadow Receiver
+        // Drawn AFTER opaque meshes with hardware GL_DEPTH_TEST so objects above Y=0 cleanly
+        // occlude the grid while objects dragged below Y=0 physically sink THROUGH the 3D grid!
+        if (cfg.showGrid && !forExport && litSky.showStudioGrid) {
+            drawInfiniteStudioGrid(
+                camPos = camPos,
+                bgHex = effectiveSky.preset.backdrop.groundHex,
+                useShadows = useShadows
+            )
+            if (transparentDraws.isNotEmpty()) {
+                GLES30.glUseProgram(meshProgram)
             }
         }
 
@@ -1819,6 +1824,9 @@ class GlSceneRenderer : GLSurfaceView.Renderer {
         GLES30.glDisable(GLES30.GL_CULL_FACE)
         GLES30.glEnable(GLES30.GL_BLEND)
         GLES30.glBlendFunc(GLES30.GL_SRC_ALPHA, GLES30.GL_ONE_MINUS_SRC_ALPHA)
+        // Slight positive depth offset prevents Z-fighting with object bottom faces resting flush on Y=0
+        GLES30.glEnable(GLES30.GL_POLYGON_OFFSET_FILL)
+        GLES30.glPolygonOffset(1.0f, 1.0f)
 
         GLES30.glUseProgram(infiniteGridProgram)
         val snapX = kotlin.math.floor(camPos.x.toDouble()).toFloat()
@@ -1846,6 +1854,7 @@ class GlSceneRenderer : GLSurfaceView.Renderer {
         GLES30.glBindVertexArray(gridVao)
         GLES30.glDrawArrays(GLES30.GL_TRIANGLES, 0, gridVertexCount)
         GLES30.glBindVertexArray(0)
+        GLES30.glDisable(GLES30.GL_POLYGON_OFFSET_FILL)
         GLES30.glDepthMask(true)
     }
 

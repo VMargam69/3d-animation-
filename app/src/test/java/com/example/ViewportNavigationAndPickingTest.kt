@@ -368,22 +368,31 @@ class ViewportNavigationAndPickingTest {
         assertTrue("CW sweep delta should be finite and ~30 deg, got $degCw", degCw.isFinite() && abs(abs(degCw) - 30f) < 2.0f)
         assertTrue("CCW sweep delta should have opposite sign to CW ($degCw vs $degCcw)", degCw * degCcw < 0f)
 
-        // Screen labels project cleanly inside viewport bounds for Move, Rotate, and Scale
+        // Screen labels project cleanly inside viewport bounds AND tapping directly on X/Y/Z badges picks the axis
         val gizmoScale = SceneViewportPicker.computeGizmoScale(Vec3.ZERO, picker.lastCameraPos, viewportAspect = 1080f / 1920f)
         for (tool in listOf(TransformTool.MOVE, TransformTool.ROTATE, TransformTool.SCALE)) {
             val labels = picker.computeGizmoScreenLabels(basis, tool, gizmoScale)
             assertNotNull("X badge missing for $tool", labels.xPos)
             assertNotNull("Y badge missing for $tool", labels.yPos)
             assertNotNull("Z badge missing for $tool", labels.zPos)
-            assertTrue("X badge should be inside viewport", labels.xPos!!.first in 0f..1080f && labels.xPos!!.second in 0f..1920f)
-            assertTrue("Y badge should be inside viewport", labels.yPos!!.first in 0f..1080f && labels.yPos!!.second in 0f..1920f)
-            assertTrue("Z badge should be inside viewport", labels.zPos!!.first in 0f..1080f && labels.zPos!!.second in 0f..1920f)
+            val xPt = labels.xPos!!
+            val yPt = labels.yPos!!
+            val zPt = labels.zPos!!
+            assertTrue("X badge should be inside viewport", xPt.first in 0f..1080f && xPt.second in 0f..1920f)
+            assertTrue("Y badge should be inside viewport", yPt.first in 0f..1080f && yPt.second in 0f..1920f)
+            assertTrue("Z badge should be inside viewport", zPt.first in 0f..1080f && zPt.second in 0f..1920f)
+
+            val cfg = RenderConfig(scene = scene, selectedNodeId = "cube_rot", transformTool = tool, showGizmo = true)
+            assertEquals("Tapping X badge must pick X for $tool", GizmoAxisHit.X, picker.pickGizmoAxisAtScreenPoint(cfg, xPt.first, xPt.second))
+            assertEquals("Tapping Y badge must pick Y for $tool", GizmoAxisHit.Y, picker.pickGizmoAxisAtScreenPoint(cfg, yPt.first, yPt.second))
+            assertEquals("Tapping Z badge must pick Z for $tool", GizmoAxisHit.Z, picker.pickGizmoAxisAtScreenPoint(cfg, zPt.first, zPt.second))
         }
         val selectLabels = picker.computeGizmoScreenLabels(basis, TransformTool.SELECT, gizmoScale)
         assertNull(selectLabels.xPos)
 
-        // Verify silky studio cyclorama anti-banding dithering is present in sky & live mesh shaders
+        // Verify silky studio cyclorama anti-banding dithering and 3D floor veil are present
         assertTrue(ShaderLibrary.SKY_FRAGMENT_SHADER.contains("dither"))
         assertTrue(ShaderLibrary.MESH_FRAGMENT_SHADER.contains("dither"))
+        assertTrue(ShaderLibrary.INFINITE_GRID_FRAGMENT_SHADER.contains("floorVeilAlpha"))
     }
 }

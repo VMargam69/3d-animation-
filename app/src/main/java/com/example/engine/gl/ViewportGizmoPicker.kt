@@ -263,6 +263,11 @@ class SceneViewportPicker {
                         val d = Math3D.raySphereHitDistance(ray, pt, hitRadius * 1.08f)
                         if (d != null && d < bestArc) bestArc = d
                     }
+                    // Direct hit check on the floating X/Y/Z arc badge anchor so tapping the badge works immediately
+                    val badgeAnchor = gizmoOrigin + (uFace + vFace) * (rad * 1.11f * 0.70710677f)
+                    Math3D.raySphereHitDistance(ray, badgeAnchor, hitRadius * 1.12f)?.let { d ->
+                        if (d < bestArc) bestArc = d
+                    }
                     if (bestArc.isFinite()) return bestArc
 
                     // Full-ring fallback so oblique touches around the rotation circle still pick accurately
@@ -285,10 +290,11 @@ class SceneViewportPicker {
             } else {
                 fun axisHit(dir: Vec3): Float {
                     var best = Float.POSITIVE_INFINITY
-                    val fracs = floatArrayOf(0.38f, 0.58f, 0.78f, 0.96f)
+                    // Includes 1.07f tip-badge position so tapping directly on the X/Y/Z badge grabs the gizmo
+                    val fracs = floatArrayOf(0.36f, 0.56f, 0.76f, 0.94f, 1.07f)
                     for (f in fracs) {
                         val pt = gizmoOrigin + dir * (axisLen * f)
-                        val r = if (f >= 0.72f) hitRadius else hitRadius * 0.82f
+                        val r = if (f >= 0.72f) hitRadius * 1.06f else hitRadius * 0.82f
                         val d = Math3D.raySphereHitDistance(ray, pt, r)
                         if (d != null && d < best) best = d
                     }
@@ -544,7 +550,7 @@ class SceneViewportPicker {
         if (tool == TransformTool.SELECT) return GizmoScreenLabels(viewportW = viewportW, viewportH = viewportH)
         val len = GIZMO_AXIS_LENGTH * gizmoScale
         return if (tool == TransformTool.ROTATE) {
-            val rad = len * ROTATE_ARC_RADIUS_RATIO * 1.18f
+            val rad = len * ROTATE_ARC_RADIUS_RATIO * 1.11f
             val (sx, sy, sz) = computeCameraOctantSigns(basis.origin, lastCameraPos, basis)
             val mid = 0.70710677f
             val xPt = basis.origin + (basis.yAxis * sy + basis.zAxis * sz) * (rad * mid)
@@ -558,7 +564,7 @@ class SceneViewportPicker {
                 viewportH = viewportH
             )
         } else {
-            val tipReach = if (tool == TransformTool.SCALE) len * 1.06f else len * 1.12f
+            val tipReach = if (tool == TransformTool.SCALE) len * 1.03f else len * 1.07f
             GizmoScreenLabels(
                 xPos = projectWorldToScreen(basis.origin + basis.xAxis * tipReach, viewMatrix, projMatrix),
                 yPos = projectWorldToScreen(basis.origin + basis.yAxis * tipReach, viewMatrix, projMatrix),

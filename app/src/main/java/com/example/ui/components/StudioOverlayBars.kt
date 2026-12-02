@@ -4,6 +4,7 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -116,9 +117,9 @@ fun FloatingGizmoAxisLabelsOverlay(
 ) {
     if (tool != TransformTool.MOVE && tool != TransformTool.ROTATE && tool != TransformTool.SCALE) return
     val density = LocalDensity.current
-    val badgeSizeDp = 22.dp
+    val badgeSizeDp = 16.dp
     val badgeHalfPx = with(density) { (badgeSizeDp / 2f).toPx() }
-    val marginPx = with(density) { 16.dp.toPx() }
+    val marginPx = with(density) { 12.dp.toPx() }
 
     BoxWithConstraints(modifier = modifier.fillMaxSize()) {
         val boxW = constraints.maxWidth.toFloat().coerceAtLeast(1f)
@@ -152,14 +153,14 @@ fun FloatingGizmoAxisLabelsOverlay(
             val isThisActive = activeAxis == axis
 
             val targetScale = when {
-                isThisActive -> 1.24f
-                hasActive -> 0.88f
+                isThisActive -> 1.18f
+                hasActive -> 0.86f
                 else -> 1.0f
             }
             val targetAlpha = when {
                 isThisActive -> 1.0f
                 hasActive -> 0.34f
-                else -> 0.94f
+                else -> 0.92f
             }
             val animScale by animateFloatAsState(
                 targetValue = targetScale,
@@ -172,14 +173,9 @@ fun FloatingGizmoAxisLabelsOverlay(
                 label = "gizmo_badge_alpha_$letter"
             )
 
-            Surface(
-                shape = CircleShape,
-                color = if (isThisActive) accent else Color(0xD9151821),
-                border = BorderStroke(
-                    width = if (isThisActive) 1.75.dp else 1.35.dp,
-                    color = if (isThisActive) Color.White.copy(alpha = 0.92f) else accent.copy(alpha = 0.92f)
-                ),
-                shadowElevation = if (isThisActive) 8.dp else 3.dp,
+            // Plain Box (never Material3 Surface) so touches pass straight through to the 3D gizmo underneath
+            Box(
+                contentAlignment = Alignment.Center,
                 modifier = Modifier
                     .offset {
                         IntOffset(
@@ -193,21 +189,29 @@ fun FloatingGizmoAxisLabelsOverlay(
                         this.scaleY = animScale
                         this.alpha = animAlpha
                     }
+                    .background(
+                        color = if (isThisActive) accent else Color(0xD6141720),
+                        shape = CircleShape
+                    )
+                    .border(
+                        width = if (isThisActive) 1.35.dp else 1.0.dp,
+                        color = if (isThisActive) Color.White.copy(alpha = 0.92f) else accent.copy(alpha = 0.92f),
+                        shape = CircleShape
+                    )
                     .testTag(tag)
             ) {
-                Box(contentAlignment = Alignment.Center) {
-                    Text(
-                        text = letter,
-                        style = MaterialTheme.typography.labelSmall.copy(
-                            fontFamily = MonoFontFamily,
-                            fontWeight = FontWeight.ExtraBold,
-                            fontSize = 11.sp,
-                            letterSpacing = 0.sp
-                        ),
-                        color = if (isThisActive) Color(0xFF0A0C12) else Color.White,
-                        maxLines = 1
-                    )
-                }
+                Text(
+                    text = letter,
+                    style = MaterialTheme.typography.labelSmall.copy(
+                        fontFamily = MonoFontFamily,
+                        fontWeight = FontWeight.ExtraBold,
+                        fontSize = 9.sp,
+                        lineHeight = 9.sp,
+                        letterSpacing = 0.sp
+                    ),
+                    color = if (isThisActive) Color(0xFF0A0C12) else Color.White,
+                    maxLines = 1
+                )
             }
         }
 
