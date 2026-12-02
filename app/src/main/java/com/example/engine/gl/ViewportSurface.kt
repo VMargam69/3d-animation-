@@ -77,6 +77,7 @@ fun ViewportSurface(
     val latestDoubleTap by rememberUpdatedState(onDoubleTapFocus)
     val latestGestureHint by rememberUpdatedState(onGestureHintChanged)
     val latestConfig by rememberUpdatedState(renderConfig)
+    val latestPlaying by rememberUpdatedState(isPlaying)
     val lifecycleOwner = LocalLifecycleOwner.current
 
     val glRenderer = remember { GlSceneRenderer() }
@@ -127,7 +128,17 @@ fun ViewportSurface(
                     getConfig = { latestConfig },
                     getLiveCamera = { glRenderer.liveCameraOverride ?: latestConfig.scene.viewportCamera },
                     setLiveCamera = { cam -> glRenderer.liveCameraOverride = cam },
-                    setCameraGestureActive = { active -> isCameraGestureActive.set(active) },
+                    setCameraGestureActive = { active ->
+                        val prev = isCameraGestureActive.getAndSet(active)
+                        if (prev != active) {
+                            renderMode = if (active || latestPlaying) {
+                                GLSurfaceView.RENDERMODE_CONTINUOUSLY
+                            } else {
+                                GLSurfaceView.RENDERMODE_WHEN_DIRTY
+                            }
+                            if (!active) requestRender()
+                        }
+                    },
                     hasDirectCameraCommit = { latestCommitCamera != null },
                     onCommitCamera = { cam -> latestCommitCamera?.invoke(cam) },
                     pickGizmoAxis = { x, y -> glRenderer.pickGizmoAxisAtScreenPoint(x, y) },
@@ -170,12 +181,15 @@ fun ViewportSurface(
                     glRenderer.liveCameraOverride = null
                 }
             }
-            view.renderMode = if (isPlaying) {
+            val shouldBeContinuous = isPlaying || isCameraGestureActive.get()
+            view.renderMode = if (shouldBeContinuous) {
                 GLSurfaceView.RENDERMODE_CONTINUOUSLY
             } else {
                 GLSurfaceView.RENDERMODE_WHEN_DIRTY
             }
-            view.requestRender()
+            if (!shouldBeContinuous) {
+                view.requestRender()
+            }
         }
     )
 }
@@ -265,7 +279,8 @@ private fun attachTouchController(
     val density = view.resources.displayMetrics.density.coerceAtLeast(1f)
     val touchSlop = ViewConfiguration.get(view.context).scaledTouchSlop.toFloat().coerceIn(8f * density, 24f * density)
     val doubleTapRadiusPx = 38f * density
-    val minPinchSpanPx = 10f * density
+    // Small safe denominator floor so pinching fingers tightly together NEVER freezes or locks zoom
+    val minPinchSpanPx = 4f * density
 
     var lastX = 0f
     var lastY = 0f
@@ -273,8 +288,9 @@ private fun attachTouchController(
     var downY = 0f
     var lastMultiX = 0f
     var lastMultiY = 0f
-    var lastPinchSpan = 0f
-    var smoothedPinchSpan = 0f
+    var pinchAnchorSpan = 0f
+    var pinchAnchorDistance = 5.4f
+    var lastFallbackSpan = 0f
     var pinchPointerId0 = -1
     var pinchPointerId1 = -1
     var moved = false
@@ -333,9 +349,14 @@ private fun attachTouchController(
         }
         pinchPointerId0 = id0
         pinchPointerId1 = id1
-        val span = if (id0 != -1 && id1 != -1) hypot(x1 - x0, y1 - y0) else 0f
-        lastPinchSpan = span
-        smoothedPinchSpan = span
+        val rawSpan = if (id0 != -1 && id1 != -1) hypot(x1 - x0, y1 - y0) else 0f
+        val safeSpan = if (rawSpan > 0f) maxOf(rawSpan, minPinchSpanPx) else 0f
+        pinchAnchorSpan = safeSpan
+        lastFallbackSpan = safeSpan
+        pinchAnchorDistance = (liveGestureCam ?: getLiveCamera()).distance.coerceIn(
+            SceneViewportPicker.MIN_CAMERA_DISTANCE,
+            SceneViewportPicker.MAX_CAMERA_DISTANCE
+        )
     }
 
     fun currentTrackedPinchSpan(ev: MotionEvent): Float {
@@ -346,7 +367,7 @@ private fun attachTouchController(
             hypot(ev.getX(idx1) - ev.getX(idx0), ev.getY(idx1) - ev.getY(idx0))
         } else {
             resetPinchPointers(ev)
-            lastPinchSpan
+            pinchAnchorSpan
         }
     }
 
@@ -372,8 +393,8 @@ private fun attachTouchController(
                 maxPointersInGesture = 1
                 gestureUndoPushed = false
                 ikSelectedInGesture = false
-                lastPinchSpan = 0f
-                smoothedPinchSpan = 0f
+                pinchAnchorSpan = 0f
+                lastFallbackSpan = 0f
                 pinchPointerId0 = ev.getPointerId(0)
                 pinchPointerId1 = -1
                 liveGestureCam = null
@@ -433,12 +454,11 @@ private fun attachTouchController(
                 val (cx, cy) = pointerCentroid(ev)
                 lastMultiX = cx
                 lastMultiY = cy
-                resetPinchPointers(ev)
                 moved = true
                 if (hasDirectCameraCommit()) {
                     ensureLiveCamera()
                 }
-                // Keep hint stable throughout multi-touch gesture to avoid mid-pinch Compose recompositions
+                resetPinchPointers(ev)
                 emitHint(if (pointerCount >= 3) "Pan • 3-Finger Drag" else "Pinch Zoom / Pan")
             }
 
@@ -447,72 +467,76 @@ private fun attachTouchController(
                     maxPointersInGesture = maxOf(maxPointersInGesture, pointerCount)
                     val (cx, cy) = pointerCentroid(ev)
                     val rawSpan = currentTrackedPinchSpan(ev)
-                    val curSpan = if (smoothedPinchSpan <= 0f || rawSpan <= 0f) {
-                        rawSpan
-                    } else {
-                        // Gentle 25% low-pass suppresses 120Hz capacitive jitter with <3ms latency
-                        smoothedPinchSpan * 0.25f + rawSpan * 0.75f
-                    }
-                    smoothedPinchSpan = curSpan
+                    val safeCurSpan = maxOf(rawSpan, minPinchSpanPx)
 
                     val dx = cx - lastMultiX
                     val dy = cy - lastMultiY
-                    val viewW = view.width.coerceAtLeast(1).toFloat()
                     val viewH = view.height.coerceAtLeast(1).toFloat()
 
-                    var zoomFactor = 1f
-                    var didZoom = false
-                    var normPanX = 0f
-                    var normPanY = 0f
-                    var didPan = false
-
-                    // 1. Direct zero-lag Focal-Point Pinch-to-Zoom (2 fingers) with smooth exponential gain
-                    if (pointerCount == 2 && lastPinchSpan >= minPinchSpanPx && curSpan >= minPinchSpanPx) {
-                        val rawRatio = curSpan / lastPinchSpan
-                        if (rawRatio.isFinite() && abs(rawRatio - 1f) > 0.0012f) {
-                            zoomFactor = rawRatio.pow(1.28f).coerceIn(0.35f, 2.85f)
-                            didZoom = true
-                        }
-                    }
-
-                    // 2. Simultaneous 1:1 Screen-Plane Normalized Pan (2 or 3 fingers)
                     val moveDist = hypot(dx, dy)
-                    if (moveDist > 0.5f) {
-                        normPanX = (dx / viewH).coerceIn(-0.6f, 0.6f)
-                        normPanY = (dy / viewH).coerceIn(-0.6f, 0.6f)
-                        didPan = true
-                    }
+                    val didPan = moveDist > 0.5f
+                    val normPanX = if (didPan) (dx / viewH).coerceIn(-0.6f, 0.6f) else 0f
+                    val normPanY = if (didPan) (dy / viewH).coerceIn(-0.6f, 0.6f) else 0f
 
-                    if (didZoom || didPan) {
-                        if (hasDirectCameraCommit()) {
-                            // Zero-lag direct OpenGL fast path: updates renderer immediately with ZERO Compose recomposition!
-                            val normFocusX = (cx - viewW * 0.5f) / viewH
-                            val normFocusY = (cy - viewH * 0.5f) / viewH
-                            val updated = ViewportCameraMath.applyPinchZoomAndPan(
-                                cam = ensureLiveCamera(),
-                                zoomFactor = zoomFactor,
-                                normFocusX = normFocusX,
-                                normFocusY = normFocusY,
+                    if (hasDirectCameraCommit()) {
+                        val curCam = ensureLiveCamera()
+                        if (pinchAnchorSpan <= 0f) {
+                            pinchAnchorSpan = safeCurSpan
+                            pinchAnchorDistance = curCam.distance
+                        }
+                        var targetDist = curCam.distance
+                        var didZoom = false
+                        if (pointerCount == 2) {
+                            val res = ViewportCameraMath.computeAnchoredPinchDistance(
+                                anchorDistance = pinchAnchorDistance,
+                                anchorSpanPx = pinchAnchorSpan,
+                                currentSpanPx = safeCurSpan,
+                                minSpanPx = minPinchSpanPx
+                            )
+                            targetDist = res.distance
+                            didZoom = abs(targetDist - curCam.distance) > 1e-4f
+                            // Auto re-anchor whenever clamped at MIN/MAX zoom OR fingers pinch tightly closed
+                            // so reversing direction responds on the VERY FIRST millimeter with zero dead zone!
+                            if (res.hitClamp || rawSpan < minPinchSpanPx) {
+                                pinchAnchorSpan = safeCurSpan
+                                pinchAnchorDistance = res.distance
+                            }
+                        }
+                        if (didZoom || didPan) {
+                            val updated = ViewportCameraMath.applyDistanceAndPan(
+                                cam = curCam,
+                                targetDistance = targetDist,
                                 normPanX = normPanX,
                                 normPanY = normPanY
                             )
                             liveGestureCam = updated
                             liveCameraDirty = true
+                            // Atomic volatile write — GLSurfaceView runs VSync-locked RENDERMODE_CONTINUOUSLY
+                            // during active camera gestures, so zero requestRender() lock contention!
                             setLiveCamera(updated)
-                        } else {
-                            if (didZoom) onZoom(zoomFactor)
-                            if (didPan) onPan(normPanX, normPanY)
+                            if (didPan) {
+                                lastMultiX = cx
+                                lastMultiY = cy
+                            }
+                        }
+                    } else {
+                        var didZoom = false
+                        if (pointerCount == 2 && lastFallbackSpan >= minPinchSpanPx) {
+                            val rawRatio = safeCurSpan / lastFallbackSpan
+                            if (rawRatio.isFinite() && abs(rawRatio - 1f) > 0.0015f) {
+                                onZoom(rawRatio.pow(ViewportCameraMath.PINCH_EXPONENT).coerceIn(0.35f, 2.85f))
+                                lastFallbackSpan = safeCurSpan
+                                didZoom = true
+                            }
+                        } else if (pointerCount == 2) {
+                            lastFallbackSpan = safeCurSpan
                         }
                         if (didPan) {
+                            onPan(normPanX, normPanY)
                             lastMultiX = cx
                             lastMultiY = cy
                         }
-                        if (didZoom || (lastPinchSpan < minPinchSpanPx && curSpan >= minPinchSpanPx)) {
-                            lastPinchSpan = curSpan
-                        }
-                        requestRender()
-                    } else if (lastPinchSpan < minPinchSpanPx && curSpan >= minPinchSpanPx) {
-                        lastPinchSpan = curSpan
+                        if (didZoom || didPan) requestRender()
                     }
                     moved = true
                 } else if (pointerCount == 1 && maxPointersInGesture == 1) {
@@ -594,9 +618,9 @@ private fun attachTouchController(
                                 setLiveCamera(updated)
                             } else {
                                 onOrbit(-dpDx * 0.52f, dpDy * 0.44f)
+                                requestRender()
                             }
                             emitHint("Orbit • 1-Finger Drag")
-                            requestRender()
                         }
                     }
                     lastX = ev.x
@@ -617,8 +641,8 @@ private fun attachTouchController(
                     val remainingIdx = if (upIndex == 0) 1 else 0
                     lastX = ev.getX(remainingIdx)
                     lastY = ev.getY(remainingIdx)
-                    lastPinchSpan = 0f
-                    smoothedPinchSpan = 0f
+                    pinchAnchorSpan = 0f
+                    lastFallbackSpan = 0f
                     pinchPointerId0 = ev.getPointerId(remainingIdx)
                     pinchPointerId1 = -1
                 }
@@ -638,8 +662,8 @@ private fun attachTouchController(
                 onActiveAxisChanged(GizmoAxisHit.NONE)
                 gestureUndoPushed = false
                 ikSelectedInGesture = false
-                lastPinchSpan = 0f
-                smoothedPinchSpan = 0f
+                pinchAnchorSpan = 0f
+                lastFallbackSpan = 0f
                 pinchPointerId0 = -1
                 pinchPointerId1 = -1
                 commitLiveCameraIfNeeded()

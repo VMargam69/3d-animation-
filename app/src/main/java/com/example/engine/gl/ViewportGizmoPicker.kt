@@ -124,18 +124,24 @@ class SceneViewportPicker {
     @Volatile
     var viewportH: Int = 1
 
+    private val snapshotViewA = Math3D.identity()
+    private val snapshotViewB = Math3D.identity()
+    private val snapshotProjA = Math3D.identity()
+    private val snapshotProjB = Math3D.identity()
+    private var snapshotToggle = false
+
     @Volatile
-    var lastViewMatrix: FloatArray = Math3D.identity()
+    var lastViewMatrix: FloatArray = snapshotViewA
         private set
     @Volatile
-    var lastProjMatrix: FloatArray = Math3D.identity()
+    var lastProjMatrix: FloatArray = snapshotProjA
         private set
     @Volatile
     var lastCameraPos: Vec3 = Vec3(0f, 2f, 6f)
 
     /**
-     * Atomically swaps camera snapshots from the GL thread so UI-thread touch picking
-     * never observes half-copied matrices.
+     * Atomically swaps pre-allocated double-buffered camera snapshots from the GL thread
+     * (zero heap allocations per frame) so UI-thread touch picking never observes torn matrices.
      */
     fun updateCameraSnapshot(
         viewMatrix: FloatArray,
@@ -146,8 +152,13 @@ class SceneViewportPicker {
     ) {
         viewportW = width.coerceAtLeast(1)
         viewportH = height.coerceAtLeast(1)
-        lastViewMatrix = viewMatrix.copyOf()
-        lastProjMatrix = projMatrix.copyOf()
+        val nextView = if (snapshotToggle) snapshotViewA else snapshotViewB
+        val nextProj = if (snapshotToggle) snapshotProjA else snapshotProjB
+        snapshotToggle = !snapshotToggle
+        System.arraycopy(viewMatrix, 0, nextView, 0, 16)
+        System.arraycopy(projMatrix, 0, nextProj, 0, 16)
+        lastViewMatrix = nextView
+        lastProjMatrix = nextProj
         lastCameraPos = cameraPos
     }
 
@@ -181,10 +192,10 @@ class SceneViewportPicker {
             val dist = cam.distance.coerceIn(MIN_CAMERA_DISTANCE, MAX_CAMERA_DISTANCE)
             val eye = Math3D.orbitCameraPosition(cam.target, yaw, pitch, dist)
             setLookAt(viewOut, eye, cam.target, Vec3(0f, 1f, 0f))
-            val dynamicNear = (dist * 0.006f).coerceIn(0.005f, 1.5f)
-            val dynamicFar = maxOf(CAMERA_FAR, dist * 9f).coerceIn(360f, 9500f)
+            val dynamicNear = (dist * 0.008f).coerceIn(0.015f, 0.5f)
+            val dynamicFar = maxOf(CAMERA_FAR, dist * 8f).coerceIn(360f, 2400f)
             if (cam.orthographic) {
-                val halfH = (dist * ORTHO_HALF_HEIGHT_FACTOR).coerceAtLeast(0.02f)
+                val halfH = (dist * ORTHO_HALF_HEIGHT_FACTOR).coerceAtLeast(0.06f)
                 val halfW = halfH * safeAspect
                 setOrtho(projOut, -halfW, halfW, -halfH, halfH, dynamicNear, dynamicFar)
             } else {
@@ -670,11 +681,11 @@ class SceneViewportPicker {
     }
 
     companion object {
-        const val MIN_CAMERA_DISTANCE = 0.05f
-        const val MAX_CAMERA_DISTANCE = 1000f
+        const val MIN_CAMERA_DISTANCE = 0.25f
+        const val MAX_CAMERA_DISTANCE = 200f
         const val CAMERA_FOV_DEG = 45f
-        const val CAMERA_NEAR = 0.01f
-        const val CAMERA_FAR = 2000f
+        const val CAMERA_NEAR = 0.02f
+        const val CAMERA_FAR = 1200f
         const val ORTHO_HALF_HEIGHT_FACTOR = 0.42f
 
         const val MIN_NODE_SCALE = 0.01f
@@ -784,7 +795,7 @@ class SceneViewportPicker {
             } else {
                 1.0f
             }
-            return (refDist * 0.19f * aspectFactor).coerceIn(0.02f, 160.0f)
+            return (refDist * 0.19f * aspectFactor).coerceIn(0.06f, 45.0f)
         }
 
         /**
@@ -898,15 +909,57 @@ class SceneViewportPicker {
 /**
  * Pure-Kotlin, zero-allocation viewport camera navigation math shared between the real-time
  * OpenGL touch fast-path ([ViewportSurface]) and [com.example.viewmodel.StudioAppViewModel].
- * Supports 1:1 focal-point pinch-to-zoom (keeps the 3D floor/object point directly under the
- * user's fingers pinned while zooming), simultaneous 1:1 screen-plane pan, and density-normalized orbit
- * across the full 0.05m (macro) .. 1000m (aerial) studio range.
+ *
+ * Uses Blender/Prisma3D reversible orbit-target zoom + simultaneous 1:1 screen-plane pan so
+ * pinching to max zoom-in or max zoom-out NEVER launches [target] into empty sky or underground.
  */
 object ViewportCameraMath {
     private const val PERSPECTIVE_SPAN_PER_DIST = 0.8284271f // 2 * tan(45° / 2)
-    private const val MAX_PAN_XZ = 5000f
-    private const val MIN_PAN_Y = -500f
-    private const val MAX_PAN_Y = 2000f
+    private const val MAX_PAN_XZ = 350f
+    private const val MIN_PAN_Y = -40f
+    private const val MAX_PAN_Y = 120f
+    const val PINCH_EXPONENT = 1.35f
+
+    data class AnchoredPinchResult(
+        val distance: Float,
+        val hitClamp: Boolean
+    )
+
+    /**
+     * Path-independent anchored pinch-to-zoom calculation.
+     * Returns [hitClamp] = true whenever the raw desired distance hits [MIN_CAMERA_DISTANCE] or
+     * [MAX_CAMERA_DISTANCE] so the touch controller can immediately re-anchor the pinch span —
+     * guaranteeing instant zero-dead-zone zoom reversal after a max pinch.
+     */
+    fun computeAnchoredPinchDistance(
+        anchorDistance: Float,
+        anchorSpanPx: Float,
+        currentSpanPx: Float,
+        minSpanPx: Float
+    ): AnchoredPinchResult {
+        val safeAnchorDist = anchorDistance.coerceIn(
+            SceneViewportPicker.MIN_CAMERA_DISTANCE,
+            SceneViewportPicker.MAX_CAMERA_DISTANCE
+        )
+        val safeAnchorSpan = maxOf(anchorSpanPx, minSpanPx).coerceAtLeast(1f)
+        val safeCurSpan = maxOf(currentSpanPx, minSpanPx).coerceAtLeast(1f)
+        val ratio = (safeCurSpan / safeAnchorSpan)
+        if (!ratio.isFinite() || ratio <= 0f) {
+            return AnchoredPinchResult(safeAnchorDist, false)
+        }
+        val gain = Math.pow(ratio.toDouble(), PINCH_EXPONENT.toDouble()).toFloat()
+        if (!gain.isFinite() || gain <= 1e-5f) {
+            return AnchoredPinchResult(safeAnchorDist, false)
+        }
+        val rawDist = safeAnchorDist / gain
+        val clamped = rawDist.coerceIn(
+            SceneViewportPicker.MIN_CAMERA_DISTANCE,
+            SceneViewportPicker.MAX_CAMERA_DISTANCE
+        )
+        val hitClamp = rawDist <= SceneViewportPicker.MIN_CAMERA_DISTANCE ||
+            rawDist >= SceneViewportPicker.MAX_CAMERA_DISTANCE
+        return AnchoredPinchResult(clamped, hitClamp)
+    }
 
     fun applyOrbit(
         cam: com.example.engine.model.ViewportCameraState,
@@ -934,11 +987,9 @@ object ViewportCameraMath {
         normDeltaY: Float
     ): com.example.engine.model.ViewportCameraState {
         if (!normDeltaX.isFinite() || !normDeltaY.isFinite()) return cam
-        return applyPinchZoomAndPan(
+        return applyDistanceAndPan(
             cam = cam,
-            zoomFactor = 1f,
-            normFocusX = 0f,
-            normFocusY = 0f,
+            targetDistance = cam.distance,
             normPanX = normDeltaX,
             normPanY = normDeltaY
         )
@@ -949,84 +1000,66 @@ object ViewportCameraMath {
         factor: Float
     ): com.example.engine.model.ViewportCameraState {
         if (!factor.isFinite() || factor <= 0.05f) return cam
-        return applyPinchZoomAndPan(
+        val safeZoom = factor.coerceIn(0.35f, 2.85f)
+        val oldDist = cam.distance.coerceIn(
+            SceneViewportPicker.MIN_CAMERA_DISTANCE,
+            SceneViewportPicker.MAX_CAMERA_DISTANCE
+        )
+        val nextDist = (oldDist / safeZoom).coerceIn(
+            SceneViewportPicker.MIN_CAMERA_DISTANCE,
+            SceneViewportPicker.MAX_CAMERA_DISTANCE
+        )
+        return applyDistanceAndPan(
             cam = cam,
-            zoomFactor = factor,
-            normFocusX = 0f,
-            normFocusY = 0f,
+            targetDistance = nextDist,
             normPanX = 0f,
             normPanY = 0f
         )
     }
 
     /**
-     * Atomically applies pinch-to-zoom anchored around the pinch midpoint ([normFocusX], [normFocusY])
-     * AND simultaneous 1:1 screen-plane pan ([normPanX], [normPanY]) in a single deterministic step.
-     *
-     * Coordinate convention:
-     * - [normFocusX] = (pinchCenterX - viewW * 0.5f) / viewH (positive right)
-     * - [normFocusY] = (pinchCenterY - viewH * 0.5f) / viewH (positive down)
-     * - [normPanX], [normPanY] = centroid delta divided by viewH
+     * Atomically updates orbit distance (reversible around [cam.target] with zero sky/ground drift)
+     * and applies simultaneous 1:1 screen-plane pan ([normPanX], [normPanY]).
      */
-    fun applyPinchZoomAndPan(
+    fun applyDistanceAndPan(
         cam: com.example.engine.model.ViewportCameraState,
-        zoomFactor: Float,
-        normFocusX: Float,
-        normFocusY: Float,
+        targetDistance: Float,
         normPanX: Float,
         normPanY: Float
     ): com.example.engine.model.ViewportCameraState {
-        val safeZoom = if (zoomFactor.isFinite() && zoomFactor > 0.05f) {
-            zoomFactor.coerceIn(0.35f, 2.85f)
-        } else {
-            1f
-        }
         val safePanX = if (normPanX.isFinite()) normPanX.coerceIn(-0.6f, 0.6f) else 0f
         val safePanY = if (normPanY.isFinite()) normPanY.coerceIn(-0.6f, 0.6f) else 0f
-        val safeFocusX = if (normFocusX.isFinite()) normFocusX.coerceIn(-1.5f, 1.5f) else 0f
-        val safeFocusY = if (normFocusY.isFinite()) normFocusY.coerceIn(-1.0f, 1.0f) else 0f
-
-        val (effYaw, effPitch) = SceneViewportPicker.resolveOrbitAngles(cam.preset, cam.yawDeg, cam.pitchDeg)
-        val yawRad = effYaw * Math3D.DEG_TO_RAD
-        val pitchRad = effPitch * Math3D.DEG_TO_RAD
-        val cosY = cos(yawRad)
-        val sinY = sin(yawRad)
-        val cosP = cos(pitchRad)
-        val sinP = sin(pitchRad)
-
-        val right = Vec3(cosY, 0f, -sinY)
-        val camUp = Vec3(-sinP * sinY, cosP, -sinP * cosY)
-
-        val oldDist = cam.distance.coerceIn(
-            SceneViewportPicker.MIN_CAMERA_DISTANCE,
-            SceneViewportPicker.MAX_CAMERA_DISTANCE
-        )
-        val newDist = (oldDist / safeZoom).coerceIn(
-            SceneViewportPicker.MIN_CAMERA_DISTANCE,
-            SceneViewportPicker.MAX_CAMERA_DISTANCE
-        )
-
-        val spanPerDist = if (cam.orthographic) {
-            SceneViewportPicker.ORTHO_HALF_HEIGHT_FACTOR * 2f
+        val newDist = if (targetDistance.isFinite()) {
+            targetDistance.coerceIn(
+                SceneViewportPicker.MIN_CAMERA_DISTANCE,
+                SceneViewportPicker.MAX_CAMERA_DISTANCE
+            )
         } else {
-            PERSPECTIVE_SPAN_PER_DIST
+            cam.distance.coerceIn(
+                SceneViewportPicker.MIN_CAMERA_DISTANCE,
+                SceneViewportPicker.MAX_CAMERA_DISTANCE
+            )
         }
 
-        // Focal-point zoom compensation: keeps the world point on the target depth plane
-        // directly underneath (normFocusX, normFocusY) pinned under the user's fingers.
-        val distDelta = oldDist - newDist
-        val focusShiftRight = safeFocusX * distDelta * spanPerDist
-        val focusShiftUp = -safeFocusY * distDelta * spanPerDist
+        val (effYaw, effPitch) = SceneViewportPicker.resolveOrbitAngles(cam.preset, cam.yawDeg, cam.pitchDeg)
+        val nextTarget = if (abs(safePanX) > 1e-6f || abs(safePanY) > 1e-6f) {
+            val yawRad = effYaw * Math3D.DEG_TO_RAD
+            val pitchRad = effPitch * Math3D.DEG_TO_RAD
+            val cosY = cos(yawRad)
+            val sinY = sin(yawRad)
+            val cosP = cos(pitchRad)
+            val sinP = sin(pitchRad)
 
-        // 1:1 screen-plane pan at the updated depth plane
-        val panSpanH = newDist * spanPerDist
-        val panShiftRight = -safePanX * panSpanH
-        val panShiftUp = safePanY * panSpanH
+            val right = Vec3(cosY, 0f, -sinY)
+            val camUp = Vec3(-sinP * sinY, cosP, -sinP * cosY)
 
-        val totalRight = focusShiftRight + panShiftRight
-        val totalUp = focusShiftUp + panShiftUp
-        val nextTarget = if (abs(totalRight) > 1e-6f || abs(totalUp) > 1e-6f) {
-            val raw = cam.target + right * totalRight + camUp * totalUp
+            val spanPerDist = if (cam.orthographic) {
+                SceneViewportPicker.ORTHO_HALF_HEIGHT_FACTOR * 2f
+            } else {
+                PERSPECTIVE_SPAN_PER_DIST
+            }
+            val panSpanH = newDist * spanPerDist
+            val raw = cam.target + right * (-safePanX * panSpanH) + camUp * (safePanY * panSpanH)
             Vec3(
                 raw.x.coerceIn(-MAX_PAN_XZ, MAX_PAN_XZ),
                 raw.y.coerceIn(MIN_PAN_Y, MAX_PAN_Y),

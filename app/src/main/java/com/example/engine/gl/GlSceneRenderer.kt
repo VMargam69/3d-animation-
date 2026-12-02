@@ -1599,7 +1599,7 @@ class GlSceneRenderer : GLSurfaceView.Renderer {
             }
 
             // 5b. 3D Motion Trajectory Spline Curve + Keyframe Waypoint Dots for selected animated object
-            if (cfg.selectedNodeId != null) {
+            if (cfg.selectedNodeId != null && cfg.scene.timeline.keyframes.isNotEmpty()) {
                 drawMotionTrajectoryPath(cfg.scene, cfg.selectedNodeId, tempViewProj)
             }
 
@@ -1885,8 +1885,8 @@ class GlSceneRenderer : GLSurfaceView.Renderer {
         GLES30.glPolygonOffset(1.0f, 1.0f)
 
         GLES30.glUseProgram(infiniteGridProgram)
-        val lodScaleDist = maxOf(camDistance, abs(camPos.y) * 1.15f).coerceIn(0.04f, 1200f)
-        val planeExtent = (lodScaleDist * 7.2f).coerceIn(56f, 7500f)
+        val lodScaleDist = maxOf(camDistance, abs(camPos.y) * 1.15f).coerceIn(0.20f, 260f)
+        val planeExtent = (lodScaleDist * 6.8f).coerceIn(56f, 1850f)
 
         // Precompute Blender base-10 logarithmic decade LOD once on CPU (0.001m .. 1000m)
         val logScale = log10(maxOf(lodScaleDist * 0.175, 0.0005))
@@ -2316,10 +2316,10 @@ class GlSceneRenderer : GLSurfaceView.Renderer {
         val eye = Math3D.orbitCameraPosition(cam.target, yaw, pitch, dist)
         Matrix.setLookAtM(viewMat, 0, eye.x, eye.y, eye.z, cam.target.x, cam.target.y, cam.target.z, 0f, 1f, 0f)
 
-        val dynamicNear = (dist * 0.006f).coerceIn(0.005f, 1.5f)
-        val dynamicFar = maxOf(SceneViewportPicker.CAMERA_FAR, dist * 9f).coerceIn(360f, 9500f)
+        val dynamicNear = (dist * 0.008f).coerceIn(0.015f, 0.5f)
+        val dynamicFar = maxOf(SceneViewportPicker.CAMERA_FAR, dist * 8f).coerceIn(360f, 2400f)
         if (cam.orthographic) {
-            val halfH = (dist * SceneViewportPicker.ORTHO_HALF_HEIGHT_FACTOR).coerceAtLeast(0.02f)
+            val halfH = (dist * SceneViewportPicker.ORTHO_HALF_HEIGHT_FACTOR).coerceAtLeast(0.06f)
             val halfW = halfH * aspect
             Matrix.orthoM(projMat, 0, -halfW, halfW, -halfH, halfH, dynamicNear, dynamicFar)
         } else {

@@ -91,6 +91,7 @@ import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -150,6 +151,7 @@ import com.example.viewmodel.InspectorTab
 import com.example.viewmodel.StudioAppViewModel
 import com.example.viewmodel.StudioUiState
 import java.util.Locale
+import java.util.concurrent.atomic.AtomicReference
 import kotlin.math.roundToInt
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -171,8 +173,19 @@ fun EditorScreen(
     var smoothnessBarOpen by remember { mutableStateOf(false) }
     var skyBarOpen by remember { mutableStateOf(false) }
     val gizmoLabelsState = remember { mutableStateOf(GizmoScreenLabels()) }
+    val pendingGizmoLabels = remember { AtomicReference<GizmoScreenLabels?>(null) }
+    val viewportFpsState = remember { mutableIntStateOf(state.viewportFps) }
+    val gestureHintState = remember { mutableStateOf<String?>(null) }
     var activeDragAxis by remember { mutableStateOf(GizmoAxisHit.NONE) }
     val mainHandler = remember { Handler(Looper.getMainLooper()) }
+    val applyPendingGizmoLabels = remember {
+        Runnable {
+            val next = pendingGizmoLabels.getAndSet(null)
+            if (next != null) {
+                gizmoLabelsState.value = next
+            }
+        }
+    }
 
     LaunchedEffect(state.selectedNodeId, state.transformTool) {
         if (state.selectedNodeId == null) smoothnessBarOpen = false
@@ -227,9 +240,18 @@ fun EditorScreen(
             ikEnabled = state.ikEnabled,
             selectedIkLimb = state.selectedIkLimb,
             showOnionSkin = state.showOnionSkin,
-            onFpsSample = viewModel::updateViewportFps,
+            onFpsSample = { fps ->
+                mainHandler.post {
+                    if (viewportFpsState.intValue != fps) {
+                        viewportFpsState.intValue = fps
+                    }
+                }
+            },
             onGizmoLabelsUpdated = { next ->
-                mainHandler.post { gizmoLabelsState.value = next }
+                val wasIdle = pendingGizmoLabels.getAndSet(next) == null
+                if (wasIdle) {
+                    mainHandler.post(applyPendingGizmoLabels)
+                }
             }
         )
     }
@@ -271,7 +293,7 @@ fun EditorScreen(
                 onActiveDragAxisChanged = { activeDragAxis = it },
                 onBeginGestureUndo = viewModel::beginGestureUndoSnapshot,
                 onDoubleTapFocus = viewModel::focusSelectedObject,
-                onGestureHintChanged = viewModel::setActiveGestureHint
+                onGestureHintChanged = { hint -> gestureHintState.value = hint }
             )
 
             // Crisp 3D-Projected Floating X / Y / Z Gizmo Axis Badges
@@ -363,13 +385,7 @@ fun EditorScreen(
                         }
                         if (!isNarrow) {
                             Spacer(Modifier.width(5.dp))
-                            Text(
-                                text = "${state.viewportFps} FPS",
-                                style = MaterialTheme.typography.labelSmall.copy(fontFamily = MonoFontFamily, fontSize = 10.sp),
-                                color = TextMuted,
-                                maxLines = 1,
-                                softWrap = false
-                            )
+                            ViewportFpsBadge(fpsProvider = { viewportFpsState.intValue })
                         }
                     }
                 }
@@ -780,88 +796,17 @@ fun EditorScreen(
                 )
             }
 
-            // Pro-Studio Gesture Hint & Live Axis Readout Pill (shown during active drags)
-            androidx.compose.animation.AnimatedVisibility(
-                visible = state.activeGestureHint != null && !hasBottomDrawer,
-                enter = fadeIn(),
-                exit = fadeOut(),
+            // Pro-Studio Gesture Hint & Live Axis Readout Pill (isolated leaf composable — zero EditorScreen recomposition)
+            ViewportGestureHintOverlay(
+                hintProvider = { gestureHintState.value },
+                hasBottomDrawer = hasBottomDrawer,
+                selectedNode = selectedNode,
+                activeDragAxis = activeDragAxis,
+                transformTool = state.transformTool,
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
                     .padding(bottom = 52.dp)
-            ) {
-                val hintAccent = when (activeDragAxis) {
-                    GizmoAxisHit.X -> Color(0xFFFF4D57)
-                    GizmoAxisHit.Y -> Color(0xFF2EE87A)
-                    GizmoAxisHit.Z -> Color(0xFF4D94FF)
-                    GizmoAxisHit.ROOT_RING, GizmoAxisHit.EYE_LOOK_AT -> KeyframeAmber
-                    GizmoAxisHit.NONE -> ElectricIndigo
-                }
-                val liveReadout: String? = if (selectedNode != null && activeDragAxis != GizmoAxisHit.NONE) {
-                    val tr = selectedNode.transform
-                    when (state.transformTool) {
-                        TransformTool.MOVE -> when (activeDragAxis) {
-                            GizmoAxisHit.X -> String.format(Locale.US, "%+.2f m", tr.position.x)
-                            GizmoAxisHit.Y -> String.format(Locale.US, "%+.2f m", tr.position.y)
-                            GizmoAxisHit.Z -> String.format(Locale.US, "%+.2f m", tr.position.z)
-                            GizmoAxisHit.ROOT_RING -> String.format(Locale.US, "%.2f, %.2f", tr.position.x, tr.position.z)
-                            else -> null
-                        }
-                        TransformTool.ROTATE -> when (activeDragAxis) {
-                            GizmoAxisHit.X -> String.format(Locale.US, "%.1f°", tr.rotation.x)
-                            GizmoAxisHit.Y -> String.format(Locale.US, "%.1f°", tr.rotation.y)
-                            GizmoAxisHit.Z -> String.format(Locale.US, "%.1f°", tr.rotation.z)
-                            else -> null
-                        }
-                        TransformTool.SCALE -> when (activeDragAxis) {
-                            GizmoAxisHit.X -> String.format(Locale.US, "%.2f×", tr.scale.x)
-                            GizmoAxisHit.Y -> String.format(Locale.US, "%.2f×", tr.scale.y)
-                            GizmoAxisHit.Z -> String.format(Locale.US, "%.2f×", tr.scale.z)
-                            else -> null
-                        }
-                        TransformTool.SELECT -> null
-                    }
-                } else null
-
-                Surface(
-                    color = Color(0xEB13161E),
-                    shape = RoundedCornerShape(999.dp),
-                    border = BorderStroke(1.2.dp, hintAccent.copy(alpha = 0.85f)),
-                    shadowElevation = 6.dp,
-                    modifier = Modifier.testTag("viewport_gesture_hint_pill")
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .size(8.dp)
-                                .clip(CircleShape)
-                                .background(hintAccent)
-                        )
-                        Text(
-                            text = state.activeGestureHint.orEmpty(),
-                            style = MaterialTheme.typography.labelSmall.copy(
-                                fontWeight = FontWeight.SemiBold,
-                                letterSpacing = 0.3.sp
-                            ),
-                            color = TextPrimary
-                        )
-                        if (liveReadout != null) {
-                            Text(
-                                text = liveReadout,
-                                style = MaterialTheme.typography.labelSmall.copy(
-                                    fontFamily = MonoFontFamily,
-                                    fontWeight = FontWeight.Bold,
-                                    fontFeatureSettings = "tnum"
-                                ),
-                                color = hintAccent
-                            )
-                        }
-                    }
-                }
-            }
+            )
 
             // Non-Blocking Bottom Modeling Strip with inline rename pill + full Modeling/Object actions
             if (state.editorMode == EditorMode.EDIT && !state.materialStripOpen && !smoothnessBarOpen && !skyBarOpen) {
@@ -2031,6 +1976,108 @@ private fun DockedRailToolButton(
                 softWrap = false,
                 overflow = TextOverflow.Clip
             )
+        }
+    }
+}
+
+@Composable
+private fun ViewportFpsBadge(fpsProvider: () -> Int) {
+    Text(
+        text = "${fpsProvider()} FPS",
+        style = MaterialTheme.typography.labelSmall.copy(fontFamily = MonoFontFamily, fontSize = 10.sp),
+        color = TextMuted,
+        maxLines = 1,
+        softWrap = false
+    )
+}
+
+@Composable
+private fun ViewportGestureHintOverlay(
+    hintProvider: () -> String?,
+    hasBottomDrawer: Boolean,
+    selectedNode: SceneNode?,
+    activeDragAxis: GizmoAxisHit,
+    transformTool: TransformTool,
+    modifier: Modifier = Modifier
+) {
+    val activeHint = hintProvider()
+    androidx.compose.animation.AnimatedVisibility(
+        visible = activeHint != null && !hasBottomDrawer,
+        enter = fadeIn(),
+        exit = fadeOut(),
+        modifier = modifier
+    ) {
+        val hintAccent = when (activeDragAxis) {
+            GizmoAxisHit.X -> Color(0xFFFF4D57)
+            GizmoAxisHit.Y -> Color(0xFF2EE87A)
+            GizmoAxisHit.Z -> Color(0xFF4D94FF)
+            GizmoAxisHit.ROOT_RING, GizmoAxisHit.EYE_LOOK_AT -> KeyframeAmber
+            GizmoAxisHit.NONE -> ElectricIndigo
+        }
+        val liveReadout: String? = if (selectedNode != null && activeDragAxis != GizmoAxisHit.NONE) {
+            val tr = selectedNode.transform
+            when (transformTool) {
+                TransformTool.MOVE -> when (activeDragAxis) {
+                    GizmoAxisHit.X -> String.format(Locale.US, "%+.2f m", tr.position.x)
+                    GizmoAxisHit.Y -> String.format(Locale.US, "%+.2f m", tr.position.y)
+                    GizmoAxisHit.Z -> String.format(Locale.US, "%+.2f m", tr.position.z)
+                    GizmoAxisHit.ROOT_RING -> String.format(Locale.US, "%.2f, %.2f", tr.position.x, tr.position.z)
+                    else -> null
+                }
+                TransformTool.ROTATE -> when (activeDragAxis) {
+                    GizmoAxisHit.X -> String.format(Locale.US, "%.1f°", tr.rotation.x)
+                    GizmoAxisHit.Y -> String.format(Locale.US, "%.1f°", tr.rotation.y)
+                    GizmoAxisHit.Z -> String.format(Locale.US, "%.1f°", tr.rotation.z)
+                    else -> null
+                }
+                TransformTool.SCALE -> when (activeDragAxis) {
+                    GizmoAxisHit.X -> String.format(Locale.US, "%.2f×", tr.scale.x)
+                    GizmoAxisHit.Y -> String.format(Locale.US, "%.2f×", tr.scale.y)
+                    GizmoAxisHit.Z -> String.format(Locale.US, "%.2f×", tr.scale.z)
+                    else -> null
+                }
+                TransformTool.SELECT -> null
+            }
+        } else null
+
+        Surface(
+            color = Color(0xEB13161E),
+            shape = RoundedCornerShape(999.dp),
+            border = BorderStroke(1.2.dp, hintAccent.copy(alpha = 0.85f)),
+            shadowElevation = 6.dp,
+            modifier = Modifier.testTag("viewport_gesture_hint_pill")
+        ) {
+            Row(
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(8.dp)
+                        .clip(CircleShape)
+                        .background(hintAccent)
+                )
+                Text(
+                    text = activeHint.orEmpty(),
+                    style = MaterialTheme.typography.labelSmall.copy(
+                        fontWeight = FontWeight.SemiBold,
+                        letterSpacing = 0.3.sp
+                    ),
+                    color = TextPrimary
+                )
+                if (liveReadout != null) {
+                    Text(
+                        text = liveReadout,
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontFamily = MonoFontFamily,
+                            fontWeight = FontWeight.Bold,
+                            fontFeatureSettings = "tnum"
+                        ),
+                        color = hintAccent
+                    )
+                }
+            }
         }
     }
 }
