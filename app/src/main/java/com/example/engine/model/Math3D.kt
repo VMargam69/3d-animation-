@@ -98,6 +98,64 @@ object Math3D {
     }
 
     /**
+     * Composes an incremental rotation of [deltaDeg] around the object's local axis
+     * (0 = X, 1 = Y, 2 = Z) onto [currentRotDeg] (`Ry * Rx * Rz`) and decomposes back
+     * into continuous Euler degrees with dual-branch unwrapping so Rotate gizmo arcs
+     * always spin strictly around the dragged ring with zero gimbal axis drift.
+     */
+    fun rotateEulerAroundLocalAxis(currentRotDeg: Vec3, axisIndex: Int, deltaDeg: Float): Vec3 {
+        if (!deltaDeg.isFinite() || abs(deltaDeg) < 1e-6f) return currentRotDeg
+        val curMat = createTrsMatrix(Vec3.ZERO, currentRotDeg, Vec3.ONE)
+        val deltaVec = when (axisIndex) {
+            0 -> Vec3(deltaDeg, 0f, 0f)
+            1 -> Vec3(0f, deltaDeg, 0f)
+            else -> Vec3(0f, 0f, deltaDeg)
+        }
+        val nextMat = multiply(curMat, createTrsMatrix(Vec3.ZERO, deltaVec, Vec3.ONE))
+        val radToDeg = (180.0 / PI).toFloat()
+
+        val sinX = (-nextMat[9]).coerceIn(-1f, 1f)
+        val rx1Rad = kotlin.math.asin(sinX)
+        val cosX = cos(rx1Rad)
+
+        fun unwrapNear(rawDeg: Float, refDeg: Float): Float {
+            var diff = (rawDeg - refDeg) % 360f
+            if (diff > 180f) diff -= 360f
+            if (diff < -180f) diff += 360f
+            return refDeg + diff
+        }
+
+        if (abs(cosX) > 1e-3f) {
+            val rx1 = rx1Rad * radToDeg
+            val ry1 = kotlin.math.atan2(nextMat[8], nextMat[10]) * radToDeg
+            val rz1 = kotlin.math.atan2(nextMat[1], nextMat[5]) * radToDeg
+
+            val aX = unwrapNear(rx1, currentRotDeg.x)
+            val aY = unwrapNear(ry1, currentRotDeg.y)
+            val aZ = unwrapNear(rz1, currentRotDeg.z)
+
+            val bX = unwrapNear(180f - rx1, currentRotDeg.x)
+            val bY = unwrapNear(ry1 + 180f, currentRotDeg.y)
+            val bZ = unwrapNear(rz1 + 180f, currentRotDeg.z)
+
+            val costA = (aX - currentRotDeg.x) * (aX - currentRotDeg.x) +
+                (aY - currentRotDeg.y) * (aY - currentRotDeg.y) +
+                (aZ - currentRotDeg.z) * (aZ - currentRotDeg.z)
+            val costB = (bX - currentRotDeg.x) * (bX - currentRotDeg.x) +
+                (bY - currentRotDeg.y) * (bY - currentRotDeg.y) +
+                (bZ - currentRotDeg.z) * (bZ - currentRotDeg.z)
+            return if (costA <= costB) Vec3(aX, aY, aZ) else Vec3(bX, bY, bZ)
+        } else {
+            val rxDeg = unwrapNear(if (sinX >= 0f) 90f else -90f, currentRotDeg.x)
+            val rzDeg = currentRotDeg.z
+            val comboDeg = kotlin.math.atan2(-nextMat[2], nextMat[0]) * radToDeg
+            val ryRaw = if (sinX >= 0f) comboDeg + rzDeg else comboDeg - rzDeg
+            val ryDeg = unwrapNear(ryRaw, currentRotDeg.y)
+            return Vec3(rxDeg, ryDeg, rzDeg)
+        }
+    }
+
+    /**
      * Column-major 4x4 matrix multiplication `a * b`.
      */
     fun multiply(a: FloatArray, b: FloatArray): FloatArray {

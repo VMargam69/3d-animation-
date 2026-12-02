@@ -45,6 +45,7 @@ import com.example.engine.model.KeyframeProperty
 import com.example.engine.model.LightData
 import com.example.engine.model.LightType
 import com.example.engine.model.MaterialData
+import com.example.engine.model.Math3D
 import com.example.engine.model.MediaPlaneData
 import com.example.engine.model.MeshEditingOps
 import com.example.engine.model.NodeType
@@ -2148,7 +2149,21 @@ class StudioAppViewModel(application: Application) : AndroidViewModel(applicatio
         val cur = sel.transform
         val next = when {
             axis == GizmoAxisHit.ROOT_RING || tool == TransformTool.MOVE -> {
-                cur.copy(position = cur.position + worldDelta)
+                val localMoveDelta = if (sel.parentId != null) {
+                    val evaluated = AnimationEvaluator.evaluate(ui.scene, ui.scene.timeline.currentFrame)
+                    val parentMat = evaluated.nodeStates[sel.parentId]?.worldMatrix
+                    if (parentMat != null) {
+                        val invParent = Math3D.invert(parentMat)
+                        Vec3(
+                            invParent[0] * worldDelta.x + invParent[4] * worldDelta.y + invParent[8] * worldDelta.z,
+                            invParent[1] * worldDelta.x + invParent[5] * worldDelta.y + invParent[9] * worldDelta.z,
+                            invParent[2] * worldDelta.x + invParent[6] * worldDelta.y + invParent[10] * worldDelta.z
+                        )
+                    } else worldDelta
+                } else {
+                    worldDelta
+                }
+                cur.copy(position = cur.position + localMoveDelta)
             }
             tool == TransformTool.ROTATE -> {
                 val rawDeg = if (rotateAngleDeg != 0f && rotateAngleDeg.isFinite()) {
@@ -2157,13 +2172,14 @@ class StudioAppViewModel(application: Application) : AndroidViewModel(applicatio
                     (dpDx - dpDy) * 1.15f
                 }
                 val degDelta = rawDeg.coerceIn(-45f, 45f)
-                val dRot = when (axis) {
-                    GizmoAxisHit.X -> Vec3(degDelta, 0f, 0f)
-                    GizmoAxisHit.Y -> Vec3(0f, degDelta, 0f)
-                    GizmoAxisHit.Z -> Vec3(0f, 0f, degDelta)
-                    else -> Vec3(0f, degDelta, 0f)
+                val axisIdx = when (axis) {
+                    GizmoAxisHit.X -> 0
+                    GizmoAxisHit.Y -> 1
+                    GizmoAxisHit.Z -> 2
+                    else -> 1
                 }
-                cur.copy(rotation = cur.rotation + dRot)
+                val nextRot = Math3D.rotateEulerAroundLocalAxis(cur.rotation, axisIdx, degDelta)
+                cur.copy(rotation = nextRot)
             }
             tool == TransformTool.SCALE -> {
                 // Proportional (exponential) scaling normalized by camera distance so scaling feels

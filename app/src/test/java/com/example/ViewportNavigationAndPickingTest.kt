@@ -405,7 +405,77 @@ class ViewportNavigationAndPickingTest {
         assertTrue(ShaderLibrary.INFINITE_GRID_FRAGMENT_SHADER.contains("floorVeilAlpha"))
         assertTrue(ShaderLibrary.INFINITE_GRID_FRAGMENT_SHADER.contains("minorLine"))
         assertTrue(ShaderLibrary.INFINITE_GRID_FRAGMENT_SHADER.contains("uGridScaleDist"))
+        assertTrue(ShaderLibrary.INFINITE_GRID_FRAGMENT_SHADER.contains("uPlaneExtent"))
+        assertTrue(ShaderLibrary.INFINITE_GRID_FRAGMENT_SHADER.contains("horizDist"))
         assertTrue(ShaderLibrary.INFINITE_GRID_FRAGMENT_SHADER.contains("log(10.0)"))
         assertTrue(ShaderLibrary.INFINITE_GRID_FRAGMENT_SHADER.contains("nyquistFade"))
+    }
+
+    @Test
+    fun localAxisEulerRotation_matchesExactPostMultipliedMatrixAndPasses90DegSmoothly() {
+        // Object tilted 90° around Z, then rotated +30° around its local Y ring
+        val startRot = Vec3(15f, 35f, 90f)
+        val nextRot = Math3D.rotateEulerAroundLocalAxis(startRot, axisIndex = 1, deltaDeg = 30f)
+
+        val expectedMat = Math3D.multiply(
+            Math3D.createTrsMatrix(Vec3.ZERO, startRot, Vec3.ONE),
+            Math3D.createTrsMatrix(Vec3.ZERO, Vec3(0f, 30f, 0f), Vec3.ONE)
+        )
+        val actualMat = Math3D.createTrsMatrix(Vec3.ZERO, nextRot, Vec3.ONE)
+        for (i in 0 until 16) {
+            assertEquals("Matrix entry $i must match exact local-axis rotation", expectedMat[i], actualMat[i], 1e-3f)
+        }
+
+        // Smooth continuous pass over rx = 90° without a 180° Euler jump
+        var rot = Vec3(85f, 10f, 0f)
+        rot = Math3D.rotateEulerAroundLocalAxis(rot, axisIndex = 0, deltaDeg = 10f)
+        assertTrue("Continuous X rotation past 90° should reach ~95°, got $rot", abs(rot.x - 95f) < 1.5f)
+        assertTrue("Y should stay near 10° without 180° flip, got $rot", abs(rot.y - 10f) < 1.5f)
+    }
+
+    @Test
+    fun hiddenNodeGizmoNotPickable_andFarZoomAxisDragAndRootRingScaleAccurately() {
+        val hiddenCube = SceneNode(
+            id = "hidden_cube",
+            name = "Hidden Cube",
+            nodeType = NodeType.MESH,
+            mesh = PrimitiveMeshFactory.createPrimitive(PrimitiveKind.CUBE),
+            transform = Transform3D(position = Vec3.ZERO),
+            visible = false
+        )
+        val hiddenScene = SceneDocument(
+            nodes = listOf(hiddenCube),
+            viewportCamera = ViewportCameraState(target = Vec3.ZERO, yawDeg = 30f, pitchDeg = 20f, distance = 5.5f)
+        )
+        val hiddenPicker = setupPickerForScene(hiddenScene)
+        val xTip = hiddenPicker.projectWorldToScreen(Vec3(0.8f, 0f, 0f))!!
+        val hiddenCfg = RenderConfig(
+            scene = hiddenScene,
+            selectedNodeId = "hidden_cube",
+            transformTool = TransformTool.MOVE,
+            showGizmo = true
+        )
+        assertEquals(
+            "Hidden node gizmo must NOT be pickable",
+            GizmoAxisHit.NONE,
+            hiddenPicker.pickGizmoAxisAtScreenPoint(hiddenCfg, xTip.first, xTip.second)
+        )
+
+        // Far-zoom 200m 1:1 axis drag projection (must move ~20m accurately without falling back to +/-4f clamp)
+        val farScene = SceneDocument(
+            nodes = emptyList(),
+            viewportCamera = ViewportCameraState(target = Vec3.ZERO, yawDeg = 35f, pitchDeg = 22f, distance = 200f)
+        )
+        val farPicker = setupPickerForScene(farScene)
+        val p0 = farPicker.projectWorldToScreen(Vec3.ZERO)!!
+        val p20 = farPicker.projectWorldToScreen(Vec3(20f, 0f, 0f))!!
+        val farDelta = farPicker.projectAxisDragDelta(Vec3.ZERO, GizmoAxisHit.X, p20.first - p0.first, p20.second - p0.second)
+        assertTrue("Expected ~20m X drag at 200m zoom, got ${farDelta.x}", abs(farDelta.x - 20f) < 1.5f)
+
+        // Ground Root Ring scales cleanly with character horizontal scale
+        val r1 = SceneViewportPicker.computeCharacterRootRingRadius(Math3D.createTrsMatrix(Vec3.ZERO, Vec3.ZERO, Vec3(1f, 1f, 1f)))
+        val r5 = SceneViewportPicker.computeCharacterRootRingRadius(Math3D.createTrsMatrix(Vec3.ZERO, Vec3.ZERO, Vec3(5f, 5f, 5f)))
+        assertEquals(0.44f, r1, 1e-3f)
+        assertEquals(2.20f, r5, 1e-2f)
     }
 }

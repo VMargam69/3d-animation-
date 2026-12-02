@@ -1426,13 +1426,37 @@ class GlSceneRenderer : GLSurfaceView.Renderer {
             }
         }
 
+        // 3a-outline. Crisp Glowing Orange Silhouette Outline for Selected Opaque Object
+        // Drawn BEFORE the 3D floor grid so any part submerged below Y=0 is cleanly veiled under the floor!
+        if (!forExport && shadingInt != 2 && cfg.selectedNodeId != null && outlineProgram != 0) {
+            val selectedOpaque = opaqueDraws.firstOrNull { it.node.id == cfg.selectedNodeId }
+            if (selectedOpaque != null) {
+                val drawWorld = resolveBillboardWorldMatrix(selectedOpaque.node, selectedOpaque.state.worldMatrix, camPos)
+                drawSelectionOutlinePass(
+                    cacheKey = selectedOpaque.node.id,
+                    mesh = selectedOpaque.mesh,
+                    worldMatrix = drawWorld,
+                    skeleton = selectedOpaque.node.skeleton,
+                    bonePose = selectedOpaque.state.boneRotations,
+                    viewportWidth = safeW,
+                    viewportHeight = safeH,
+                    isEditMode = cfg.editorMode == EditorMode.EDIT
+                )
+            }
+        }
+
         // 3a-bis. Infinite Anti-Aliased 3D Studio Floor Grid + Grounded Shadow Receiver
-        // Drawn AFTER opaque meshes with hardware GL_DEPTH_TEST so objects above Y=0 cleanly
+        // Drawn AFTER opaque meshes & opaque outline with hardware GL_DEPTH_TEST so objects above Y=0 cleanly
         // occlude the grid while objects dragged below Y=0 physically sink THROUGH the 3D grid!
         if (cfg.showGrid && !forExport && litSky.showStudioGrid) {
+            val effectiveGridCamDist = if (cfg.scene.viewportCamera.preset == CameraPreset.CAMERA_VIEW) {
+                maxOf(abs(camPos.y) * 1.8f, 3.5f)
+            } else {
+                cfg.scene.viewportCamera.distance
+            }
             drawInfiniteStudioGrid(
                 camPos = camPos,
-                camDistance = cfg.scene.viewportCamera.distance,
+                camDistance = effectiveGridCamDist,
                 bgHex = effectiveSky.preset.backdrop.groundHex,
                 useShadows = useShadows
             )
@@ -1443,6 +1467,7 @@ class GlSceneRenderer : GLSurfaceView.Renderer {
 
         // 3b. Draw Transparent & Chroma-Keyed VFX Meshes sorted back-to-front
         if (transparentDraws.isNotEmpty()) {
+            GLES30.glUseProgram(meshProgram)
             GLES30.glDepthMask(false)
             for (entry in transparentDraws) {
                 val isSelected = !forExport && entry.node.id == cfg.selectedNodeId
@@ -1483,18 +1508,17 @@ class GlSceneRenderer : GLSurfaceView.Renderer {
             GLES30.glDepthMask(true)
         }
 
-        // 3c. Crisp Glowing Orange Silhouette Outline for Selected Object (Blender/Prisma3D style)
+        // 3c. Crisp Glowing Orange Silhouette Outline for Selected Transparent Object
         if (!forExport && shadingInt != 2 && cfg.selectedNodeId != null && outlineProgram != 0) {
-            val selectedEntry = opaqueDraws.firstOrNull { it.node.id == cfg.selectedNodeId }
-                ?: transparentDraws.firstOrNull { it.node.id == cfg.selectedNodeId }
-            if (selectedEntry != null) {
-                val drawWorld = resolveBillboardWorldMatrix(selectedEntry.node, selectedEntry.state.worldMatrix, camPos)
+            val selectedTransparent = transparentDraws.firstOrNull { it.node.id == cfg.selectedNodeId }
+            if (selectedTransparent != null) {
+                val drawWorld = resolveBillboardWorldMatrix(selectedTransparent.node, selectedTransparent.state.worldMatrix, camPos)
                 drawSelectionOutlinePass(
-                    cacheKey = selectedEntry.node.id,
-                    mesh = selectedEntry.mesh,
+                    cacheKey = selectedTransparent.node.id,
+                    mesh = selectedTransparent.mesh,
                     worldMatrix = drawWorld,
-                    skeleton = selectedEntry.node.skeleton,
-                    bonePose = selectedEntry.state.boneRotations,
+                    skeleton = selectedTransparent.node.skeleton,
+                    bonePose = selectedTransparent.state.boneRotations,
                     viewportWidth = safeW,
                     viewportHeight = safeH,
                     isEditMode = cfg.editorMode == EditorMode.EDIT
@@ -1532,7 +1556,16 @@ class GlSceneRenderer : GLSurfaceView.Renderer {
                 if (!state.visible) continue
                 val highlightAll = node.id == cfg.selectedNodeId
                 if (highlightAll && node.nodeType == NodeType.CHARACTER && cfg.editorMode != EditorMode.EDIT) {
-                    drawCharacterStudioHandles(skel, state.worldMatrix, state.boneRotations, camPos, tempViewProj)
+                    drawCharacterStudioHandles(
+                        skeleton = skel,
+                        worldMatrix = state.worldMatrix,
+                        bonePose = state.boneRotations,
+                        camPos = camPos,
+                        orthographic = cfg.scene.viewportCamera.orthographic,
+                        orthoDistance = cfg.scene.viewportCamera.distance,
+                        viewportAspect = safeW.toFloat() / safeH.coerceAtLeast(1).toFloat(),
+                        viewProj = tempViewProj
+                    )
                 }
                 if (cfg.editorMode == EditorMode.POSE) {
                     drawSkeletonOverlay(skel, state.worldMatrix, state.boneRotations, cfg.selectedBoneId, highlightAll, tempViewProj)
@@ -1836,7 +1869,7 @@ class GlSceneRenderer : GLSurfaceView.Renderer {
 
         GLES30.glUseProgram(infiniteGridProgram)
         val lodScaleDist = maxOf(camDistance, abs(camPos.y) * 1.15f).coerceIn(0.15f, 300f)
-        val planeExtent = (lodScaleDist * 6.5f).coerceIn(48f, 900f)
+        val planeExtent = (lodScaleDist * 6.8f).coerceIn(56f, 1850f)
         val snapX = kotlin.math.floor(camPos.x.toDouble()).toFloat()
         val snapZ = kotlin.math.floor(camPos.z.toDouble()).toFloat()
         GLES30.glUniform2f(uGridSnapOriginXZ, snapX, snapZ)
@@ -2762,6 +2795,9 @@ class GlSceneRenderer : GLSurfaceView.Renderer {
         worldMatrix: FloatArray,
         bonePose: Map<String, Vec3>,
         camPos: Vec3,
+        orthographic: Boolean,
+        orthoDistance: Float,
+        viewportAspect: Float,
         viewProj: FloatArray
     ) {
         val origin = Vec3(worldMatrix[12], worldMatrix[13], worldMatrix[14])
@@ -2770,8 +2806,8 @@ class GlSceneRenderer : GLSurfaceView.Renderer {
         val lineBuf = ensureDynamicBuffer((ringSegs * 2 + eyeSegs * 6 + 16) * 7)
         var lineVerts = 0
 
-        // 1. Crisp White Ground Root-Ring
-        val ringRadius = 0.44f
+        // 1. Crisp White Ground Root-Ring scaled consistently with character horizontal scale
+        val ringRadius = SceneViewportPicker.computeCharacterRootRingRadius(worldMatrix)
         val ringY = origin.y + 0.025f
         for (i in 0 until ringSegs) {
             val a0 = (i.toDouble() / ringSegs.toDouble()) * 2.0 * PI
@@ -2794,13 +2830,20 @@ class GlSceneRenderer : GLSurfaceView.Renderer {
         putSeg(lineBuf, headAnchor, eyeTarget, 0.85f, 0.94f, 1.0f, 0.36f)
         lineVerts += 2
 
-        // Billboard basis facing camera so Eye Look-At icon is always sharp and recognizable from any orbit angle
+        // Distance-invariant Eye Look-At reticle billboard matching picker hit sphere size across zoom levels
+        val eyeScale = SceneViewportPicker.computeGizmoScale(
+            gizmoOrigin = eyeTarget,
+            cameraPos = camPos,
+            orthographic = orthographic,
+            orthoDistance = orthoDistance,
+            viewportAspect = viewportAspect
+        )
         val toCam = (camPos - eyeTarget).normalized()
         val worldUp = if (abs(toCam.y) > 0.95f) Vec3(0f, 0f, 1f) else Vec3(0f, 1f, 0f)
         val eyeRight = worldUp.cross(toCam).normalized()
         val eyeUp = toCam.cross(eyeRight).normalized()
-        val eyeW = 0.145f
-        val eyeH = 0.085f
+        val eyeW = 0.145f * eyeScale
+        val eyeH = 0.085f * eyeScale
         for (i in 0 until eyeSegs) {
             val t0 = i.toFloat() / eyeSegs.toFloat()
             val t1 = (i + 1).toFloat() / eyeSegs.toFloat()
@@ -2814,7 +2857,7 @@ class GlSceneRenderer : GLSurfaceView.Renderer {
             putSeg(lineBuf, eyeTarget + eyeRight * x0 - eyeUp * arch0, eyeTarget + eyeRight * x1 - eyeUp * arch1, 0.96f, 0.98f, 1.0f, 0.98f)
             lineVerts += 4
         }
-        val irisR = 0.044f
+        val irisR = 0.044f * eyeScale
         for (i in 0 until eyeSegs) {
             val a0 = (i.toDouble() / eyeSegs.toDouble()) * 2.0 * PI
             val a1 = ((i + 1).toDouble() / eyeSegs.toDouble()) * 2.0 * PI

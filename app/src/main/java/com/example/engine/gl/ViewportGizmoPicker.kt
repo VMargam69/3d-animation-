@@ -209,8 +209,11 @@ class SceneViewportPicker {
         val vp = Math3D.multiply(projMatrix, viewMatrix)
         val cx = vp[0] * worldPt.x + vp[4] * worldPt.y + vp[8] * worldPt.z + vp[12]
         val cy = vp[1] * worldPt.x + vp[5] * worldPt.y + vp[9] * worldPt.z + vp[13]
+        val cz = vp[2] * worldPt.x + vp[6] * worldPt.y + vp[10] * worldPt.z + vp[14]
         val w = vp[3] * worldPt.x + vp[7] * worldPt.y + vp[11] * worldPt.z + vp[15]
         if (w <= 1e-4f || !w.isFinite()) return null
+        val ndcZ = cz / w
+        if (!ndcZ.isFinite() || ndcZ < -1.0f || ndcZ > 1.0f) return null
         val ndcX = cx / w
         val ndcY = cy / w
         val sx = (ndcX + 1f) * 0.5f * viewportW
@@ -224,6 +227,7 @@ class SceneViewportPicker {
         val node = cfg.scene.nodes.firstOrNull { it.id == selId } ?: return GizmoAxisHit.NONE
         val evaluated = AnimationEvaluator.evaluate(cfg.scene, cfg.scene.timeline.currentFrame)
         val state = evaluated.nodeStates[selId] ?: return GizmoAxisHit.NONE
+        if (!state.visible) return GizmoAxisHit.NONE
         val origin = Vec3(state.worldMatrix[12], state.worldMatrix[13], state.worldMatrix[14])
         val viewMat = lastViewMatrix
         val projMat = lastProjMatrix
@@ -242,74 +246,146 @@ class SceneViewportPicker {
             viewportAspect = aspect
         )
 
-        // 1. Transform Gizmo Axis Check (Move / Rotate / Scale) — highest priority when active
+        fun pointToSegmentDist2D(px: Float, py: Float, ax: Float, ay: Float, bx: Float, by: Float): Float {
+            val abx = bx - ax
+            val aby = by - ay
+            val abLenSq = abx * abx + aby * aby
+            val t = if (abLenSq > 1e-4f) {
+                (((px - ax) * abx + (py - ay) * aby) / abLenSq).coerceIn(0f, 1f)
+            } else 0f
+            val cx = ax + abx * t
+            val cy = ay + aby * t
+            return kotlin.math.hypot(px - cx, py - cy)
+        }
+
+        // 1. Transform Gizmo Axis Check (Move / Rotate / Scale) using continuous 2D screen-space
+        // segment/polyline distance so neighboring axis spheres never steal a direct tap.
         if (cfg.transformTool != TransformTool.SELECT) {
             val axisLen = GIZMO_AXIS_LENGTH * gizmoScale
-            val hitRadius = 0.23f * gizmoScale
+            val minDim = minOf(viewportW, viewportH).coerceAtLeast(320).toFloat()
+            val touchRadiusPx = (minDim * 0.044f).coerceIn(28f, 68f)
+
+            data class AxisCandidate(val axis: GizmoAxisHit, val screenDistPx: Float, val depth: Float)
 
             val candidates = if (cfg.transformTool == TransformTool.ROTATE) {
                 val rad = axisLen * ROTATE_ARC_RADIUS_RATIO
                 val (sx, sy, sz) = computeCameraOctantSigns(gizmoOrigin, camPos, basis)
 
-                fun arcAndRingHit(u: Vec3, v: Vec3, signU: Float, signV: Float): Float {
+                fun arcAndRingCandidate(axis: GizmoAxisHit, u: Vec3, v: Vec3, signU: Float, signV: Float): AxisCandidate {
                     val uFace = u * signU
                     val vFace = v * signV
-                    var bestArc = Float.POSITIVE_INFINITY
-                    val arcSamples = 12
+                    var bestPx = Float.POSITIVE_INFINITY
+                    var bestDepth = Float.POSITIVE_INFINITY
+                    val arcSamples = 14
                     val aStart = Math.toRadians(ROTATE_ARC_START_DEG.toDouble())
                     val aEnd = Math.toRadians(ROTATE_ARC_END_DEG.toDouble())
+                    var prevScreen: Pair<Float, Float>? = null
+                    var prevWorld: Vec3? = null
                     for (i in 0..arcSamples) {
                         val t = i.toDouble() / arcSamples.toDouble()
                         val ang = aStart + (aEnd - aStart) * t
                         val pt = gizmoOrigin + uFace * (cos(ang).toFloat() * rad) + vFace * (sin(ang).toFloat() * rad)
-                        val d = Math3D.raySphereHitDistance(ray, pt, hitRadius * 1.08f)
-                        if (d != null && d < bestArc) bestArc = d
+                        val sp = projectWorldToScreen(pt, viewMat, projMat)
+                        if (sp != null && prevScreen != null && prevWorld != null) {
+                            val dPx = pointToSegmentDist2D(touchX, touchY, prevScreen.first, prevScreen.second, sp.first, sp.second)
+                            val midDepth = (((prevWorld + pt) * 0.5f) - camPos).length()
+                            if (dPx < bestPx) {
+                                bestPx = dPx
+                                bestDepth = midDepth
+                            }
+                        }
+                        prevScreen = sp
+                        prevWorld = pt
                     }
-                    // Direct hit check on the floating X/Y/Z arc badge anchor so tapping the badge works immediately
+                    // Direct hit check on the floating X/Y/Z arc badge anchor
                     val badgeAnchor = gizmoOrigin + (uFace + vFace) * (rad * 1.11f * 0.70710677f)
-                    Math3D.raySphereHitDistance(ray, badgeAnchor, hitRadius * 1.12f)?.let { d ->
-                        if (d < bestArc) bestArc = d
+                    projectWorldToScreen(badgeAnchor, viewMat, projMat)?.let { bsp ->
+                        val dPx = kotlin.math.hypot(touchX - bsp.first, touchY - bsp.second) * 0.85f
+                        if (dPx < bestPx) {
+                            bestPx = dPx
+                            bestDepth = (badgeAnchor - camPos).length()
+                        }
                     }
-                    if (bestArc.isFinite()) return bestArc
+                    if (bestPx <= touchRadiusPx * 1.12f) {
+                        return AxisCandidate(axis, bestPx, bestDepth)
+                    }
 
-                    // Full-ring fallback so oblique touches around the rotation circle still pick accurately
-                    var bestRing = Float.POSITIVE_INFINITY
-                    val samples = 16
-                    for (i in 0 until samples) {
+                    // Full-ring fallback with slight priority penalty so front arcs always win over back ring
+                    var ringPx = Float.POSITIVE_INFINITY
+                    var ringDepth = Float.POSITIVE_INFINITY
+                    val samples = 24
+                    var prevRingSp: Pair<Float, Float>? = null
+                    var prevRingW: Vec3? = null
+                    for (i in 0..samples) {
                         val ang = (i.toDouble() / samples.toDouble()) * 2.0 * Math.PI
                         val pt = gizmoOrigin + u * (cos(ang).toFloat() * rad) + v * (sin(ang).toFloat() * rad)
-                        val d = Math3D.raySphereHitDistance(ray, pt, hitRadius * 0.82f)
-                        if (d != null && d < bestRing) bestRing = d
+                        val sp = projectWorldToScreen(pt, viewMat, projMat)
+                        if (sp != null && prevRingSp != null && prevRingW != null) {
+                            val dPx = pointToSegmentDist2D(touchX, touchY, prevRingSp.first, prevRingSp.second, sp.first, sp.second)
+                            val midDepth = (((prevRingW + pt) * 0.5f) - camPos).length()
+                            if (dPx < ringPx) {
+                                ringPx = dPx
+                                ringDepth = midDepth
+                            }
+                        }
+                        prevRingSp = sp
+                        prevRingW = pt
                     }
-                    return if (bestRing.isFinite()) bestRing + 0.15f else Float.POSITIVE_INFINITY
+                    val penalized = if (ringPx <= touchRadiusPx * 0.90f) ringPx + 10f else Float.POSITIVE_INFINITY
+                    return AxisCandidate(axis, penalized, ringDepth)
                 }
 
                 listOf(
-                    GizmoAxisHit.X to arcAndRingHit(basis.yAxis, basis.zAxis, sy, sz),
-                    GizmoAxisHit.Y to arcAndRingHit(basis.xAxis, basis.zAxis, sx, sz),
-                    GizmoAxisHit.Z to arcAndRingHit(basis.xAxis, basis.yAxis, sx, sy)
+                    arcAndRingCandidate(GizmoAxisHit.X, basis.yAxis, basis.zAxis, sy, sz),
+                    arcAndRingCandidate(GizmoAxisHit.Y, basis.xAxis, basis.zAxis, sx, sz),
+                    arcAndRingCandidate(GizmoAxisHit.Z, basis.xAxis, basis.yAxis, sx, sy)
                 )
             } else {
-                fun axisHit(dir: Vec3): Float {
-                    var best = Float.POSITIVE_INFINITY
-                    // Includes 1.07f tip-badge position so tapping directly on the X/Y/Z badge grabs the gizmo
-                    val fracs = floatArrayOf(0.36f, 0.56f, 0.76f, 0.94f, 1.07f)
-                    for (f in fracs) {
-                        val pt = gizmoOrigin + dir * (axisLen * f)
-                        val r = if (f >= 0.72f) hitRadius * 1.06f else hitRadius * 0.82f
-                        val d = Math3D.raySphereHitDistance(ray, pt, r)
-                        if (d != null && d < best) best = d
+                val tipReach = if (cfg.transformTool == TransformTool.SCALE) axisLen * 1.03f else axisLen * 1.07f
+                fun axisCandidate(axis: GizmoAxisHit, dir: Vec3): AxisCandidate {
+                    val startWorld = gizmoOrigin + dir * (axisLen * 0.24f)
+                    val endWorld = gizmoOrigin + dir * tipReach
+                    val s0 = projectWorldToScreen(startWorld, viewMat, projMat)
+                    val s1 = projectWorldToScreen(endWorld, viewMat, projMat)
+                    var bestPx = Float.POSITIVE_INFINITY
+                    var bestDepth = ((startWorld + endWorld) * 0.5f - camPos).length()
+                    if (s0 != null && s1 != null) {
+                        bestPx = pointToSegmentDist2D(touchX, touchY, s0.first, s0.second, s1.first, s1.second)
+                        // Project touch fraction along segment to estimate accurate depth at closest point
+                        val abx = s1.first - s0.first
+                        val aby = s1.second - s0.second
+                        val abLenSq = abx * abx + aby * aby
+                        val t = if (abLenSq > 1e-4f) {
+                            (((touchX - s0.first) * abx + (touchY - s0.second) * aby) / abLenSq).coerceIn(0f, 1f)
+                        } else 0.5f
+                        val closestWorld = Vec3.lerp(startWorld, endWorld, t)
+                        bestDepth = (closestWorld - camPos).length()
+                        // Slight bonus when tapping directly on the tip arrowhead/cube/badge
+                        val badgeDist = kotlin.math.hypot(touchX - s1.first, touchY - s1.second)
+                        if (badgeDist < bestPx) {
+                            bestPx = badgeDist * 0.88f
+                            bestDepth = (endWorld - camPos).length()
+                        }
                     }
-                    return best
+                    return AxisCandidate(axis, if (bestPx <= touchRadiusPx) bestPx else Float.POSITIVE_INFINITY, bestDepth)
                 }
                 listOf(
-                    GizmoAxisHit.X to axisHit(basis.xAxis),
-                    GizmoAxisHit.Y to axisHit(basis.yAxis),
-                    GizmoAxisHit.Z to axisHit(basis.zAxis)
+                    axisCandidate(GizmoAxisHit.X, basis.xAxis),
+                    axisCandidate(GizmoAxisHit.Y, basis.yAxis),
+                    axisCandidate(GizmoAxisHit.Z, basis.zAxis)
                 )
             }
-            val best = candidates.minByOrNull { it.second }
-            if (best != null && best.second.isFinite()) return best.first
+
+            val hits = candidates.filter { it.screenDistPx.isFinite() }
+            if (hits.isNotEmpty()) {
+                val minScreenDist = hits.minOf { it.screenDistPx }
+                // Break near-ties (within 7px, e.g., crossing axes) in favor of the axis closest to the camera
+                val winner = hits
+                    .filter { it.screenDistPx <= minScreenDist + 7f }
+                    .minByOrNull { it.depth }
+                    ?: hits.minByOrNull { it.screenDistPx }
+                if (winner != null) return winner.axis
+            }
         }
 
         // 2. Character Eye Look-At reticle & Ground Root Ring perimeter (when not in Modeling Edit mode)
@@ -319,19 +395,27 @@ class SceneViewportPicker {
                 ?: skel.bones.firstOrNull { it.id.contains("head", ignoreCase = true) }?.poseRotation
                 ?: Vec3.ZERO
             val eyeTarget = computeCharacterEyeTarget(origin, state.worldMatrix, headRot)
-            val eyeScale = computeGizmoScale(eyeTarget, camPos, cfg.scene.viewportCamera.orthographic, cfg.scene.viewportCamera.distance)
+            val eyeScale = computeGizmoScale(
+                gizmoOrigin = eyeTarget,
+                cameraPos = camPos,
+                orthographic = cfg.scene.viewportCamera.orthographic,
+                orthoDistance = cfg.scene.viewportCamera.distance,
+                viewportAspect = aspect
+            )
             if (Math3D.raySphereHitDistance(ray, eyeTarget, 0.24f * eyeScale) != null) {
                 return GizmoAxisHit.EYE_LOOK_AT
             }
 
-            // Ground Root Ring perimeter intersection (y = origin.y + 0.025f, ring radius = 0.44f)
+            // Ground Root Ring perimeter intersection scaled with character horizontal size
             if (abs(ray.direction.y) > 1e-4f) {
+                val ringRadius = computeCharacterRootRingRadius(state.worldMatrix)
+                val ringTolerance = maxOf(0.14f, ringRadius * 0.28f).coerceAtMost(2.5f)
                 val planeY = origin.y + 0.025f
                 val t = (planeY - ray.origin.y) / ray.direction.y
                 if (t > 0.05f) {
                     val hitPt = ray.origin + ray.direction * t
                     val distXZ = kotlin.math.hypot(hitPt.x - origin.x, hitPt.z - origin.z)
-                    if (abs(distXZ - 0.44f) <= 0.14f) {
+                    if (abs(distXZ - ringRadius) <= ringTolerance) {
                         return GizmoAxisHit.ROOT_RING
                     }
                 }
@@ -461,24 +545,27 @@ class SceneViewportPicker {
             GizmoAxisHit.NONE -> return Vec3.ZERO
         }
 
-        // Exact 1:1 screen-space projection along the 3D axis vector (works at all camera angles & zoom levels)
+        // Exact 1:1 screen-space projection along the 3D axis vector using a distance-scaled probe
+        // so Move & Scale stay silky and accurate across 0.15m macro zoom up to 250m far zoom.
         val viewMat = lastViewMatrix
         val projMat = lastProjMatrix
+        val camDist = (anchorWorld - lastCameraPos).length().coerceAtLeast(MIN_CAMERA_DISTANCE)
+        val probeLen = maxOf(0.5f, camDist * 0.15f)
+        val maxStep = maxOf(6f, camDist * 0.45f)
         val p0 = projectWorldToScreen(anchorWorld, viewMat, projMat)
-        val p1 = projectWorldToScreen(anchorWorld + axisDir, viewMat, projMat)
+        val p1 = projectWorldToScreen(anchorWorld + axisDir * probeLen, viewMat, projMat)
         if (p0 != null && p1 != null) {
             val ax = p1.first - p0.first
             val ay = p1.second - p0.second
             val lenSq = ax * ax + ay * ay
             if (lenSq > 25f) {
-                val maxStep = maxOf(6f, (anchorWorld - lastCameraPos).length() * 0.45f)
-                val worldDist = ((deltaX * ax + deltaY * ay) / lenSq).coerceIn(-maxStep, maxStep)
+                val worldDist = (((deltaX * ax + deltaY * ay) / lenSq) * probeLen).coerceIn(-maxStep, maxStep)
                 if (worldDist.isFinite()) return axisDir * worldDist
             }
         }
         // Fallback when looking nearly straight down the axis
         val freeDelta = projectScreenDragToWorldPoint(anchorWorld, deltaX, deltaY) - anchorWorld
-        return axisDir * freeDelta.dot(axisDir).coerceIn(-4f, 4f)
+        return axisDir * freeDelta.dot(axisDir).coerceIn(-maxStep, maxStep)
     }
 
     /**
@@ -522,9 +609,13 @@ class SceneViewportPicker {
                 if (degDelta.isFinite()) return degDelta.coerceIn(-45f, 45f)
             }
         }
-        // Grazing-angle fallback (when looking almost edge-on at a rotation ring): project along screen tangent
+        // Grazing-angle fallback (when looking almost edge-on at a rotation ring): viewport-normalized tangent sweep
+        val minDim = minOf(viewportW, viewportH).coerceAtLeast(320).toFloat()
+        val degPerPx = 280f / minDim
+        val camDist = (basis.origin - lastCameraPos).length().coerceAtLeast(MIN_CAMERA_DISTANCE)
+        val probeLen = maxOf(0.5f, camDist * 0.15f)
         val p0 = projectWorldToScreen(basis.origin)
-        val p1 = projectWorldToScreen(basis.origin + axisDir)
+        val p1 = projectWorldToScreen(basis.origin + axisDir * probeLen)
         if (p0 != null && p1 != null) {
             val ax = p1.first - p0.first
             val ay = p1.second - p0.second
@@ -534,10 +625,10 @@ class SceneViewportPicker {
                 val tx = -ay / aLen
                 val ty = ax / aLen
                 val dTan = (curX - prevX) * tx + (curY - prevY) * ty
-                return (dTan * 0.48f).coerceIn(-45f, 45f)
+                return (dTan * degPerPx).coerceIn(-45f, 45f)
             }
         }
-        return ((curX - prevX) * 0.45f).coerceIn(-45f, 45f)
+        return ((curX - prevX) * degPerPx).coerceIn(-45f, 45f)
     }
 
     /**
@@ -733,6 +824,16 @@ class SceneViewportPicker {
          * Places the interactive Eye Look-At reticle in front of the character's face and moves it
          * smoothly along an orbital arc as the user drags it to steer the character's head gaze.
          */
+        /**
+         * Computes the Ground Root Ring radius scaled cleanly with the character's horizontal world scale.
+         */
+        fun computeCharacterRootRingRadius(worldMatrix: FloatArray): Float {
+            val sx = kotlin.math.sqrt(worldMatrix[0] * worldMatrix[0] + worldMatrix[1] * worldMatrix[1] + worldMatrix[2] * worldMatrix[2])
+            val sz = kotlin.math.sqrt(worldMatrix[8] * worldMatrix[8] + worldMatrix[9] * worldMatrix[9] + worldMatrix[10] * worldMatrix[10])
+            val horizScale = maxOf(sx, sz).takeIf { it.isFinite() && it > 1e-4f } ?: 1f
+            return (0.44f * horizScale).coerceIn(0.12f, 25f)
+        }
+
         fun computeCharacterEyeTarget(worldOrigin: Vec3, worldMatrix: FloatArray, headRotDeg: Vec3): Vec3 {
             val yawRad = Math.toRadians(headRotDeg.y.coerceIn(-65f, 65f).toDouble())
             val pitchRad = Math.toRadians((-headRotDeg.x).coerceIn(-35f, 35f).toDouble())

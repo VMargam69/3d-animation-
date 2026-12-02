@@ -405,7 +405,12 @@ private fun attachTouchController(
                     val dx = ev.x - lastX
                     val dy = ev.y - lastY
                     val totalDist = hypot(ev.x - downX, ev.y - downY)
-                    if (!moved && totalDist > touchSlop) moved = true
+                    val activeThreshold = if (activeGizmoAxis != GizmoAxisHit.NONE || activeIkDragNodeId != null) {
+                        4f * density
+                    } else {
+                        touchSlop
+                    }
+                    if (!moved && totalDist > activeThreshold) moved = true
 
                     val ikNode = activeIkDragNodeId
                     val ikLimb = activeIkDragLimb
@@ -511,6 +516,10 @@ private fun attachTouchController(
                 if (ev.actionMasked == MotionEvent.ACTION_UP && !moved && maxPointersInGesture == 1) {
                     if (tappedIkNode != null && tappedIkLimb != null) {
                         onSelectIk(tappedIkNode, tappedIkLimb)
+                        requestRender()
+                    } else if (hadAxis) {
+                        // Tapping a gizmo arrow, rotate arc, or X/Y/Z badge keeps the current object selected
+                        // instead of ray-picking empty space behind the handle and accidentally deselecting.
                         requestRender()
                     } else {
                         val now = System.currentTimeMillis()

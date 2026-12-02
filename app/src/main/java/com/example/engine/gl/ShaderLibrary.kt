@@ -112,6 +112,7 @@ in vec4 vLightSpacePos;
 
 uniform vec3 uCameraPos;
 uniform float uGridScaleDist;
+uniform float uPlaneExtent;
 uniform vec3 uBgColor;
 uniform int uHasShadowMap;
 uniform sampler2D uShadowMap;
@@ -119,15 +120,17 @@ uniform float uShadowTexelSize;
 
 out vec4 fragColor;
 
-// Derivative anti-aliased grid line mask with per-pixel Nyquist moire suppression
+// Per-axis anisotropic derivative anti-aliased grid mask with independent X/Z Nyquist moire suppression
 float computeLodGridMask(vec2 xz, float cellSize, float lineWidthPx, out float nyquistFade) {
     vec2 coord = xz / max(cellSize, 0.0001);
     vec2 deriv = max(fwidth(coord), vec2(0.00015));
     vec2 grid = abs(fract(coord - 0.5) - 0.5) / deriv;
-    float line = 1.0 - clamp(min(grid.x, grid.y) / max(lineWidthPx, 0.5), 0.0, 1.0);
-    // Smoothly dissolve lines when cells pack tighter than ~3 screen pixels (zero horizon shimmer/moire)
-    nyquistFade = 1.0 - smoothstep(0.18, 0.52, max(deriv.x, deriv.y));
-    return line;
+    float invW = 1.0 / max(lineWidthPx, 0.5);
+    vec2 lines = 1.0 - clamp(grid * invW, 0.0, 1.0);
+    // Dissolve each grid direction independently when that axis packs tighter than ~3 screen pixels
+    vec2 nyq = 1.0 - smoothstep(0.20, 0.55, deriv);
+    nyquistFade = max(nyq.x, nyq.y);
+    return max(lines.x * nyq.x, lines.y * nyq.y);
 }
 
 float sampleFloorShadow(vec4 lightSpacePos) {
@@ -154,11 +157,15 @@ void main() {
     vec3 toCam = uCameraPos - vWorldPos;
     float dist = length(toCam);
     vec3 viewDir = toCam / max(dist, 0.001);
+    float horizDist = length(xz - uCameraPos.xz);
 
-    // Scale-aware Blender horizon dissolve: expands smoothly as camera zooms out
+    // Scale-aware Blender horizon dissolve clamped strictly inside uPlaneExtent so quad edges NEVER clip
     float refDist = max(uGridScaleDist, 3.5);
-    float radialFade = 1.0 - smoothstep(refDist * 1.6, refDist * 5.6, dist);
-    float grazingFade = smoothstep(0.014, 0.14, abs(viewDir.y));
+    float maxFadeDist = max(uPlaneExtent * 0.88, 36.0);
+    float fadeEnd = min(refDist * 5.4, maxFadeDist);
+    float fadeStart = min(refDist * 1.75, fadeEnd * 0.42);
+    float radialFade = 1.0 - smoothstep(fadeStart, fadeEnd, horizDist);
+    float grazingFade = smoothstep(0.014, 0.13, abs(viewDir.y));
     float masterFade = radialFade * grazingFade;
 
     // Blender-standard base-10 logarithmic multi-scale LOD (0.01m -> 0.1m -> 1m -> 10m -> 100m)
@@ -172,9 +179,9 @@ void main() {
     float cellMajor = pow(10.0, lodFloor + 1.0);
 
     float nyqSub, nyqMid, nyqMajor;
-    float minorLine = computeLodGridMask(xz, cellSub,   0.86, nyqSub);
-    float midLine   = computeLodGridMask(xz, cellMid,   1.02, nyqMid);
-    float majorLine = computeLodGridMask(xz, cellMajor, 1.15, nyqMajor);
+    float minorLine = computeLodGridMask(xz, cellSub,   0.88, nyqSub);
+    float midLine   = computeLodGridMask(xz, cellMid,   1.04, nyqMid);
+    float majorLine = computeLodGridMask(xz, cellMajor, 1.18, nyqMajor);
 
     // C0-continuous decade weights guarantee zero popping across every 10x zoom transition
     const float W_MAJOR = 0.36;
@@ -183,9 +190,9 @@ void main() {
     float wMid   = mix(W_MAJOR, W_SUB, smoothstep(0.05, 0.95, lodFrac));
     float wMajor = W_MAJOR;
 
-    float aSub   = minorLine * wSub   * nyqSub   * masterFade;
-    float aMid   = midLine   * wMid   * nyqMid   * masterFade;
-    float aMajor = majorLine * wMajor * nyqMajor * masterFade;
+    float aSub   = minorLine * wSub   * masterFade;
+    float aMid   = midLine   * wMid   * masterFade;
+    float aMajor = majorLine * wMajor * masterFade;
 
     float gridAlpha = max(max(aSub, aMid), aMajor);
 
@@ -195,30 +202,30 @@ void main() {
     float majorMix = clamp(max(aMajor, aMid * (1.0 - lodFrac)) / max(gridAlpha, 0.001), 0.0, 1.0);
     vec3 gridCol = mix(subCol, majorCol, majorMix);
 
-    // Blender-style infinite anti-aliased X (red) and Z (blue) world origin axes
+    // Blender-style infinite anti-aliased X (red) and Z (blue) world origin axes with symmetric origin blend
     vec2 fw = max(fwidth(xz), vec2(0.0002));
-    float xAxisMask = 1.0 - clamp(abs(xz.y) / (fw.y * 1.35), 0.0, 1.0);
-    float zAxisMask = 1.0 - clamp(abs(xz.x) / (fw.x * 1.35), 0.0, 1.0);
+    float axisGrazing = smoothstep(0.025, 0.14, abs(viewDir.y));
+    float xAxisMask = (1.0 - clamp(abs(xz.y) / (fw.y * 1.35), 0.0, 1.0)) * axisGrazing;
+    float zAxisMask = (1.0 - clamp(abs(xz.x) / (fw.x * 1.35), 0.0, 1.0)) * axisGrazing;
 
     vec3 lineCol = gridCol;
     float lineAlpha = gridAlpha;
-    if (xAxisMask > 0.01) {
-        float a = xAxisMask * 0.54 * masterFade;
-        lineCol = mix(lineCol, vec3(0.80, 0.28, 0.30), clamp(xAxisMask * 0.90, 0.0, 1.0));
-        lineAlpha = max(lineAlpha, a);
-    }
-    if (zAxisMask > 0.01) {
-        float a = zAxisMask * 0.54 * masterFade;
-        lineCol = mix(lineCol, vec3(0.28, 0.46, 0.84), clamp(zAxisMask * 0.90, 0.0, 1.0));
-        lineAlpha = max(lineAlpha, a);
+    float axisMask = max(xAxisMask, zAxisMask);
+    if (axisMask > 0.01) {
+        vec3 xAxisCol = vec3(0.82, 0.28, 0.30);
+        vec3 zAxisCol = vec3(0.28, 0.48, 0.86);
+        vec3 blendedAxisCol = (xAxisCol * xAxisMask + zAxisCol * zAxisMask) / max(xAxisMask + zAxisMask, 0.001);
+        float aAxis = axisMask * 0.56 * radialFade;
+        lineCol = mix(lineCol, blendedAxisCol, clamp(aAxis / max(max(lineAlpha, aAxis), 0.001), 0.0, 1.0));
+        lineAlpha = max(lineAlpha, aAxis);
     }
 
-    // Subtle translucent 3D floor veil: invisible over the matching dark studio canvas,
-    // while giving meshes submerged below Y=0 an unmistakable 3D under-grid depth cue
-    float floorVeilAlpha = 0.24 * masterFade;
+    // Subtle translucent 3D floor veil: gives meshes submerged below Y=0 a crisp 3D under-grid depth cue
+    float floorVeilAlpha = 0.22 * masterFade;
 
-    // Soft grounded contact shadow cast by selected props & characters onto the studio floor
-    float floorShadow = sampleFloorShadow(vLightSpacePos) * 0.28 * radialFade;
+    // Soft grounded contact shadow cast onto the top surface of the studio floor (hidden from underside)
+    float topSideMask = smoothstep(-0.04, 0.06, viewDir.y);
+    float floorShadow = sampleFloorShadow(vLightSpacePos) * 0.28 * radialFade * topSideMask;
 
     // Composite floor veil + grounded shadow darkness + crisp multi-scale Blender 3D grid lines
     float baseAlpha = max(floorVeilAlpha, floorShadow);
