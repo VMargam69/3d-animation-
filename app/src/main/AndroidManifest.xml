@@ -43,6 +43,8 @@
                 <data android:mimeType="model/gltf+json" />
                 <data android:mimeType="model/obj" />
                 <data android:mimeType="model/stl" />
+                <data android:mimeType="model/3mf" />
+                <data android:mimeType="application/vnd.ms-package.3dmanufacturing-3dmodel+xml" />
                 <data android:mimeType="application/sla" />
                 <data android:mimeType="application/vnd.ms-pki.stl" />
             </intent-filter>
@@ -109,6 +111,26 @@
                 <data android:pathPattern=".*\\..*\\..*\\.zip" />
                 <data android:pathPattern=".*\\.ZIP" />
                 <data android:pathPattern=".*\\..*\\.ZIP" />
+                <data android:pathPattern=".*\\.vrm" />
+                <data android:pathPattern=".*\\..*\\.vrm" />
+                <data android:pathPattern=".*\\..*\\..*\\.vrm" />
+                <data android:pathPattern=".*\\.VRM" />
+                <data android:pathPattern=".*\\..*\\.VRM" />
+                <data android:pathPattern=".*\\.3mf" />
+                <data android:pathPattern=".*\\..*\\.3mf" />
+                <data android:pathPattern=".*\\..*\\..*\\.3mf" />
+                <data android:pathPattern=".*\\.3MF" />
+                <data android:pathPattern=".*\\..*\\.3MF" />
+                <data android:pathPattern=".*\\.off" />
+                <data android:pathPattern=".*\\..*\\.off" />
+                <data android:pathPattern=".*\\..*\\..*\\.off" />
+                <data android:pathPattern=".*\\.OFF" />
+                <data android:pathPattern=".*\\..*\\.OFF" />
+                <data android:pathPattern=".*\\.blend" />
+                <data android:pathPattern=".*\\..*\\.blend" />
+                <data android:pathPattern=".*\\..*\\..*\\.blend" />
+                <data android:pathPattern=".*\\.BLEND" />
+                <data android:pathPattern=".*\\..*\\.BLEND" />
             </intent-filter>
 
             <!-- Filter 4 (ACTION_SEND): Share -> DraftRig 3D from File Managers, WhatsApp, Telegram, Downloads -->

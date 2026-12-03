@@ -87,10 +87,10 @@ import com.example.viewmodel.StudioAppViewModel
 
 object ExternalModelUriValidator {
     val SUPPORTED_EXTENSIONS: Set<String> = setOf(
-        "glb", "gltf", "obj", "fbx", "stl", "ply", "dae", "blend", "zip"
+        "glb", "vrm", "gltf", "obj", "fbx", "3mf", "stl", "ply", "dae", "off", "blend", "zip"
     )
     const val UNSUPPORTED_FORMAT_MESSAGE: String =
-        "Unsupported file format. Supported 3D formats: .glb, .gltf, .obj, .fbx, .stl, .ply, .dae, .blend, .zip"
+        "Unsupported file format. Supported 3D formats: .glb, .vrm, .gltf, .obj, .fbx, .3mf, .stl, .ply, .dae, .off, .blend, .zip"
 
     fun extractExtension(fileName: String?): String? {
         val clean = fileName
