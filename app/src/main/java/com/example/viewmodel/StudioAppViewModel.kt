@@ -1,6 +1,7 @@
 package com.example.viewmodel
 
 import android.app.Application
+import android.content.ComponentCallbacks2
 import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
@@ -109,8 +110,20 @@ class StudioAppViewModel(application: Application) : AndroidViewModel(applicatio
     private val _uiState = MutableStateFlow(StudioUiState())
     val uiState: StateFlow<StudioUiState> = _uiState.asStateFlow()
 
+    companion object {
+        const val MAX_UNDO_STEPS = 25
+        private const val MODERATE_TRIM_UNDO_LIMIT = 8
+        private const val CRITICAL_TRIM_UNDO_LIMIT = 3
+    }
+
     private val undoStack = ArrayDeque<SceneDocument>()
     private val redoStack = ArrayDeque<SceneDocument>()
+
+    internal val undoStackSize: Int
+        get() = undoStack.size
+
+    internal val redoStackSize: Int
+        get() = redoStack.size
     private var playbackJob: Job? = null
     private var turntableJob: Job? = null
     private var autosaveJob: Job? = null
@@ -286,11 +299,46 @@ class StudioAppViewModel(application: Application) : AndroidViewModel(applicatio
         }
     }
 
+    private fun pushUndoSnapshot(snapshot: SceneDocument) {
+        undoStack.addLast(snapshot)
+        while (undoStack.size > MAX_UNDO_STEPS) {
+            undoStack.removeFirst()
+        }
+    }
+
+    private fun pushRedoSnapshot(snapshot: SceneDocument) {
+        redoStack.addLast(snapshot)
+        while (redoStack.size > MAX_UNDO_STEPS) {
+            redoStack.removeFirst()
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    fun onSystemTrimMemory(level: Int) {
+        val targetUndoLimit = when {
+            level == ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL ||
+                level >= ComponentCallbacks2.TRIM_MEMORY_MODERATE -> CRITICAL_TRIM_UNDO_LIMIT
+            level == ComponentCallbacks2.TRIM_MEMORY_RUNNING_MODERATE ||
+                level == ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW ||
+                level == ComponentCallbacks2.TRIM_MEMORY_BACKGROUND -> MODERATE_TRIM_UNDO_LIMIT
+            else -> return
+        }
+        _uiState.update { state ->
+            redoStack.clear()
+            while (undoStack.size > targetUndoLimit) {
+                undoStack.removeFirst()
+            }
+            state.copy(
+                canUndo = undoStack.isNotEmpty(),
+                canRedo = redoStack.isNotEmpty()
+            )
+        }
+    }
+
     private fun mutateScene(recordUndo: Boolean = true, transform: (SceneDocument) -> SceneDocument) {
         _uiState.update { state ->
             if (recordUndo) {
-                undoStack.addLast(state.scene)
-                if (undoStack.size > 30) undoStack.removeFirst()
+                pushUndoSnapshot(state.scene)
                 redoStack.clear()
             }
             val next = transform(state.scene)
@@ -311,8 +359,7 @@ class StudioAppViewModel(application: Application) : AndroidViewModel(applicatio
      */
     fun beginGestureUndoSnapshot() {
         _uiState.update { state ->
-            undoStack.addLast(state.scene)
-            if (undoStack.size > 30) undoStack.removeFirst()
+            pushUndoSnapshot(state.scene)
             redoStack.clear()
             state.copy(
                 canUndo = undoStack.isNotEmpty(),
@@ -326,7 +373,7 @@ class StudioAppViewModel(application: Application) : AndroidViewModel(applicatio
     fun undo() {
         if (undoStack.isEmpty()) return
         _uiState.update { state ->
-            redoStack.addLast(state.scene)
+            pushRedoSnapshot(state.scene)
             val prev = undoStack.removeLast()
             state.copy(
                 scene = prev,
@@ -340,7 +387,7 @@ class StudioAppViewModel(application: Application) : AndroidViewModel(applicatio
     fun redo() {
         if (redoStack.isEmpty()) return
         _uiState.update { state ->
-            undoStack.addLast(state.scene)
+            pushUndoSnapshot(state.scene)
             val next = redoStack.removeLast()
             state.copy(
                 scene = next,
@@ -1630,8 +1677,7 @@ class StudioAppViewModel(application: Application) : AndroidViewModel(applicatio
         val finalDoc = buildSceneWithModularSelection(baseDoc, node, selection, start)
 
         _uiState.update { state ->
-            undoStack.addLast(baseDoc)
-            if (undoStack.size > 30) undoStack.removeFirst()
+            pushUndoSnapshot(baseDoc)
             redoStack.clear()
             state.copy(
                 scene = finalDoc,
@@ -1786,8 +1832,7 @@ class StudioAppViewModel(application: Application) : AndroidViewModel(applicatio
         val finalDoc = buildSceneWithFullBodyAnimation(baseDoc, node, spec.id, start, autoFaceAngleDeg)
 
         _uiState.update { state ->
-            undoStack.addLast(baseDoc)
-            if (undoStack.size > 30) undoStack.removeFirst()
+            pushUndoSnapshot(baseDoc)
             redoStack.clear()
             state.copy(
                 scene = finalDoc,
@@ -2587,6 +2632,8 @@ class StudioAppViewModel(application: Application) : AndroidViewModel(applicatio
             )
         )
     }
+
+    fun showToastMessage(msg: String) = notify(msg)
 
     private fun notify(msg: String) {
         _uiState.update { it.copy(toastMessage = msg) }

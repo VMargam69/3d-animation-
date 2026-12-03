@@ -1,6 +1,10 @@
 package com.example
 
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
 import android.os.Bundle
+import android.provider.OpenableColumns
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -55,6 +59,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.engine.model.PbrChannelSlot
@@ -79,18 +84,101 @@ import com.example.viewmodel.AppDestination
 import com.example.viewmodel.HubTab
 import com.example.viewmodel.StudioAppViewModel
 
+object ExternalModelUriValidator {
+    val SUPPORTED_EXTENSIONS: Set<String> = setOf("glb", "gltf", "obj", "fbx", "stl")
+    const val UNSUPPORTED_FORMAT_MESSAGE: String =
+        "Unsupported file format. Supported 3D formats: .glb, .gltf, .obj, .fbx, .stl"
+
+    fun extractExtension(fileName: String?): String? {
+        val clean = fileName
+            ?.trim()
+            ?.substringAfterLast('/')
+            ?.substringAfterLast('\\')
+            ?.takeIf { it.isNotEmpty() }
+            ?: return null
+        val dotIndex = clean.lastIndexOf('.')
+        if (dotIndex < 0 || dotIndex >= clean.lastIndex) return null
+        return clean.substring(dotIndex + 1).lowercase()
+    }
+
+    fun isSupportedExternalModelFileName(fileName: String?): Boolean {
+        val ext = extractExtension(fileName) ?: return false
+        return ext in SUPPORTED_EXTENSIONS
+    }
+
+    fun resolveDisplayName(context: Context, uri: Uri): String? {
+        val queried = runCatching {
+            context.contentResolver.query(
+                uri,
+                arrayOf(OpenableColumns.DISPLAY_NAME),
+                null,
+                null,
+                null
+            )?.use { cursor ->
+                if (cursor.moveToFirst()) {
+                    val colIdx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                    if (colIdx >= 0) cursor.getString(colIdx) else null
+                } else {
+                    null
+                }
+            }
+        }.getOrNull()
+        return queried?.takeIf { it.isNotBlank() } ?: uri.lastPathSegment
+    }
+}
+
 class MainActivity : ComponentActivity() {
+    private var studioViewModel: StudioAppViewModel? = null
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        val vm = ViewModelProvider(this)[StudioAppViewModel::class.java]
+        studioViewModel = vm
         enableEdgeToEdge(
             statusBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
             navigationBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT)
         )
         setContent {
             DraftRigTheme {
-                DraftRigStudioRoot()
+                DraftRigStudioRoot(viewModel = vm)
             }
         }
+        if (savedInstanceState == null) {
+            handleExternalViewIntent(intent, vm)
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        val vm = studioViewModel ?: ViewModelProvider(this)[StudioAppViewModel::class.java].also {
+            studioViewModel = it
+        }
+        handleExternalViewIntent(intent, vm)
+    }
+
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        studioViewModel?.onSystemTrimMemory(level)
+    }
+
+    private fun handleExternalViewIntent(incomingIntent: Intent?, vm: StudioAppViewModel) {
+        if (incomingIntent == null || incomingIntent.action != Intent.ACTION_VIEW) return
+        if (incomingIntent.getBooleanExtra(EXTRA_EXTERNAL_URI_HANDLED, false)) return
+        val uri = incomingIntent.data ?: return
+        incomingIntent.putExtra(EXTRA_EXTERNAL_URI_HANDLED, true)
+
+        val displayName = ExternalModelUriValidator.resolveDisplayName(this, uri)
+        if (ExternalModelUriValidator.isSupportedExternalModelFileName(displayName)) {
+            val addToScene = vm.uiState.value.destination == AppDestination.EDITOR
+            vm.importExternalModel(uri, addToCurrentScene = addToScene)
+        } else {
+            vm.showToastMessage(ExternalModelUriValidator.UNSUPPORTED_FORMAT_MESSAGE)
+        }
+    }
+
+    private companion object {
+        const val EXTRA_EXTERNAL_URI_HANDLED = "com.example.EXTRA_EXTERNAL_URI_HANDLED"
     }
 }
 
