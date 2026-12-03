@@ -1,5 +1,6 @@
 package com.example.engine.animation
 
+import com.example.engine.model.AnimationClipTrack
 import com.example.engine.model.InterpolationType
 import com.example.engine.model.Keyframe
 import com.example.engine.model.KeyframeProperty
@@ -28,22 +29,97 @@ object AnimationEvaluator {
 
     private const val MODULAR_CROSSFADE_FRAMES = 6f
 
+    /**
+     * Thread-local reusable scratch buffers for per-frame evaluation temporaries.
+     * Every container is cleared at the start of [evaluate] so stale state from a previous
+     * frame or deleted node can never leak across evaluations.
+     */
+    private class EvaluationScratch {
+        val nodeMap = HashMap<String, SceneNode>(32)
+        val localTransforms = HashMap<String, Transform3D>(32)
+        val visibilities = HashMap<String, Boolean>(32)
+        val bonePoseMaps = HashMap<String, Map<String, Vec3>>(32)
+        val fovs = HashMap<String, Float>(32)
+        val facialStates = HashMap<String, FacialAnimationState>(32)
+        val keyframesByNode = HashMap<String, ArrayList<Keyframe>>(32)
+        val clipsByNode = HashMap<String, ArrayList<AnimationClipTrack>>(16)
+        val worldCache = HashMap<String, FloatArray>(32)
+        val boneWorldCache = HashMap<String, Map<String, FloatArray>>(16)
+        val visiting = HashSet<String>(16)
+        val matPoolA = FloatArray(16)
+        val matPoolB = FloatArray(16)
+        val matPoolC = FloatArray(16)
+
+        fun clearAll() {
+            nodeMap.clear()
+            localTransforms.clear()
+            visibilities.clear()
+            bonePoseMaps.clear()
+            fovs.clear()
+            facialStates.clear()
+            keyframesByNode.clear()
+            clipsByNode.clear()
+            worldCache.clear()
+            boneWorldCache.clear()
+            visiting.clear()
+        }
+    }
+
+    private val scratchPool = object : ThreadLocal<EvaluationScratch>() {
+        override fun initialValue(): EvaluationScratch = EvaluationScratch()
+    }
+
+    private fun writeTranslationMat(out: FloatArray, tx: Float, ty: Float, tz: Float) {
+        out[0] = 1f; out[1] = 0f; out[2] = 0f; out[3] = 0f
+        out[4] = 0f; out[5] = 1f; out[6] = 0f; out[7] = 0f
+        out[8] = 0f; out[9] = 0f; out[10] = 1f; out[11] = 0f
+        out[12] = tx; out[13] = ty; out[14] = tz; out[15] = 1f
+    }
+
+    private fun multiplyMat4Into(a: FloatArray, b: FloatArray, out: FloatArray) {
+        for (col in 0..3) {
+            val c4 = col * 4
+            val b0 = b[c4]
+            val b1 = b[c4 + 1]
+            val b2 = b[c4 + 2]
+            val b3 = b[c4 + 3]
+            out[c4]     = a[0] * b0 + a[4] * b1 + a[8]  * b2 + a[12] * b3
+            out[c4 + 1] = a[1] * b0 + a[5] * b1 + a[9]  * b2 + a[13] * b3
+            out[c4 + 2] = a[2] * b0 + a[6] * b1 + a[10] * b2 + a[14] * b3
+            out[c4 + 3] = a[3] * b0 + a[7] * b1 + a[11] * b2 + a[15] * b3
+        }
+    }
+
     fun evaluate(scene: SceneDocument, frame: Float = scene.timeline.currentFrame): EvaluatedScene {
         val timeline = scene.timeline
-        val nodeMap = scene.nodes.associateBy { it.id }
-        val localTransforms = HashMap<String, Transform3D>()
-        val visibilities = HashMap<String, Boolean>()
-        val bonePoseMaps = HashMap<String, Map<String, Vec3>>()
-        val fovs = HashMap<String, Float>()
-        val facialStates = HashMap<String, FacialAnimationState>()
+        val scratch = scratchPool.get() ?: EvaluationScratch().also { scratchPool.set(it) }
+        scratch.clearAll()
 
-        val keyframesByNode = timeline.keyframes.groupBy { it.targetNodeId }
-        val clipsByNode = timeline.clips.filter { it.enabled }.groupBy { it.targetNodeId }
+        val nodeMap = scratch.nodeMap
+        for (n in scene.nodes) {
+            nodeMap[n.id] = n
+        }
+        val localTransforms = scratch.localTransforms
+        val visibilities = scratch.visibilities
+        val bonePoseMaps = scratch.bonePoseMaps
+        val fovs = scratch.fovs
+        val facialStates = scratch.facialStates
+
+        val keyframesByNode = scratch.keyframesByNode
+        for (kf in timeline.keyframes) {
+            keyframesByNode.getOrPut(kf.targetNodeId) { ArrayList(4) }.add(kf)
+        }
+        val clipsByNode = scratch.clipsByNode
+        for (clip in timeline.clips) {
+            if (clip.enabled) {
+                clipsByNode.getOrPut(clip.targetNodeId) { ArrayList(2) }.add(clip)
+            }
+        }
         val timeSec = frame / timeline.fps.coerceAtLeast(1).toFloat()
 
         for (node in scene.nodes) {
             val layerHidden = timeline.hiddenTrackNodeIds.contains(node.id)
-            val nodeKfs = keyframesByNode[node.id].orEmpty()
+            val nodeKfs = keyframesByNode[node.id] ?: emptyList()
 
             var pos = interpolateVec3(nodeKfs, KeyframeProperty.POSITION, null, frame, node.transform.position)
             var rot = interpolateVec3(nodeKfs, KeyframeProperty.ROTATION, null, frame, node.transform.rotation)
@@ -294,17 +370,23 @@ object AnimationEvaluator {
         }
 
         // Compute world matrices respecting parent-child hierarchy, pivotOffset, and parentBoneId attachments (with cycle guard)
-        val worldCache = HashMap<String, FloatArray>()
-        val boneWorldCache = HashMap<String, Map<String, FloatArray>>()
-        val visiting = HashSet<String>()
+        val worldCache = scratch.worldCache
+        val boneWorldCache = scratch.boneWorldCache
+        val visiting = scratch.visiting
+        val matA = scratch.matPoolA
+        val matB = scratch.matPoolB
+        val matC = scratch.matPoolC
         fun localMatrixWithPivot(node: SceneNode): FloatArray {
             val tr = (localTransforms[node.id] ?: node.transform)
             val base = tr.toMatrix()
             val pv = node.pivotOffset
             if (pv.x == 0f && pv.y == 0f && pv.z == 0f) return base
-            val negPivot = Math3D.createTrsMatrix(Vec3(-pv.x, -pv.y, -pv.z), Vec3.ZERO, Vec3.ONE)
-            val posPivot = Math3D.createTrsMatrix(pv, Vec3.ZERO, Vec3.ONE)
-            return Math3D.multiply(Math3D.multiply(posPivot, base), negPivot)
+            writeTranslationMat(matA, pv.x, pv.y, pv.z)
+            multiplyMat4Into(matA, base, matB)
+            writeTranslationMat(matC, -pv.x, -pv.y, -pv.z)
+            val out = FloatArray(16)
+            multiplyMat4Into(matB, matC, out)
+            return out
         }
         fun worldMatrixOf(node: SceneNode): FloatArray {
             worldCache[node.id]?.let { return it }
@@ -321,12 +403,19 @@ object AnimationEvaluator {
                     }
                     val boneMat = parentBones[attachBoneId]
                     if (boneMat != null) {
-                        Math3D.multiply(Math3D.multiply(parentWorld, boneMat), local)
+                        multiplyMat4Into(parentWorld, boneMat, matA)
+                        val out = FloatArray(16)
+                        multiplyMat4Into(matA, local, out)
+                        out
                     } else {
-                        Math3D.multiply(parentWorld, local)
+                        val out = FloatArray(16)
+                        multiplyMat4Into(parentWorld, local, out)
+                        out
                     }
                 } else {
-                    Math3D.multiply(parentWorld, local)
+                    val out = FloatArray(16)
+                    multiplyMat4Into(parentWorld, local, out)
+                    out
                 }
             } else {
                 local
@@ -336,7 +425,7 @@ object AnimationEvaluator {
             return world
         }
 
-        val result = LinkedHashMap<String, EvaluatedNodeState>()
+        val result = LinkedHashMap<String, EvaluatedNodeState>(scene.nodes.size)
         for (node in scene.nodes) {
             result[node.id] = EvaluatedNodeState(
                 nodeId = node.id,

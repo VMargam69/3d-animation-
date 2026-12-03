@@ -370,6 +370,27 @@ void main() {
 }
 """
 
+    /**
+     * Hardware-instanced directional shadow map depth pass for static non-skinned props.
+     * Per-instance 4x4 column-major model matrix is bound on attribute locations 7..10 with divisor 1.
+     */
+    const val INSTANCED_SHADOW_VERTEX_SHADER = """#version 300 es
+precision highp float;
+
+layout(location = 0) in vec3 aPosition;
+layout(location = 7) in vec4 aInstCol0;
+layout(location = 8) in vec4 aInstCol1;
+layout(location = 9) in vec4 aInstCol2;
+layout(location = 10) in vec4 aInstCol3;
+
+uniform mat4 uLightSpaceMatrix;
+
+void main() {
+    mat4 instModel = mat4(aInstCol0, aInstCol1, aInstCol2, aInstCol3);
+    gl_Position = uLightSpaceMatrix * instModel * vec4(aPosition, 1.0);
+}
+"""
+
     const val MESH_VERTEX_SHADER = """#version 300 es
 precision highp float;
 
@@ -424,6 +445,54 @@ void main() {
     vec3 nWorld = uNormalMatrix * localNorm;
     float nLen = length(nWorld);
     vWorldNormal = (nLen > 0.0001) ? (nWorld / nLen) : vec3(0.0, 1.0, 0.0);
+    vTexCoord = aTexCoord;
+    vVertexColor = aColor;
+    vLocalHeight = localPos.y;
+    vLightSpacePos = uLightSpaceMatrix * worldPos;
+    gl_Position = uProjection * uView * worldPos;
+}
+"""
+
+    /**
+     * Hardware-instanced PBR/Toon/Solid vertex shader for static non-skinned opaque meshes.
+     * Reuses MESH_FRAGMENT_SHADER with identical varyings and per-instance inverse-transpose normals.
+     */
+    const val INSTANCED_MESH_VERTEX_SHADER = """#version 300 es
+precision highp float;
+
+layout(location = 0) in vec3 aPosition;
+layout(location = 1) in vec3 aNormal;
+layout(location = 2) in vec2 aTexCoord;
+layout(location = 5) in vec3 aColor;
+layout(location = 7) in vec4 aInstCol0;
+layout(location = 8) in vec4 aInstCol1;
+layout(location = 9) in vec4 aInstCol2;
+layout(location = 10) in vec4 aInstCol3;
+
+uniform mat4 uView;
+uniform mat4 uProjection;
+uniform mat4 uLightSpaceMatrix;
+
+out vec3 vWorldPos;
+out vec3 vWorldNormal;
+out vec2 vTexCoord;
+out vec3 vVertexColor;
+out float vLocalHeight;
+out vec4 vLightSpacePos;
+
+void main() {
+    mat4 instModel = mat4(aInstCol0, aInstCol1, aInstCol2, aInstCol3);
+    vec4 localPos = vec4(aPosition, 1.0);
+    vec4 worldPos = instModel * localPos;
+    vWorldPos = worldPos.xyz;
+
+    mat3 m3 = mat3(instModel);
+    float det = determinant(m3);
+    mat3 normalMat = (abs(det) > 1e-6) ? transpose(inverse(m3)) : m3;
+    vec3 nWorld = normalMat * aNormal;
+    float nLen = length(nWorld);
+    vWorldNormal = (nLen > 0.0001) ? (nWorld / nLen) : vec3(0.0, 1.0, 0.0);
+
     vTexCoord = aTexCoord;
     vVertexColor = aColor;
     vLocalHeight = localPos.y;

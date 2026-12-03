@@ -24,6 +24,7 @@ import com.example.engine.model.MaterialData
 import com.example.engine.model.Math3D
 import com.example.engine.model.MediaPlaneData
 import com.example.engine.model.MeshData
+import com.example.engine.model.NativeMathBridge
 import com.example.engine.model.NodeType
 import com.example.engine.model.PrimitiveMeshFactory
 import com.example.engine.model.SceneDocument
@@ -92,6 +93,68 @@ private data class MeshDrawEntry(
     val mesh: MeshData,
     val distSq: Float
 )
+
+/**
+ * Cached uniform locations for the hardware-instanced PBR/Toon/Solid shader program
+ * (INSTANCED_MESH_VERTEX_SHADER + MESH_FRAGMENT_SHADER).
+ */
+private class InstancedMeshUniforms(program: Int) {
+    val uView = GLES30.glGetUniformLocation(program, "uView")
+    val uProjection = GLES30.glGetUniformLocation(program, "uProjection")
+    val uLightSpaceMatrix = GLES30.glGetUniformLocation(program, "uLightSpaceMatrix")
+    val uCameraPos = GLES30.glGetUniformLocation(program, "uCameraPos")
+    val uBaseColor = GLES30.glGetUniformLocation(program, "uBaseColor")
+    val uRoughness = GLES30.glGetUniformLocation(program, "uRoughness")
+    val uMetallic = GLES30.glGetUniformLocation(program, "uMetallic")
+    val uOpacity = GLES30.glGetUniformLocation(program, "uOpacity")
+    val uSubsurface = GLES30.glGetUniformLocation(program, "uSubsurface")
+    val uEmissionColor = GLES30.glGetUniformLocation(program, "uEmissionColor")
+    val uEmissionStrength = GLES30.glGetUniformLocation(program, "uEmissionStrength")
+    val uUvScale = GLES30.glGetUniformLocation(program, "uUvScale")
+    val uNormalStrength = GLES30.glGetUniformLocation(program, "uNormalStrength")
+    val uHasTexture = GLES30.glGetUniformLocation(program, "uHasTexture")
+    val uTexture = GLES30.glGetUniformLocation(program, "uTexture")
+    val uHasMetallicMap = GLES30.glGetUniformLocation(program, "uHasMetallicMap")
+    val uMetallicMap = GLES30.glGetUniformLocation(program, "uMetallicMap")
+    val uHasRoughnessMap = GLES30.glGetUniformLocation(program, "uHasRoughnessMap")
+    val uRoughnessMap = GLES30.glGetUniformLocation(program, "uRoughnessMap")
+    val uHasNormalMap = GLES30.glGetUniformLocation(program, "uHasNormalMap")
+    val uNormalMap = GLES30.glGetUniformLocation(program, "uNormalMap")
+    val uHasReflectionMap = GLES30.glGetUniformLocation(program, "uHasReflectionMap")
+    val uReflectionMap = GLES30.glGetUniformLocation(program, "uReflectionMap")
+    val uHasShadowMap = GLES30.glGetUniformLocation(program, "uHasShadowMap")
+    val uShadowMap = GLES30.glGetUniformLocation(program, "uShadowMap")
+    val uShadowLightDir = GLES30.glGetUniformLocation(program, "uShadowLightDir")
+    val uShadowTexelSize = GLES30.glGetUniformLocation(program, "uShadowTexelSize")
+    val uHighQualityExport = GLES30.glGetUniformLocation(program, "uHighQualityExport")
+    val uTextureLodBias = GLES30.glGetUniformLocation(program, "uTextureLodBias")
+    val uShadingMode = GLES30.glGetUniformLocation(program, "uShadingMode")
+    val uUnlit = GLES30.glGetUniformLocation(program, "uUnlit")
+    val uIsSelected = GLES30.glGetUniformLocation(program, "uIsSelected")
+    val uUseVertexColors = GLES30.glGetUniformLocation(program, "uUseVertexColors")
+    val uGhostColor = GLES30.glGetUniformLocation(program, "uGhostColor")
+    val uGhostAlpha = GLES30.glGetUniformLocation(program, "uGhostAlpha")
+    val uChromaKeyMode = GLES30.glGetUniformLocation(program, "uChromaKeyMode")
+    val uChromaThreshold = GLES30.glGetUniformLocation(program, "uChromaThreshold")
+    val uEmissiveBoost = GLES30.glGetUniformLocation(program, "uEmissiveBoost")
+    val uFogEnabled = GLES30.glGetUniformLocation(program, "uFogEnabled")
+    val uFogDistance = GLES30.glGetUniformLocation(program, "uFogDistance")
+    val uFogOpacity = GLES30.glGetUniformLocation(program, "uFogOpacity")
+    val uFogColor = GLES30.glGetUniformLocation(program, "uFogColor")
+    val uExposure = GLES30.glGetUniformLocation(program, "uExposure")
+    val uSkyZenithLinear = GLES30.glGetUniformLocation(program, "uSkyZenithLinear")
+    val uSkyGroundLinear = GLES30.glGetUniformLocation(program, "uSkyGroundLinear")
+    val uRimWarmColor = GLES30.glGetUniformLocation(program, "uRimWarmColor")
+    val uRimWarmStrength = GLES30.glGetUniformLocation(program, "uRimWarmStrength")
+    val uLightCount = GLES30.glGetUniformLocation(program, "uLightCount")
+    val uLightPos = GLES30.glGetUniformLocation(program, "uLightPos")
+    val uLightDir = GLES30.glGetUniformLocation(program, "uLightDir")
+    val uLightColor = GLES30.glGetUniformLocation(program, "uLightColor")
+    val uLightIntensity = GLES30.glGetUniformLocation(program, "uLightIntensity")
+    val uLightRange = GLES30.glGetUniformLocation(program, "uLightRange")
+    val uLightSpotCos = GLES30.glGetUniformLocation(program, "uLightSpotCos")
+    val uLightType = GLES30.glGetUniformLocation(program, "uLightType")
+}
 
 /**
  * High-performance OpenGL ES 3.0 Scene Renderer featuring:
@@ -238,7 +301,9 @@ class GlSceneRenderer : GLSurfaceView.Renderer {
     private var infiniteGridProgram = 0
     private var outlineProgram = 0
     private var shadowProgram = 0
+    private var instancedShadowProgram = 0
     private var meshProgram = 0
+    private var instancedMeshProgram = 0
     private var lineProgram = 0
     private var postClarityProgram = 0
     private var viewportW = 1
@@ -314,11 +379,13 @@ class GlSceneRenderer : GLSurfaceView.Renderer {
     private var uOutlinePx = -1
     private var uOutlineColor = -1
 
-    // Cached uniform locations for shadowProgram
+    // Cached uniform locations for shadowProgram & instanced programs
     private var uShadowModel = -1
     private var uShadowLightSpace = -1
     private var uShadowUseSkinning = -1
     private var uShadowBoneMatrices = -1
+    private var uInstShadowLightSpace = -1
+    private var instMeshUniforms: InstancedMeshUniforms? = null
 
     // Cached uniform locations for meshProgram
     private var uModel = -1
@@ -418,10 +485,15 @@ class GlSceneRenderer : GLSurfaceView.Renderer {
     private var gridVbo = 0
     private var gridVertexCount = 0
 
-    // Reusable dynamic buffer & scratch arrays to prevent GC churn during 60-120fps playback
+    // Reusable dynamic buffers & scratch arrays to prevent GC churn during 60-120fps playback
     private var dynamicLineVbo = 0
     private var dynamicLineVboCapacityBytes = 0
     private var dynamicLineBuffer: FloatBuffer = allocateDirectFloatBuffer(4096)
+    private var wireframeWorldVertsBuffer: FloatArray = FloatArray(1024 * 3)
+    private var instanceMatrixVbo = 0
+    private var instanceMatrixVboCapacityBytes = 0
+    private var instanceMatrixFloatBuffer: FloatBuffer = allocateDirectFloatBuffer(64 * 16)
+    private val meshSignatureCache = HashMap<Long, String>(64)
 
     private data class CachedEvalSnapshot(
         val nodes: List<SceneNode>,
@@ -486,7 +558,15 @@ class GlSceneRenderer : GLSurfaceView.Renderer {
             ShaderLibrary.OUTLINE_FRAGMENT_SHADER
         )
         shadowProgram = ShaderLibrary.compileProgram(ShaderLibrary.SHADOW_VERTEX_SHADER, ShaderLibrary.SHADOW_FRAGMENT_SHADER)
+        instancedShadowProgram = ShaderLibrary.compileProgram(
+            ShaderLibrary.INSTANCED_SHADOW_VERTEX_SHADER,
+            ShaderLibrary.SHADOW_FRAGMENT_SHADER
+        )
         meshProgram = ShaderLibrary.compileProgram(ShaderLibrary.MESH_VERTEX_SHADER, ShaderLibrary.MESH_FRAGMENT_SHADER)
+        instancedMeshProgram = ShaderLibrary.compileProgram(
+            ShaderLibrary.INSTANCED_MESH_VERTEX_SHADER,
+            ShaderLibrary.MESH_FRAGMENT_SHADER
+        )
         lineProgram = ShaderLibrary.compileProgram(ShaderLibrary.LINE_VERTEX_SHADER, ShaderLibrary.LINE_FRAGMENT_SHADER)
         if (exportHighQuality) {
             postClarityProgram = ShaderLibrary.compileProgram(
@@ -531,11 +611,17 @@ class GlSceneRenderer : GLSurfaceView.Renderer {
         uOutlinePx = GLES30.glGetUniformLocation(outlineProgram, "uOutlinePx")
         uOutlineColor = GLES30.glGetUniformLocation(outlineProgram, "uOutlineColor")
 
-        // Cache shadow pass uniforms
+        // Cache shadow pass & instanced uniforms
         uShadowModel = GLES30.glGetUniformLocation(shadowProgram, "uModel")
         uShadowLightSpace = GLES30.glGetUniformLocation(shadowProgram, "uLightSpaceMatrix")
         uShadowUseSkinning = GLES30.glGetUniformLocation(shadowProgram, "uUseSkinning")
         uShadowBoneMatrices = GLES30.glGetUniformLocation(shadowProgram, "uBoneMatrices")
+        uInstShadowLightSpace = if (instancedShadowProgram != 0) {
+            GLES30.glGetUniformLocation(instancedShadowProgram, "uLightSpaceMatrix")
+        } else {
+            -1
+        }
+        instMeshUniforms = if (instancedMeshProgram != 0) InstancedMeshUniforms(instancedMeshProgram) else null
 
         // Cache mesh uniforms
         uModel = GLES30.glGetUniformLocation(meshProgram, "uModel")
@@ -633,15 +719,28 @@ class GlSceneRenderer : GLSurfaceView.Renderer {
             GLES30.glUniform1i(uReflectionMap, 5)
             GLES30.glUseProgram(0)
         }
+        val instU = instMeshUniforms
+        if (instancedMeshProgram != 0 && instU != null) {
+            GLES30.glUseProgram(instancedMeshProgram)
+            GLES30.glUniform1i(instU.uTexture, 0)
+            GLES30.glUniform1i(instU.uMetallicMap, 1)
+            GLES30.glUniform1i(instU.uRoughnessMap, 2)
+            GLES30.glUniform1i(instU.uNormalMap, 3)
+            GLES30.glUniform1i(instU.uShadowMap, 4)
+            GLES30.glUniform1i(instU.uReflectionMap, 5)
+            GLES30.glUseProgram(0)
+        }
 
         initDefaultWhiteTexture()
         initSkyVao()
         initStaticGridVao()
         initShadowMapFbo()
 
-        val dynBuf = IntArray(1)
-        GLES30.glGenBuffers(1, dynBuf, 0)
+        val dynBuf = IntArray(2)
+        GLES30.glGenBuffers(2, dynBuf, 0)
         dynamicLineVbo = dynBuf[0]
+        instanceMatrixVbo = dynBuf[1]
+        instanceMatrixVboCapacityBytes = 0
 
         GLES30.glEnable(GLES30.GL_DEPTH_TEST)
         GLES30.glDepthFunc(GLES30.GL_LEQUAL)
@@ -976,13 +1075,16 @@ class GlSceneRenderer : GLSurfaceView.Renderer {
         if (gridVbo != 0) GLES30.glDeleteBuffers(1, intArrayOf(gridVbo), 0)
         if (gridVao != 0) GLES30.glDeleteVertexArrays(1, intArrayOf(gridVao), 0)
         if (dynamicLineVbo != 0) GLES30.glDeleteBuffers(1, intArrayOf(dynamicLineVbo), 0)
+        if (instanceMatrixVbo != 0) GLES30.glDeleteBuffers(1, intArrayOf(instanceMatrixVbo), 0)
         if (shadowFbo != 0) GLES30.glDeleteFramebuffers(1, intArrayOf(shadowFbo), 0)
         if (shadowDepthTex != 0) GLES30.glDeleteTextures(1, intArrayOf(shadowDepthTex), 0)
         if (skyProgram != 0) GLES30.glDeleteProgram(skyProgram)
         if (infiniteGridProgram != 0) GLES30.glDeleteProgram(infiniteGridProgram)
         if (outlineProgram != 0) GLES30.glDeleteProgram(outlineProgram)
         if (shadowProgram != 0) GLES30.glDeleteProgram(shadowProgram)
+        if (instancedShadowProgram != 0) GLES30.glDeleteProgram(instancedShadowProgram)
         if (meshProgram != 0) GLES30.glDeleteProgram(meshProgram)
+        if (instancedMeshProgram != 0) GLES30.glDeleteProgram(instancedMeshProgram)
         if (lineProgram != 0) GLES30.glDeleteProgram(lineProgram)
         if (postClarityProgram != 0) GLES30.glDeleteProgram(postClarityProgram)
         if (textureCache.isNotEmpty()) {
@@ -997,6 +1099,9 @@ class GlSceneRenderer : GLSurfaceView.Renderer {
         gridVbo = 0
         dynamicLineVbo = 0
         dynamicLineVboCapacityBytes = 0
+        instanceMatrixVbo = 0
+        instanceMatrixVboCapacityBytes = 0
+        meshSignatureCache.clear()
         shadowFbo = 0
         shadowDepthTex = 0
         shadowFboReady = false
@@ -1008,7 +1113,11 @@ class GlSceneRenderer : GLSurfaceView.Renderer {
         infiniteGridProgram = 0
         outlineProgram = 0
         shadowProgram = 0
+        instancedShadowProgram = 0
         meshProgram = 0
+        instancedMeshProgram = 0
+        uInstShadowLightSpace = -1
+        instMeshUniforms = null
         lineProgram = 0
         postClarityProgram = 0
         initialized = false
@@ -1034,6 +1143,9 @@ class GlSceneRenderer : GLSurfaceView.Renderer {
         gridVbo = 0
         dynamicLineVbo = 0
         dynamicLineVboCapacityBytes = 0
+        instanceMatrixVbo = 0
+        instanceMatrixVboCapacityBytes = 0
+        meshSignatureCache.clear()
         shadowFbo = 0
         shadowDepthTex = 0
         shadowFboReady = false
@@ -1045,7 +1157,11 @@ class GlSceneRenderer : GLSurfaceView.Renderer {
         infiniteGridProgram = 0
         outlineProgram = 0
         shadowProgram = 0
+        instancedShadowProgram = 0
         meshProgram = 0
+        instancedMeshProgram = 0
+        uInstShadowLightSpace = -1
+        instMeshUniforms = null
         lineProgram = 0
         postClarityProgram = 0
         fpsWindowStartNs = 0L
@@ -1413,8 +1529,71 @@ class GlSceneRenderer : GLSurfaceView.Renderer {
         }
 
         // 3a. Draw Opaque Meshes first with depth writes enabled
+        // Static non-skinned unselected opaque props sharing geometry + material are batched via
+        // OpenGL ES 3.0 hardware GPU instancing (glDrawElementsInstanced); skinned characters,
+        // selected nodes, edit/wireframe mode, and singletons stay on the single-draw path.
         GLES30.glDepthMask(true)
-        for (entry in opaqueDraws) {
+        val isEditOrWireframe = shadingInt == 2 || (!forExport && cfg.editorMode == EditorMode.EDIT)
+        val activeInstUniforms = instMeshUniforms
+        val singleOpaqueEntries: List<MeshDrawEntry> = if (
+            !isEditOrWireframe &&
+            instancedMeshProgram != 0 &&
+            activeInstUniforms != null &&
+            instanceMatrixVbo != 0 &&
+            opaqueDraws.size >= InstancedBatchPlanner.MIN_INSTANCED_BATCH_SIZE
+        ) {
+            val candidates = ArrayList<InstancedDrawCandidate<MeshDrawEntry>>(opaqueDraws.size)
+            for (entry in opaqueDraws) {
+                val isSelected = !forExport && entry.node.id == cfg.selectedNodeId
+                candidates.add(
+                    InstancedDrawCandidate(
+                        payload = entry,
+                        meshCacheKey = getCachedMeshSignature(entry.mesh),
+                        materialSignature = MaterialRenderSignature.from(entry.node.material),
+                        worldMatrix = entry.state.worldMatrix,
+                        isStaticNonSkinned = entry.node.skeleton == null,
+                        isSelected = isSelected,
+                        isOpaque = entry.node.material.opacity >= 0.995f,
+                        isMediaPlane = entry.node.mediaPlane != null,
+                        hasActiveFacialOverlay = entry.state.facialState.active
+                    )
+                )
+            }
+            val plan = InstancedBatchPlanner.planSolid(candidates, isEditOrWireframeMode = false)
+            if (plan.batches.isNotEmpty()) {
+                val skyZenithR = (zenithLin[0] * 0.48f + if (isNeutralStudio) 0.17f else 0.14f) * iblScale
+                val skyZenithG = (zenithLin[1] * 0.48f + if (isNeutralStudio) 0.17f else 0.16f) * iblScale
+                val skyZenithB = (zenithLin[2] * 0.48f + if (isNeutralStudio) 0.175f else 0.20f) * iblScale
+                val skyGroundR = (groundLin[0] * 0.40f + if (isNeutralStudio) 0.068f else 0.06f) * iblScale
+                val skyGroundG = (groundLin[1] * 0.40f + if (isNeutralStudio) 0.068f else 0.06f) * iblScale
+                val skyGroundB = (groundLin[2] * 0.40f + if (isNeutralStudio) 0.070f else 0.08f) * iblScale
+                uploadInstancedSceneUniforms(
+                    u = activeInstUniforms,
+                    camPos = camPos,
+                    lightCount = lightCount,
+                    effectiveShadowDir = effectiveShadowDir,
+                    isProExportPass = isProExportPass,
+                    litSky = litSky,
+                    skyZenithR = skyZenithR,
+                    skyZenithG = skyZenithG,
+                    skyZenithB = skyZenithB,
+                    skyGroundR = skyGroundR,
+                    skyGroundG = skyGroundG,
+                    skyGroundB = skyGroundB,
+                    rimStrength = rimStrength,
+                    useShadows = useShadows
+                )
+                for (batch in plan.batches) {
+                    drawInstancedMeshBatch(activeInstUniforms, batch, shadingInt)
+                }
+                GLES30.glUseProgram(meshProgram)
+            }
+            plan.singles
+        } else {
+            opaqueDraws
+        }
+
+        for (entry in singleOpaqueEntries) {
             val isSelected = !forExport && entry.node.id == cfg.selectedNodeId
             val selLevel = if (!isSelected) 0 else if (cfg.editorMode == EditorMode.EDIT) 2 else 1
             val drawWorld = resolveBillboardWorldMatrix(entry.node, entry.state.worldMatrix, camPos)
@@ -1775,24 +1954,66 @@ class GlSceneRenderer : GLSurfaceView.Renderer {
         GLES30.glEnable(GLES30.GL_POLYGON_OFFSET_FILL)
         GLES30.glPolygonOffset(1.4f, 2.2f)
 
-        GLES30.glUseProgram(shadowProgram)
-        GLES30.glUniformMatrix4fv(uShadowLightSpace, 1, false, shadowLightSpace, 0)
-
-        for (entry in opaqueDraws) {
-            if (entry.node.material.opacity < 0.35f) continue
-            GLES30.glUniformMatrix4fv(uShadowModel, 1, false, entry.state.worldMatrix, 0)
-            val skel = entry.node.skeleton
-            val useSkinning = skel != null && skel.bones.isNotEmpty()
-            GLES30.glUniform1i(uShadowUseSkinning, if (useSkinning) 1 else 0)
-            if (useSkinning) {
-                val palette = getOrComputeSkinningPalette(entry.node.id, skel, entry.state.boneRotations)
-                GLES30.glUniformMatrix4fv(uShadowBoneMatrices, SkeletonData.MAX_BONES, false, palette, 0)
+        val shadowSingles: List<MeshDrawEntry> = if (
+            instancedShadowProgram != 0 &&
+            instanceMatrixVbo != 0 &&
+            opaqueDraws.size >= InstancedBatchPlanner.MIN_INSTANCED_BATCH_SIZE
+        ) {
+            val shadowCandidates = ArrayList<InstancedDrawCandidate<MeshDrawEntry>>(opaqueDraws.size)
+            for (entry in opaqueDraws) {
+                if (entry.node.material.opacity < 0.35f) continue
+                shadowCandidates.add(
+                    InstancedDrawCandidate(
+                        payload = entry,
+                        meshCacheKey = getCachedMeshSignature(entry.mesh),
+                        materialSignature = MaterialRenderSignature.from(entry.node.material),
+                        worldMatrix = entry.state.worldMatrix,
+                        isStaticNonSkinned = entry.node.skeleton == null,
+                        isSelected = false,
+                        isOpaque = true,
+                        isMediaPlane = entry.node.mediaPlane != null,
+                        hasActiveFacialOverlay = false
+                    )
+                )
             }
-            val gpuMesh = getOrUploadGpuMesh(entry.node.id, entry.mesh)
-            GLES30.glBindVertexArray(gpuMesh.vaoId)
-            GLES30.glDrawElements(GLES30.GL_TRIANGLES, gpuMesh.indexCount, GLES30.GL_UNSIGNED_INT, 0)
+            val shadowPlan = InstancedBatchPlanner.planShadow(shadowCandidates)
+            if (shadowPlan.batches.isNotEmpty()) {
+                GLES30.glUseProgram(instancedShadowProgram)
+                GLES30.glUniformMatrix4fv(uInstShadowLightSpace, 1, false, shadowLightSpace, 0)
+                for (batch in shadowPlan.batches) {
+                    val rep = batch.items[0]
+                    val instanceCount = uploadInstanceMatrices(batch.worldMatrices)
+                    if (instanceCount > 0) {
+                        val gpuMesh = getOrUploadGpuMesh(rep.node.id, rep.mesh)
+                        drawVaoInstanced(gpuMesh, instanceCount)
+                    }
+                }
+            }
+            shadowPlan.singles
+        } else {
+            opaqueDraws
         }
-        GLES30.glBindVertexArray(0)
+
+        if (shadowSingles.isNotEmpty()) {
+            GLES30.glUseProgram(shadowProgram)
+            GLES30.glUniformMatrix4fv(uShadowLightSpace, 1, false, shadowLightSpace, 0)
+
+            for (entry in shadowSingles) {
+                if (entry.node.material.opacity < 0.35f) continue
+                GLES30.glUniformMatrix4fv(uShadowModel, 1, false, entry.state.worldMatrix, 0)
+                val skel = entry.node.skeleton
+                val useSkinning = skel != null && skel.bones.isNotEmpty()
+                GLES30.glUniform1i(uShadowUseSkinning, if (useSkinning) 1 else 0)
+                if (useSkinning) {
+                    val palette = getOrComputeSkinningPalette(entry.node.id, skel, entry.state.boneRotations)
+                    GLES30.glUniformMatrix4fv(uShadowBoneMatrices, SkeletonData.MAX_BONES, false, palette, 0)
+                }
+                val gpuMesh = getOrUploadGpuMesh(entry.node.id, entry.mesh)
+                GLES30.glBindVertexArray(gpuMesh.vaoId)
+                GLES30.glDrawElements(GLES30.GL_TRIANGLES, gpuMesh.indexCount, GLES30.GL_UNSIGNED_INT, 0)
+            }
+            GLES30.glBindVertexArray(0)
+        }
         GLES30.glDisable(GLES30.GL_POLYGON_OFFSET_FILL)
     }
 
@@ -2595,6 +2816,247 @@ class GlSceneRenderer : GLSurfaceView.Renderer {
         }
     }
 
+    private fun getCachedMeshSignature(mesh: MeshData): String {
+        val existing = meshSignatureCache[mesh.version]
+        if (existing != null) return existing
+        if (meshSignatureCache.size >= 512) {
+            meshSignatureCache.clear()
+        }
+        val sig = InstancedBatchPlanner.computeMeshSignature(mesh)
+        meshSignatureCache[mesh.version] = sig
+        return sig
+    }
+
+    private fun uploadInstanceMatrices(matrices: List<FloatArray>): Int {
+        val count = matrices.size
+        if (count <= 0 || instanceMatrixVbo == 0) return 0
+        val neededFloats = count * 16
+        if (instanceMatrixFloatBuffer.capacity() < neededFloats) {
+            val newCap = maxOf(neededFloats, instanceMatrixFloatBuffer.capacity() * 2)
+            instanceMatrixFloatBuffer = allocateDirectFloatBuffer(newCap)
+        }
+        instanceMatrixFloatBuffer.clear()
+        for (i in 0 until count) {
+            instanceMatrixFloatBuffer.put(matrices[i], 0, 16)
+        }
+        instanceMatrixFloatBuffer.flip()
+
+        val byteSize = neededFloats * 4
+        GLES30.glBindBuffer(GLES30.GL_ARRAY_BUFFER, instanceMatrixVbo)
+        if (byteSize > instanceMatrixVboCapacityBytes) {
+            val allocBytes = maxOf(byteSize, instanceMatrixVboCapacityBytes * 2, 64 * 64)
+            GLES30.glBufferData(GLES30.GL_ARRAY_BUFFER, allocBytes, null, GLES30.GL_DYNAMIC_DRAW)
+            instanceMatrixVboCapacityBytes = allocBytes
+        }
+        GLES30.glBufferSubData(GLES30.GL_ARRAY_BUFFER, 0, byteSize, instanceMatrixFloatBuffer)
+        GLES30.glBindBuffer(GLES30.GL_ARRAY_BUFFER, 0)
+        return count
+    }
+
+    /**
+     * Binds per-instance mat4 columns to attribute locations 7..10 with divisor 1,
+     * invokes `glDrawElementsInstanced`, and immediately restores divisor 0 & disables
+     * attributes 7..10 so shared VAOs remain pristine for subsequent non-instanced draws.
+     */
+    private fun drawVaoInstanced(gpuMesh: GpuMeshHandle, instanceCount: Int) {
+        GLES30.glBindVertexArray(gpuMesh.vaoId)
+        GLES30.glBindBuffer(GLES30.GL_ARRAY_BUFFER, instanceMatrixVbo)
+        for (col in 0..3) {
+            val loc = 7 + col
+            GLES30.glEnableVertexAttribArray(loc)
+            GLES30.glVertexAttribPointer(loc, 4, GLES30.GL_FLOAT, false, 64, col * 16)
+            GLES30.glVertexAttribDivisor(loc, 1)
+        }
+        GLES30.glDrawElementsInstanced(
+            GLES30.GL_TRIANGLES,
+            gpuMesh.indexCount,
+            GLES30.GL_UNSIGNED_INT,
+            0,
+            instanceCount
+        )
+        for (col in 0..3) {
+            val loc = 7 + col
+            GLES30.glVertexAttribDivisor(loc, 0)
+            GLES30.glDisableVertexAttribArray(loc)
+        }
+        GLES30.glBindBuffer(GLES30.GL_ARRAY_BUFFER, 0)
+        GLES30.glBindVertexArray(0)
+    }
+
+    private fun uploadInstancedSceneUniforms(
+        u: InstancedMeshUniforms,
+        camPos: Vec3,
+        lightCount: Int,
+        effectiveShadowDir: Vec3,
+        isProExportPass: Boolean,
+        litSky: EvaluatedSkyLighting,
+        skyZenithR: Float,
+        skyZenithG: Float,
+        skyZenithB: Float,
+        skyGroundR: Float,
+        skyGroundG: Float,
+        skyGroundB: Float,
+        rimStrength: Float,
+        useShadows: Boolean
+    ) {
+        GLES30.glUseProgram(instancedMeshProgram)
+        GLES30.glUniformMatrix4fv(u.uView, 1, false, tempViewMat, 0)
+        GLES30.glUniformMatrix4fv(u.uProjection, 1, false, tempProjMat, 0)
+        GLES30.glUniformMatrix4fv(u.uLightSpaceMatrix, 1, false, shadowLightSpace, 0)
+        GLES30.glUniform3f(u.uCameraPos, camPos.x, camPos.y, camPos.z)
+        GLES30.glUniform1i(u.uLightCount, lightCount)
+        GLES30.glUniform3fv(u.uLightPos, 4, lightPosArr, 0)
+        GLES30.glUniform3fv(u.uLightDir, 4, lightDirArr, 0)
+        GLES30.glUniform3fv(u.uLightColor, 4, lightColorArr, 0)
+        GLES30.glUniform1fv(u.uLightIntensity, 4, lightIntArr, 0)
+        GLES30.glUniform1fv(u.uLightRange, 4, lightRangeArr, 0)
+        GLES30.glUniform2fv(u.uLightSpotCos, 4, lightSpotCosArr, 0)
+        GLES30.glUniform1iv(u.uLightType, 4, lightTypeArr, 0)
+        GLES30.glUniform3f(u.uShadowLightDir, effectiveShadowDir.x, effectiveShadowDir.y, effectiveShadowDir.z)
+        GLES30.glUniform1f(u.uShadowTexelSize, 1f / activeShadowMapSize.toFloat())
+        GLES30.glUniform1i(u.uHighQualityExport, if (isProExportPass) 1 else 0)
+        GLES30.glUniform1f(u.uTextureLodBias, if (isProExportPass) -0.40f else 0.0f)
+
+        GLES30.glUniform1i(u.uFogEnabled, if (litSky.fogEnabled) 1 else 0)
+        GLES30.glUniform1f(u.uFogDistance, litSky.fogDistance)
+        GLES30.glUniform1f(u.uFogOpacity, litSky.fogOpacity)
+        GLES30.glUniform3f(u.uFogColor, litSky.fogColorLinear[0], litSky.fogColorLinear[1], litSky.fogColorLinear[2])
+        GLES30.glUniform1f(u.uExposure, litSky.exposure)
+        GLES30.glUniform3f(u.uSkyZenithLinear, skyZenithR, skyZenithG, skyZenithB)
+        GLES30.glUniform3f(u.uSkyGroundLinear, skyGroundR, skyGroundG, skyGroundB)
+        GLES30.glUniform3f(u.uRimWarmColor, litSky.sunColorLinear[0], litSky.sunColorLinear[1], litSky.sunColorLinear[2])
+        GLES30.glUniform1f(u.uRimWarmStrength, rimStrength)
+
+        GLES30.glUniform1i(u.uShadowMap, 4)
+        GLES30.glUniform1i(u.uHasShadowMap, if (useShadows) 1 else 0)
+        GLES30.glUniform1i(u.uIsSelected, 0)
+        GLES30.glUniform3f(u.uGhostColor, 0f, 0f, 0f)
+        GLES30.glUniform1f(u.uGhostAlpha, 0f)
+        GLES30.glUniform1i(u.uChromaKeyMode, 0)
+        GLES30.glUniform1f(u.uChromaThreshold, 0.18f)
+        GLES30.glUniform1f(u.uEmissiveBoost, 1.0f)
+    }
+
+    private fun drawInstancedMeshBatch(
+        u: InstancedMeshUniforms,
+        batch: InstancedBatch<MeshDrawEntry>,
+        globalShadingInt: Int
+    ) {
+        val rep = batch.items[0]
+        val material = rep.node.material
+        val mesh = rep.mesh
+        val instanceCount = uploadInstanceMatrices(batch.worldMatrices)
+        if (instanceCount <= 0) return
+
+        val nodeShading = resolveNodeShadingMode(globalShadingInt, material)
+        GLES30.glUniform1i(u.uShadingMode, nodeShading)
+
+        val baseHex = material.baseColor
+        val emHex = material.emissionColor
+        GLES30.glUniform3f(
+            u.uBaseColor,
+            ((baseHex shr 16) and 0xFF) / 255f,
+            ((baseHex shr 8) and 0xFF) / 255f,
+            (baseHex and 0xFF) / 255f
+        )
+        GLES30.glUniform1f(u.uRoughness, material.roughness.coerceIn(0.04f, 1f))
+        GLES30.glUniform1f(u.uMetallic, material.metallic.coerceIn(0f, 1f))
+        GLES30.glUniform1f(u.uOpacity, material.opacity.coerceIn(0f, 1f))
+        GLES30.glUniform1f(u.uSubsurface, material.subsurface.coerceIn(0f, 1f))
+        GLES30.glUniform3f(
+            u.uEmissionColor,
+            ((emHex shr 16) and 0xFF) / 255f,
+            ((emHex shr 8) and 0xFF) / 255f,
+            (emHex and 0xFF) / 255f
+        )
+        GLES30.glUniform1f(u.uEmissionStrength, material.emissionStrength.coerceAtLeast(0f))
+        GLES30.glUniform1f(u.uUvScale, material.uvScale.coerceIn(0.1f, 16f))
+        GLES30.glUniform1f(u.uNormalStrength, material.normalStrength)
+        val isUnlit = material.unlit || material.shaderStyle.equals("UNLIT", ignoreCase = true)
+        GLES30.glUniform1i(u.uUnlit, if (isUnlit) 1 else 0)
+        GLES30.glUniform1i(u.uUseVertexColors, if (mesh.useVertexColors) 1 else 0)
+
+        when (material.cullMode) {
+            CullMode.BACK -> {
+                GLES30.glEnable(GLES30.GL_CULL_FACE)
+                GLES30.glCullFace(GLES30.GL_BACK)
+            }
+            CullMode.FRONT -> {
+                GLES30.glEnable(GLES30.GL_CULL_FACE)
+                GLES30.glCullFace(GLES30.GL_FRONT)
+            }
+            CullMode.AUTO, CullMode.NONE -> {
+                GLES30.glDisable(GLES30.GL_CULL_FACE)
+            }
+        }
+
+        // Texture unit 0: Albedo / Skin Preset
+        val texId = getOrLoadMaterialTexture(material)
+        if (texId != 0) {
+            GLES30.glActiveTexture(GLES30.GL_TEXTURE0)
+            GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, texId)
+            val minFilter = if (material.pixelBlend) GLES30.GL_LINEAR_MIPMAP_LINEAR else GLES30.GL_NEAREST
+            val magFilter = if (material.pixelBlend) GLES30.GL_LINEAR else GLES30.GL_NEAREST
+            GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_MIN_FILTER, minFilter)
+            GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_MAG_FILTER, magFilter)
+            GLES30.glUniform1i(u.uTexture, 0)
+            GLES30.glUniform1i(u.uHasTexture, 1)
+        } else {
+            GLES30.glUniform1i(u.uHasTexture, 0)
+        }
+
+        // Texture unit 1: Metallic Map
+        val metalTexId = material.metallicMapPath?.takeIf { it.isNotBlank() }?.let { getOrLoadTextureFile(it) } ?: 0
+        if (metalTexId != 0) {
+            GLES30.glActiveTexture(GLES30.GL_TEXTURE1)
+            GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, metalTexId)
+            GLES30.glUniform1i(u.uMetallicMap, 1)
+            GLES30.glUniform1i(u.uHasMetallicMap, 1)
+        } else {
+            GLES30.glUniform1i(u.uHasMetallicMap, 0)
+        }
+
+        // Texture unit 2: Roughness Map
+        val roughTexId = material.roughnessMapPath?.takeIf { it.isNotBlank() }?.let { getOrLoadTextureFile(it) } ?: 0
+        if (roughTexId != 0) {
+            GLES30.glActiveTexture(GLES30.GL_TEXTURE2)
+            GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, roughTexId)
+            GLES30.glUniform1i(u.uRoughnessMap, 2)
+            GLES30.glUniform1i(u.uHasRoughnessMap, 1)
+        } else {
+            GLES30.glUniform1i(u.uHasRoughnessMap, 0)
+        }
+
+        // Texture unit 3: Normal Map
+        val normalTexId = getOrLoadMaterialNormalTexture(material)
+        if (normalTexId != 0) {
+            GLES30.glActiveTexture(GLES30.GL_TEXTURE3)
+            GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, normalTexId)
+            GLES30.glUniform1i(u.uNormalMap, 3)
+            GLES30.glUniform1i(u.uHasNormalMap, 1)
+        } else {
+            GLES30.glUniform1i(u.uHasNormalMap, 0)
+        }
+
+        // Texture unit 5: Reflection Map
+        val reflTexId = material.reflectionMapPath?.takeIf { it.isNotBlank() }?.let { getOrLoadTextureFile(it) } ?: 0
+        if (reflTexId != 0) {
+            GLES30.glActiveTexture(GLES30.GL_TEXTURE5)
+            GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, reflTexId)
+            GLES30.glUniform1i(u.uReflectionMap, 5)
+            GLES30.glUniform1i(u.uHasReflectionMap, 1)
+        } else {
+            GLES30.glUniform1i(u.uHasReflectionMap, 0)
+        }
+
+        val gpuMesh = getOrUploadGpuMesh(rep.node.id, mesh)
+        drawVaoInstanced(gpuMesh, instanceCount)
+
+        if (material.cullMode == CullMode.BACK || material.cullMode == CullMode.FRONT) {
+            GLES30.glDisable(GLES30.GL_CULL_FACE)
+        }
+    }
+
     private fun drawMeshWireframeOverlay(
         mesh: MeshData,
         worldMatrix: FloatArray,
@@ -2605,56 +3067,61 @@ class GlSceneRenderer : GLSurfaceView.Renderer {
         editSubMode: EditSubMode,
         selectedElementIndex: Int
     ) {
+        val vertexCount = mesh.vertexCount
+        if (vertexCount <= 0) return
+
         val skinPalette = if (skeleton != null && skeleton.bones.isNotEmpty()) {
             skeleton.computeSkinningPalette(bonePose)
         } else null
 
-        val matSlice = FloatArray(16)
-        val worldVerts = Array(mesh.vertexCount) { i ->
-            val restPos = Vec3(mesh.vertices[i * 3], mesh.vertices[i * 3 + 1], mesh.vertices[i * 3 + 2])
-            val p = if (skinPalette != null) {
-                var sx = 0f; var sy = 0f; var sz = 0f; var wSum = 0f
-                val jBase = i * 4
-                for (k in 0 until 4) {
-                    val w = mesh.jointWeights[jBase + k]
-                    if (w > 0.0001f) {
-                        val bIdx = mesh.jointIndices[jBase + k].coerceIn(0, SkeletonData.MAX_BONES - 1)
-                        System.arraycopy(skinPalette, bIdx * 16, matSlice, 0, 16)
-                        val tp = Math3D.transformPoint(matSlice, restPos)
-                        sx += tp.x * w; sy += tp.y * w; sz += tp.z * w
-                        wSum += w
-                    }
-                }
-                if (wSum > 0.0001f) Vec3(sx / wSum, sy / wSum, sz / wSum) else restPos
-            } else restPos
-            Math3D.transformPoint(worldMatrix, p)
+        val requiredFloats = vertexCount * 3
+        if (wireframeWorldVertsBuffer.size < requiredFloats) {
+            wireframeWorldVertsBuffer = FloatArray(maxOf(requiredFloats, wireframeWorldVertsBuffer.size * 2))
         }
+        val worldVerts = wireframeWorldVertsBuffer
+        NativeMathBridge.skinAndTransformVertices(
+            vertices = mesh.vertices,
+            jointIndices = mesh.jointIndices,
+            jointWeights = mesh.jointWeights,
+            skinPalette = skinPalette,
+            modelMatrix = worldMatrix,
+            vertexCount = vertexCount,
+            maxBones = SkeletonData.MAX_BONES,
+            outWorldVerts = worldVerts
+        )
 
         val maxTris = mesh.triangleCount.coerceAtMost(2400)
         val floatCount = maxTris * 6 * 7
         val buf = ensureDynamicBuffer(floatCount)
+        var drawnVerts = 0
         for (t in 0 until maxTris) {
-            val i0 = mesh.indices[t * 3]; val i1 = mesh.indices[t * 3 + 1]; val i2 = mesh.indices[t * 3 + 2]
+            val i0 = mesh.indices[t * 3]
+            val i1 = mesh.indices[t * 3 + 1]
+            val i2 = mesh.indices[t * 3 + 2]
+            if (i0 !in 0 until vertexCount || i1 !in 0 until vertexCount || i2 !in 0 until vertexCount) continue
             val highlightFace = isEditMode && editSubMode == EditSubMode.FACE && t == (selectedElementIndex % maxTris.coerceAtLeast(1))
             val r = if (highlightFace) 0.13f else 0.39f
             val g = if (highlightFace) 0.83f else 0.40f
             val b = if (highlightFace) 0.93f else 0.95f
             val a = if (highlightFace) 1.0f else 0.65f
-            putSeg(buf, worldVerts[i0], worldVerts[i1], r, g, b, a)
-            putSeg(buf, worldVerts[i1], worldVerts[i2], r, g, b, a)
-            putSeg(buf, worldVerts[i2], worldVerts[i0], r, g, b, a)
+            putSegFlat(buf, worldVerts, i0, i1, r, g, b, a)
+            putSegFlat(buf, worldVerts, i1, i2, r, g, b, a)
+            putSegFlat(buf, worldVerts, i2, i0, r, g, b, a)
+            drawnVerts += 6
         }
         buf.position(0)
-        drawDynamicLines(buf, maxTris * 6, viewProj, GLES30.GL_LINES, 1.5f)
+        if (drawnVerts > 0) {
+            drawDynamicLines(buf, drawnVerts, viewProj, GLES30.GL_LINES, 1.5f)
+        }
 
         if (isEditMode) {
-            val vc = worldVerts.size.coerceAtMost(1500)
+            val vc = vertexCount.coerceAtMost(1500)
             val ptBuf = ensureDynamicBuffer(vc * 7)
             val selV = selectedElementIndex % vc.coerceAtLeast(1)
             for (i in 0 until vc) {
-                val p = worldVerts[i]
+                val base = i * 3
                 val isSel = editSubMode == EditSubMode.VERTEX && i == selV
-                ptBuf.put(p.x).put(p.y).put(p.z)
+                ptBuf.put(worldVerts[base]).put(worldVerts[base + 1]).put(worldVerts[base + 2])
                 ptBuf.put(if (isSel) 0.13f else 0.96f)
                 ptBuf.put(if (isSel) 0.83f else 0.62f)
                 ptBuf.put(if (isSel) 0.93f else 0.04f)
@@ -3389,6 +3856,22 @@ class GlSceneRenderer : GLSurfaceView.Renderer {
     private fun putSeg(buf: FloatBuffer, a: Vec3, b: Vec3, r: Float, g: Float, bl: Float, al: Float) {
         buf.put(a.x).put(a.y).put(a.z).put(r).put(g).put(bl).put(al)
         buf.put(b.x).put(b.y).put(b.z).put(r).put(g).put(bl).put(al)
+    }
+
+    private fun putSegFlat(
+        buf: FloatBuffer,
+        verts: FloatArray,
+        i0: Int,
+        i1: Int,
+        r: Float,
+        g: Float,
+        bl: Float,
+        al: Float
+    ) {
+        val a = i0 * 3
+        val b = i1 * 3
+        buf.put(verts[a]).put(verts[a + 1]).put(verts[a + 2]).put(r).put(g).put(bl).put(al)
+        buf.put(verts[b]).put(verts[b + 1]).put(verts[b + 2]).put(r).put(g).put(bl).put(al)
     }
 
     private fun ensureDynamicBuffer(floatCapacity: Int): FloatBuffer {
