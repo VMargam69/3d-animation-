@@ -29,7 +29,7 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
 
-            <!-- Direct external 3D file opening: explicit 3D MIME types -->
+            <!-- Filter 1 (ACTION_VIEW): explicit 3D MIME types on content:// and file:// -->
             <intent-filter>
                 <action android:name="android.intent.action.VIEW" />
 
@@ -38,6 +38,7 @@
 
                 <data android:scheme="content" />
                 <data android:scheme="file" />
+                <data android:mimeType="model/*" />
                 <data android:mimeType="model/gltf-binary" />
                 <data android:mimeType="model/gltf+json" />
                 <data android:mimeType="model/obj" />
@@ -46,7 +47,7 @@
                 <data android:mimeType="application/vnd.ms-pki.stl" />
             </intent-filter>
 
-            <!-- Direct external 3D file opening: extension fallback for generic file manager MIME types -->
+            <!-- Filter 2 (ACTION_VIEW): opaque content:// URIs from Android 11-16 File Managers (no pathPattern) -->
             <intent-filter>
                 <action android:name="android.intent.action.VIEW" />
 
@@ -54,6 +55,17 @@
                 <category android:name="android.intent.category.BROWSABLE" />
 
                 <data android:scheme="content" />
+                <data android:mimeType="application/octet-stream" />
+                <data android:mimeType="application/x-tgif" />
+            </intent-filter>
+
+            <!-- Filter 3 (ACTION_VIEW): file:// scheme extension patterns -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+
                 <data android:scheme="file" />
                 <data android:host="*" />
                 <data android:mimeType="*/*" />
@@ -82,6 +94,33 @@
                 <data android:pathPattern=".*\\..*\\..*\\.stl" />
                 <data android:pathPattern=".*\\.STL" />
                 <data android:pathPattern=".*\\..*\\.STL" />
+                <data android:pathPattern=".*\\.ply" />
+                <data android:pathPattern=".*\\..*\\.ply" />
+                <data android:pathPattern=".*\\..*\\..*\\.ply" />
+                <data android:pathPattern=".*\\.PLY" />
+                <data android:pathPattern=".*\\..*\\.PLY" />
+                <data android:pathPattern=".*\\.dae" />
+                <data android:pathPattern=".*\\..*\\.dae" />
+                <data android:pathPattern=".*\\..*\\..*\\.dae" />
+                <data android:pathPattern=".*\\.DAE" />
+                <data android:pathPattern=".*\\..*\\.DAE" />
+                <data android:pathPattern=".*\\.zip" />
+                <data android:pathPattern=".*\\..*\\.zip" />
+                <data android:pathPattern=".*\\..*\\..*\\.zip" />
+                <data android:pathPattern=".*\\.ZIP" />
+                <data android:pathPattern=".*\\..*\\.ZIP" />
+            </intent-filter>
+
+            <!-- Filter 4 (ACTION_SEND): Share -> DraftRig 3D from File Managers, WhatsApp, Telegram, Downloads -->
+            <intent-filter>
+                <action android:name="android.intent.action.SEND" />
+
+                <category android:name="android.intent.category.DEFAULT" />
+
+                <data android:mimeType="model/*" />
+                <data android:mimeType="application/octet-stream" />
+                <data android:mimeType="application/zip" />
+                <data android:mimeType="text/plain" />
             </intent-filter>
         </activity>
         <provider

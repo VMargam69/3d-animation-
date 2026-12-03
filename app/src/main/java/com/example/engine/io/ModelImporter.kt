@@ -44,6 +44,9 @@ object ModelImporter {
 
     private const val MAX_TRIANGLES_MOBILE = 36_000
     private const val MAX_IMPORT_BYTES = 64 * 1024 * 1024 // 64 MB safety guard against mobile OOM
+    private const val SNIFF_HEAD_BYTES = 8192
+    private const val SNIFF_TAIL_BYTES = 4096
+    private val WHITESPACE_REGEX = Regex("\\s+")
 
     fun importFromUri(context: Context, uri: Uri): ImportInspectionReport {
         val fileName = resolveFileName(context, uri)
@@ -94,16 +97,12 @@ object ModelImporter {
             else -> lower.substringAfterLast('.', "")
         }
 
-        // Magic header sniffing when SAF strips extension
-        val detectedExt = when {
-            ext in setOf("glb", "gltf", "obj", "fbx", "stl", "ply", "dae", "blend", "zip") -> ext
-            bytes.size >= 4 && bytes[0] == 'g'.code.toByte() && bytes[1] == 'l'.code.toByte() &&
-                bytes[2] == 'T'.code.toByte() && bytes[3] == 'F'.code.toByte() -> "glb"
-            bytes.size >= 4 && bytes[0] == 0x50.toByte() && bytes[1] == 0x4B.toByte() -> "zip"
-            bytes.size >= 18 && String(bytes, 0, 18, Charsets.US_ASCII).startsWith("Kaydara FBX Binary") -> "fbx"
-            bytes.size >= 7 && String(bytes, 0, 7, Charsets.US_ASCII) == "BLENDER" -> "blend"
-            bytes.size >= 3 && String(bytes, 0, 3, Charsets.US_ASCII) == "ply" -> "ply"
-            else -> ext
+        // Magic header & content sniffing when SAF / File Managers strip extension
+        val knownExts = setOf("glb", "gltf", "obj", "fbx", "stl", "ply", "dae", "blend", "zip")
+        val detectedExt = if (ext in knownExts) {
+            ext
+        } else {
+            sniffFormatFromBytes(bytes) ?: ext
         }
 
         return when (detectedExt) {
@@ -125,6 +124,103 @@ object ModelImporter {
                 )
             )
         }
+    }
+
+    private fun sniffFormatFromBytes(bytes: ByteArray): String? {
+        if (bytes.isEmpty()) return null
+
+        // 1. Fast binary magic headers
+        if (bytes.size >= 4 &&
+            bytes[0] == 'g'.code.toByte() &&
+            bytes[1] == 'l'.code.toByte() &&
+            bytes[2] == 'T'.code.toByte() &&
+            bytes[3] == 'F'.code.toByte()
+        ) return "glb"
+        if (bytes.size >= 4 && bytes[0] == 0x50.toByte() && bytes[1] == 0x4B.toByte()) return "zip"
+        if (bytes.size >= 18 && String(bytes, 0, 18, Charsets.US_ASCII).startsWith("Kaydara FBX Binary")) return "fbx"
+        if (bytes.size >= 7 && String(bytes, 0, 7, Charsets.US_ASCII) == "BLENDER") return "blend"
+        if (bytes.size >= 3 && String(bytes, 0, 3, Charsets.US_ASCII) == "ply") return "ply"
+
+        // 2. UTF-8 text sniffing on up to first 8 KB (stripping optional UTF-8 BOM)
+        val headLen = min(bytes.size, SNIFF_HEAD_BYTES)
+        val headText = String(bytes, 0, headLen, Charsets.UTF_8).removePrefix("\uFEFF")
+        val trimmed = headText.trimStart()
+
+        // 2a. glTF JSON
+        if (trimmed.startsWith("{") &&
+            trimmed.contains("\"asset\"") &&
+            (trimmed.contains("\"meshes\"") || trimmed.contains("\"scenes\"") || trimmed.contains("\"nodes\""))
+        ) {
+            return "gltf"
+        }
+
+        // 2b. ASCII STL
+        if (trimmed.startsWith("solid", ignoreCase = true) &&
+            (trimmed.contains("facet normal", ignoreCase = true) ||
+                trimmed.contains("vertex ", ignoreCase = true) ||
+                trimmed.contains("vertex\t", ignoreCase = true))
+        ) {
+            return "stl"
+        }
+
+        // 2c. Wavefront OBJ (requires >= 1 valid 'v x y z' line AND >= 1 OBJ structural line)
+        var hasObjVertex = false
+        var hasObjStructure = false
+        fun scanObjText(sample: String) {
+            for (rawLine in sample.lineSequence()) {
+                val commentIdx = rawLine.indexOf('#')
+                val clean = (if (commentIdx >= 0) rawLine.substring(0, commentIdx) else rawLine).trim()
+                if (clean.isEmpty()) continue
+                val parts = clean.split(WHITESPACE_REGEX)
+                if (parts.size < 2) continue
+                when (parts[0]) {
+                    "v" -> {
+                        if (parts.size >= 4 &&
+                            parts[1].toFloatOrNull() != null &&
+                            parts[2].toFloatOrNull() != null &&
+                            parts[3].toFloatOrNull() != null
+                        ) {
+                            hasObjVertex = true
+                        }
+                    }
+                    "f" -> {
+                        if (parts.size >= 4) hasObjStructure = true
+                    }
+                    "vn", "vt", "mtllib", "usemtl", "o", "g" -> {
+                        hasObjStructure = true
+                    }
+                }
+                if (hasObjVertex && hasObjStructure) return
+            }
+        }
+        scanObjText(headText)
+        // Large headerless OBJ files may list > 8 KB of vertices before the first face/normal/uv block
+        if (hasObjVertex && !hasObjStructure && bytes.size > SNIFF_HEAD_BYTES) {
+            val tailStart = max(SNIFF_HEAD_BYTES, bytes.size - SNIFF_TAIL_BYTES)
+            val tailText = String(bytes, tailStart, bytes.size - tailStart, Charsets.UTF_8)
+            scanObjText(tailText)
+        }
+        if (hasObjVertex && hasObjStructure) {
+            return "obj"
+        }
+
+        // 3. Unambiguous Binary STL fallback (exact 84 + 50 * triangleCount byte length + finite first triangle)
+        if (bytes.size >= 84) {
+            val triCount = ByteBuffer.wrap(bytes, 80, 4).order(ByteOrder.LITTLE_ENDIAN).int.toLong() and 0xFFFFFFFFL
+            if (triCount in 1L..500_000L && 84L + triCount * 50L == bytes.size.toLong()) {
+                val bb = ByteBuffer.wrap(bytes, 84, 48).order(ByteOrder.LITTLE_ENDIAN)
+                var allFinite = true
+                for (i in 0 until 12) {
+                    if (!bb.getFloat(i * 4).isFinite()) {
+                        allFinite = false
+                        break
+                    }
+                }
+                if (allFinite) return "stl"
+            }
+        }
+
+        return null
     }
 
     // -------------------------------------------------------------------------
@@ -935,7 +1031,7 @@ object ModelImporter {
     }
 
     private fun parseGltfJson(context: Context?, fileName: String, bytes: ByteArray): ImportInspectionReport {
-        val text = String(bytes, Charsets.UTF_8)
+        val text = String(bytes, Charsets.UTF_8).removePrefix("\uFEFF")
         val root = runCatching { JSONObject(text) }.getOrNull()
             ?: return ImportInspectionReport(fileName, "GLTF", false, notes = listOf("Invalid glTF JSON file."))
         var binData = ByteArray(0)
@@ -1230,43 +1326,63 @@ object ModelImporter {
         var groupCount = 0
 
         BufferedReader(InputStreamReader(ByteArrayInputStream(bytes), Charsets.UTF_8)).use { reader ->
+            var isFirstLine = true
             var rawLine = reader.readLine()
             while (rawLine != null) {
-                val line = rawLine.trim()
-                if (line.isNotEmpty() && !line.startsWith("#")) {
-                    when {
-                        line.startsWith("v ") -> {
-                            val parts = line.split(Regex("\\s+"))
+                val withoutBom = if (isFirstLine) {
+                    isFirstLine = false
+                    rawLine.removePrefix("\uFEFF")
+                } else {
+                    rawLine
+                }
+                val commentIdx = withoutBom.indexOf('#')
+                val uncommented = if (commentIdx >= 0) withoutBom.substring(0, commentIdx) else withoutBom
+                val line = uncommented.trim()
+                if (line.isNotEmpty()) {
+                    val parts = line.split(WHITESPACE_REGEX)
+                    when (parts[0]) {
+                        "v" -> {
                             if (parts.size >= 4) {
-                                rawV.add(parts[1].toFloatOrNull() ?: 0f)
-                                rawV.add(parts[2].toFloatOrNull() ?: 0f)
-                                rawV.add(parts[3].toFloatOrNull() ?: 0f)
-                                if (parts.size >= 7) {
-                                    hasInlineColors = true
-                                    rawVc.add(parts[4].toFloatOrNull()?.coerceIn(0f, 1f) ?: 1f)
-                                    rawVc.add(parts[5].toFloatOrNull()?.coerceIn(0f, 1f) ?: 1f)
-                                    rawVc.add(parts[6].toFloatOrNull()?.coerceIn(0f, 1f) ?: 1f)
+                                val x = parts[1].toFloatOrNull()
+                                val y = parts[2].toFloatOrNull()
+                                val z = parts[3].toFloatOrNull()
+                                if (x != null && y != null && z != null) {
+                                    rawV.add(x)
+                                    rawV.add(y)
+                                    rawV.add(z)
+                                    if (parts.size >= 7) {
+                                        hasInlineColors = true
+                                        rawVc.add(parts[4].toFloatOrNull()?.coerceIn(0f, 1f) ?: 1f)
+                                        rawVc.add(parts[5].toFloatOrNull()?.coerceIn(0f, 1f) ?: 1f)
+                                        rawVc.add(parts[6].toFloatOrNull()?.coerceIn(0f, 1f) ?: 1f)
+                                    }
                                 }
                             }
                         }
-                        line.startsWith("vt ") -> {
-                            val parts = line.split(Regex("\\s+"))
+                        "vt" -> {
                             if (parts.size >= 3) {
-                                rawVt.add(parts[1].toFloatOrNull() ?: 0f)
-                                rawVt.add(1f - (parts[2].toFloatOrNull() ?: 0f))
+                                val u = parts[1].toFloatOrNull()
+                                val v = parts[2].toFloatOrNull()
+                                if (u != null && v != null) {
+                                    rawVt.add(u)
+                                    rawVt.add(1f - v)
+                                }
                             }
                         }
-                        line.startsWith("vn ") -> {
-                            val parts = line.split(Regex("\\s+"))
+                        "vn" -> {
                             if (parts.size >= 4) {
-                                rawVn.add(parts[1].toFloatOrNull() ?: 0f)
-                                rawVn.add(parts[2].toFloatOrNull() ?: 1f)
-                                rawVn.add(parts[3].toFloatOrNull() ?: 0f)
+                                val nx = parts[1].toFloatOrNull()
+                                val ny = parts[2].toFloatOrNull()
+                                val nz = parts[3].toFloatOrNull()
+                                if (nx != null && ny != null && nz != null) {
+                                    rawVn.add(nx)
+                                    rawVn.add(ny)
+                                    rawVn.add(nz)
+                                }
                             }
                         }
-                        line.startsWith("o ") || line.startsWith("g ") -> groupCount++
-                        line.startsWith("f ") -> {
-                            val parts = line.split(Regex("\\s+"))
+                        "o", "g" -> groupCount++
+                        "f" -> {
                             if (parts.size >= 4) {
                                 val vCount = rawV.size / 3
                                 val vtCount = rawVt.size / 2
@@ -1275,6 +1391,7 @@ object ModelImporter {
                                 var faceValid = true
                                 for (k in 1 until parts.size) {
                                     val tok = parts[k]
+                                    if (tok.isEmpty()) continue
                                     val s1 = tok.indexOf('/')
                                     val s2 = if (s1 >= 0) tok.indexOf('/', s1 + 1) else -1
                                     val vRaw = (if (s1 >= 0) tok.substring(0, s1) else tok).toIntOrNull()
@@ -1391,11 +1508,14 @@ object ModelImporter {
         val outUv = ArrayList<Float>()
         val outI = ArrayList<Int>()
 
-        val isAscii = bytes.size > 80 && String(bytes, 0, 5, Charsets.US_ASCII).equals("solid", ignoreCase = true) &&
-            String(bytes, 0, min(bytes.size, 512), Charsets.US_ASCII).contains("facet")
+        val stlHeader = String(bytes, 0, min(bytes.size, 512), Charsets.UTF_8).removePrefix("\uFEFF").trimStart()
+        val isAscii = stlHeader.startsWith("solid", ignoreCase = true) &&
+            (stlHeader.contains("facet", ignoreCase = true) ||
+                stlHeader.contains("vertex ", ignoreCase = true) ||
+                stlHeader.contains("vertex\t", ignoreCase = true))
 
         if (isAscii) {
-            val text = String(bytes, Charsets.UTF_8)
+            val text = String(bytes, Charsets.UTF_8).removePrefix("\uFEFF")
             val vertRegex = Regex("vertex\\s+([-+0-9.eE]+)\\s+([-+0-9.eE]+)\\s+([-+0-9.eE]+)")
             for (m in vertRegex.findAll(text)) {
                 val idx = outV.size / 3

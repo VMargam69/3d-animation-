@@ -59,6 +59,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
+import androidx.core.content.IntentCompat
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
@@ -85,9 +86,11 @@ import com.example.viewmodel.HubTab
 import com.example.viewmodel.StudioAppViewModel
 
 object ExternalModelUriValidator {
-    val SUPPORTED_EXTENSIONS: Set<String> = setOf("glb", "gltf", "obj", "fbx", "stl")
+    val SUPPORTED_EXTENSIONS: Set<String> = setOf(
+        "glb", "gltf", "obj", "fbx", "stl", "ply", "dae", "blend", "zip"
+    )
     const val UNSUPPORTED_FORMAT_MESSAGE: String =
-        "Unsupported file format. Supported 3D formats: .glb, .gltf, .obj, .fbx, .stl"
+        "Unsupported file format. Supported 3D formats: .glb, .gltf, .obj, .fbx, .stl, .ply, .dae, .blend, .zip"
 
     fun extractExtension(fileName: String?): String? {
         val clean = fileName
@@ -101,9 +104,30 @@ object ExternalModelUriValidator {
         return clean.substring(dotIndex + 1).lowercase()
     }
 
+    /**
+     * Validates an external filename before handing the URI to [com.example.engine.io.ModelImporter]:
+     * - Clearly supported 3D extensions are accepted.
+     * - Opaque / extensionless `content://` URIs (no dot/extension) are allowed through so
+     *   [com.example.engine.io.ModelImporter] can perform magic-header and content sniffing.
+     * - Clearly non-3D extensions (`.pdf`, `.jpg`, `.mp4`, `.apk`, etc.) are rejected immediately.
+     */
     fun isSupportedExternalModelFileName(fileName: String?): Boolean {
-        val ext = extractExtension(fileName) ?: return false
+        val ext = extractExtension(fileName) ?: return true
         return ext in SUPPORTED_EXTENSIONS
+    }
+
+    /**
+     * Extracts the incoming model [Uri] from either [Intent.ACTION_VIEW] (`intent.data`) or
+     * [Intent.ACTION_SEND] (`Intent.EXTRA_STREAM`, falling back to `clipData`).
+     */
+    fun extractExternalUri(intent: Intent?): Uri? {
+        if (intent == null) return null
+        return when (intent.action) {
+            Intent.ACTION_VIEW -> intent.data
+            Intent.ACTION_SEND -> IntentCompat.getParcelableExtra(intent, Intent.EXTRA_STREAM, Uri::class.java)
+                ?: intent.clipData?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.uri
+            else -> null
+        }
     }
 
     fun resolveDisplayName(context: Context, uri: Uri): String? {
@@ -144,7 +168,7 @@ class MainActivity : ComponentActivity() {
             }
         }
         if (savedInstanceState == null) {
-            handleExternalViewIntent(intent, vm)
+            handleExternalModelIntent(intent, vm)
         }
     }
 
@@ -154,7 +178,7 @@ class MainActivity : ComponentActivity() {
         val vm = studioViewModel ?: ViewModelProvider(this)[StudioAppViewModel::class.java].also {
             studioViewModel = it
         }
-        handleExternalViewIntent(intent, vm)
+        handleExternalModelIntent(intent, vm)
     }
 
     override fun onTrimMemory(level: Int) {
@@ -162,10 +186,10 @@ class MainActivity : ComponentActivity() {
         studioViewModel?.onSystemTrimMemory(level)
     }
 
-    private fun handleExternalViewIntent(incomingIntent: Intent?, vm: StudioAppViewModel) {
-        if (incomingIntent == null || incomingIntent.action != Intent.ACTION_VIEW) return
+    private fun handleExternalModelIntent(incomingIntent: Intent?, vm: StudioAppViewModel) {
+        if (incomingIntent == null) return
         if (incomingIntent.getBooleanExtra(EXTRA_EXTERNAL_URI_HANDLED, false)) return
-        val uri = incomingIntent.data ?: return
+        val uri = ExternalModelUriValidator.extractExternalUri(incomingIntent) ?: return
         incomingIntent.putExtra(EXTRA_EXTERNAL_URI_HANDLED, true)
 
         val displayName = ExternalModelUriValidator.resolveDisplayName(this, uri)
