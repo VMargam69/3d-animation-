@@ -156,7 +156,7 @@ fun SkyEnvironmentSheet(
 @Composable
 fun Text3DToolSheet(
     selectedNode: SceneNode?,
-    onAddText3D: (text: String, colorHex: Long, depth: Float, fontSize: Float) -> Unit,
+    onAddText3D: (text: String, colorHex: Long, depth: Float, fontSize: Float, bold: Boolean) -> Unit,
     onUpdateSelectedText3D: (Text3DData, Long) -> Unit
 ) {
     val existing = selectedNode?.textData
@@ -215,7 +215,7 @@ fun Text3DToolSheet(
                 if (existing != null) {
                     onUpdateSelectedText3D(Text3DData(textInput, depth, fontSize, 0.03f, bold), colorHex)
                 } else {
-                    onAddText3D(textInput, colorHex, depth, fontSize)
+                    onAddText3D(textInput, colorHex, depth, fontSize, bold)
                 }
             },
             colors = ButtonDefaults.buttonColors(containerColor = ElectricIndigo),

@@ -535,7 +535,9 @@ fun ExportStudioDialog(
                                         putExtra(Intent.EXTRA_STREAM, state.completedUri)
                                         addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
                                     }
-                                    context.startActivity(Intent.createChooser(share, "Share 3D Export"))
+                                    runCatching {
+                                        context.startActivity(Intent.createChooser(share, "Share 3D Export"))
+                                    }
                                 },
                                 modifier = Modifier.fillMaxWidth(),
                                 border = BorderStroke(1.dp, StudioCyan)

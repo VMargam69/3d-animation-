@@ -20,7 +20,6 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -314,8 +313,7 @@ private fun StudioHubShell(
                 if (!useRail) {
                     NavigationBar(
                         containerColor = PanelNearBlack,
-                        contentColor = TextPrimary,
-                        modifier = Modifier.navigationBarsPadding()
+                        contentColor = TextPrimary
                     ) {
                         HubTab.entries.forEach { tab ->
                             NavigationBarItem(
@@ -356,7 +354,8 @@ private fun StudioHubShell(
                                     indicatorColor = ElectricIndigoContainer,
                                     unselectedIconColor = TextMuted,
                                     unselectedTextColor = TextMuted
-                                )
+                                ),
+                                modifier = Modifier.testTag("hub_tab_${tab.name.lowercase()}")
                             )
                         }
                     }

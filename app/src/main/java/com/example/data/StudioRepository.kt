@@ -405,7 +405,12 @@ class StudioRepository(private val context: Context) {
         val now = System.currentTimeMillis()
         val updated = doc.copy(updatedAt = now)
         val file = if (isRecovery) File(projectsDir, "${doc.projectId}_recovery.json") else File(projectsDir, "${doc.projectId}.json")
-        file.writeText(SceneSerializer.serializeScene(updated))
+        val tmpFile = File(projectsDir, "${file.name}.tmp")
+        tmpFile.writeText(SceneSerializer.serializeScene(updated))
+        if (!tmpFile.renameTo(file)) {
+            tmpFile.copyTo(file, overwrite = true)
+            tmpFile.delete()
+        }
 
         val existing = dao.getProjectById(doc.projectId)
         val mainPath = File(projectsDir, "${doc.projectId}.json").absolutePath

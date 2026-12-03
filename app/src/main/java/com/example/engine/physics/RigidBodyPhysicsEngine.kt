@@ -170,5 +170,17 @@ object RigidBodyPhysicsEngine {
                 }
             }
         }
+
+        // 3. Re-enforce floor contact after pairwise separation so stacked bodies never sink below Y = 0
+        for (b in bodies) {
+            if (!b.isDynamic) continue
+            val minY = FLOOR_Y + b.halfHeight
+            if (b.position.y < minY) {
+                b.position = Vec3(b.position.x, minY, b.position.z)
+                if (b.velocity.y < 0f) {
+                    b.velocity = Vec3(b.velocity.x, 0f, b.velocity.z)
+                }
+            }
+        }
     }
 }

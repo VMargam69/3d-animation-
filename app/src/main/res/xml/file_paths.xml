@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<paths>
+    <external-files-path
+        name="exported_downloads"
+        path="Download/DraftRig3D/" />
+    <external-files-path
+        name="exported_movies"
+        path="Movies/DraftRig3D/" />
+    <cache-path
+        name="cache_exports"
+        path="." />
+</paths>

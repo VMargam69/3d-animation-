@@ -692,6 +692,12 @@ object ModelImporter {
             }
         }
 
+        vertCount = vertCount.coerceIn(0, 500_000)
+        faceCount = faceCount.coerceIn(0, 1_000_000)
+        if (vertCount == 0) {
+            return ImportInspectionReport(fileName, "PLY", false, notes = listOf("No vertices declared in PLY header."))
+        }
+
         val outV = ArrayList<Float>(vertCount * 3)
         val outN = ArrayList<Float>(vertCount * 3)
         val outUv = ArrayList<Float>(vertCount * 2)
@@ -708,16 +714,20 @@ object ModelImporter {
                 outN.add(0f); outN.add(0f); outN.add(0f)
                 outUv.add(0f); outUv.add(0f)
             }
+            val actualVc = outV.size / 3
             for (f in 0 until faceCount) {
                 val line = reader.readLine()?.trim() ?: break
                 val p = line.split(Regex("\\s+"))
                 val n = p.getOrNull(0)?.toIntOrNull() ?: continue
                 if (n >= 3 && p.size > n) {
                     val i0 = p[1].toIntOrNull() ?: continue
+                    if (i0 !in 0 until actualVc) continue
                     for (k in 2 until n) {
                         val i1 = p[k].toIntOrNull() ?: continue
                         val i2 = p[k + 1].toIntOrNull() ?: continue
-                        outI.add(i0); outI.add(i1); outI.add(i2)
+                        if (i1 in 0 until actualVc && i2 in 0 until actualVc) {
+                            outI.add(i0); outI.add(i1); outI.add(i2)
+                        }
                     }
                 }
             }
@@ -732,6 +742,7 @@ object ModelImporter {
                 outUv.add(0f); outUv.add(0f)
                 pos += stride
             }
+            val actualVc = outV.size / 3
             for (f in 0 until faceCount) {
                 if (pos >= bytes.size) break
                 val n = bytes[pos++].toInt() and 0xFF
@@ -739,7 +750,10 @@ object ModelImporter {
                 val idxArr = IntArray(n) { bb.getInt(pos + it * 4) }
                 pos += n * 4
                 for (k in 1 until n - 1) {
-                    outI.add(idxArr[0]); outI.add(idxArr[k]); outI.add(idxArr[k + 1])
+                    val a = idxArr[0]; val b = idxArr[k]; val c = idxArr[k + 1]
+                    if (a in 0 until actualVc && b in 0 until actualVc && c in 0 until actualVc) {
+                        outI.add(a); outI.add(b); outI.add(c)
+                    }
                 }
             }
         }
@@ -797,6 +811,9 @@ object ModelImporter {
 
         val rawPos = posEntry.value
         val vc = rawPos.size / 3
+        if (vc < 3) {
+            return ImportInspectionReport(fileName, "DAE", false, notes = listOf("Collada .dae mesh contains fewer than 3 vertices."))
+        }
         val outV = ArrayList<Float>(rawPos.size)
         val outN = ArrayList<Float>(rawPos.size)
         val outUv = ArrayList<Float>(vc * 2)
@@ -912,7 +929,9 @@ object ModelImporter {
         if (jsonText == null) {
             return ImportInspectionReport(fileName, "GLB", false, notes = listOf("GLB contains no JSON scene chunk."))
         }
-        return buildFromGltf(context, fileName, "GLB", JSONObject(jsonText), binData ?: ByteArray(0))
+        val root = runCatching { JSONObject(jsonText) }.getOrNull()
+            ?: return ImportInspectionReport(fileName, "GLB", false, notes = listOf("GLB JSON scene chunk is malformed."))
+        return buildFromGltf(context, fileName, "GLB", root, binData ?: ByteArray(0))
     }
 
     private fun parseGltfJson(context: Context?, fileName: String, bytes: ByteArray): ImportInspectionReport {
@@ -925,7 +944,8 @@ object ModelImporter {
             val uri = buffers.getJSONObject(0).optString("uri", "")
             if (uri.startsWith("data:") && uri.contains(",")) {
                 val b64 = uri.substringAfter(",")
-                binData = android.util.Base64.decode(b64, android.util.Base64.DEFAULT)
+                binData = runCatching { android.util.Base64.decode(b64, android.util.Base64.DEFAULT) }
+                    .getOrElse { ByteArray(0) }
             }
         }
         return buildFromGltf(context, fileName, "GLTF", root, binData)
@@ -966,17 +986,18 @@ object ModelImporter {
             val bvIdx = acc.optInt("bufferView", -1)
             if (bvIdx < 0 || bvIdx >= bufferViews.length()) return null
             val bv = bufferViews.getJSONObject(bvIdx)
-            val offset = bv.optInt("byteOffset", 0) + acc.optInt("byteOffset", 0)
-            val stride = bv.optInt("byteStride", components * 4).coerceAtLeast(components * 4)
-            val count = acc.optInt("count", 0)
+            val offset = (bv.optInt("byteOffset", 0) + acc.optInt("byteOffset", 0)).coerceAtLeast(0)
+            val count = acc.optInt("count", 0).coerceAtLeast(0)
             val compType = acc.optInt("componentType", 5126)
+            val compBytes = when (compType) { 5121 -> 1; 5123 -> 2; else -> 4 }
+            val stride = bv.optInt("byteStride", components * compBytes).coerceAtLeast(components * compBytes)
             val out = FloatArray(count * components)
             val bb = ByteBuffer.wrap(bin).order(ByteOrder.LITTLE_ENDIAN)
             for (i in 0 until count) {
                 val base = offset + i * stride
                 for (c in 0 until components) {
-                    val pos = base + c * when (compType) { 5121 -> 1; 5123 -> 2; else -> 4 }
-                    if (pos >= bin.size) continue
+                    val pos = base + c * compBytes
+                    if (pos < 0 || pos >= bin.size) continue
                     out[i * components + c] = when (compType) {
                         5126 -> if (pos + 4 <= bin.size) bb.getFloat(pos) else 0f
                         5121 -> (bin[pos].toInt() and 0xFF) / 255f
@@ -994,8 +1015,8 @@ object ModelImporter {
             val bvIdx = acc.optInt("bufferView", -1)
             if (bvIdx < 0 || bvIdx >= bufferViews.length()) return null
             val bv = bufferViews.getJSONObject(bvIdx)
-            val offset = bv.optInt("byteOffset", 0) + acc.optInt("byteOffset", 0)
-            val count = acc.optInt("count", 0)
+            val offset = (bv.optInt("byteOffset", 0) + acc.optInt("byteOffset", 0)).coerceAtLeast(0)
+            val count = acc.optInt("count", 0).coerceAtLeast(0)
             val compType = acc.optInt("componentType", 5123)
             val compBytes = when (compType) { 5121 -> 1; 5123 -> 2; else -> 4 }
             val stride = bv.optInt("byteStride", components * compBytes).coerceAtLeast(components * compBytes)
@@ -1005,7 +1026,7 @@ object ModelImporter {
                 val base = offset + i * stride
                 for (c in 0 until components) {
                     val pos = base + c * compBytes
-                    if (pos + compBytes > bin.size) continue
+                    if (pos < 0 || pos + compBytes > bin.size) continue
                     out[i * components + c] = when (compType) {
                         5121 -> bin[pos].toInt() and 0xFF
                         5123 -> bb.getShort(pos).toInt() and 0xFFFF
@@ -1034,6 +1055,7 @@ object ModelImporter {
                 val posIdx = attrs.optInt("POSITION", -1)
                 val positions = readAccessorFloats(posIdx, 3) ?: continue
                 val vc = positions.size / 3
+                if (vc == 0) continue
                 val normals = readAccessorFloats(attrs.optInt("NORMAL", -1), 3) ?: FloatArray(vc * 3)
                 val uvs = readAccessorFloats(attrs.optInt("TEXCOORD_0", -1), 2) ?: FloatArray(vc * 2)
                 val joints = readAccessorInts(attrs.optInt("JOINTS_0", -1), 4) ?: IntArray(vc * 4)
@@ -1042,11 +1064,20 @@ object ModelImporter {
 
                 val baseV = allVerts.size / 3
                 positions.forEach { allVerts.add(it) }
-                normals.forEach { allNorms.add(it) }
-                uvs.forEach { allUvs.add(it) }
-                joints.forEach { allJIdx.add(it.coerceIn(0, SkeletonData.MAX_BONES - 1)) }
-                weights.forEach { allJWgt.add(it) }
-                rawIndices.forEach { allIndices.add(it + baseV) }
+                for (i in 0 until vc * 3) allNorms.add(normals.getOrElse(i) { 0f })
+                for (i in 0 until vc * 2) allUvs.add(uvs.getOrElse(i) { 0f })
+                for (i in 0 until vc * 4) allJIdx.add(joints.getOrElse(i) { 0 }.coerceIn(0, SkeletonData.MAX_BONES - 1))
+                for (i in 0 until vc * 4) allJWgt.add(weights.getOrElse(i) { if (i % 4 == 0) 1f else 0f })
+                for (t in 0 until rawIndices.size / 3) {
+                    val a = rawIndices[t * 3]
+                    val b = rawIndices[t * 3 + 1]
+                    val c = rawIndices[t * 3 + 2]
+                    if (a in 0 until vc && b in 0 until vc && c in 0 until vc) {
+                        allIndices.add(a + baseV)
+                        allIndices.add(b + baseV)
+                        allIndices.add(c + baseV)
+                    }
+                }
                 importedPrimitives++
             }
         }
@@ -1240,48 +1271,55 @@ object ModelImporter {
                                 val vCount = rawV.size / 3
                                 val vtCount = rawVt.size / 2
                                 val vnCount = rawVn.size / 3
-                                val faceVerts = IntArray(parts.size - 1)
+                                val parsedVerts = ArrayList<Triple<Int, Int, Int>>(parts.size - 1)
+                                var faceValid = true
                                 for (k in 1 until parts.size) {
                                     val tok = parts[k]
                                     val s1 = tok.indexOf('/')
                                     val s2 = if (s1 >= 0) tok.indexOf('/', s1 + 1) else -1
-                                    val vRaw = (if (s1 >= 0) tok.substring(0, s1) else tok).toIntOrNull() ?: 1
+                                    val vRaw = (if (s1 >= 0) tok.substring(0, s1) else tok).toIntOrNull()
                                     val vtRaw = if (s1 >= 0) {
                                         (if (s2 >= 0) tok.substring(s1 + 1, s2) else tok.substring(s1 + 1)).toIntOrNull()
                                     } else null
                                     val vnRaw = if (s2 >= 0) tok.substring(s2 + 1).toIntOrNull() else null
 
-                                    val vIdx = resolveObjIndex(vRaw, vCount)
+                                    val vIdx = vRaw?.let { resolveObjIndex(it, vCount) } ?: -1
+                                    if (vIdx !in 0 until vCount) {
+                                        faceValid = false
+                                        break
+                                    }
                                     val vtIdx = vtRaw?.let { resolveObjIndex(it, vtCount) } ?: -1
                                     val vnIdx = vnRaw?.let { resolveObjIndex(it, vnCount) } ?: -1
-
-                                    val idx = outV.size / 3
-                                    if (vIdx in 0 until vCount) {
-                                        outV.add(rawV[vIdx * 3]); outV.add(rawV[vIdx * 3 + 1]); outV.add(rawV[vIdx * 3 + 2])
-                                    } else {
-                                        outV.add(0f); outV.add(0f); outV.add(0f)
-                                    }
-                                    if (vtIdx in 0 until vtCount) {
-                                        outUv.add(rawVt[vtIdx * 2]); outUv.add(rawVt[vtIdx * 2 + 1])
-                                    } else {
-                                        outUv.add(0f); outUv.add(0f)
-                                    }
-                                    if (vnIdx in 0 until vnCount) {
-                                        outN.add(rawVn[vnIdx * 3]); outN.add(rawVn[vnIdx * 3 + 1]); outN.add(rawVn[vnIdx * 3 + 2])
-                                    } else {
-                                        outN.add(0f); outN.add(0f); outN.add(0f)
-                                    }
-                                    if (hasInlineColors) {
-                                        if (vIdx * 3 + 2 < rawVc.size) {
-                                            outC.add(rawVc[vIdx * 3]); outC.add(rawVc[vIdx * 3 + 1]); outC.add(rawVc[vIdx * 3 + 2])
-                                        } else {
-                                            outC.add(1f); outC.add(1f); outC.add(1f)
-                                        }
-                                    }
-                                    faceVerts[k - 1] = idx
+                                    parsedVerts.add(Triple(vIdx, vtIdx, vnIdx))
                                 }
-                                for (t in 1 until faceVerts.size - 1) {
-                                    outI.add(faceVerts[0]); outI.add(faceVerts[t]); outI.add(faceVerts[t + 1])
+                                if (faceValid && parsedVerts.size >= 3) {
+                                    val faceVerts = IntArray(parsedVerts.size)
+                                    for (k in parsedVerts.indices) {
+                                        val (vIdx, vtIdx, vnIdx) = parsedVerts[k]
+                                        val idx = outV.size / 3
+                                        outV.add(rawV[vIdx * 3]); outV.add(rawV[vIdx * 3 + 1]); outV.add(rawV[vIdx * 3 + 2])
+                                        if (vtIdx in 0 until vtCount) {
+                                            outUv.add(rawVt[vtIdx * 2]); outUv.add(rawVt[vtIdx * 2 + 1])
+                                        } else {
+                                            outUv.add(0f); outUv.add(0f)
+                                        }
+                                        if (vnIdx in 0 until vnCount) {
+                                            outN.add(rawVn[vnIdx * 3]); outN.add(rawVn[vnIdx * 3 + 1]); outN.add(rawVn[vnIdx * 3 + 2])
+                                        } else {
+                                            outN.add(0f); outN.add(0f); outN.add(0f)
+                                        }
+                                        if (hasInlineColors) {
+                                            if (vIdx >= 0 && vIdx * 3 + 2 < rawVc.size) {
+                                                outC.add(rawVc[vIdx * 3]); outC.add(rawVc[vIdx * 3 + 1]); outC.add(rawVc[vIdx * 3 + 2])
+                                            } else {
+                                                outC.add(1f); outC.add(1f); outC.add(1f)
+                                            }
+                                        }
+                                        faceVerts[k] = idx
+                                    }
+                                    for (t in 1 until faceVerts.size - 1) {
+                                        outI.add(faceVerts[0]); outI.add(faceVerts[t]); outI.add(faceVerts[t + 1])
+                                    }
                                 }
                             }
                         }
@@ -1547,8 +1585,11 @@ object ModelImporter {
         return out.toByteArray()
     }
 
-    private fun resolveObjIndex(raw: Int, count: Int): Int =
-        if (raw > 0) raw - 1 else (count + raw).coerceAtLeast(0)
+    private fun resolveObjIndex(raw: Int, count: Int): Int = when {
+        raw > 0 -> raw - 1
+        raw < 0 -> count + raw
+        else -> -1
+    }
 
     private fun normalizeAndGroundVertices(verts: FloatArray): FloatArray {
         if (verts.isEmpty()) return verts

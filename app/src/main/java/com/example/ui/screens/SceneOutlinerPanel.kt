@@ -197,15 +197,19 @@ fun SceneOutlinerPanel(
             HorizontalDivider(color = HairlineBorder)
 
             // Hierarchical Tree List
-            val rootNodes = childrenByParent[null].orEmpty()
+            val visibleIds = remember(visibleNodes) { visibleNodes.map { it.id }.toSet() }
+            val rootNodes = remember(visibleNodes, visibleIds) {
+                visibleNodes.filter { it.parentId == null || it.parentId !in visibleIds }
+            }
             LazyColumn(
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxWidth()
                     .padding(vertical = 4.dp)
             ) {
-                fun emitTree(nodes: List<SceneNode>, depth: Int) {
+                fun emitTree(nodes: List<SceneNode>, depth: Int, visited: MutableSet<String>) {
                     nodes.forEach { node ->
+                        if (!visited.add(node.id)) return@forEach
                         val childNodes = childrenByParent[node.id].orEmpty()
                         val hasVirtualParts = node.nodeType == NodeType.CHARACTER && node.skeleton != null
                         val hasChildren = childNodes.isNotEmpty() || hasVirtualParts
@@ -263,11 +267,11 @@ fun SceneOutlinerPanel(
                                     }
                                 }
                             }
-                            emitTree(childNodes, depth + 1)
+                            emitTree(childNodes, depth + 1, visited)
                         }
                     }
                 }
-                emitTree(rootNodes, 0)
+                emitTree(rootNodes, 0, HashSet())
             }
         }
     }
@@ -379,7 +383,8 @@ private fun OutlinerNodeRow(
         }
 
         // Attach / Detach to Character Bone
-        val canAttach = node.nodeType != NodeType.CHARACTER && characters.isNotEmpty()
+        val attachTargets = characters.filter { it.id != node.id }
+        val canAttach = node.nodeType != NodeType.CHARACTER && attachTargets.isNotEmpty()
         if (canAttach) {
             Box {
                 IconButton(
@@ -400,7 +405,7 @@ private fun OutlinerNodeRow(
                     onDismissRequest = { attachMenuOpen = false },
                     containerColor = SurfaceCard
                 ) {
-                    characters.forEach { ch ->
+                    attachTargets.forEach { ch ->
                         val quickBones = listOf(
                             "Right Hand" to "r_forearm",
                             "Left Hand" to "l_forearm",

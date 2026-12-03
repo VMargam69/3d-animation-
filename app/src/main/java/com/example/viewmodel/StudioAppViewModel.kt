@@ -215,12 +215,22 @@ class StudioAppViewModel(application: Application) : AndroidViewModel(applicatio
     fun exitEditorToHub() {
         stopPlayback()
         stopTurntable()
+        val snap = modularPreviewSnapshot ?: fullBodyPreviewSnapshot
+        modularPreviewSnapshot = null
+        fullBodyPreviewSnapshot = null
+        if (snap != null) {
+            _uiState.update { it.copy(scene = snap) }
+        }
         saveCurrentProject(silent = true)
         _uiState.update { it.copy(destination = AppDestination.HUB, activeModal = EditorModalSheet.NONE) }
     }
 
     private fun openSceneInEditor(doc: SceneDocument) {
         stopPlayback()
+        stopTurntable()
+        audioManager.release()
+        modularPreviewSnapshot = null
+        fullBodyPreviewSnapshot = null
         undoStack.clear()
         redoStack.clear()
         val firstNode = doc.nodes.firstOrNull { it.nodeType == NodeType.CHARACTER } ?: doc.nodes.firstOrNull()
@@ -229,10 +239,15 @@ class StudioAppViewModel(application: Application) : AndroidViewModel(applicatio
                 destination = AppDestination.EDITOR,
                 scene = doc,
                 selectedNodeId = firstNode?.id,
+                multiSelectedNodeIds = emptySet(),
                 selectedBoneId = firstNode?.skeleton?.bones?.firstOrNull()?.id,
                 selectedKeyframeId = null,
+                copiedKeyframe = null,
                 editorMode = EditorMode.OBJECT,
                 transformTool = TransformTool.MOVE,
+                inspectorOpen = false,
+                outlinerOpen = false,
+                materialStripOpen = false,
                 canUndo = false,
                 canRedo = false,
                 isDirty = false,
@@ -626,12 +641,21 @@ class StudioAppViewModel(application: Application) : AndroidViewModel(applicatio
         mutateScene { doc ->
             doc.copy(
                 nodes = doc.nodes.filterNot { it.id == selId }.map { n ->
-                    if (n.parentId == selId) n.copy(parentId = null) else n
+                    if (n.parentId == selId) n.copy(parentId = null, parentBoneId = null) else n
                 },
                 timeline = doc.timeline.copy(
                     keyframes = doc.timeline.keyframes.filterNot { it.targetNodeId == selId },
-                    clips = doc.timeline.clips.filterNot { it.targetNodeId == selId }
+                    clips = doc.timeline.clips.filterNot { it.targetNodeId == selId },
+                    hiddenTrackNodeIds = doc.timeline.hiddenTrackNodeIds - selId,
+                    lockedTrackNodeIds = doc.timeline.lockedTrackNodeIds - selId
                 )
+            )
+        }
+        _uiState.update { state ->
+            val validKf = state.selectedKeyframeId?.takeIf { id -> state.scene.timeline.keyframes.any { it.id == id } }
+            state.copy(
+                multiSelectedNodeIds = state.multiSelectedNodeIds - selId,
+                selectedKeyframeId = validKf
             )
         }
         selectNode(_uiState.value.scene.nodes.firstOrNull()?.id)
@@ -645,7 +669,9 @@ class StudioAppViewModel(application: Application) : AndroidViewModel(applicatio
             return
         }
         mutateScene { doc ->
-            doc.copy(nodes = doc.nodes.map { if (it.id == nodeId) it.copy(parentId = parentId) else it })
+            doc.copy(nodes = doc.nodes.map {
+                if (it.id == nodeId) it.copy(parentId = parentId, parentBoneId = null) else it
+            })
         }
     }
 
@@ -922,16 +948,37 @@ class StudioAppViewModel(application: Application) : AndroidViewModel(applicatio
         val selId = _uiState.value.selectedNodeId ?: return
         val bId = _uiState.value.selectedBoneId ?: return
         mutateScene { doc ->
-            doc.copy(nodes = doc.nodes.map { n ->
-                if (n.id == selId && n.skeleton != null) {
-                    val rem = n.skeleton.bones.filterNot { it.id == bId }.map { b ->
-                        if (b.parentId == bId) b.copy(parentId = null) else b
+            doc.copy(
+                nodes = doc.nodes.map { n ->
+                    when {
+                        n.id == selId && n.skeleton != null -> {
+                            val rem = n.skeleton.bones.filterNot { it.id == bId }.map { b ->
+                                if (b.parentId == bId) b.copy(parentId = null) else b
+                            }
+                            val nextSkel = SkeletonData(rem)
+                            val reboundMesh = if (n.mesh != null && rem.isNotEmpty()) {
+                                MeshEditingOps.autoBindMeshToSkeleton(n.mesh, nextSkel)
+                            } else {
+                                n.mesh
+                            }
+                            n.copy(skeleton = nextSkel, mesh = reboundMesh)
+                        }
+                        n.parentId == selId && n.parentBoneId == bId -> n.copy(parentBoneId = null)
+                        else -> n
                     }
-                    n.copy(skeleton = SkeletonData(rem))
-                } else n
-            })
+                },
+                timeline = doc.timeline.copy(
+                    keyframes = doc.timeline.keyframes.filterNot { it.targetNodeId == selId && it.targetBoneId == bId }
+                )
+            )
         }
-        _uiState.update { it.copy(selectedBoneId = selectedNode()?.skeleton?.bones?.firstOrNull()?.id) }
+        _uiState.update { state ->
+            val validKf = state.selectedKeyframeId?.takeIf { id -> state.scene.timeline.keyframes.any { it.id == id } }
+            state.copy(
+                selectedBoneId = selectedNode()?.skeleton?.bones?.firstOrNull()?.id,
+                selectedKeyframeId = validKf
+            )
+        }
     }
 
     fun updateSelectedBonePose(rotation: Vec3, length: Float? = null) {
@@ -1211,7 +1258,11 @@ class StudioAppViewModel(application: Application) : AndroidViewModel(applicatio
 
     private fun startPlayback() {
         playbackJob?.cancel()
-        _uiState.update { s -> s.copy(scene = s.scene.copy(timeline = s.scene.timeline.copy(isPlaying = true))) }
+        _uiState.update { s ->
+            val tl = s.scene.timeline
+            val startFrame = if (!tl.isLooping && tl.currentFrame >= tl.totalFrames.toFloat()) 0f else tl.currentFrame
+            s.copy(scene = s.scene.copy(timeline = tl.copy(currentFrame = startFrame, isPlaying = true)))
+        }
         playbackJob = viewModelScope.launch {
             var lastNs = System.nanoTime()
             while (isActive) {
@@ -1225,8 +1276,11 @@ class StudioAppViewModel(application: Application) : AndroidViewModel(applicatio
                     if (tl.isLooping) {
                         nextF = 0f
                     } else {
-                        nextF = tl.totalFrames.toFloat()
+                        _uiState.update { s ->
+                            s.copy(scene = s.scene.copy(timeline = s.scene.timeline.copy(currentFrame = tl.totalFrames.toFloat())))
+                        }
                         stopPlayback()
+                        break
                     }
                 }
                 _uiState.update { s ->
@@ -1335,7 +1389,13 @@ class StudioAppViewModel(application: Application) : AndroidViewModel(applicatio
         val targetF = (kf.frame + offsetFrames).coerceIn(0, _uiState.value.scene.timeline.totalFrames)
         val dup = kf.copy(id = UUID.randomUUID().toString(), frame = targetF)
         mutateScene { doc ->
-            doc.copy(timeline = doc.timeline.copy(keyframes = doc.timeline.keyframes + dup))
+            val filtered = doc.timeline.keyframes.filterNot {
+                it.targetNodeId == dup.targetNodeId &&
+                    it.targetBoneId == dup.targetBoneId &&
+                    it.frame == targetF &&
+                    it.property == dup.property
+            }
+            doc.copy(timeline = doc.timeline.copy(keyframes = filtered + dup))
         }
         selectKeyframe(dup.id)
         notify("Duplicated keyframe to F$targetF")
@@ -1352,7 +1412,13 @@ class StudioAppViewModel(application: Application) : AndroidViewModel(applicatio
         val frame = _uiState.value.scene.timeline.currentFrame.toInt()
         val pasted = clipKf.copy(id = UUID.randomUUID().toString(), frame = frame)
         mutateScene { doc ->
-            doc.copy(timeline = doc.timeline.copy(keyframes = doc.timeline.keyframes + pasted))
+            val filtered = doc.timeline.keyframes.filterNot {
+                it.targetNodeId == pasted.targetNodeId &&
+                    it.targetBoneId == pasted.targetBoneId &&
+                    it.frame == frame &&
+                    it.property == pasted.property
+            }
+            doc.copy(timeline = doc.timeline.copy(keyframes = filtered + pasted))
         }
         selectKeyframe(pasted.id)
         notify("Pasted keyframe at F$frame")
@@ -1360,11 +1426,19 @@ class StudioAppViewModel(application: Application) : AndroidViewModel(applicatio
 
     fun moveSelectedKeyframe(newFrame: Int) {
         val kfId = _uiState.value.selectedKeyframeId ?: return
+        val existing = _uiState.value.scene.timeline.keyframes.firstOrNull { it.id == kfId } ?: return
         val clamped = newFrame.coerceIn(0, _uiState.value.scene.timeline.totalFrames)
         mutateScene { doc ->
-            doc.copy(timeline = doc.timeline.copy(keyframes = doc.timeline.keyframes.map {
+            val updated = doc.timeline.keyframes.filterNot {
+                it.id != kfId &&
+                    it.targetNodeId == existing.targetNodeId &&
+                    it.targetBoneId == existing.targetBoneId &&
+                    it.frame == clamped &&
+                    it.property == existing.property
+            }.map {
                 if (it.id == kfId) it.copy(frame = clamped) else it
-            }))
+            }
+            doc.copy(timeline = doc.timeline.copy(keyframes = updated))
         }
     }
 
@@ -2026,6 +2100,10 @@ class StudioAppViewModel(application: Application) : AndroidViewModel(applicatio
 
     fun attachNodeToBone(nodeId: String, targetCharId: String, boneId: String) {
         if (nodeId == targetCharId) return
+        if (wouldCreateHierarchyCycle(nodeId, targetCharId)) {
+            notify("Cannot attach object to its own descendant")
+            return
+        }
         mutateScene { doc ->
             doc.copy(nodes = doc.nodes.map { n ->
                 if (n.id == nodeId) {
@@ -2244,13 +2322,16 @@ class StudioAppViewModel(application: Application) : AndroidViewModel(applicatio
                     .map { n -> if (n.parentId in targets) n.copy(parentId = null, parentBoneId = null) else n },
                 timeline = doc.timeline.copy(
                     keyframes = doc.timeline.keyframes.filterNot { it.targetNodeId in targets },
-                    clips = doc.timeline.clips.filterNot { it.targetNodeId in targets }
+                    clips = doc.timeline.clips.filterNot { it.targetNodeId in targets },
+                    hiddenTrackNodeIds = doc.timeline.hiddenTrackNodeIds - targets,
+                    lockedTrackNodeIds = doc.timeline.lockedTrackNodeIds - targets
                 )
             )
         }
         _uiState.update { state ->
             val nextSel = if (state.selectedNodeId in targets) state.scene.nodes.firstOrNull()?.id else state.selectedNodeId
-            state.copy(selectedNodeId = nextSel, multiSelectedNodeIds = emptySet())
+            val validKf = state.selectedKeyframeId?.takeIf { id -> state.scene.timeline.keyframes.any { it.id == id } }
+            state.copy(selectedNodeId = nextSel, multiSelectedNodeIds = emptySet(), selectedKeyframeId = validKf)
         }
         notify("Deleted ${targets.size} objects")
     }
@@ -2268,8 +2349,20 @@ class StudioAppViewModel(application: Application) : AndroidViewModel(applicatio
         notify(if (nextVisible) "Shown ${targets.size} objects" else "Hidden ${targets.size} objects")
     }
 
-    fun add3DTextNode(text: String = "YOUR TEXT", colorHex: Long = 0xFFF8FAFC, depth: Float = 0.24f, fontSize: Float = 0.65f) {
-        val node = Text3DMeshFactory.createText3DNode(text = text, colorHex = colorHex, depth = depth, fontSize = fontSize)
+    fun add3DTextNode(
+        text: String = "YOUR TEXT",
+        colorHex: Long = 0xFFF8FAFC,
+        depth: Float = 0.24f,
+        fontSize: Float = 0.65f,
+        bold: Boolean = true
+    ) {
+        val node = Text3DMeshFactory.createText3DNode(
+            text = text,
+            colorHex = colorHex,
+            depth = depth,
+            fontSize = fontSize,
+            bold = bold
+        )
         mutateScene { doc -> doc.copy(nodes = doc.nodes + node) }
         _uiState.update { it.copy(selectedNodeId = node.id, activeModal = EditorModalSheet.NONE) }
         notify("Added 3D Text \"${node.textData?.text}\"")

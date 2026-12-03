@@ -170,9 +170,10 @@ object Text3DMeshFactory {
         colorHex: Long = 0xFFF8FAFC,
         depth: Float = 0.24f,
         fontSize: Float = 0.65f,
-        position: Vec3 = Vec3(0f, 1.35f, 0f)
+        position: Vec3 = Vec3(0f, 1.35f, 0f),
+        bold: Boolean = true
     ): SceneNode {
-        val data = Text3DData(text = text.ifBlank { "YOUR TEXT" }, depth = depth, fontSize = fontSize)
+        val data = Text3DData(text = text.ifBlank { "YOUR TEXT" }, depth = depth, fontSize = fontSize, bold = bold)
         val mesh = buildTextMesh(data)
         return SceneNode(
             name = "3D Text: ${data.text.take(14)}",

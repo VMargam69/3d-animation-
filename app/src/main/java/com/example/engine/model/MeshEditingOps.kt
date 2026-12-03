@@ -13,7 +13,7 @@ object MeshEditingOps {
             val i0 = mesh.indices[t * 3]
             val i1 = mesh.indices[t * 3 + 1]
             val i2 = mesh.indices[t * 3 + 2]
-            if (i0 >= vc || i1 >= vc || i2 >= vc) continue
+            if (i0 !in 0 until vc || i1 !in 0 until vc || i2 !in 0 until vc) continue
             val v0 = Vec3(mesh.vertices[i0 * 3], mesh.vertices[i0 * 3 + 1], mesh.vertices[i0 * 3 + 2])
             val v1 = Vec3(mesh.vertices[i1 * 3], mesh.vertices[i1 * 3 + 1], mesh.vertices[i1 * 3 + 2])
             val v2 = Vec3(mesh.vertices[i2 * 3], mesh.vertices[i2 * 3 + 1], mesh.vertices[i2 * 3 + 2])
@@ -63,7 +63,9 @@ object MeshEditingOps {
                 else setOf(mesh.indices[tri * 3], mesh.indices[tri * 3 + 1], mesh.indices[tri * 3 + 2])
             }
         }
+        val vc = mesh.vertexCount
         for (idx in affected) {
+            if (idx !in 0 until vc) continue
             verts[idx * 3] += delta.x
             verts[idx * 3 + 1] += delta.y
             verts[idx * 3 + 2] += delta.z
@@ -82,17 +84,18 @@ object MeshEditingOps {
         val i1 = mesh.indices[f * 3 + 1]
         val i2 = mesh.indices[f * 3 + 2]
 
+        val oldVc = mesh.vertexCount
+        if (i0 !in 0 until oldVc || i1 !in 0 until oldVc || i2 !in 0 until oldVc) return mesh
         val v0 = Vec3(mesh.vertices[i0 * 3], mesh.vertices[i0 * 3 + 1], mesh.vertices[i0 * 3 + 2])
         val v1 = Vec3(mesh.vertices[i1 * 3], mesh.vertices[i1 * 3 + 1], mesh.vertices[i1 * 3 + 2])
         val v2 = Vec3(mesh.vertices[i2 * 3], mesh.vertices[i2 * 3 + 1], mesh.vertices[i2 * 3 + 2])
         val normal = (v1 - v0).cross(v2 - v0).normalized()
 
-        val oldVc = mesh.vertexCount
         val newVerts = mesh.vertices.toMutableList()
-        val newUvs = mesh.uvs.toMutableList()
-        val newJIdx = mesh.jointIndices.toMutableList()
-        val newJWgt = mesh.jointWeights.toMutableList()
-        val newCols = mesh.colors.toMutableList()
+        val newUvs = MutableList(oldVc * 2) { idx -> mesh.uvs.getOrElse(idx) { 0f } }
+        val newJIdx = MutableList(oldVc * 4) { idx -> mesh.jointIndices.getOrElse(idx) { 0 } }
+        val newJWgt = MutableList(oldVc * 4) { idx -> mesh.jointWeights.getOrElse(idx) { if (idx % 4 == 0) 1f else 0f } }
+        val newCols = MutableList(oldVc * 3) { idx -> mesh.colors.getOrElse(idx) { 1f } }
         val newIndices = mesh.indices.toMutableList()
 
         val srcIds = intArrayOf(i0, i1, i2)
@@ -102,11 +105,12 @@ object MeshEditingOps {
         for (k in 0..2) {
             val extruded = srcPts[k] + normal * distance
             newVerts.add(extruded.x); newVerts.add(extruded.y); newVerts.add(extruded.z)
-            newUvs.add(mesh.uvs[srcIds[k] * 2]); newUvs.add(mesh.uvs[srcIds[k] * 2 + 1])
+            newUvs.add(mesh.uvs.getOrElse(srcIds[k] * 2) { 0f })
+            newUvs.add(mesh.uvs.getOrElse(srcIds[k] * 2 + 1) { 0f })
             for (c in 0..2) newCols.add(mesh.colors.getOrElse(srcIds[k] * 3 + c) { 1f })
             for (b in 0..3) {
-                newJIdx.add(mesh.jointIndices[srcIds[k] * 4 + b])
-                newJWgt.add(mesh.jointWeights[srcIds[k] * 4 + b])
+                newJIdx.add(mesh.jointIndices.getOrElse(srcIds[k] * 4 + b) { 0 })
+                newJWgt.add(mesh.jointWeights.getOrElse(srcIds[k] * 4 + b) { if (b == 0) 1f else 0f })
             }
         }
 
@@ -147,17 +151,18 @@ object MeshEditingOps {
         val i1 = mesh.indices[f * 3 + 1]
         val i2 = mesh.indices[f * 3 + 2]
 
+        val oldVc = mesh.vertexCount
+        if (i0 !in 0 until oldVc || i1 !in 0 until oldVc || i2 !in 0 until oldVc) return mesh
         val v0 = Vec3(mesh.vertices[i0 * 3], mesh.vertices[i0 * 3 + 1], mesh.vertices[i0 * 3 + 2])
         val v1 = Vec3(mesh.vertices[i1 * 3], mesh.vertices[i1 * 3 + 1], mesh.vertices[i1 * 3 + 2])
         val v2 = Vec3(mesh.vertices[i2 * 3], mesh.vertices[i2 * 3 + 1], mesh.vertices[i2 * 3 + 2])
         val center = (v0 + v1 + v2) / 3f
 
-        val oldVc = mesh.vertexCount
         val newVerts = mesh.vertices.toMutableList()
-        val newUvs = mesh.uvs.toMutableList()
-        val newJIdx = mesh.jointIndices.toMutableList()
-        val newJWgt = mesh.jointWeights.toMutableList()
-        val newCols = mesh.colors.toMutableList()
+        val newUvs = MutableList(oldVc * 2) { idx -> mesh.uvs.getOrElse(idx) { 0f } }
+        val newJIdx = MutableList(oldVc * 4) { idx -> mesh.jointIndices.getOrElse(idx) { 0 } }
+        val newJWgt = MutableList(oldVc * 4) { idx -> mesh.jointWeights.getOrElse(idx) { if (idx % 4 == 0) 1f else 0f } }
+        val newCols = MutableList(oldVc * 3) { idx -> mesh.colors.getOrElse(idx) { 1f } }
         val newIndices = mesh.indices.toMutableList()
 
         val srcIds = intArrayOf(i0, i1, i2)
@@ -165,11 +170,12 @@ object MeshEditingOps {
         for (k in 0..2) {
             val insetPt = Vec3.lerp(srcPts[k], center, factor.coerceIn(0.1f, 0.7f))
             newVerts.add(insetPt.x); newVerts.add(insetPt.y); newVerts.add(insetPt.z)
-            newUvs.add(mesh.uvs[srcIds[k] * 2]); newUvs.add(mesh.uvs[srcIds[k] * 2 + 1])
+            newUvs.add(mesh.uvs.getOrElse(srcIds[k] * 2) { 0f })
+            newUvs.add(mesh.uvs.getOrElse(srcIds[k] * 2 + 1) { 0f })
             for (c in 0..2) newCols.add(mesh.colors.getOrElse(srcIds[k] * 3 + c) { 1f })
             for (b in 0..3) {
-                newJIdx.add(mesh.jointIndices[srcIds[k] * 4 + b])
-                newJWgt.add(mesh.jointWeights[srcIds[k] * 4 + b])
+                newJIdx.add(mesh.jointIndices.getOrElse(srcIds[k] * 4 + b) { 0 })
+                newJWgt.add(mesh.jointWeights.getOrElse(srcIds[k] * 4 + b) { if (b == 0) 1f else 0f })
             }
         }
         val n0 = oldVc; val n1 = oldVc + 1; val n2 = oldVc + 2
@@ -200,11 +206,12 @@ object MeshEditingOps {
      */
     fun subdivideMesh(mesh: MeshData): MeshData {
         if (mesh.triangleCount == 0 || mesh.triangleCount > 6000) return mesh
+        val oldVc = mesh.vertexCount
         val verts = mesh.vertices.toMutableList()
-        val uvs = mesh.uvs.toMutableList()
-        val jIdx = mesh.jointIndices.toMutableList()
-        val jWgt = mesh.jointWeights.toMutableList()
-        val cols = mesh.colors.toMutableList()
+        val uvs = MutableList(oldVc * 2) { idx -> mesh.uvs.getOrElse(idx) { 0f } }
+        val jIdx = MutableList(oldVc * 4) { idx -> mesh.jointIndices.getOrElse(idx) { 0 } }
+        val jWgt = MutableList(oldVc * 4) { idx -> mesh.jointWeights.getOrElse(idx) { if (idx % 4 == 0) 1f else 0f } }
+        val cols = MutableList(oldVc * 3) { idx -> mesh.colors.getOrElse(idx) { 1f } }
         val newIndices = ArrayList<Int>(mesh.indices.size * 4)
         val midpointCache = HashMap<Long, Int>()
 
@@ -218,14 +225,14 @@ object MeshEditingOps {
             verts.add((mesh.vertices[a * 3] + mesh.vertices[b * 3]) * 0.5f)
             verts.add((mesh.vertices[a * 3 + 1] + mesh.vertices[b * 3 + 1]) * 0.5f)
             verts.add((mesh.vertices[a * 3 + 2] + mesh.vertices[b * 3 + 2]) * 0.5f)
-            uvs.add((mesh.uvs[a * 2] + mesh.uvs[b * 2]) * 0.5f)
-            uvs.add((mesh.uvs[a * 2 + 1] + mesh.uvs[b * 2 + 1]) * 0.5f)
+            uvs.add((mesh.uvs.getOrElse(a * 2) { 0f } + mesh.uvs.getOrElse(b * 2) { 0f }) * 0.5f)
+            uvs.add((mesh.uvs.getOrElse(a * 2 + 1) { 0f } + mesh.uvs.getOrElse(b * 2 + 1) { 0f }) * 0.5f)
             for (c in 0..2) {
                 cols.add((mesh.colors.getOrElse(a * 3 + c) { 1f } + mesh.colors.getOrElse(b * 3 + c) { 1f }) * 0.5f)
             }
             for (k in 0..3) {
-                jIdx.add(mesh.jointIndices[a * 4 + k])
-                jWgt.add(mesh.jointWeights[a * 4 + k])
+                jIdx.add(mesh.jointIndices.getOrElse(a * 4 + k) { 0 })
+                jWgt.add(mesh.jointWeights.getOrElse(a * 4 + k) { if (k == 0) 1f else 0f })
             }
             midpointCache[key] = idx
             return idx
@@ -235,6 +242,7 @@ object MeshEditingOps {
             val i0 = mesh.indices[t * 3]
             val i1 = mesh.indices[t * 3 + 1]
             val i2 = mesh.indices[t * 3 + 2]
+            if (i0 !in 0 until oldVc || i1 !in 0 until oldVc || i2 !in 0 until oldVc) continue
             val m01 = getMidpoint(i0, i1)
             val m12 = getMidpoint(i1, i2)
             val m20 = getMidpoint(i2, i0)
@@ -266,6 +274,7 @@ object MeshEditingOps {
         val adj = Array(vc) { HashSet<Int>() }
         for (t in 0 until sub.triangleCount) {
             val a = sub.indices[t * 3]; val b = sub.indices[t * 3 + 1]; val c = sub.indices[t * 3 + 2]
+            if (a !in 0 until vc || b !in 0 until vc || c !in 0 until vc) continue
             adj[a].add(b); adj[a].add(c)
             adj[b].add(a); adj[b].add(c)
             adj[c].add(a); adj[c].add(b)
@@ -349,7 +358,7 @@ object MeshEditingOps {
 
         for (t in 0 until tris) {
             val i0 = mesh.indices[t * 3]; val i1 = mesh.indices[t * 3 + 1]; val i2 = mesh.indices[t * 3 + 2]
-            if (i0 >= vc || i1 >= vc || i2 >= vc) continue
+            if (i0 !in 0 until vc || i1 !in 0 until vc || i2 !in 0 until vc) continue
             val v0 = Vec3(mesh.vertices[i0 * 3], mesh.vertices[i0 * 3 + 1], mesh.vertices[i0 * 3 + 2])
             val v1 = Vec3(mesh.vertices[i1 * 3], mesh.vertices[i1 * 3 + 1], mesh.vertices[i1 * 3 + 2])
             val v2 = Vec3(mesh.vertices[i2 * 3], mesh.vertices[i2 * 3 + 1], mesh.vertices[i2 * 3 + 2])
@@ -427,11 +436,21 @@ object MeshEditingOps {
         val newJWgt = FloatArray(vc * 8)
 
         System.arraycopy(mesh.vertices, 0, newVerts, 0, vc * 3)
-        System.arraycopy(mesh.normals, 0, newNorms, 0, vc * 3)
-        System.arraycopy(mesh.uvs, 0, newUvs, 0, vc * 2)
+        if (mesh.normals.size >= vc * 3) {
+            System.arraycopy(mesh.normals, 0, newNorms, 0, vc * 3)
+        } else {
+            for (i in 0 until vc) { newNorms[i * 3 + 1] = 1f }
+        }
+        if (mesh.uvs.size >= vc * 2) {
+            System.arraycopy(mesh.uvs, 0, newUvs, 0, vc * 2)
+        }
         if (mesh.colors.size >= vc * 3) System.arraycopy(mesh.colors, 0, newCols, 0, vc * 3) else newCols.fill(1f, 0, vc * 3)
         if (mesh.jointIndices.size >= vc * 4) System.arraycopy(mesh.jointIndices, 0, newJIdx, 0, vc * 4)
-        if (mesh.jointWeights.size >= vc * 4) System.arraycopy(mesh.jointWeights, 0, newJWgt, 0, vc * 4)
+        if (mesh.jointWeights.size >= vc * 4) {
+            System.arraycopy(mesh.jointWeights, 0, newJWgt, 0, vc * 4)
+        } else {
+            for (i in 0 until vc) { newJWgt[i * 4] = 1f }
+        }
 
         // Offset slight margin if centered at origin so mirrored half is immediately visible
         for (i in 0 until vc) {
@@ -439,11 +458,11 @@ object MeshEditingOps {
             newVerts[dst * 3] = -mesh.vertices[i * 3]
             newVerts[dst * 3 + 1] = mesh.vertices[i * 3 + 1]
             newVerts[dst * 3 + 2] = mesh.vertices[i * 3 + 2]
-            newNorms[dst * 3] = -mesh.normals[i * 3]
-            newNorms[dst * 3 + 1] = mesh.normals[i * 3 + 1]
-            newNorms[dst * 3 + 2] = mesh.normals[i * 3 + 2]
-            newUvs[dst * 2] = 1f - mesh.uvs[i * 2]
-            newUvs[dst * 2 + 1] = mesh.uvs[i * 2 + 1]
+            newNorms[dst * 3] = -newNorms[i * 3]
+            newNorms[dst * 3 + 1] = newNorms[i * 3 + 1]
+            newNorms[dst * 3 + 2] = newNorms[i * 3 + 2]
+            newUvs[dst * 2] = 1f - newUvs[i * 2]
+            newUvs[dst * 2 + 1] = newUvs[i * 2 + 1]
             for (c in 0..2) newCols[dst * 3 + c] = mesh.colors.getOrElse(i * 3 + c) { 1f }
             for (b in 0..3) {
                 newJIdx[dst * 4 + b] = mesh.jointIndices.getOrElse(i * 4 + b) { 0 }

@@ -684,7 +684,9 @@ object VideoExporter {
             val dir = File(context.getExternalFilesDir(Environment.DIRECTORY_MOVIES), "DraftRig3D").apply { mkdirs() }
             val dest = File(dir, fileName)
             source.copyTo(dest, overwrite = true)
-            return Uri.fromFile(dest)
+            return runCatching {
+                androidx.core.content.FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", dest)
+            }.getOrElse { Uri.fromFile(dest) }
         }
     }
 
@@ -705,7 +707,9 @@ object VideoExporter {
             val dir = File(context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS), "DraftRig3D").apply { mkdirs() }
             val dest = File(dir, fileName)
             source.copyTo(dest, overwrite = true)
-            return Uri.fromFile(dest)
+            return runCatching {
+                androidx.core.content.FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", dest)
+            }.getOrElse { Uri.fromFile(dest) }
         }
     }
 }

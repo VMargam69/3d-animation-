@@ -162,26 +162,11 @@ class TimelineAudioManager {
         }
 
         private fun extractWaveformPeaks(file: File, bucketCount: Int): List<Float> {
-            // Fast raw WAV header check first
-            runCatching {
-                val bytes = file.readBytes()
-                if (bytes.size > 44 && bytes[0] == 'R'.code.toByte() && bytes[1] == 'I'.code.toByte()) {
-                    val sampleCount = ((bytes.size - 44) / 2).coerceAtMost(480_000)
-                    val pcm = ShortArray(sampleCount)
-                    for (i in 0 until sampleCount) {
-                        val lo = bytes[44 + i * 2].toInt() and 0xFF
-                        val hi = bytes[44 + i * 2 + 1].toInt()
-                        pcm[i] = ((hi shl 8) or lo).toShort()
-                    }
-                    return computePcm16WaveformPeaks(pcm, bucketCount)
-                }
-            }
-
-            // Fallback byte-energy envelope from compressed stream (fast, never blocks UI on long MP3s)
-            return runCatching {
+            // Stream-bounded read (max 1 MB) to avoid OOM on large audio files while preserving WAV header check
+            val data = runCatching {
                 val len = file.length().coerceAtLeast(1L)
-                val data = file.inputStream().use { ins ->
-                    val maxRead = minOf(len, 512_000L).toInt()
+                val maxRead = minOf(len, 1_048_576L).toInt()
+                file.inputStream().use { ins ->
                     val buf = ByteArray(maxRead)
                     var readTotal = 0
                     while (readTotal < maxRead) {
@@ -191,9 +176,30 @@ class TimelineAudioManager {
                     }
                     buf.copyOf(readTotal)
                 }
-                val pcmApprox = ShortArray(data.size) { i -> ((data[i].toInt() - 128) * 200).toShort() }
+            }.getOrNull()
+
+            if (data != null && data.size > 44 &&
+                data[0] == 'R'.code.toByte() && data[1] == 'I'.code.toByte() &&
+                data[2] == 'F'.code.toByte() && data[3] == 'F'.code.toByte()
+            ) {
+                val sampleCount = ((data.size - 44) / 2).coerceAtMost(480_000)
+                if (sampleCount > 0) {
+                    val pcm = ShortArray(sampleCount)
+                    for (i in 0 until sampleCount) {
+                        val lo = data[44 + i * 2].toInt() and 0xFF
+                        val hi = data[44 + i * 2 + 1].toInt()
+                        pcm[i] = ((hi shl 8) or lo).toShort()
+                    }
+                    return computePcm16WaveformPeaks(pcm, bucketCount)
+                }
+            }
+
+            // Fallback byte-energy envelope from bounded compressed stream (fast, never blocks UI on long MP3s)
+            return if (data != null && data.isNotEmpty()) {
+                val sampleLen = minOf(data.size, 512_000)
+                val pcmApprox = ShortArray(sampleLen) { i -> ((data[i].toInt() - 128) * 200).toShort() }
                 computePcm16WaveformPeaks(pcmApprox, bucketCount)
-            }.getOrElse {
+            } else {
                 List(bucketCount) { i -> (0.25f + 0.55f * abs(kotlin.math.sin(i * 0.45))).toFloat() }
             }
         }
@@ -216,6 +222,8 @@ class TimelineAudioManager {
             var vExt: MediaExtractor? = null
             var aExt: MediaExtractor? = null
             var muxer: MediaMuxer? = null
+            var muxerStarted = false
+            var muxerStopped = false
             return try {
                 vExt = MediaExtractor().apply { setDataSource(videoOnlyMp4.absolutePath) }
                 aExt = MediaExtractor().apply { setDataSource(audioFile.absolutePath) }
@@ -238,13 +246,30 @@ class TimelineAudioManager {
 
                 vExt.selectTrack(vTrackIdx)
                 aExt.selectTrack(aTrackIdx)
+                val vFmt = vExt.getTrackFormat(vTrackIdx)
+                val aFmt = aExt.getTrackFormat(aTrackIdx)
                 muxer = MediaMuxer(outputMp4.absolutePath, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
-                val outVideoTrack = muxer.addTrack(vExt.getTrackFormat(vTrackIdx))
-                val outAudioTrack = muxer.addTrack(aExt.getTrackFormat(aTrackIdx))
+                val outVideoTrack = muxer.addTrack(vFmt)
+                val outAudioTrack = muxer.addTrack(aFmt)
                 muxer.start()
+                muxerStarted = true
 
-                val buf = ByteBuffer.allocate(256 * 1024)
+                val vMax = if (vFmt.containsKey(MediaFormat.KEY_MAX_INPUT_SIZE)) vFmt.getInteger(MediaFormat.KEY_MAX_INPUT_SIZE) else 0
+                val aMax = if (aFmt.containsKey(MediaFormat.KEY_MAX_INPUT_SIZE)) aFmt.getInteger(MediaFormat.KEY_MAX_INPUT_SIZE) else 0
+                val bufSize = maxOf(1024 * 1024, maxOf(vMax, aMax)).coerceAtMost(4 * 1024 * 1024)
+                val buf = ByteBuffer.allocate(bufSize)
                 val info = MediaCodec.BufferInfo()
+
+                fun mapSampleFlags(extractorFlags: Int): Int {
+                    var flags = 0
+                    if ((extractorFlags and MediaExtractor.SAMPLE_FLAG_SYNC) != 0) {
+                        flags = flags or MediaCodec.BUFFER_FLAG_KEY_FRAME
+                    }
+                    if ((extractorFlags and MediaExtractor.SAMPLE_FLAG_PARTIAL_FRAME) != 0) {
+                        flags = flags or MediaCodec.BUFFER_FLAG_PARTIAL_FRAME
+                    }
+                    return flags
+                }
 
                 // Copy video samples
                 while (true) {
@@ -253,7 +278,7 @@ class TimelineAudioManager {
                     info.offset = 0
                     info.size = size
                     info.presentationTimeUs = vExt.sampleTime
-                    info.flags = vExt.sampleFlags
+                    info.flags = mapSampleFlags(vExt.sampleFlags)
                     muxer.writeSampleData(outVideoTrack, buf, info)
                     vExt.advance()
                 }
@@ -266,15 +291,17 @@ class TimelineAudioManager {
                     info.offset = 0
                     info.size = size
                     info.presentationTimeUs = pts
-                    info.flags = aExt.sampleFlags
+                    info.flags = mapSampleFlags(aExt.sampleFlags)
                     muxer.writeSampleData(outAudioTrack, buf, info)
                     aExt.advance()
                 }
-                true
+                muxer.stop()
+                muxerStopped = true
+                outputMp4.exists() && outputMp4.length() > 0L
             } catch (_: Throwable) {
                 false
             } finally {
-                runCatching { muxer?.stop() }
+                if (muxerStarted && !muxerStopped) runCatching { muxer?.stop() }
                 runCatching { muxer?.release() }
                 runCatching { vExt?.release() }
                 runCatching { aExt?.release() }

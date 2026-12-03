@@ -423,11 +423,17 @@ class GlSceneRenderer : GLSurfaceView.Renderer {
     private var dynamicLineVboCapacityBytes = 0
     private var dynamicLineBuffer: FloatBuffer = allocateDirectFloatBuffer(4096)
 
+    private data class CachedEvalSnapshot(
+        val nodes: List<SceneNode>,
+        val timeline: TimelineState,
+        val audioTrack: com.example.engine.model.AudioTrackData?,
+        val frameBits: Int,
+        val evaluated: EvaluatedScene
+    )
+
     // Zero-lag frame caches (skip redundant AnimationEvaluator, Shadow FBO, and Skinning Palette recomputations)
-    private var cachedEvalNodesRef: List<SceneNode>? = null
-    private var cachedEvalTimelineRef: TimelineState? = null
-    private var cachedEvalFrameBits: Int = Int.MIN_VALUE
-    private var cachedEvaluatedScene: EvaluatedScene? = null
+    @Volatile
+    private var cachedEvalSnapshot: CachedEvalSnapshot? = null
 
     private var cachedShadowNodesRef: List<SceneNode>? = null
     private var cachedShadowTimelineRef: TimelineState? = null
@@ -995,7 +1001,7 @@ class GlSceneRenderer : GLSurfaceView.Renderer {
         shadowDepthTex = 0
         shadowFboReady = false
         shadowCacheValid = false
-        cachedEvaluatedScene = null
+        cachedEvalSnapshot = null
         frameSkinPaletteCache.clear()
         lastEmittedGizmoLabels = null
         skyProgram = 0
@@ -1032,7 +1038,7 @@ class GlSceneRenderer : GLSurfaceView.Renderer {
         shadowDepthTex = 0
         shadowFboReady = false
         shadowCacheValid = false
-        cachedEvaluatedScene = null
+        cachedEvalSnapshot = null
         frameSkinPaletteCache.clear()
         lastEmittedGizmoLabels = null
         skyProgram = 0
@@ -1059,18 +1065,23 @@ class GlSceneRenderer : GLSurfaceView.Renderer {
     override fun onDrawFrame(gl: GL10?) {
         val cfg = config
         val frameBits = cfg.scene.timeline.currentFrame.toRawBits()
-        val evaluated = if (cachedEvaluatedScene != null &&
-            cachedEvalNodesRef === cfg.scene.nodes &&
-            cachedEvalTimelineRef === cfg.scene.timeline &&
-            cachedEvalFrameBits == frameBits
+        val snap = cachedEvalSnapshot
+        val evaluated = if (snap != null &&
+            snap.nodes === cfg.scene.nodes &&
+            snap.timeline === cfg.scene.timeline &&
+            snap.audioTrack === cfg.scene.audioTrack &&
+            snap.frameBits == frameBits
         ) {
-            cachedEvaluatedScene!!
+            snap.evaluated
         } else {
             val fresh = AnimationEvaluator.evaluate(cfg.scene, cfg.scene.timeline.currentFrame)
-            cachedEvalNodesRef = cfg.scene.nodes
-            cachedEvalTimelineRef = cfg.scene.timeline
-            cachedEvalFrameBits = frameBits
-            cachedEvaluatedScene = fresh
+            cachedEvalSnapshot = CachedEvalSnapshot(
+                nodes = cfg.scene.nodes,
+                timeline = cfg.scene.timeline,
+                audioTrack = cfg.scene.audioTrack,
+                frameBits = frameBits,
+                evaluated = fresh
+            )
             fresh
         }
         renderSceneFrame(
@@ -2213,11 +2224,13 @@ class GlSceneRenderer : GLSurfaceView.Renderer {
         val cfg = config
         val selId = cfg.selectedNodeId ?: return null
         val node = cfg.scene.nodes.firstOrNull { it.id == selId } ?: return null
-        val evaluated = cachedEvaluatedScene?.takeIf {
-            cachedEvalNodesRef === cfg.scene.nodes &&
-                cachedEvalTimelineRef === cfg.scene.timeline &&
-                cachedEvalFrameBits == cfg.scene.timeline.currentFrame.toRawBits()
-        } ?: AnimationEvaluator.evaluate(cfg.scene, cfg.scene.timeline.currentFrame)
+        val snap = cachedEvalSnapshot
+        val evaluated = snap?.takeIf {
+            it.nodes === cfg.scene.nodes &&
+                it.timeline === cfg.scene.timeline &&
+                it.audioTrack === cfg.scene.audioTrack &&
+                it.frameBits == cfg.scene.timeline.currentFrame.toRawBits()
+        }?.evaluated ?: AnimationEvaluator.evaluate(cfg.scene, cfg.scene.timeline.currentFrame)
         val state = evaluated.nodeStates[selId] ?: return null
         return SceneViewportPicker.computeGizmoBasis(node, state, cfg.transformTool)
     }

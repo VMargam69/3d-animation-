@@ -44,15 +44,15 @@ object SceneSerializer {
             put("backdropPreset", doc.backdropPreset.name)
             put("skyConfig", JSONObject().apply {
                 put("preset", doc.skyConfig.preset.name)
-                put("sunElevationDeg", doc.skyConfig.sunElevationDeg.toDouble())
-                put("sunAzimuthDeg", doc.skyConfig.sunAzimuthDeg.toDouble())
-                put("sunIntensity", doc.skyConfig.sunIntensity.toDouble())
-                put("iblIntensity", doc.skyConfig.iblIntensity.toDouble())
+                put("sunElevationDeg", safeDouble(doc.skyConfig.sunElevationDeg, 35.0))
+                put("sunAzimuthDeg", safeDouble(doc.skyConfig.sunAzimuthDeg, 45.0))
+                put("sunIntensity", safeDouble(doc.skyConfig.sunIntensity, 1.0))
+                put("iblIntensity", safeDouble(doc.skyConfig.iblIntensity, 1.0))
                 put("fogEnabled", doc.skyConfig.fogEnabled)
-                put("fogDistance", doc.skyConfig.fogDistance.toDouble())
-                put("fogOpacity", doc.skyConfig.fogOpacity.toDouble())
-                put("bloomStrength", doc.skyConfig.bloomStrength.toDouble())
-                put("exposure", doc.skyConfig.exposure.toDouble())
+                put("fogDistance", safeDouble(doc.skyConfig.fogDistance, 40.0))
+                put("fogOpacity", safeDouble(doc.skyConfig.fogOpacity, 0.35))
+                put("bloomStrength", safeDouble(doc.skyConfig.bloomStrength, 0.14))
+                put("exposure", safeDouble(doc.skyConfig.exposure, 1.0))
             })
             doc.audioTrack?.let { audio ->
                 put("audioTrack", JSONObject().apply {
@@ -60,20 +60,20 @@ object SceneSerializer {
                     if (audio.localCachePath != null) put("localCachePath", audio.localCachePath)
                     put("displayName", audio.displayName)
                     put("durationMs", audio.durationMs)
-                    put("volume", audio.volume.toDouble())
+                    put("volume", safeDouble(audio.volume, 1.0))
                     put("muted", audio.muted)
                     put("driveAutoLipSync", audio.driveAutoLipSync)
-                    put("waveformPeaks", JSONArray(audio.waveformPeaks.map { it.toDouble() }))
+                    put("waveformPeaks", JSONArray(audio.waveformPeaks.map { safeDouble(it) }))
                 })
             }
             put("ambientColor", doc.ambientColor)
-            put("ambientIntensity", doc.ambientIntensity.toDouble())
+            put("ambientIntensity", safeDouble(doc.ambientIntensity, 0.35))
             put("updatedAt", doc.updatedAt)
             put("viewportCamera", JSONObject().apply {
                 put("target", vec3ToJson(doc.viewportCamera.target))
-                put("yawDeg", doc.viewportCamera.yawDeg.toDouble())
-                put("pitchDeg", doc.viewportCamera.pitchDeg.toDouble())
-                put("distance", doc.viewportCamera.distance.toDouble())
+                put("yawDeg", safeDouble(doc.viewportCamera.yawDeg, 32.0))
+                put("pitchDeg", safeDouble(doc.viewportCamera.pitchDeg, 20.0))
+                put("distance", safeDouble(doc.viewportCamera.distance, 6.2))
                 put("orthographic", doc.viewportCamera.orthographic)
                 put("preset", doc.viewportCamera.preset.name)
             })
@@ -83,10 +83,10 @@ object SceneSerializer {
             put("timeline", JSONObject().apply {
                 put("fps", doc.timeline.fps)
                 put("totalFrames", doc.timeline.totalFrames)
-                put("currentFrame", doc.timeline.currentFrame.toDouble())
+                put("currentFrame", safeDouble(doc.timeline.currentFrame))
                 put("isLooping", doc.timeline.isLooping)
                 put("autoKey", doc.timeline.autoKey)
-                put("zoom", doc.timeline.zoom.toDouble())
+                put("zoom", safeDouble(doc.timeline.zoom, 1.0))
                 put("hiddenTrackNodeIds", JSONArray(doc.timeline.hiddenTrackNodeIds.toList()))
                 put("lockedTrackNodeIds", JSONArray(doc.timeline.lockedTrackNodeIds.toList()))
                 put("keyframes", JSONArray().apply {
@@ -98,7 +98,7 @@ object SceneSerializer {
                             put("frame", kf.frame)
                             put("property", kf.property.name)
                             put("vec3Value", vec3ToJson(kf.vec3Value))
-                            put("floatValue", kf.floatValue.toDouble())
+                            put("floatValue", safeDouble(kf.floatValue, 45.0))
                             put("boolValue", kf.boolValue)
                             put("interpolation", kf.interpolation.name)
                         })
@@ -113,7 +113,7 @@ object SceneSerializer {
                             put("presetId", clip.presetId)
                             put("startFrame", clip.startFrame)
                             put("durationFrames", clip.durationFrames)
-                            put("speed", clip.speed.toDouble())
+                            put("speed", safeDouble(clip.speed, 1.0))
                             put("loop", clip.loop)
                             put("enabled", clip.enabled)
                             put("colorHex", clip.colorHex)
@@ -164,7 +164,7 @@ object SceneSerializer {
                     kfs += Keyframe(
                         id = o.optString("id"),
                         targetNodeId = o.optString("targetNodeId"),
-                        targetBoneId = if (o.has("targetBoneId")) o.optString("targetBoneId") else null,
+                        targetBoneId = optNullableString(o, "targetBoneId"),
                         frame = o.optInt("frame", 0),
                         property = runCatching { KeyframeProperty.valueOf(o.optString("property")) }.getOrDefault(KeyframeProperty.POSITION),
                         vec3Value = jsonToVec3(o.optJSONArray("vec3Value"), Vec3.ZERO),
@@ -237,8 +237,8 @@ object SceneSerializer {
                 for (i in 0 until arr.length()) peaks += arr.optDouble(i, 0.0).toFloat()
             }
             AudioTrackData(
-                uri = if (audioObj.has("uri")) audioObj.optString("uri") else null,
-                localCachePath = if (audioObj.has("localCachePath")) audioObj.optString("localCachePath") else null,
+                uri = optNullableString(audioObj, "uri"),
+                localCachePath = optNullableString(audioObj, "localCachePath"),
                 displayName = audioObj.optString("displayName", "Audio Track"),
                 durationMs = audioObj.optLong("durationMs", 0L),
                 volume = audioObj.optDouble("volume", 1.0).toFloat(),
@@ -283,24 +283,25 @@ object SceneSerializer {
         put("material", JSONObject().apply {
             put("name", node.material.name)
             put("baseColor", node.material.baseColor)
-            put("roughness", node.material.roughness.toDouble())
-            put("metallic", node.material.metallic.toDouble())
-            put("opacity", node.material.opacity.toDouble())
+            put("roughness", safeDouble(node.material.roughness, 0.45))
+            put("metallic", safeDouble(node.material.metallic, 0.15))
+            put("opacity", safeDouble(node.material.opacity, 1.0))
             put("emissionColor", node.material.emissionColor)
-            put("emissionStrength", node.material.emissionStrength.toDouble())
+            put("emissionStrength", safeDouble(node.material.emissionStrength, 0.0))
             if (node.material.texturePath != null) put("texturePath", node.material.texturePath)
             if (node.material.metallicMapPath != null) put("metallicMapPath", node.material.metallicMapPath)
             if (node.material.roughnessMapPath != null) put("roughnessMapPath", node.material.roughnessMapPath)
             if (node.material.normalMapPath != null) put("normalMapPath", node.material.normalMapPath)
             if (node.material.reflectionMapPath != null) put("reflectionMapPath", node.material.reflectionMapPath)
-            put("normalStrength", node.material.normalStrength.toDouble())
-            put("uvScale", node.material.uvScale.toDouble())
-            put("subsurface", node.material.subsurface.toDouble())
+            put("normalStrength", safeDouble(node.material.normalStrength, 1.0))
+            put("uvScale", safeDouble(node.material.uvScale, 1.0))
+            put("subsurface", safeDouble(node.material.subsurface, 0.0))
             if (node.material.skinPreset != null) put("skinPreset", node.material.skinPreset)
             put("shaderStyle", node.material.shaderStyle)
             put("pixelBlend", node.material.pixelBlend)
             put("cullMode", node.material.cullMode.name)
             put("unlit", node.material.unlit)
+            put("smoothnessAngle", safeDouble(node.material.smoothnessAngle, 50.0))
         })
         node.mesh?.let { m ->
             put("mesh", JSONObject().apply {
@@ -324,7 +325,7 @@ object SceneSerializer {
                         put("name", b.name)
                         if (b.parentId != null) put("parentId", b.parentId)
                         put("localOffset", vec3ToJson(b.localOffset))
-                        put("length", b.length.toDouble())
+                        put("length", safeDouble(b.length, 0.4))
                         put("poseRotation", vec3ToJson(b.poseRotation))
                     })
                 }
@@ -334,27 +335,27 @@ object SceneSerializer {
             put("light", JSONObject().apply {
                 put("lightType", l.lightType.name)
                 put("color", l.color)
-                put("intensity", l.intensity.toDouble())
-                put("range", l.range.toDouble())
-            put("castShadows", l.castShadows)
-            put("spotInnerDeg", l.spotInnerDeg.toDouble())
-            put("spotOuterDeg", l.spotOuterDeg.toDouble())
+                put("intensity", safeDouble(l.intensity, 1.4))
+                put("range", safeDouble(l.range, 16.0))
+                put("castShadows", l.castShadows)
+                put("spotInnerDeg", safeDouble(l.spotInnerDeg, 22.0))
+                put("spotOuterDeg", safeDouble(l.spotOuterDeg, 38.0))
             })
         }
         node.camera?.let { c ->
             put("camera", JSONObject().apply {
-                put("fov", c.fov.toDouble())
-                put("nearClip", c.nearClip.toDouble())
-                put("farClip", c.farClip.toDouble())
+                put("fov", safeDouble(c.fov, 45.0))
+                put("nearClip", safeDouble(c.nearClip, 0.1))
+                put("farClip", safeDouble(c.farClip, 120.0))
                 put("isActive", c.isActive)
             })
         }
         node.textData?.let { td ->
             put("textData", JSONObject().apply {
                 put("text", td.text)
-                put("depth", td.depth.toDouble())
-                put("fontSize", td.fontSize.toDouble())
-                put("bevel", td.bevel.toDouble())
+                put("depth", safeDouble(td.depth, 0.24))
+                put("fontSize", safeDouble(td.fontSize, 0.65))
+                put("bevel", safeDouble(td.bevel, 0.03))
                 put("bold", td.bold)
             })
         }
@@ -364,20 +365,20 @@ object SceneSerializer {
                 if (mp.localCachePath != null) put("localCachePath", mp.localCachePath)
                 put("isVideo", mp.isVideo)
                 put("chromaKeyMode", mp.chromaKeyMode.name)
-                put("chromaThreshold", mp.chromaThreshold.toDouble())
+                put("chromaThreshold", safeDouble(mp.chromaThreshold, 0.18))
                 put("billboard", mp.billboard)
-                put("emissiveBoost", mp.emissiveBoost.toDouble())
-                put("aspectRatio", mp.aspectRatio.toDouble())
+                put("emissiveBoost", safeDouble(mp.emissiveBoost, 1.0))
+                put("aspectRatio", safeDouble(mp.aspectRatio, 16.0 / 9.0))
             })
         }
         node.physics?.let { ph ->
             put("physics", JSONObject().apply {
                 put("enabled", ph.enabled)
                 put("bodyType", ph.bodyType.name)
-                put("mass", ph.mass.toDouble())
-                put("bounciness", ph.bounciness.toDouble())
-                put("friction", ph.friction.toDouble())
-                put("gravityScale", ph.gravityScale.toDouble())
+                put("mass", safeDouble(ph.mass, 1.0))
+                put("bounciness", safeDouble(ph.bounciness, 0.45))
+                put("friction", safeDouble(ph.friction, 0.35))
+                put("gravityScale", safeDouble(ph.gravityScale, 1.0))
                 put("initialVelocity", vec3ToJson(ph.initialVelocity))
             })
         }
@@ -403,19 +404,20 @@ object SceneSerializer {
                 opacity = matObj.optDouble("opacity", 1.0).toFloat(),
                 emissionColor = matObj.optLong("emissionColor", 0xFF000000),
                 emissionStrength = matObj.optDouble("emissionStrength", 0.0).toFloat(),
-                texturePath = if (matObj.has("texturePath")) matObj.optString("texturePath") else null,
-                metallicMapPath = if (matObj.has("metallicMapPath")) matObj.optString("metallicMapPath") else null,
-                roughnessMapPath = if (matObj.has("roughnessMapPath")) matObj.optString("roughnessMapPath") else null,
-                normalMapPath = if (matObj.has("normalMapPath")) matObj.optString("normalMapPath") else null,
-                reflectionMapPath = if (matObj.has("reflectionMapPath")) matObj.optString("reflectionMapPath") else null,
+                texturePath = optNullableString(matObj, "texturePath"),
+                metallicMapPath = optNullableString(matObj, "metallicMapPath"),
+                roughnessMapPath = optNullableString(matObj, "roughnessMapPath"),
+                normalMapPath = optNullableString(matObj, "normalMapPath"),
+                reflectionMapPath = optNullableString(matObj, "reflectionMapPath"),
                 normalStrength = matObj.optDouble("normalStrength", 1.0).toFloat(),
                 uvScale = matObj.optDouble("uvScale", 1.0).toFloat(),
                 subsurface = matObj.optDouble("subsurface", 0.0).toFloat(),
-                skinPreset = if (matObj.has("skinPreset")) matObj.optString("skinPreset") else null,
+                skinPreset = optNullableString(matObj, "skinPreset"),
                 shaderStyle = matObj.optString("shaderStyle", "PBR"),
                 pixelBlend = matObj.optBoolean("pixelBlend", true),
                 cullMode = runCatching { CullMode.valueOf(matObj.optString("cullMode", "AUTO")) }.getOrDefault(CullMode.AUTO),
-                unlit = matObj.optBoolean("unlit", false)
+                unlit = matObj.optBoolean("unlit", false),
+                smoothnessAngle = matObj.optDouble("smoothnessAngle", 50.0).toFloat()
             )
         } else MaterialData()
 
@@ -444,7 +446,7 @@ object SceneSerializer {
                 bones += BoneNode(
                     id = bo.optString("id"),
                     name = bo.optString("name"),
-                    parentId = if (bo.has("parentId")) bo.optString("parentId") else null,
+                    parentId = optNullableString(bo, "parentId"),
                     localOffset = jsonToVec3(bo.optJSONArray("localOffset"), Vec3.ZERO),
                     length = bo.optDouble("length", 0.4).toFloat(),
                     poseRotation = jsonToVec3(bo.optJSONArray("poseRotation"), Vec3.ZERO)
@@ -490,8 +492,8 @@ object SceneSerializer {
         val mediaObj = o.optJSONObject("mediaPlane")
         val mediaPlane = if (mediaObj != null) {
             MediaPlaneData(
-                mediaUri = if (mediaObj.has("mediaUri")) mediaObj.optString("mediaUri") else null,
-                localCachePath = if (mediaObj.has("localCachePath")) mediaObj.optString("localCachePath") else null,
+                mediaUri = optNullableString(mediaObj, "mediaUri"),
+                localCachePath = optNullableString(mediaObj, "localCachePath"),
                 isVideo = mediaObj.optBoolean("isVideo", false),
                 chromaKeyMode = runCatching { ChromaKeyMode.valueOf(mediaObj.optString("chromaKeyMode", "NONE")) }.getOrDefault(ChromaKeyMode.NONE),
                 chromaThreshold = mediaObj.optDouble("chromaThreshold", 0.18).toFloat(),
@@ -516,8 +518,8 @@ object SceneSerializer {
 
         return SceneNode(
             id = o.optString("id"),
-            parentId = if (o.has("parentId")) o.optString("parentId") else null,
-            parentBoneId = if (o.has("parentBoneId")) o.optString("parentBoneId") else null,
+            parentId = optNullableString(o, "parentId"),
+            parentBoneId = optNullableString(o, "parentBoneId"),
             name = o.optString("name", "Object"),
             nodeType = runCatching { NodeType.valueOf(o.optString("nodeType")) }.getOrDefault(NodeType.MESH),
             primitiveKind = runCatching { PrimitiveKind.valueOf(o.optString("primitiveKind")) }.getOrDefault(PrimitiveKind.CUSTOM),
@@ -534,15 +536,28 @@ object SceneSerializer {
             mediaPlane = mediaPlane,
             physics = physics,
             categoryTag = o.optString("categoryTag", "CUSTOM"),
-            sourceFormat = if (o.has("sourceFormat")) o.optString("sourceFormat") else null
+            sourceFormat = optNullableString(o, "sourceFormat")
         )
     }
 
-    private fun vec3ToJson(v: Vec3) = JSONArray(listOf(v.x.toDouble(), v.y.toDouble(), v.z.toDouble()))
+    private fun safeDouble(v: Float, fallback: Double = 0.0): Double =
+        if (v.isFinite()) v.toDouble() else fallback
+
+    private fun optNullableString(o: JSONObject, key: String): String? =
+        if (!o.isNull(key)) o.optString(key).takeIf { it.isNotEmpty() } else null
+
+    private fun vec3ToJson(v: Vec3) = JSONArray(listOf(safeDouble(v.x), safeDouble(v.y), safeDouble(v.z)))
 
     private fun jsonToVec3(arr: JSONArray?, fallback: Vec3): Vec3 {
         if (arr == null || arr.length() < 3) return fallback
-        return Vec3(arr.optDouble(0, 0.0).toFloat(), arr.optDouble(1, 0.0).toFloat(), arr.optDouble(2, 0.0).toFloat())
+        val x = arr.optDouble(0, fallback.x.toDouble()).toFloat()
+        val y = arr.optDouble(1, fallback.y.toDouble()).toFloat()
+        val z = arr.optDouble(2, fallback.z.toDouble()).toFloat()
+        return Vec3(
+            if (x.isFinite()) x else fallback.x,
+            if (y.isFinite()) y else fallback.y,
+            if (z.isFinite()) z else fallback.z
+        )
     }
 
     private val b64Alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
@@ -634,8 +649,11 @@ object SceneSerializer {
             if (!first) sb.append(',')
             first = false
             val safeKey = boneId.replace("\"", "")
+            val sx = if (rot.x.isFinite()) rot.x else 0f
+            val sy = if (rot.y.isFinite()) rot.y else 0f
+            val sz = if (rot.z.isFinite()) rot.z else 0f
             sb.append('"').append(safeKey).append("\":[")
-                .append(rot.x).append(',').append(rot.y).append(',').append(rot.z)
+                .append(sx).append(',').append(sy).append(',').append(sz)
                 .append(']')
         }
         sb.append('}')

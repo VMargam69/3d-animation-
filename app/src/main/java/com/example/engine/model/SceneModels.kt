@@ -553,13 +553,16 @@ data class SkeletonData(
     fun computeBoneWorldMatrices(poseOverrides: Map<String, Vec3> = emptyMap()): Map<String, FloatArray> {
         val cache = LinkedHashMap<String, FloatArray>()
         val byId = bones.associateBy { it.id }
+        val visiting = HashSet<String>()
 
         fun eval(bone: BoneNode): FloatArray {
             cache[bone.id]?.let { return it }
+            if (!visiting.add(bone.id)) return Math3D.identity()
             val rot = poseOverrides[bone.id] ?: bone.poseRotation
             val local = Math3D.createTrsMatrix(bone.localOffset, rot, Vec3.ONE)
-            val parent = bone.parentId?.let { byId[it] }
+            val parent = bone.parentId?.takeIf { it != bone.id }?.let { byId[it] }
             val world = if (parent != null) Math3D.multiply(eval(parent), local) else local
+            visiting.remove(bone.id)
             cache[bone.id] = world
             return world
         }

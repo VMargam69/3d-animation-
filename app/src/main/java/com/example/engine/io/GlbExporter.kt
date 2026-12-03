@@ -72,6 +72,7 @@ object GlbExporter {
     fun serializeSceneToPlyString(scene: SceneDocument): String = String(buildPlyAsciiBytes(bakeVisibleScene(scene)), Charsets.UTF_8)
     fun serializeSceneToDaeString(scene: SceneDocument): String = String(buildColladaDaeBytes(scene.projectName, bakeVisibleScene(scene)), Charsets.UTF_8)
     fun serializeSceneToStlBytes(scene: SceneDocument): ByteArray = buildStlBinaryBytes(bakeVisibleScene(scene))
+    fun serializeSceneToGlbBytes(scene: SceneDocument): ByteArray = buildGlbBytes(bakeVisibleScene(scene))
 
     private fun bakeVisibleScene(scene: SceneDocument): List<BakedNodeMesh> {
         val evaluated = AnimationEvaluator.evaluate(scene, scene.timeline.currentFrame)
@@ -135,16 +136,31 @@ object GlbExporter {
             } else {
                 FloatArray(mesh.vertices.size) { idx -> rgb[idx % 3] }
             }
+            val safeUvs = if (mesh.uvs.size == mesh.vertexCount * 2) {
+                mesh.uvs
+            } else {
+                FloatArray(mesh.vertexCount * 2) { idx -> mesh.uvs.getOrElse(idx) { 0f } }
+            }
+            val safeMin = Vec3(
+                if (minX.isFinite()) minX else 0f,
+                if (minY.isFinite()) minY else 0f,
+                if (minZ.isFinite()) minZ else 0f
+            )
+            val safeMax = Vec3(
+                if (maxX.isFinite()) maxX else 0f,
+                if (maxY.isFinite()) maxY else 0f,
+                if (maxZ.isFinite()) maxZ else 0f
+            )
 
             out += BakedNodeMesh(
                 node = node,
                 worldVerts = worldVerts,
                 normals = worldNormals,
-                uvs = mesh.uvs,
+                uvs = safeUvs,
                 colors = cols,
                 indices = mesh.indices,
-                min = Vec3(minX, minY, minZ),
-                max = Vec3(maxX, maxY, maxZ)
+                min = safeMin,
+                max = safeMax
             )
         }
         return out
@@ -223,11 +239,12 @@ object GlbExporter {
             val bvCol = appendToBin(floatsToLeBytes(item.colors), 34962)
             val bvIdx = appendToBin(intsToLeBytes(item.indices), 34963)
 
+            fun safeNum(f: Float, fallback: Double = 0.0): Double = if (f.isFinite()) f.toDouble() else fallback
             val accPos = accessors.length().also {
                 accessors.put(JSONObject().apply {
                     put("bufferView", bvPos); put("componentType", 5126); put("count", vc); put("type", "VEC3")
-                    put("min", JSONArray(listOf(item.min.x.toDouble(), item.min.y.toDouble(), item.min.z.toDouble())))
-                    put("max", JSONArray(listOf(item.max.x.toDouble(), item.max.y.toDouble(), item.max.z.toDouble())))
+                    put("min", JSONArray(listOf(safeNum(item.min.x), safeNum(item.min.y), safeNum(item.min.z))))
+                    put("max", JSONArray(listOf(safeNum(item.max.x), safeNum(item.max.y), safeNum(item.max.z))))
                 })
             }
             val accNorm = accessors.length().also {
@@ -248,9 +265,9 @@ object GlbExporter {
                 materials.put(JSONObject().apply {
                     put("name", item.node.material.name)
                     put("pbrMetallicRoughness", JSONObject().apply {
-                        put("baseColorFactor", JSONArray(listOf(rgb[0].toDouble(), rgb[1].toDouble(), rgb[2].toDouble(), item.node.material.opacity.toDouble())))
-                        put("metallicFactor", item.node.material.metallic.toDouble())
-                        put("roughnessFactor", item.node.material.roughness.toDouble())
+                        put("baseColorFactor", JSONArray(listOf(safeNum(rgb[0]), safeNum(rgb[1]), safeNum(rgb[2]), safeNum(item.node.material.opacity, 1.0))))
+                        put("metallicFactor", safeNum(item.node.material.metallic))
+                        put("roughnessFactor", safeNum(item.node.material.roughness, 0.5))
                     })
                 })
             }
@@ -375,18 +392,30 @@ object GlbExporter {
     }
 
     private fun buildStlBinaryBytes(baked: List<BakedNodeMesh>): ByteArray {
-        val totalTris = baked.sumOf { it.indices.size / 3 }
-        val bb = ByteBuffer.allocate(84 + totalTris * 50).order(ByteOrder.LITTLE_ENDIAN)
+        val validTris = baked.sumOf { item ->
+            val vc = item.worldVerts.size / 3
+            var c = 0
+            for (t in 0 until item.indices.size / 3) {
+                if (item.indices[t * 3] in 0 until vc &&
+                    item.indices[t * 3 + 1] in 0 until vc &&
+                    item.indices[t * 3 + 2] in 0 until vc
+                ) c++
+            }
+            c
+        }
+        val bb = ByteBuffer.allocate(84 + validTris * 50).order(ByteOrder.LITTLE_ENDIAN)
         val header = "DraftRig 3D Binary STL Export".toByteArray(Charsets.US_ASCII)
         bb.put(header)
         bb.position(80)
-        bb.putInt(totalTris)
+        bb.putInt(validTris)
 
         for (item in baked) {
+            val vc = item.worldVerts.size / 3
             for (t in 0 until item.indices.size / 3) {
                 val i0 = item.indices[t * 3]
                 val i1 = item.indices[t * 3 + 1]
                 val i2 = item.indices[t * 3 + 2]
+                if (i0 !in 0 until vc || i1 !in 0 until vc || i2 !in 0 until vc) continue
                 val p0 = Vec3(item.worldVerts[i0 * 3], item.worldVerts[i0 * 3 + 1], item.worldVerts[i0 * 3 + 2])
                 val p1 = Vec3(item.worldVerts[i1 * 3], item.worldVerts[i1 * 3 + 1], item.worldVerts[i1 * 3 + 2])
                 val p2 = Vec3(item.worldVerts[i2 * 3], item.worldVerts[i2 * 3 + 1], item.worldVerts[i2 * 3 + 2])
@@ -438,6 +467,13 @@ object GlbExporter {
         return sb.toString().toByteArray(Charsets.UTF_8)
     }
 
+    private fun xmlEscape(raw: String): String = raw
+        .replace("&", "&amp;")
+        .replace("<", "&lt;")
+        .replace(">", "&gt;")
+        .replace("\"", "&quot;")
+        .replace("'", "&apos;")
+
     private fun buildColladaDaeBytes(projectName: String, baked: List<BakedNodeMesh>): ByteArray {
         val sb = StringBuilder(65536)
         sb.append("<?xml version=\"1.0\" encoding=\"utf-8\"?>\n")
@@ -448,7 +484,7 @@ object GlbExporter {
             val gid = "geo_$idx"
             val vc = item.worldVerts.size / 3
             val tc = item.indices.size / 3
-            sb.append("    <geometry id=\"$gid\" name=\"${item.node.name.replace("\"", "")}\">\n      <mesh>\n")
+            sb.append("    <geometry id=\"$gid\" name=\"${xmlEscape(item.node.name)}\">\n      <mesh>\n")
             sb.append("        <source id=\"${gid}_pos\"><float_array id=\"${gid}_pos_arr\" count=\"${item.worldVerts.size}\">")
             item.worldVerts.forEachIndexed { i, v -> if (i > 0) sb.append(' '); sb.append(String.format(Locale.US, "%.4f", v)) }
             sb.append("</float_array><technique_common><accessor source=\"#${gid}_pos_arr\" count=\"$vc\" stride=\"3\"><param name=\"X\" type=\"float\"/><param name=\"Y\" type=\"float\"/><param name=\"Z\" type=\"float\"/></accessor></technique_common></source>\n")
@@ -457,9 +493,9 @@ object GlbExporter {
             item.indices.forEachIndexed { i, v -> if (i > 0) sb.append(' '); sb.append(v) }
             sb.append("</p></triangles>\n      </mesh>\n    </geometry>\n")
         }
-        sb.append("  </library_geometries>\n  <library_visual_scenes><visual_scene id=\"Scene\" name=\"${projectName.replace("\"", "")}\">\n")
+        sb.append("  </library_geometries>\n  <library_visual_scenes><visual_scene id=\"Scene\" name=\"${xmlEscape(projectName)}\">\n")
         baked.forEachIndexed { idx, item ->
-            sb.append("    <node id=\"node_$idx\" name=\"${item.node.name.replace("\"", "")}\"><instance_geometry url=\"#geo_$idx\"/></node>\n")
+            sb.append("    <node id=\"node_$idx\" name=\"${xmlEscape(item.node.name)}\"><instance_geometry url=\"#geo_$idx\"/></node>\n")
         }
         sb.append("  </visual_scene></library_visual_scenes>\n  <scene><instance_visual_scene url=\"#Scene\"/></scene>\n</COLLADA>\n")
         return sb.toString().toByteArray(Charsets.UTF_8)
@@ -480,7 +516,9 @@ object GlbExporter {
             val dir = File(context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS), "DraftRig3D").apply { mkdirs() }
             val file = File(dir, fileName)
             file.writeBytes(data)
-            return Uri.fromFile(file)
+            return runCatching {
+                androidx.core.content.FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
+            }.getOrElse { Uri.fromFile(file) }
         }
     }
 
