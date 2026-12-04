@@ -314,4 +314,30 @@ class DraftRigPythonScriptTest {
         assertEquals(baselineNodeCount, vm.uiState.value.scene.nodes.size)
         assertFalse(vm.uiState.value.scene.nodes.any { it.name.startsWith("Undo_") })
     }
+
+    @Test
+    fun unicodeEmojiLogsKeywordDeleteAndConsecutiveRunsWorkCleanly() {
+        val script1 = """
+            import dpy
+            dpy.add_primitive("cube", "Temp_Block", x=1.0, y=1.0, z=1.0)
+            dpy.delete(name="Temp_Block")
+            dpy.add_terrain("Odia_Peak", size=12.0, height=2.5, seed=7, resolution=10, color="#4D7C52")
+            print("🏔️ ଓଡ଼ିଆ 3D Terrain OK!")
+        """.trimIndent()
+
+        val res1 = DraftRigScriptEngine.runScript(SceneDocument(), script1)
+        assertTrue("Unicode & keyword delete script failed: ${res1.error}", res1.ok)
+        assertFalse("Temp_Block must be deleted via keyword arg", res1.scene.nodes.any { it.name == "Temp_Block" })
+        val terrain = res1.scene.nodes.first { it.name == "Odia_Peak" }.mesh!!
+        assertEquals("Terrain colors array must match vertices length", terrain.vertices.size, terrain.colors.size)
+        assertTrue(terrain.useVertexColors)
+        assertTrue(res1.logs.any { it.contains("ଓଡ଼ିଆ") })
+
+        // Verify consecutive run on already-populated scene
+        val res2 = DraftRigScriptEngine.runScript(res1.scene, DraftRigScriptTemplates.ALL.first().code)
+        assertTrue("Second consecutive script run failed: ${res2.error}", res2.ok)
+        assertTrue(res2.scene.nodes.any { it.name == "Alpine_Ridge" })
+        assertTrue(res2.scene.nodes.any { it.name == "Summit_Flag" })
+    }
 }
+

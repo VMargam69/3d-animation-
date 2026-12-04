@@ -44,10 +44,10 @@ object NativePythonBridge {
 
     @JvmStatic
     private external fun nativeExecuteDraftRigPython(
-        sourceCode: String,
+        sourceUtf8: ByteArray,
         maxCommands: Int,
         timeoutMs: Long
-    ): String
+    ): ByteArray
 
     fun execute(
         sourceCode: String,
@@ -66,8 +66,12 @@ object NativePythonBridge {
 
         if (isPocketPyAvailable) {
             try {
-                val rawJson = nativeExecuteDraftRigPython(sourceCode, safeMax, safeTimeout)
-                return parseNativeJsonResponse(rawJson)
+                val rawBytes = nativeExecuteDraftRigPython(
+                    sourceCode.toByteArray(Charsets.UTF_8),
+                    safeMax,
+                    safeTimeout
+                )
+                return parseNativeJsonResponse(String(rawBytes, Charsets.UTF_8))
             } catch (_: UnsatisfiedLinkError) {
                 // Fall back cleanly on JVM or partial native linkage
             } catch (t: Throwable) {

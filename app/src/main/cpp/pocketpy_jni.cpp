@@ -1,16 +1,21 @@
+#ifndef DRAFTRIG_HOST_TEST
 #include <jni.h>
+#endif
 #include <pocketpy.h>
 
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <cstdint>
 #include <cstdio>
 #include <mutex>
 #include <sstream>
 #include <string>
 #include <vector>
 
-namespace {
+static_assert(sizeof(py_TValue) == 24, "PocketPy py_TValue ABI mismatch");
+
+namespace draftrig_py {
 
 constexpr int kMaxLogLines = 200;
 constexpr size_t kMaxLogLineChars = 512;
@@ -29,6 +34,82 @@ struct ScriptRunContext {
 
 std::mutex g_pocketpyMutex;
 bool g_pocketpyInitialized = false;
+
+/**
+ * Validates and sanitizes raw input bytes into strictly valid standard UTF-8 with no embedded NULs.
+ * Prevents PocketPy's `c11__u8_header` from aborting on malformed UTF-8 or surrogate bytes.
+ */
+std::string sanitizeUtf8(const std::string& input) {
+    std::string out;
+    out.reserve(input.size());
+    const size_t n = input.size();
+    size_t i = 0;
+    while (i < n) {
+        const unsigned char b0 = static_cast<unsigned char>(input[i]);
+        if (b0 == 0x00) {
+            ++i;
+            continue;
+        }
+        if (b0 <= 0x7F) {
+            out.push_back(static_cast<char>(b0));
+            ++i;
+        } else if (b0 >= 0xC2 && b0 <= 0xDF) {
+            if (i + 1 < n) {
+                const unsigned char b1 = static_cast<unsigned char>(input[i + 1]);
+                if ((b1 & 0xC0) == 0x80) {
+                    out.push_back(static_cast<char>(b0));
+                    out.push_back(static_cast<char>(b1));
+                    i += 2;
+                    continue;
+                }
+            }
+            out.push_back('?');
+            ++i;
+        } else if (b0 >= 0xE0 && b0 <= 0xEF) {
+            if (i + 2 < n) {
+                const unsigned char b1 = static_cast<unsigned char>(input[i + 1]);
+                const unsigned char b2 = static_cast<unsigned char>(input[i + 2]);
+                const bool validLead =
+                    (b0 == 0xE0 && b1 >= 0xA0 && b1 <= 0xBF) ||
+                    (b0 == 0xED && b1 >= 0x80 && b1 <= 0x9F) ||
+                    (b0 != 0xE0 && b0 != 0xED && (b1 & 0xC0) == 0x80);
+                if (validLead && (b2 & 0xC0) == 0x80) {
+                    out.push_back(static_cast<char>(b0));
+                    out.push_back(static_cast<char>(b1));
+                    out.push_back(static_cast<char>(b2));
+                    i += 3;
+                    continue;
+                }
+            }
+            out.push_back('?');
+            ++i;
+        } else if (b0 >= 0xF0 && b0 <= 0xF4) {
+            if (i + 3 < n) {
+                const unsigned char b1 = static_cast<unsigned char>(input[i + 1]);
+                const unsigned char b2 = static_cast<unsigned char>(input[i + 2]);
+                const unsigned char b3 = static_cast<unsigned char>(input[i + 3]);
+                const bool validLead =
+                    (b0 == 0xF0 && b1 >= 0x90 && b1 <= 0xBF) ||
+                    (b0 == 0xF4 && b1 >= 0x80 && b1 <= 0x8F) ||
+                    (b0 >= 0xF1 && b0 <= 0xF3 && (b1 & 0xC0) == 0x80);
+                if (validLead && (b2 & 0xC0) == 0x80 && (b3 & 0xC0) == 0x80) {
+                    out.push_back(static_cast<char>(b0));
+                    out.push_back(static_cast<char>(b1));
+                    out.push_back(static_cast<char>(b2));
+                    out.push_back(static_cast<char>(b3));
+                    i += 4;
+                    continue;
+                }
+            }
+            out.push_back('?');
+            ++i;
+        } else {
+            out.push_back('?');
+            ++i;
+        }
+    }
+    return out;
+}
 
 std::string jsonEscape(const std::string& input) {
     std::string out;
@@ -235,6 +316,10 @@ static bool dpy_create_mesh(int /*argc*/, py_StackRef argv) {
     py_Ref facesRef = py_arg(2);
     if (!readStringArg(py_arg(3), &color)) return false;
 
+    if (py_isnone(vertsRef) || py_isnone(facesRef)) {
+        return ValueError("create_mesh requires vertices and faces lists");
+    }
+
     int vCount = 0;
     bool vTuple = false;
     if (!readSeqLength(vertsRef, &vCount, &vTuple)) return false;
@@ -255,7 +340,8 @@ static bool dpy_create_mesh(int /*argc*/, py_StackRef argv) {
         py_Ref vItem = getSeqItem(vertsRef, vTuple, i);
         int compLen = 0;
         bool compTuple = false;
-        if (!readSeqLength(vItem, &compLen, &compTuple) || compLen < 3) {
+        if (!readSeqLength(vItem, &compLen, &compTuple)) return false;
+        if (compLen < 3) {
             return ValueError("each vertex must be a 3-number tuple/list [x, y, z]");
         }
         double vx = 0.0, vy = 0.0, vz = 0.0;
@@ -270,7 +356,8 @@ static bool dpy_create_mesh(int /*argc*/, py_StackRef argv) {
         py_Ref fItem = getSeqItem(facesRef, fTuple, i);
         int idxLen = 0;
         bool idxTuple = false;
-        if (!readSeqLength(fItem, &idxLen, &idxTuple) || idxLen < 3) {
+        if (!readSeqLength(fItem, &idxLen, &idxTuple)) return false;
+        if (idxLen < 3) {
             return ValueError("each face must have at least 3 vertex indices");
         }
         if (i > 0) oss << ",";
@@ -633,11 +720,12 @@ static bool dpy_camera_cut(int /*argc*/, py_StackRef argv) {
 void hardenSandboxAndRegisterDpy() {
     py_Callbacks* cb = py_callbacks();
     cb->importfile = sandboxImportFile;
+    cb->lazyimport = nullptr;
     cb->print = sandboxPrint;
     cb->flush = sandboxFlush;
     cb->getchr = sandboxGetChr;
 
-    // Strip any IO/watchdog-bypass hooks from builtins and pkpy module
+    // Strip any IO, raw-memory, watchdog-bypass, sleep, or recursion-limit hooks
     if (py_GlobalRef builtins = py_getmodule("builtins")) {
         py_deldict(builtins, py_name("open"));
         py_deldict(builtins, py_name("input"));
@@ -645,27 +733,44 @@ void hardenSandboxAndRegisterDpy() {
     if (py_GlobalRef pkpyMod = py_getmodule("pkpy")) {
         py_deldict(pkpyMod, py_name("watchdog_begin"));
         py_deldict(pkpyMod, py_name("watchdog_end"));
+        py_deldict(pkpyMod, py_name("set_output_handler"));
+    }
+    if (py_GlobalRef stdcMod = py_getmodule("stdc")) {
+        py_cleardict(stdcMod);
+        py_newstr(py_emplacedict(stdcMod, py_name("__name__")), "stdc");
+    }
+    if (py_GlobalRef timeMod = py_getmodule("time")) {
+        py_deldict(timeMod, py_name("sleep"));
+    }
+    if (py_GlobalRef sysMod = py_getmodule("sys")) {
+        py_deldict(sysMod, py_name("setrecursionlimit"));
+    }
+    if (py_GlobalRef importlibMod = py_getmodule("importlib")) {
+        py_deldict(importlibMod, py_name("reload"));
     }
 
     py_GlobalRef dpy = py_newmodule("dpy");
+    // NOTE: PocketPy v2.1.6 `py_newfunction()` only allows literal defaults (num, str, bool, None, tuple).
+    // NEVER use `[]` or `{}` in signatures — PocketPy aborts with SIGABRT on invalid signature syntax!
+    // Every function includes at least one default so PocketPy compiles it as FuncType_NORMAL (supports kwargs).
     py_bind(dpy, "add_primitive(kind='cube', name='', x=0.0, y=0.0, z=0.0, rx=0.0, ry=0.0, rz=0.0, sx=1.0, sy=1.0, sz=1.0, color='#38BDF8')", dpy_add_primitive);
     py_bind(dpy, "add_camera(name='Script Cam', x=0.0, y=2.0, z=6.0, fov=45.0)", dpy_add_camera);
-    py_bind(dpy, "create_mesh(name='CustomMesh', vertices=[], faces=[], color='#38BDF8')", dpy_create_mesh);
+    py_bind(dpy, "create_mesh(name='CustomMesh', vertices=None, faces=None, color='#38BDF8')", dpy_create_mesh);
     py_bind(dpy, "add_terrain(name='Terrain', size=16.0, height=3.5, seed=42, resolution=24, color='#4D7C52')", dpy_add_terrain);
     py_bind(dpy, "array_linear(kind='cube', prefix='Item', count=5, startX=0.0, startY=0.5, startZ=0.0, stepX=1.5, stepY=0.0, stepZ=0.0, rotStepY=0.0, sx=1.0, sy=1.0, sz=1.0, color='#38BDF8')", dpy_array_linear);
     py_bind(dpy, "array_radial(kind='cylinder', prefix='Pillar', count=8, radius=5.0, centerX=0.0, centerY=0.0, centerZ=0.0, sx=0.5, sy=2.5, sz=0.5, color='#D4AF37')", dpy_array_radial);
     py_bind(dpy, "scatter(kind='cone', prefix='Prop', count=20, radius=10.0, seed=7, minScale=0.7, maxScale=1.6, color='#2E7D32')", dpy_scatter);
-    py_bind(dpy, "move(name, x=0.0, y=0.0, z=0.0)", dpy_move);
-    py_bind(dpy, "rotate(name, rx=0.0, ry=0.0, rz=0.0)", dpy_rotate);
-    py_bind(dpy, "scale(name, sx=1.0, sy=1.0, sz=1.0)", dpy_scale);
-    py_bind(dpy, "delete(name)", dpy_delete);
-    py_bind(dpy, "set_material(name, color='#38BDF8', metallic=0.1, roughness=0.45)", dpy_set_material);
-    py_bind(dpy, "set_physics(name, dynamic=True, mass=1.0, bounciness=0.45)", dpy_set_physics);
+    py_bind(dpy, "move(name='', x=0.0, y=0.0, z=0.0)", dpy_move);
+    py_bind(dpy, "rotate(name='', rx=0.0, ry=0.0, rz=0.0)", dpy_rotate);
+    py_bind(dpy, "scale(name='', sx=1.0, sy=1.0, sz=1.0)", dpy_scale);
+    py_bind(dpy, "delete(name='')", dpy_delete);
+    py_bind(dpy, "set_material(name='', color='#38BDF8', metallic=0.1, roughness=0.45)", dpy_set_material);
+    py_bind(dpy, "set_physics(name='', dynamic=True, mass=1.0, bounciness=0.45)", dpy_set_physics);
     py_bind(dpy, "add_cloth(preset='flag', name='Cloth', x=0.0, y=2.5, z=0.0, wind=4.0)", dpy_add_cloth);
-    py_bind(dpy, "keyframe(name, frame=0, x=0.0, y=0.0, z=0.0)", dpy_keyframe);
-    py_bind(dpy, "animate_orbit(name, centerX=0.0, centerY=1.5, centerZ=0.0, radius=6.0, startFrame=0, endFrame=120, loops=1.0)", dpy_animate_orbit);
-    py_bind(dpy, "camera_look_at(camName, targetName, follow=False)", dpy_camera_look_at);
-    py_bind(dpy, "camera_shake(camName, preset='handheld', intensity=0.5)", dpy_camera_shake);
+    py_bind(dpy, "keyframe(name='', frame=0, x=0.0, y=0.0, z=0.0)", dpy_keyframe);
+    py_bind(dpy, "animate_orbit(name='', centerX=0.0, centerY=1.5, centerZ=0.0, radius=6.0, startFrame=0, endFrame=120, loops=1.0)", dpy_animate_orbit);
+    py_bind(dpy, "camera_look_at(camName='', targetName='', follow=False)", dpy_camera_look_at);
+    py_bind(dpy, "camera_shake(camName='', preset='handheld', intensity=0.5)", dpy_camera_shake);
     py_bind(dpy, "camera_cut(frame=0, camName='Camera 1', blendFrames=0)", dpy_camera_cut);
 
     // Expose `dpy` directly in __main__ globals as well as via `import dpy`
@@ -696,40 +801,32 @@ std::string buildResponseJson(
     return oss.str();
 }
 
-} // namespace
-
-extern "C" JNIEXPORT jstring JNICALL
-Java_com_example_engine_scripting_NativePythonBridge_nativeExecuteDraftRigPython(
-    JNIEnv* env,
-    jclass /*clazz*/,
-    jstring sourceCode,
-    jint maxCommands,
-    jlong timeoutMs
+std::string executeDraftRigPythonUtf8(
+    const std::string& rawCode,
+    int maxCommands,
+    int64_t timeoutMs
 ) {
-    if (sourceCode == nullptr) {
-        return env->NewStringUTF(
-            "{\"ok\":false,\"error\":\"Script source is empty\",\"logs\":[],\"commands\":[],\"elapsedMs\":0}"
-        );
+    if (rawCode.empty()) {
+        return "{\"ok\":false,\"error\":\"Script source is empty\",\"logs\":[],\"commands\":[],\"elapsedMs\":0}";
     }
 
-    const char* rawCode = env->GetStringUTFChars(sourceCode, nullptr);
-    std::string code = (rawCode != nullptr) ? std::string(rawCode) : std::string();
-    if (rawCode != nullptr) {
-        env->ReleaseStringUTFChars(sourceCode, rawCode);
-    }
-
+    const std::string code = sanitizeUtf8(rawCode);
     std::lock_guard<std::mutex> lock(g_pocketpyMutex);
 
     if (!g_pocketpyInitialized) {
         py_initialize();
         g_pocketpyInitialized = true;
     } else {
+        // CRITICAL: PocketPy stores `pk_current_vm` in `_Thread_local` TLS!
+        // Kotlin coroutines (`Dispatchers.Default`) execute across multiple worker threads,
+        // so we MUST bind the calling thread's TLS VM pointer to VM 0 before `py_resetvm()`.
+        py_switchvm(0);
         py_resetvm();
     }
 
     ScriptRunContext ctx;
-    ctx.maxCommands = std::clamp<int>(static_cast<int>(maxCommands), 1, 500);
-    ctx.timeoutMs = std::clamp<int64_t>(static_cast<int64_t>(timeoutMs), 50, 5000);
+    ctx.maxCommands = std::clamp<int>(maxCommands, 1, 500);
+    ctx.timeoutMs = std::clamp<int64_t>(timeoutMs, 50, 5000);
     ctx.startTime = std::chrono::steady_clock::now();
 
     py_setvmctx(&ctx);
@@ -754,7 +851,7 @@ Java_com_example_engine_scripting_NativePythonBridge_nativeExecuteDraftRigPython
         } else {
             char* formatted = py_formatexc();
             if (formatted != nullptr) {
-                errorMsg = formatted;
+                errorMsg = sanitizeUtf8(formatted);
                 py_free(formatted);
             } else {
                 errorMsg = "Python execution error";
@@ -771,6 +868,50 @@ Java_com_example_engine_scripting_NativePythonBridge_nativeExecuteDraftRigPython
         std::chrono::steady_clock::now() - ctx.startTime
     ).count();
 
-    const std::string response = buildResponseJson(ok, errorMsg, ctx.logs, ctx.commands, elapsedMs);
-    return env->NewStringUTF(response.c_str());
+    return buildResponseJson(ok, errorMsg, ctx.logs, ctx.commands, elapsedMs);
 }
+
+} // namespace draftrig_py
+
+#ifndef DRAFTRIG_HOST_TEST
+extern "C" JNIEXPORT jbyteArray JNICALL
+Java_com_example_engine_scripting_NativePythonBridge_nativeExecuteDraftRigPython(
+    JNIEnv* env,
+    jclass /*clazz*/,
+    jbyteArray sourceUtf8,
+    jint maxCommands,
+    jlong timeoutMs
+) {
+    std::string rawCode;
+    if (sourceUtf8 != nullptr) {
+        const jsize len = env->GetArrayLength(sourceUtf8);
+        if (len > 0) {
+            rawCode.resize(static_cast<size_t>(len));
+            env->GetByteArrayRegion(
+                sourceUtf8,
+                0,
+                len,
+                reinterpret_cast<jbyte*>(rawCode.data())
+            );
+        }
+    }
+
+    const std::string response = draftrig_py::executeDraftRigPythonUtf8(
+        rawCode,
+        static_cast<int>(maxCommands),
+        static_cast<int64_t>(timeoutMs)
+    );
+
+    const jsize outLen = static_cast<jsize>(response.size());
+    jbyteArray outArr = env->NewByteArray(outLen);
+    if (outArr != nullptr && outLen > 0) {
+        env->SetByteArrayRegion(
+            outArr,
+            0,
+            outLen,
+            reinterpret_cast<const jbyte*>(response.data())
+        );
+    }
+    return outArr;
+}
+#endif
