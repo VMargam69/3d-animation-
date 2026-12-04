@@ -55,6 +55,7 @@ enum class EditorModalSheet {
     AUDIO_TRACK,
     GROUP_PIVOT,
     PHYSICS,
+    PYTHON_SCRIPT,
     EXPORT,
     BLENDER_GUIDE
 }
@@ -119,5 +120,9 @@ data class StudioUiState(
     val importReport: ImportInspectionReport? = null,
     val creatorSpec: CharacterBuildSpec = CharacterBuildSpec(name = "Custom Hero 01"),
     val exportState: ExportUiState = ExportUiState(),
+    val isScriptRunning: Boolean = false,
+    val lastScriptLogs: List<String> = emptyList(),
+    val lastScriptError: String? = null,
+    val lastScriptStats: String? = null,
     val toastMessage: String? = null
 )

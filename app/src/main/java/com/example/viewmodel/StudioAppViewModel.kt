@@ -63,6 +63,8 @@ import com.example.engine.model.SceneNode
 import com.example.engine.model.ShadingMode
 import com.example.engine.model.SkeletonData
 import com.example.engine.model.SkinPreset
+import com.example.engine.scripting.DraftRigScriptEngine
+import com.example.engine.scripting.NativePythonBridge
 import com.example.engine.model.SkyEnvironmentConfig
 import com.example.engine.model.SkyEnvironmentPreset
 import com.example.engine.model.Text3DData
@@ -2660,6 +2662,64 @@ class StudioAppViewModel(application: Application) : AndroidViewModel(applicatio
                 nodes = doc.nodes.map {
                     if (it.id == sel.id) it.copy(cloth = curCloth.copy(windStrength = clamped)) else it
                 }
+            )
+        }
+    }
+
+    // --- Sandboxed Offline Python Script Studio (dpy) ---
+
+    fun runDraftRigScript(code: String) {
+        if (_uiState.value.isScriptRunning) return
+        val baseScene = _uiState.value.scene
+        _uiState.update {
+            it.copy(
+                isScriptRunning = true,
+                lastScriptError = null
+            )
+        }
+        viewModelScope.launch {
+            val result = withContext(Dispatchers.Default) {
+                DraftRigScriptEngine.runScript(baseScene, code)
+            }
+            val engineLabel = if (result.usedNativePocketPy) "PocketPy" else "Sandbox"
+            if (result.ok) {
+                val stats = "${result.appliedOps} / ${NativePythonBridge.MAX_SCRIPT_COMMANDS} ops • ${result.elapsedMs} ms • $engineLabel"
+                _uiState.update { state ->
+                    historyController.pushUndo(baseScene)
+                    val newestNodeId = result.scene.nodes.lastOrNull()?.id
+                    state.copy(
+                        scene = result.scene,
+                        selectedNodeId = if (result.createdNodes > 0 && newestNodeId != null) newestNodeId else state.selectedNodeId,
+                        canUndo = historyController.canUndo,
+                        canRedo = historyController.canRedo,
+                        isDirty = true,
+                        isScriptRunning = false,
+                        lastScriptLogs = result.logs,
+                        lastScriptError = null,
+                        lastScriptStats = stats
+                    )
+                }
+                notify("Python script applied (${result.appliedOps} ops)")
+            } else {
+                val stats = "0 / ${NativePythonBridge.MAX_SCRIPT_COMMANDS} ops • ${result.elapsedMs} ms • $engineLabel"
+                _uiState.update { state ->
+                    state.copy(
+                        isScriptRunning = false,
+                        lastScriptLogs = result.logs,
+                        lastScriptError = result.error,
+                        lastScriptStats = stats
+                    )
+                }
+            }
+        }
+    }
+
+    fun clearScriptConsole() {
+        _uiState.update {
+            it.copy(
+                lastScriptLogs = emptyList(),
+                lastScriptError = null,
+                lastScriptStats = null
             )
         }
     }

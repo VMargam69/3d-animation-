@@ -53,16 +53,44 @@ if(TARGET Jolt)
     target_compile_options(Jolt PRIVATE "-fno-fast-math" "-ffunction-sections" "-fdata-sections")
 endif()
 
+# Fetch PocketPy v2.1.6 (MIT License) sandboxed static library (no OS/file/network/thread access, native watchdog enabled)
+set(PK_BUILD_STATIC_LIB ON CACHE BOOL "" FORCE)
+set(PK_BUILD_SHARED_LIB OFF CACHE BOOL "" FORCE)
+set(PK_ENABLE_OS OFF CACHE BOOL "" FORCE)
+set(PK_ENABLE_THREADS OFF CACHE BOOL "" FORCE)
+set(PK_ENABLE_WATCHDOG ON CACHE BOOL "" FORCE)
+set(PK_ENABLE_MIMALLOC OFF CACHE BOOL "" FORCE)
+set(PK_BUILD_MODULE_LZ4 OFF CACHE BOOL "" FORCE)
+set(PK_BUILD_MODULE_CUTE_PNG OFF CACHE BOOL "" FORCE)
+set(PK_BUILD_MODULE_MSGPACK OFF CACHE BOOL "" FORCE)
+set(PK_BUILD_MODULE_PERIPHERY OFF CACHE BOOL "" FORCE)
+set(PK_BUILD_WITH_UNITY ON CACHE BOOL "" FORCE)
+
+FetchContent_Declare(
+    pocketpy
+    GIT_REPOSITORY https://github.com/pocketpy/pocketpy.git
+    GIT_TAG v2.1.6
+    GIT_SHALLOW TRUE
+)
+FetchContent_MakeAvailable(pocketpy)
+
+if(TARGET pocketpy)
+    target_compile_options(pocketpy PRIVATE "-fno-fast-math" "-ffunction-sections" "-fdata-sections" "-w")
+    target_compile_definitions(pocketpy PUBLIC PK_ENABLE_OS=0 PK_ENABLE_WATCHDOG=1)
+endif()
+
 add_library(
     draftrig_native
     SHARED
     draftrig_native.cpp
     draco_jni.cpp
     jolt_jni.cpp
+    pocketpy_jni.cpp
 )
 
 set_source_files_properties(
     jolt_jni.cpp
+    pocketpy_jni.cpp
     PROPERTIES
     COMPILE_OPTIONS "-fno-fast-math;-ffunction-sections;-fdata-sections"
 )
@@ -73,6 +101,7 @@ target_include_directories(
     ${draco_SOURCE_DIR}/src
     ${draco_BINARY_DIR}
     ${joltphysics_SOURCE_DIR}
+    ${pocketpy_SOURCE_DIR}/include
     ${CMAKE_BINARY_DIR}
 )
 
@@ -105,6 +134,7 @@ target_link_libraries(
     PRIVATE
     ${DRAFTRIG_DRACO_TARGET}
     Jolt
+    pocketpy
     ${log-lib}
     m
 )

@@ -46,6 +46,7 @@ import androidx.compose.material.icons.rounded.BlurOn
 import androidx.compose.material.icons.rounded.Bookmarks
 import androidx.compose.material.icons.rounded.CenterFocusStrong
 import androidx.compose.material.icons.rounded.ChevronLeft
+import androidx.compose.material.icons.rounded.Code
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.CropSquare
 import androidx.compose.material.icons.rounded.DeleteOutline
@@ -573,6 +574,15 @@ fun EditorScreen(
                                     addMenuExpanded = false
                                     viewModel.openModal(EditorModalSheet.PHYSICS)
                                 }
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Python Script (dpy)", color = TextPrimary) },
+                                leadingIcon = { Icon(Icons.Rounded.Code, null, tint = StudioCyan) },
+                                onClick = {
+                                    addMenuExpanded = false
+                                    viewModel.openModal(EditorModalSheet.PYTHON_SCRIPT)
+                                },
+                                modifier = Modifier.testTag("menu_python_script")
                             )
                             DropdownMenuItem(
                                 text = { Text("3D Background World", color = TextPrimary) },
@@ -1441,6 +1451,22 @@ fun EditorScreen(
                 )
             }
         }
+        EditorModalSheet.PYTHON_SCRIPT -> {
+            ModalBottomSheet(
+                onDismissRequest = { viewModel.closeModal() },
+                sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+                containerColor = PanelNearBlack
+            ) {
+                PythonScriptStudioSheet(
+                    isRunning = state.isScriptRunning,
+                    logs = state.lastScriptLogs,
+                    error = state.lastScriptError,
+                    stats = state.lastScriptStats,
+                    onRunScript = viewModel::runDraftRigScript,
+                    onClearConsole = viewModel::clearScriptConsole
+                )
+            }
+        }
         EditorModalSheet.EXPORT -> {
             ExportStudioDialog(
                 state = state.exportState,
@@ -1631,6 +1657,15 @@ private fun DockedLeftStudioRail(
                         accentColor = StudioCyan,
                         onClick = { onOpenModal(EditorModalSheet.AUDIO_TRACK) },
                         testTag = "rail_scene_audio"
+                    )
+                    DockedRailToolButton(
+                        icon = Icons.Rounded.Code,
+                        label = "Python",
+                        contentDescription = "Python Script Studio (dpy)",
+                        selected = state.activeModal == EditorModalSheet.PYTHON_SCRIPT,
+                        accentColor = StudioCyan,
+                        onClick = { onOpenModal(EditorModalSheet.PYTHON_SCRIPT) },
+                        testTag = "rail_scene_python"
                     )
                     HorizontalDivider(color = HairlineBorder, modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp))
                     DockedRailToolButton(

@@ -25,6 +25,7 @@ import androidx.compose.material.icons.rounded.AccessibilityNew
 import androidx.compose.material.icons.rounded.Air
 import androidx.compose.material.icons.rounded.AudioFile
 import androidx.compose.material.icons.rounded.AutoFixHigh
+import androidx.compose.material.icons.rounded.Code
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.MovieFilter
@@ -58,7 +59,11 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.example.engine.scripting.DraftRigScriptTemplates
 import com.example.engine.model.AudioTrackData
 import com.example.engine.model.ChromaKeyMode
 import com.example.engine.model.MediaPlaneData
@@ -768,3 +773,189 @@ fun PhysicsToolSheet(
         Spacer(Modifier.height(10.dp))
     }
 }
+
+@Composable
+fun PythonScriptStudioSheet(
+    isRunning: Boolean,
+    logs: List<String>,
+    error: String?,
+    stats: String?,
+    onRunScript: (String) -> Unit,
+    onClearConsole: () -> Unit
+) {
+    var scriptCode by remember { mutableStateOf(DraftRigScriptTemplates.ALL.first().code) }
+    var activeTemplateId by remember { mutableStateOf<String?>(DraftRigScriptTemplates.ALL.first().id) }
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .verticalScroll(rememberScrollState())
+            .padding(16.dp)
+            .testTag("python_script_studio_sheet"),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Icon(Icons.Rounded.Code, contentDescription = null, tint = StudioCyan)
+                Text("Python Script Studio (dpy)", style = MaterialTheme.typography.titleMedium, color = TextPrimary)
+            }
+            Surface(
+                shape = RoundedCornerShape(8.dp),
+                color = SurfaceElevated,
+                border = BorderStroke(1.dp, HairlineBorder)
+            ) {
+                Text(
+                    "Sandbox • 500 ops",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = StudioCyan,
+                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                )
+            }
+        }
+
+        Text(
+            "1-Tap Pro Templates",
+            style = MaterialTheme.typography.labelMedium,
+            color = TextSecondary
+        )
+
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            DraftRigScriptTemplates.ALL.forEach { tpl ->
+                val selected = activeTemplateId == tpl.id
+                FilterChip(
+                    selected = selected,
+                    onClick = {
+                        scriptCode = tpl.code
+                        activeTemplateId = tpl.id
+                        onClearConsole()
+                    },
+                    label = { Text("${tpl.title} • ${tpl.badge}") },
+                    colors = FilterChipDefaults.filterChipColors(
+                        selectedContainerColor = ElectricIndigo.copy(alpha = 0.35f),
+                        selectedLabelColor = TextPrimary,
+                        containerColor = SurfaceCard,
+                        labelColor = TextSecondary
+                    ),
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .testTag("python_template_${tpl.id}")
+                )
+            }
+        }
+
+        OutlinedTextField(
+            value = scriptCode,
+            onValueChange = {
+                scriptCode = it
+                activeTemplateId = null
+            },
+            label = { Text("DraftRig Python (dpy)", color = TextSecondary) },
+            textStyle = TextStyle(
+                fontFamily = FontFamily.Monospace,
+                fontSize = 12.sp,
+                lineHeight = 17.sp,
+                color = TextPrimary
+            ),
+            minLines = 7,
+            maxLines = 12,
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("python_script_input")
+        )
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Button(
+                onClick = { onRunScript(scriptCode) },
+                enabled = !isRunning && scriptCode.isNotBlank(),
+                colors = ButtonDefaults.buttonColors(containerColor = ElectricIndigo),
+                modifier = Modifier
+                    .weight(1f)
+                    .height(48.dp)
+                    .testTag("python_run_script_button")
+            ) {
+                Icon(Icons.Rounded.PlayArrow, contentDescription = null)
+                Spacer(Modifier.width(6.dp))
+                Text(if (isRunning) "Running..." else "Run Script")
+            }
+            OutlinedButton(
+                onClick = {
+                    scriptCode = ""
+                    activeTemplateId = null
+                    onClearConsole()
+                },
+                enabled = !isRunning,
+                modifier = Modifier
+                    .height(48.dp)
+                    .testTag("python_clear_script_button")
+            ) {
+                Text("Clear", color = TextPrimary)
+            }
+        }
+
+        Surface(
+            shape = RoundedCornerShape(12.dp),
+            color = CharcoalCanvas,
+            border = BorderStroke(1.dp, if (error != null) DangerRed.copy(alpha = 0.65f) else HairlineBorder),
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("python_output_console")
+        ) {
+            Column(
+                modifier = Modifier.padding(12.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Text(
+                    text = stats ?: "Output Console • 1-tap Undo reverts entire script",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = if (error != null) DangerRed else StudioCyan
+                )
+                if (error != null) {
+                    Text(
+                        text = error,
+                        style = TextStyle(
+                            fontFamily = FontFamily.Monospace,
+                            fontSize = 11.sp,
+                            lineHeight = 15.sp,
+                            color = DangerRed
+                        ),
+                        modifier = Modifier.testTag("python_console_error")
+                    )
+                } else if (logs.isNotEmpty()) {
+                    logs.take(12).forEach { line ->
+                        Text(
+                            text = "> $line",
+                            style = TextStyle(
+                                fontFamily = FontFamily.Monospace,
+                                fontSize = 11.sp,
+                                lineHeight = 15.sp,
+                                color = TextPrimary
+                            ),
+                            modifier = Modifier.testTag("python_console_log")
+                        )
+                    }
+                } else {
+                    Text(
+                        text = "API: dpy.add_terrain, create_mesh, array_linear, array_radial, scatter, set_physics, add_cloth, animate_orbit, camera_look_at",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = TextMuted
+                    )
+                }
+            }
+        }
+
+        Spacer(Modifier.height(10.dp))
+    }
+}
+
