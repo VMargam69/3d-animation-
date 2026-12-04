@@ -3,6 +3,7 @@ package com.example.ui.screens
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -10,6 +11,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -19,14 +21,20 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.VolumeOff
 import androidx.compose.material.icons.automirrored.rounded.VolumeUp
+import androidx.compose.material.icons.rounded.AccessibilityNew
+import androidx.compose.material.icons.rounded.Air
 import androidx.compose.material.icons.rounded.AudioFile
 import androidx.compose.material.icons.rounded.AutoFixHigh
 import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.MovieFilter
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.RecordVoiceOver
 import androidx.compose.material.icons.rounded.WbSunny
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -62,6 +70,7 @@ import com.example.engine.model.SceneNode
 import com.example.engine.model.SkyEnvironmentConfig
 import com.example.engine.model.SkyEnvironmentPreset
 import com.example.engine.model.Text3DData
+import com.example.engine.physics.ClothPreset
 import com.example.ui.theme.CharcoalCanvas
 import com.example.ui.theme.DangerRed
 import com.example.ui.theme.ElectricIndigo
@@ -320,11 +329,20 @@ fun AudioTrackSheet(
     audioTrack: AudioTrackData?,
     onImportAudio: () -> Unit,
     onUpdateAudio: (volume: Float?, muted: Boolean?, autoLipSync: Boolean?) -> Unit,
-    onRemoveAudio: () -> Unit
+    onRemoveAudio: () -> Unit,
+    characterNodes: List<SceneNode> = emptyList(),
+    onUpdateLipSync: (
+        sensitivity: Float?,
+        noiseGate: Float?,
+        targetNodeId: String?,
+        clearTarget: Boolean,
+        speechHeadMotion: Boolean?
+    ) -> Unit = { _, _, _, _, _ -> }
 ) {
     Column(
         modifier = Modifier
             .fillMaxWidth()
+            .verticalScroll(rememberScrollState())
             .padding(16.dp)
             .testTag("audio_track_sheet"),
         verticalArrangement = Arrangement.spacedBy(12.dp)
@@ -349,20 +367,45 @@ fun AudioTrackSheet(
             ) {
                 Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text(
-                            text = "${audioTrack.displayName} (${audioTrack.durationMs / 1000}s)",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = TextPrimary,
-                            modifier = Modifier.weight(1f)
-                        )
-                        IconButton(onClick = { onUpdateAudio(null, !audioTrack.muted, null) }, modifier = Modifier.size(36.dp)) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "${audioTrack.displayName} (${audioTrack.durationMs / 1000}s)",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = TextPrimary
+                            )
+                            if (audioTrack.lipSyncFrames.isNotEmpty()) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    Icon(
+                                        Icons.Rounded.GraphicEq,
+                                        contentDescription = null,
+                                        tint = StudioCyan,
+                                        modifier = Modifier.size(14.dp)
+                                    )
+                                    Text(
+                                        text = "Pro Viseme DSP · ${audioTrack.lipSyncFrames.size} frames @ ${audioTrack.lipSyncSampleRateHz} Hz",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = StudioCyan
+                                    )
+                                }
+                            }
+                        }
+                        IconButton(
+                            onClick = { onUpdateAudio(null, !audioTrack.muted, null) },
+                            modifier = Modifier.size(48.dp).testTag("audio_mute_button")
+                        ) {
                             Icon(
                                 if (audioTrack.muted) Icons.AutoMirrored.Rounded.VolumeOff else Icons.AutoMirrored.Rounded.VolumeUp,
                                 contentDescription = "Mute audio",
                                 tint = if (audioTrack.muted) DangerRed else StudioCyan
                             )
                         }
-                        IconButton(onClick = onRemoveAudio, modifier = Modifier.size(36.dp)) {
+                        IconButton(
+                            onClick = onRemoveAudio,
+                            modifier = Modifier.size(48.dp).testTag("audio_remove_button")
+                        ) {
                             Icon(Icons.Rounded.DeleteOutline, contentDescription = "Remove audio", tint = DangerRed)
                         }
                     }
@@ -392,18 +435,135 @@ fun AudioTrackSheet(
                     Text("Volume: ${(audioTrack.volume * 100).toInt()}%", style = MaterialTheme.typography.labelSmall, color = TextSecondary)
                     Slider(
                         value = audioTrack.volume,
-                        onValueChange = { onUpdateAudio(it, null, null) }
+                        onValueChange = { onUpdateAudio(it, null, null) },
+                        modifier = Modifier.testTag("audio_volume_slider")
                     )
                     Row(
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
                         Text("Drive Character Auto Lip-Sync", style = MaterialTheme.typography.bodyMedium, color = TextPrimary)
                         Switch(
                             checked = audioTrack.driveAutoLipSync,
-                            onCheckedChange = { onUpdateAudio(null, null, it) }
+                            onCheckedChange = { onUpdateAudio(null, null, it) },
+                            modifier = Modifier.testTag("audio_lipsync_switch")
                         )
+                    }
+
+                    if (audioTrack.driveAutoLipSync) {
+                        HorizontalDivider(color = HairlineBorder)
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Icon(
+                                Icons.Rounded.RecordVoiceOver,
+                                contentDescription = null,
+                                tint = StudioCyan,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Text(
+                                "Pro Lip-Sync Controls",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = TextPrimary
+                            )
+                        }
+
+                        // Target Speaker chip row
+                        Text("Target Speaker", style = MaterialTheme.typography.labelSmall, color = TextSecondary)
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            val chipColors = FilterChipDefaults.filterChipColors(
+                                selectedContainerColor = ElectricIndigo,
+                                selectedLabelColor = TextPrimary,
+                                containerColor = SurfaceElevated,
+                                labelColor = TextSecondary
+                            )
+                            FilterChip(
+                                selected = audioTrack.lipSyncTargetNodeId == null,
+                                onClick = { onUpdateLipSync(null, null, null, true, null) },
+                                label = { Text("All Characters") },
+                                colors = chipColors,
+                                modifier = Modifier
+                                    .heightIn(min = 48.dp)
+                                    .testTag("lipsync_target_all")
+                            )
+                            characterNodes.forEach { node ->
+                                FilterChip(
+                                    selected = audioTrack.lipSyncTargetNodeId == node.id,
+                                    onClick = { onUpdateLipSync(null, null, node.id, false, null) },
+                                    label = { Text(node.name) },
+                                    colors = chipColors,
+                                    modifier = Modifier
+                                        .heightIn(min = 48.dp)
+                                        .testTag("lipsync_target_${node.id}")
+                                )
+                            }
+                        }
+
+                        // Sensitivity slider (0.4x - 1.8x)
+                        Text(
+                            "Sensitivity: ${(audioTrack.lipSyncSensitivity * 100).toInt()}%",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = TextSecondary
+                        )
+                        Slider(
+                            value = audioTrack.lipSyncSensitivity.coerceIn(0.4f, 1.8f),
+                            onValueChange = { onUpdateLipSync(it, null, null, false, null) },
+                            valueRange = 0.4f..1.8f,
+                            colors = SliderDefaults.colors(
+                                thumbColor = StudioCyan,
+                                activeTrackColor = ElectricIndigo
+                            ),
+                            modifier = Modifier.testTag("lipsync_sensitivity_slider")
+                        )
+
+                        // Noise Gate slider (0.00 - 0.30)
+                        Text(
+                            "Noise Gate: ${(audioTrack.lipSyncNoiseGate * 100).toInt()}%",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = TextSecondary
+                        )
+                        Slider(
+                            value = audioTrack.lipSyncNoiseGate.coerceIn(0f, 0.30f),
+                            onValueChange = { onUpdateLipSync(null, it, null, false, null) },
+                            valueRange = 0f..0.30f,
+                            colors = SliderDefaults.colors(
+                                thumbColor = StudioCyan,
+                                activeTrackColor = ElectricIndigo
+                            ),
+                            modifier = Modifier.testTag("lipsync_noise_gate_slider")
+                        )
+
+                        // Speech Head & Brow Motion switch
+                        Row(
+                            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    "Speech Head & Brow Motion",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = TextPrimary
+                                )
+                                Text(
+                                    "Subtle head nods and brow raises on loud syllables",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = TextMuted
+                                )
+                            }
+                            Switch(
+                                checked = audioTrack.lipSyncSpeechHeadMotion,
+                                onCheckedChange = { onUpdateLipSync(null, null, null, false, it) },
+                                modifier = Modifier.testTag("lipsync_head_motion_switch")
+                            )
+                        }
                     }
                 }
             }
@@ -478,9 +638,15 @@ fun GroupAndPivotSheet(
 fun PhysicsToolSheet(
     selectedNode: SceneNode?,
     onUpdatePhysics: (PhysicsBodyData) -> Unit,
-    onBakePhysics: () -> Unit
+    onBakePhysics: () -> Unit,
+    onBakeRagdoll: () -> Unit = {},
+    onAddCloth: (ClothPreset) -> Unit = {},
+    onUpdateClothWind: (Float) -> Unit = {}
 ) {
     val cur = selectedNode?.physics ?: PhysicsBodyData()
+    val hasRiggedCharacter = selectedNode?.skeleton?.bones?.isNotEmpty() == true
+    val selectedCloth = selectedNode?.cloth
+
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -490,8 +656,8 @@ fun PhysicsToolSheet(
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Icon(Icons.Rounded.AutoFixHigh, null, tint = KeyframeAmber)
-            Text("Rigid-Body Physics (${selectedNode?.name ?: "None"})", style = MaterialTheme.typography.titleMedium, color = TextPrimary)
+            Icon(Icons.Rounded.AutoFixHigh, contentDescription = null, tint = KeyframeAmber)
+            Text("Jolt 3D Physics (${selectedNode?.name ?: "None"})", style = MaterialTheme.typography.titleMedium, color = TextPrimary)
         }
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -512,7 +678,7 @@ fun PhysicsToolSheet(
                     shape = RoundedCornerShape(10.dp),
                     color = if (sel) ElectricIndigo else SurfaceCard,
                     border = BorderStroke(1.dp, if (sel) StudioCyan else HairlineBorder),
-                    modifier = Modifier.weight(1f).height(42.dp)
+                    modifier = Modifier.weight(1f).height(48.dp)
                 ) {
                     Box(contentAlignment = Alignment.Center) {
                         Text(bType.label, style = MaterialTheme.typography.labelMedium, color = TextPrimary)
@@ -532,9 +698,72 @@ fun PhysicsToolSheet(
             colors = ButtonDefaults.buttonColors(containerColor = ElectricIndigo),
             modifier = Modifier.fillMaxWidth().height(48.dp).testTag("physics_bake_button")
         ) {
-            Icon(Icons.Rounded.PlayArrow, null, modifier = Modifier.size(18.dp))
+            Icon(Icons.Rounded.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
             Spacer(Modifier.width(6.dp))
-            Text("Simulate & Bake to Timeline Keyframes")
+            Text("Bake 3D Physics (Jolt)")
+        }
+
+        OutlinedButton(
+            onClick = onBakeRagdoll,
+            enabled = hasRiggedCharacter,
+            border = BorderStroke(1.dp, if (hasRiggedCharacter) KeyframeAmber else HairlineBorder),
+            modifier = Modifier.fillMaxWidth().height(48.dp).testTag("physics_ragdoll_bake_button")
+        ) {
+            Icon(
+                Icons.Rounded.AccessibilityNew,
+                contentDescription = null,
+                tint = if (hasRiggedCharacter) KeyframeAmber else TextMuted,
+                modifier = Modifier.size(18.dp)
+            )
+            Spacer(Modifier.width(6.dp))
+            Text(
+                if (hasRiggedCharacter) "Bake Ragdoll Fall" else "Bake Ragdoll Fall (Select Rigged Character)",
+                color = if (hasRiggedCharacter) KeyframeAmber else TextMuted
+            )
+        }
+
+        HorizontalDivider(color = HairlineBorder)
+
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Icon(Icons.Rounded.Air, contentDescription = null, tint = StudioCyan)
+            Text("Add Cloth & Wind Simulation", style = MaterialTheme.typography.titleSmall, color = TextPrimary)
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+            ClothPreset.entries.forEach { preset ->
+                val isSelectedPreset = selectedCloth?.preset == preset
+                Surface(
+                    onClick = { onAddCloth(preset) },
+                    shape = RoundedCornerShape(10.dp),
+                    color = if (isSelectedPreset) ElectricIndigo.copy(alpha = 0.35f) else SurfaceCard,
+                    border = BorderStroke(
+                        1.dp,
+                        if (isSelectedPreset) StudioCyan else Color(preset.defaultColorHex).copy(alpha = 0.65f)
+                    ),
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(48.dp)
+                        .testTag("cloth_preset_${preset.name.lowercase()}")
+                ) {
+                    Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 4.dp)) {
+                        Text(preset.label, style = MaterialTheme.typography.labelMedium, color = TextPrimary, maxLines = 1)
+                    }
+                }
+            }
+        }
+
+        if (selectedCloth != null) {
+            Text(
+                "Wind Strength (${selectedCloth.preset.label}): ${"%.1f".format(selectedCloth.windStrength)} m/s",
+                style = MaterialTheme.typography.labelSmall,
+                color = StudioCyan
+            )
+            Slider(
+                value = selectedCloth.windStrength,
+                onValueChange = onUpdateClothWind,
+                valueRange = 0f..15f,
+                colors = SliderDefaults.colors(thumbColor = StudioCyan, activeTrackColor = ElectricIndigo),
+                modifier = Modifier.testTag("cloth_wind_slider")
+            )
         }
         Spacer(Modifier.height(10.dp))
     }

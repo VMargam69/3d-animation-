@@ -1,5 +1,7 @@
 package com.example.engine.model
 
+import com.example.engine.audio.LipSyncFrame
+import com.example.engine.physics.ClothSimConfig
 import java.util.UUID
 
 enum class EditorMode(val label: String) {
@@ -210,7 +212,13 @@ data class AudioTrackData(
     val volume: Float = 1.0f,
     val muted: Boolean = false,
     val driveAutoLipSync: Boolean = true,
-    val waveformPeaks: List<Float> = emptyList()
+    val waveformPeaks: List<Float> = emptyList(),
+    val lipSyncFrames: List<LipSyncFrame> = emptyList(),
+    val lipSyncSampleRateHz: Int = 30,
+    val lipSyncSensitivity: Float = 1.0f,
+    val lipSyncNoiseGate: Float = 0.08f,
+    val lipSyncTargetNodeId: String? = null,
+    val lipSyncSpeechHeadMotion: Boolean = true
 )
 
 enum class PrimitiveKind(val label: String) {
@@ -604,11 +612,25 @@ data class LightData(
     val spotOuterDeg: Float = 38f
 )
 
+enum class CameraShakePreset(val label: String) {
+    NONE("Off"),
+    HANDHELD("Handheld"),
+    IMPACT("Impact"),
+    EARTHQUAKE("Earthquake")
+}
+
 data class CameraData(
     val fov: Float = 45f,
     val nearClip: Float = 0.1f,
     val farClip: Float = 120f,
-    val isActive: Boolean = true
+    val isActive: Boolean = true,
+    val lookAtTargetNodeId: String? = null,
+    val lookAtHeightOffset: Float = 1.15f,
+    val followTargetOffset: Boolean = false,
+    val shakePreset: CameraShakePreset = CameraShakePreset.NONE,
+    val shakeIntensity: Float = 0.0f,
+    val shakeFrequency: Float = 6.0f,
+    val dutchRollDeg: Float = 0.0f
 )
 
 data class SceneNode(
@@ -630,6 +652,7 @@ data class SceneNode(
     val textData: Text3DData? = null,
     val mediaPlane: MediaPlaneData? = null,
     val physics: PhysicsBodyData? = null,
+    val cloth: ClothSimConfig? = null,
     val categoryTag: String = CharacterCategory.CUSTOM.name,
     val sourceFormat: String? = null
 )
@@ -659,6 +682,14 @@ data class AnimationClipTrack(
     val colorHex: Long = 0xFF6366F1
 )
 
+data class CameraCutMarker(
+    val id: String = UUID.randomUUID().toString(),
+    val frame: Int,
+    val cameraNodeId: String,
+    val blendFrames: Int = 0,
+    val label: String = ""
+)
+
 data class TimelineState(
     val fps: Int = 30,
     val totalFrames: Int = 150,
@@ -670,7 +701,8 @@ data class TimelineState(
     val keyframes: List<Keyframe> = emptyList(),
     val clips: List<AnimationClipTrack> = emptyList(),
     val hiddenTrackNodeIds: Set<String> = emptySet(),
-    val lockedTrackNodeIds: Set<String> = emptySet()
+    val lockedTrackNodeIds: Set<String> = emptySet(),
+    val cameraCuts: List<CameraCutMarker> = emptyList()
 )
 
 data class ViewportCameraState(

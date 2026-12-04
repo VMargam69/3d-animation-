@@ -131,6 +131,11 @@
                 <data android:pathPattern=".*\\..*\\..*\\.blend" />
                 <data android:pathPattern=".*\\.BLEND" />
                 <data android:pathPattern=".*\\..*\\.BLEND" />
+                <data android:pathPattern=".*\\.draftrig" />
+                <data android:pathPattern=".*\\..*\\.draftrig" />
+                <data android:pathPattern=".*\\..*\\..*\\.draftrig" />
+                <data android:pathPattern=".*\\.DRAFTRIG" />
+                <data android:pathPattern=".*\\..*\\.DRAFTRIG" />
             </intent-filter>
 
             <!-- Filter 4 (ACTION_SEND): Share -> DraftRig 3D from File Managers, WhatsApp, Telegram, Downloads -->

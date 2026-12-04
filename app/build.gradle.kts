@@ -28,6 +28,7 @@ android {
     externalNativeBuild {
       cmake {
         cppFlags += listOf("-O3", "-ffast-math", "-std=c++17")
+        targets += "draftrig_native"
       }
     }
   }

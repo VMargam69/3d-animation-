@@ -57,13 +57,17 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
+import androidx.core.content.FileProvider
 import androidx.core.content.IntentCompat
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.example.data.DraftRigProjectPackager
 import com.example.engine.model.PbrChannelSlot
+import java.io.File
 import com.example.ui.components.BlenderWorkflowGuideDialog
 import com.example.ui.components.ImportInspectionDialog
 import com.example.ui.screens.AssetBrowserScreen
@@ -149,6 +153,29 @@ object ExternalModelUriValidator {
         }.getOrNull()
         return queried?.takeIf { it.isNotBlank() } ?: uri.lastPathSegment
     }
+
+    fun isDraftRigFileName(fileName: String?): Boolean =
+        extractExtension(fileName) == DraftRigProjectPackager.FILE_EXTENSION
+
+    /**
+     * Detects `.draftrig` project archives by extension or by peeking the 8-byte proprietary
+     * `"DR3D0001"` magic header from opaque `content://` URIs.
+     */
+    fun isDraftRigUri(context: Context, uri: Uri, displayName: String?): Boolean {
+        if (isDraftRigFileName(displayName)) return true
+        return runCatching {
+            context.contentResolver.openInputStream(uri)?.use { stream ->
+                val buf = ByteArray(DraftRigProjectPackager.MAGIC_HEADER.size)
+                var offset = 0
+                while (offset < buf.size) {
+                    val n = stream.read(buf, offset, buf.size - offset)
+                    if (n <= 0) break
+                    offset += n
+                }
+                offset == buf.size && DraftRigProjectPackager.isDraftRigHeader(buf)
+            } ?: false
+        }.getOrDefault(false)
+    }
 }
 
 class MainActivity : ComponentActivity() {
@@ -193,7 +220,9 @@ class MainActivity : ComponentActivity() {
         incomingIntent.putExtra(EXTRA_EXTERNAL_URI_HANDLED, true)
 
         val displayName = ExternalModelUriValidator.resolveDisplayName(this, uri)
-        if (ExternalModelUriValidator.isSupportedExternalModelFileName(displayName)) {
+        if (ExternalModelUriValidator.isDraftRigUri(this, uri, displayName)) {
+            vm.importDraftRigProject(uri)
+        } else if (ExternalModelUriValidator.isSupportedExternalModelFileName(displayName)) {
             val addToScene = vm.uiState.value.destination == AppDestination.EDITOR
             vm.importExternalModel(uri, addToCurrentScene = addToScene)
         } else {
@@ -201,8 +230,25 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    private companion object {
+    internal companion object {
         const val EXTRA_EXTERNAL_URI_HANDLED = "com.example.EXTRA_EXTERNAL_URI_HANDLED"
+
+        fun shareDraftRigFile(context: Context, file: File) {
+            runCatching {
+                val shareUri = FileProvider.getUriForFile(
+                    context,
+                    "${context.packageName}.fileprovider",
+                    file
+                )
+                val shareIntent = Intent(Intent.ACTION_SEND).apply {
+                    type = "application/octet-stream"
+                    putExtra(Intent.EXTRA_STREAM, shareUri)
+                    putExtra(Intent.EXTRA_SUBJECT, file.name)
+                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                }
+                context.startActivity(Intent.createChooser(shareIntent, "Share DraftRig 3D Project"))
+            }
+        }
     }
 }
 
@@ -218,12 +264,23 @@ private fun DraftRigStudioRoot(
     val snackbarHostState = remember { SnackbarHostState() }
     var showBlenderGuide by remember { mutableStateOf(false) }
 
+    val context = LocalContext.current
+
     // Zero-permission SAF OpenDocument launcher for Blender 3D models (.glb, .gltf, .obj, .stl)
     val modelPickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument()
     ) { uri ->
         if (uri != null) {
             viewModel.importExternalModel(uri, addToCurrentScene = state.destination == AppDestination.EDITOR)
+        }
+    }
+
+    // Zero-permission SAF OpenDocument launcher for proprietary .draftrig project archives
+    val draftRigPickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            viewModel.importDraftRigProject(uri)
         }
     }
 
@@ -263,6 +320,9 @@ private fun DraftRigStudioRoot(
     val launchModelImport = {
         modelPickerLauncher.launch(arrayOf("*/*"))
     }
+    val launchDraftRigImport = {
+        draftRigPickerLauncher.launch(arrayOf("*/*"))
+    }
     val launchPbrTexturePicker: (PbrChannelSlot) -> Unit = { slot ->
         viewModel.setPendingPbrSlot(slot)
         texturePickerLauncher.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
@@ -293,7 +353,13 @@ private fun DraftRigStudioRoot(
                             onDuplicateProject = viewModel::duplicateProject,
                             onDeleteProject = viewModel::deleteProject,
                             onImportBlenderFile = launchModelImport,
-                            onOpenBlenderGuide = { showBlenderGuide = true }
+                            onOpenBlenderGuide = { showBlenderGuide = true },
+                            onImportDraftRigProject = launchDraftRigImport,
+                            onExportDraftRigProject = { projectId ->
+                                viewModel.exportProjectAsDraftRig(projectId) { exportedFile ->
+                                    MainActivity.shareDraftRigFile(context, exportedFile)
+                                }
+                            }
                         )
                         HubTab.CHARACTERS -> CharacterLibraryScreen(
                             assets = assets,

@@ -999,7 +999,22 @@ fun EditorScreen(
                     onToggleFootPin = viewModel::toggleFootPin,
                     onKeyIkLimb = viewModel::keyframeSelectedIkLimb,
                     onMirrorPose = { viewModel.mirrorSelectedPose(insertKeyframes = false) },
-                    onOpenPoseLibrary = { viewModel.openModal(EditorModalSheet.POSE_LIBRARY) }
+                    onOpenPoseLibrary = { viewModel.openModal(EditorModalSheet.POSE_LIBRARY) },
+                    onUpdateCameraCinematic = { nodeId, targetId, clearTarget, aimHeight, follow, shakePreset, shakeIntensity, dutchRoll ->
+                        viewModel.updateCameraCinematicSettings(
+                            nodeId = nodeId,
+                            lookAtTargetNodeId = targetId,
+                            clearLookAtTarget = clearTarget,
+                            lookAtHeightOffset = aimHeight,
+                            followTargetOffset = follow,
+                            shakePreset = shakePreset,
+                            shakeIntensity = shakeIntensity,
+                            dutchRollDeg = dutchRoll
+                        )
+                    },
+                    onAddCameraCutAtCurrentFrame = viewModel::addCameraCutAtCurrentFrame,
+                    onRemoveCameraCut = viewModel::removeCameraCut,
+                    onAddCinematicCamera = viewModel::addCinematicCameraNode
                 )
             }
         }
@@ -1368,11 +1383,30 @@ fun EditorScreen(
                 sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
                 containerColor = PanelNearBlack
             ) {
+                val riggedCharacters = remember(state.scene.nodes) {
+                    state.scene.nodes.filter { it.skeleton?.bones?.isNotEmpty() == true }
+                }
                 AudioTrackSheet(
                     audioTrack = state.scene.audioTrack,
                     onImportAudio = onImportAudioTrack,
-                    onUpdateAudio = viewModel::updateAudioTrack,
-                    onRemoveAudio = viewModel::removeAudioTrack
+                    onUpdateAudio = { vol, muted, auto ->
+                        viewModel.updateAudioTrack(
+                            volume = vol,
+                            muted = muted,
+                            driveAutoLipSync = auto
+                        )
+                    },
+                    onRemoveAudio = viewModel::removeAudioTrack,
+                    characterNodes = riggedCharacters,
+                    onUpdateLipSync = { sens, gate, targetId, clearTarget, headMotion ->
+                        viewModel.updateAudioTrack(
+                            lipSyncSensitivity = sens,
+                            lipSyncNoiseGate = gate,
+                            lipSyncTargetNodeId = targetId,
+                            clearLipSyncTarget = clearTarget,
+                            lipSyncSpeechHeadMotion = headMotion
+                        )
+                    }
                 )
             }
         }
@@ -1400,7 +1434,10 @@ fun EditorScreen(
                 PhysicsToolSheet(
                     selectedNode = selectedNode,
                     onUpdatePhysics = viewModel::updateSelectedPhysics,
-                    onBakePhysics = viewModel::bakePhysicsSimulationToTimeline
+                    onBakePhysics = viewModel::bakePhysicsSimulationToTimeline,
+                    onBakeRagdoll = { viewModel.bakeRagdollForSelectedCharacter() },
+                    onAddCloth = viewModel::addClothPresetNode,
+                    onUpdateClothWind = viewModel::updateSelectedClothWind
                 )
             }
         }

@@ -1324,8 +1324,10 @@ class ExampleUnitTest {
         assertTrue(bake.simulatedNodeIds.contains("dyn_cube"))
         assertFalse(bake.simulatedNodeIds.contains("static_obs"))
         assertTrue("Expected baked keyframes", bake.bakedKeyframes.size >= 25)
-        val firstY = bake.bakedKeyframes.first().vec3Value.y
-        val minY = bake.bakedKeyframes.minOf { it.vec3Value.y }
+        val posKeyframes = bake.bakedKeyframes.filter { it.property == KeyframeProperty.POSITION }
+        assertTrue("Expected baked POSITION keyframes", posKeyframes.size >= 25)
+        val firstY = posKeyframes.first().vec3Value.y
+        val minY = posKeyframes.minOf { it.vec3Value.y }
         assertTrue("Dynamic cube must fall under gravity (start=$firstY, min=$minY)", minY < firstY - 2.0f)
         assertTrue("Dynamic cube must not sink below floor half-height (minY=$minY)", minY >= 0.45f)
 

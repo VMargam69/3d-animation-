@@ -3,6 +3,7 @@ package com.example.ui.screens
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -12,6 +13,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -33,17 +35,22 @@ import androidx.compose.material.icons.rounded.Image
 import androidx.compose.material.icons.rounded.Key
 import androidx.compose.material.icons.rounded.Landscape
 import androidx.compose.material.icons.rounded.Lightbulb
+import androidx.compose.material.icons.rounded.Movie
 import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.rounded.Videocam
 import androidx.compose.material.icons.rounded.ViewInAr
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
@@ -62,8 +69,10 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.engine.model.BackdropPreset
 import com.example.engine.model.CameraData
+import com.example.engine.model.CameraShakePreset
 import com.example.engine.model.EditSubMode
 import com.example.engine.model.EditorMode
+import com.example.engine.model.Environment3DFactory
 import com.example.engine.model.IkLimb
 import com.example.engine.model.LightData
 import com.example.engine.model.LightType
@@ -143,6 +152,19 @@ fun StudioInspectorPanel(
     onKeyIkLimb: () -> Unit,
     onMirrorPose: () -> Unit,
     onOpenPoseLibrary: () -> Unit,
+    onUpdateCameraCinematic: (
+        nodeId: String,
+        lookAtTargetNodeId: String?,
+        clearLookAtTarget: Boolean,
+        lookAtHeightOffset: Float?,
+        followTargetOffset: Boolean?,
+        shakePreset: CameraShakePreset?,
+        shakeIntensity: Float?,
+        dutchRollDeg: Float?
+    ) -> Unit = { _, _, _, _, _, _, _, _ -> },
+    onAddCameraCutAtCurrentFrame: (cameraNodeId: String, blendFrames: Int) -> Unit = { _, _ -> },
+    onRemoveCameraCut: (cutId: String) -> Unit = {},
+    onAddCinematicCamera: () -> Unit = onAddCamera,
     modifier: Modifier = Modifier
 ) {
     val selectedNode = state.scene.nodes.firstOrNull { it.id == state.selectedNodeId }
@@ -263,10 +285,15 @@ fun StudioInspectorPanel(
                     )
                     InspectorTab.LIGHT_CAM -> LightCameraInspectorContent(
                         node = selectedNode,
+                        scene = state.scene,
                         onAddLight = onAddLight,
                         onUpdateLight = onUpdateLight,
                         onAddCamera = onAddCamera,
-                        onUpdateCamera = onUpdateCamera
+                        onUpdateCamera = onUpdateCamera,
+                        onUpdateCameraCinematic = onUpdateCameraCinematic,
+                        onAddCameraCutAtCurrentFrame = onAddCameraCutAtCurrentFrame,
+                        onRemoveCameraCut = onRemoveCameraCut,
+                        onAddCinematicCamera = onAddCinematicCamera
                     )
                     InspectorTab.RIG -> RiggingInspectorContent(
                         node = selectedNode,
@@ -754,10 +781,24 @@ private fun MaterialInspectorContent(
 @Composable
 private fun LightCameraInspectorContent(
     node: SceneNode?,
+    scene: SceneDocument,
     onAddLight: (LightType) -> Unit,
     onUpdateLight: (LightData) -> Unit,
     onAddCamera: () -> Unit,
-    onUpdateCamera: (CameraData) -> Unit
+    onUpdateCamera: (CameraData) -> Unit,
+    onUpdateCameraCinematic: (
+        nodeId: String,
+        lookAtTargetNodeId: String?,
+        clearLookAtTarget: Boolean,
+        lookAtHeightOffset: Float?,
+        followTargetOffset: Boolean?,
+        shakePreset: CameraShakePreset?,
+        shakeIntensity: Float?,
+        dutchRollDeg: Float?
+    ) -> Unit,
+    onAddCameraCutAtCurrentFrame: (cameraNodeId: String, blendFrames: Int) -> Unit,
+    onRemoveCameraCut: (cutId: String) -> Unit,
+    onAddCinematicCamera: () -> Unit
 ) {
     Text("Add Lights & Cameras", style = MaterialTheme.typography.titleSmall, color = TextPrimary)
     Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
@@ -777,7 +818,7 @@ private fun LightCameraInspectorContent(
     }
     OutlinedButton(
         onClick = onAddCamera,
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
         border = BorderStroke(1.dp, StudioCyan)
     ) {
         Icon(Icons.Rounded.Videocam, null, tint = StudioCyan, modifier = Modifier.size(16.dp))
@@ -832,9 +873,255 @@ private fun LightCameraInspectorContent(
             color = TextSecondary
         )
         AxisSliderRow("FV", c.fov, 20f..95f, { onUpdateCamera(c.copy(fov = it)) }, unit = "°", defaultValue = 45f)
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth()) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
+        ) {
             Text("Active Render Camera", style = MaterialTheme.typography.bodyMedium, color = TextPrimary)
             Switch(checked = c.isActive, onCheckedChange = { onUpdateCamera(c.copy(isActive = it)) })
+        }
+
+        HorizontalDivider(color = HairlineBorder)
+
+        // --- Cinematic Camera Director Controls ---
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            Icon(Icons.Rounded.Movie, contentDescription = null, tint = StudioCyan, modifier = Modifier.size(18.dp))
+            Text("Cinematic Camera", style = MaterialTheme.typography.titleSmall, color = StudioCyan)
+        }
+
+        val trackableTargets = remember(scene.nodes, node.id) {
+            scene.nodes.filter {
+                it.id != node.id &&
+                    (it.nodeType == NodeType.CHARACTER || it.nodeType == NodeType.MESH) &&
+                    it.categoryTag != Environment3DFactory.ENV_NODE_TAG
+            }
+        }
+        val chipColors = FilterChipDefaults.filterChipColors(
+            selectedContainerColor = ElectricIndigo,
+            selectedLabelColor = TextPrimary,
+            containerColor = SurfaceCard,
+            labelColor = TextSecondary
+        )
+
+        // Look-At Target chips
+        Text("Look-At Target", style = MaterialTheme.typography.labelSmall, color = TextSecondary)
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            FilterChip(
+                selected = c.lookAtTargetNodeId == null,
+                onClick = {
+                    onUpdateCameraCinematic(node.id, null, true, null, null, null, null, null)
+                },
+                label = { Text("None", maxLines = 1) },
+                colors = chipColors,
+                modifier = Modifier.heightIn(min = 48.dp).testTag("cam_lookat_none")
+            )
+            trackableTargets.forEach { target ->
+                FilterChip(
+                    selected = c.lookAtTargetNodeId == target.id,
+                    onClick = {
+                        onUpdateCameraCinematic(node.id, target.id, false, null, null, null, null, null)
+                    },
+                    label = { Text(target.name, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                    colors = chipColors,
+                    modifier = Modifier.heightIn(min = 48.dp).testTag("cam_lookat_${target.id}")
+                )
+            }
+        }
+
+        if (c.lookAtTargetNodeId != null) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+                modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
+            ) {
+                Text("Follow Character Motion", style = MaterialTheme.typography.bodyMedium, color = TextPrimary)
+                Switch(
+                    checked = c.followTargetOffset,
+                    onCheckedChange = {
+                        onUpdateCameraCinematic(node.id, null, false, null, it, null, null, null)
+                    },
+                    modifier = Modifier.testTag("cam_follow_switch")
+                )
+            }
+            Text(
+                "Aim Height: ${String.format(java.util.Locale.US, "%.2f", c.lookAtHeightOffset)} m",
+                style = MaterialTheme.typography.labelSmall,
+                color = TextSecondary
+            )
+            Slider(
+                value = c.lookAtHeightOffset.coerceIn(0f, 2.5f),
+                onValueChange = {
+                    onUpdateCameraCinematic(node.id, null, false, it, null, null, null, null)
+                },
+                valueRange = 0f..2.5f,
+                colors = SliderDefaults.colors(thumbColor = StudioCyan, activeTrackColor = ElectricIndigo),
+                modifier = Modifier.testTag("cam_aim_height_slider")
+            )
+        }
+
+        // Camera Shake presets + intensity
+        Text("Camera Shake", style = MaterialTheme.typography.labelSmall, color = TextSecondary)
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            CameraShakePreset.entries.forEach { preset ->
+                FilterChip(
+                    selected = c.shakePreset == preset,
+                    onClick = {
+                        onUpdateCameraCinematic(node.id, null, false, null, null, preset, null, null)
+                    },
+                    label = { Text(preset.label, maxLines = 1) },
+                    colors = chipColors,
+                    modifier = Modifier.heightIn(min = 48.dp).testTag("cam_shake_${preset.name.lowercase()}")
+                )
+            }
+        }
+        if (c.shakePreset != CameraShakePreset.NONE) {
+            Text(
+                "Shake Intensity: ${(c.shakeIntensity * 100).toInt()}%",
+                style = MaterialTheme.typography.labelSmall,
+                color = TextSecondary
+            )
+            Slider(
+                value = c.shakeIntensity.coerceIn(0f, 1f),
+                onValueChange = {
+                    onUpdateCameraCinematic(node.id, null, false, null, null, null, it, null)
+                },
+                valueRange = 0f..1f,
+                colors = SliderDefaults.colors(thumbColor = KeyframeAmber, activeTrackColor = ElectricIndigo),
+                modifier = Modifier.testTag("cam_shake_intensity_slider")
+            )
+        }
+
+        // Dutch Roll slider (-35° to +35°)
+        Text(
+            "Dutch Roll: ${String.format(java.util.Locale.US, "%+.0f°", c.dutchRollDeg)}",
+            style = MaterialTheme.typography.labelSmall,
+            color = TextSecondary
+        )
+        Slider(
+            value = c.dutchRollDeg.coerceIn(-35f, 35f),
+            onValueChange = {
+                onUpdateCameraCinematic(node.id, null, false, null, null, null, null, it)
+            },
+            valueRange = -35f..35f,
+            colors = SliderDefaults.colors(thumbColor = StudioCyan, activeTrackColor = ElectricIndigo),
+            modifier = Modifier.testTag("cam_dutch_roll_slider")
+        )
+
+        HorizontalDivider(color = HairlineBorder)
+
+        // Multi-Cam Director Cuts
+        var smoothBlendCut by remember { mutableStateOf(false) }
+        Text("Multi-Cam Director Cuts", style = MaterialTheme.typography.titleSmall, color = KeyframeAmber)
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
+        ) {
+            Text("Smooth Blend (15f)", style = MaterialTheme.typography.bodySmall, color = TextPrimary)
+            Switch(
+                checked = smoothBlendCut,
+                onCheckedChange = { smoothBlendCut = it },
+                modifier = Modifier.testTag("cam_cut_blend_switch")
+            )
+        }
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Button(
+                onClick = { onAddCameraCutAtCurrentFrame(node.id, if (smoothBlendCut) 15 else 0) },
+                colors = ButtonDefaults.buttonColors(containerColor = ElectricIndigo),
+                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+                modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("cam_add_cut_button")
+            ) {
+                Text("+ Cut Here", maxLines = 1, style = MaterialTheme.typography.labelMedium)
+            }
+            OutlinedButton(
+                onClick = onAddCinematicCamera,
+                border = BorderStroke(1.dp, StudioCyan),
+                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+                modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("cam_add_second_button")
+            ) {
+                Text("+ Add 2nd Cam", maxLines = 1, color = TextPrimary, style = MaterialTheme.typography.labelMedium)
+            }
+        }
+
+        val sortedCuts = remember(scene.timeline.cameraCuts) {
+            scene.timeline.cameraCuts.sortedBy { it.frame }
+        }
+        if (sortedCuts.isEmpty()) {
+            Text(
+                "No director cuts yet. Move playhead and tap \"+ Cut Here\" to switch cameras automatically.",
+                style = MaterialTheme.typography.labelSmall,
+                color = TextMuted
+            )
+        } else {
+            val camNameById = remember(scene.nodes) {
+                scene.nodes.filter { it.nodeType == NodeType.CAMERA }.associate { it.id to it.name }
+            }
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+                sortedCuts.forEach { cut ->
+                    Surface(
+                        shape = RoundedCornerShape(8.dp),
+                        color = SurfaceCard,
+                        border = BorderStroke(1.dp, HairlineBorder),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.padding(start = 10.dp, end = 4.dp)
+                        ) {
+                            Text(
+                                text = "F${cut.frame}",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontFamily = MonoFontFamily,
+                                color = KeyframeAmber
+                            )
+                            Spacer(Modifier.width(8.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = camNameById[cut.cameraNodeId] ?: cut.label.ifBlank { "Camera" },
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = TextPrimary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                if (cut.blendFrames > 0) {
+                                    Text(
+                                        text = "Smooth blend ${cut.blendFrames}f",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = StudioCyan
+                                    )
+                                }
+                            }
+                            IconButton(
+                                onClick = { onRemoveCameraCut(cut.id) },
+                                modifier = Modifier.size(48.dp).testTag("cam_delete_cut_${cut.id}")
+                            ) {
+                                Icon(
+                                    Icons.Rounded.DeleteOutline,
+                                    contentDescription = "Delete camera cut",
+                                    tint = DangerRed
+                                )
+                            }
+                        }
+                    }
+                }
+            }
         }
     } else {
         Text("Select a Light or Camera in the viewport or Outliner to customize it.", style = MaterialTheme.typography.bodySmall, color = TextSecondary)

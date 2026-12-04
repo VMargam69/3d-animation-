@@ -494,17 +494,34 @@ object ModelImporter {
 
     private fun parseFbx(fileName: String, bytes: ByteArray): ImportInspectionReport {
         val isBinary = bytes.size >= 23 && String(bytes, 0, 18, Charsets.US_ASCII) == "Kaydara FBX Binary"
-        val extracted = if (isBinary) parseFbxBinary(bytes) else parseFbxAscii(bytes)
+        val extracted = runCatching {
+            if (isBinary) parseFbxBinary(bytes) else parseFbxAscii(bytes)
+        }.getOrElse {
+            RawGeometryPack(
+                vertices = FloatArray(0),
+                normals = FloatArray(0),
+                uvs = FloatArray(0),
+                indices = IntArray(0),
+                meshCount = 0,
+                boneCount = 0,
+                hadCompressionError = true
+            )
+        }
 
         if (extracted.vertices.isEmpty() || extracted.indices.isEmpty()) {
+            val failNotes = buildList {
+                if (extracted.hadCompressionError) {
+                    add("FBX contains malformed or unsupported compressed geometry blocks (${if (isBinary) "Binary" else "ASCII"}). Re-export from Blender as glTF 2.0 (.glb) or .obj.")
+                } else {
+                    add("Could not extract triangle geometry from this FBX variant (${if (isBinary) "Binary" else "ASCII"}).")
+                    add("If this file uses compressed NURBS/SubDiv patches, export as glTF 2.0 (.glb) or .obj from Blender.")
+                }
+            }
             return ImportInspectionReport(
                 fileName = fileName,
                 format = "FBX",
                 supported = false,
-                notes = listOf(
-                    "Could not extract triangle geometry from this FBX variant (${if (isBinary) "Binary" else "ASCII"}).",
-                    "If this file uses compressed NURBS/SubDiv patches, export as glTF 2.0 (.glb) or .obj from Blender."
-                )
+                notes = failNotes
             )
         }
 
@@ -534,7 +551,8 @@ object ModelImporter {
             sourceFormat = "FBX"
         )
         val notes = mutableListOf<String>()
-        notes += "Parsed ${if (isBinary) "Binary" else "ASCII"} FBX geometry (${mesh.vertexCount} verts, ${mesh.triangleCount} tris)."
+        notes += "Parsed ${if (isBinary) "Binary" else "ASCII"} FBX geometry (${max(1, extracted.meshCount)} mesh(es), ${mesh.vertexCount} verts, ${mesh.triangleCount} tris)."
+        if (extracted.hadCompressionError) notes += "Skipped one or more malformed/unsupported compressed FBX blocks."
         if (skeleton != null) notes += "Auto-rigged with 11-bone IK humanoid armature (${extracted.boneCount} FBX deformer hints)."
         if (decimated) notes += "Applied smooth LOD optimization to keep viewport rendering lag-free at 60 FPS."
 
@@ -558,13 +576,65 @@ object ModelImporter {
         val uvs: FloatArray,
         val indices: IntArray,
         val meshCount: Int = 1,
-        val boneCount: Int = 0
+        val boneCount: Int = 0,
+        val hadCompressionError: Boolean = false
     )
 
+    private fun triangulateFbxPolygons(
+        rawPolygonIndices: IntArray,
+        vertexCount: Int,
+        baseVertexOffset: Int,
+        outIndices: MutableList<Int>
+    ): Int {
+        if (vertexCount < 3 || rawPolygonIndices.isEmpty()) return 0
+        val poly = ArrayList<Int>(8)
+        var addedTriangles = 0
+
+        fun emitFan() {
+            if (poly.size >= 3) {
+                val v0 = poly[0]
+                for (t in 1 until poly.size - 1) {
+                    val v1 = poly[t]
+                    val v2 = poly[t + 1]
+                    if (v0 != v1 && v1 != v2 && v0 != v2) {
+                        outIndices.add(v0)
+                        outIndices.add(v1)
+                        outIndices.add(v2)
+                        addedTriangles++
+                    }
+                }
+            }
+            poly.clear()
+        }
+
+        for (rawIdx in rawPolygonIndices) {
+            val isEnd = rawIdx < 0
+            // FBX encodes the final vertex index of a polygon as bitwise NOT (~idx == -(idx) - 1)
+            val idx = if (isEnd) {
+                if (rawIdx == Int.MIN_VALUE) -1 else -(rawIdx) - 1
+            } else {
+                rawIdx
+            }
+            if (idx in 0 until vertexCount && poly.size < 4096) {
+                poly.add(baseVertexOffset + idx)
+            }
+            if (isEnd) {
+                emitFan()
+            }
+        }
+        // Safely discard or flush any unterminated trailing polygon without throwing
+        poly.clear()
+        return addedTriangles
+    }
+
     private fun parseFbxBinary(bytes: ByteArray): RawGeometryPack {
+        if (bytes.size < 27) {
+            return RawGeometryPack(FloatArray(0), FloatArray(0), FloatArray(0), IntArray(0), 0, 0, hadCompressionError = true)
+        }
         val bb = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN)
-        val version = if (bytes.size >= 27) bb.getInt(23) else 7400
+        val version = bb.getInt(23)
         val is64 = version >= 7500
+        val headerSize = if (is64) 25 else 13
         var pos = 27
 
         val allVerts = ArrayList<Float>()
@@ -573,80 +643,100 @@ object ModelImporter {
         val allIndices = ArrayList<Int>()
         var meshCount = 0
         var boneCount = 0
+        var hadCompressionError = false
 
         var currentVerts: DoubleArray? = null
         var currentPolyIdx: IntArray? = null
         var currentUvs: DoubleArray? = null
 
         fun flushGeometry() {
-            val v = currentVerts ?: return
-            val p = currentPolyIdx ?: return
-            if (v.size < 9 || p.size < 3) {
-                currentVerts = null; currentPolyIdx = null; currentUvs = null
-                return
-            }
+            val v = currentVerts
+            val p = currentPolyIdx
+            val uvs = currentUvs
+            currentVerts = null
+            currentPolyIdx = null
+            currentUvs = null
+            if (v == null || p == null || v.size < 9 || p.size < 3) return
+
             val baseV = allVerts.size / 3
             val vc = v.size / 3
+            val trisBefore = allIndices.size
+            val addedTris = triangulateFbxPolygons(p, vc, baseV, allIndices)
+            if (addedTris <= 0) {
+                while (allIndices.size > trisBefore) allIndices.removeAt(allIndices.lastIndex)
+                return
+            }
+
             for (i in 0 until vc) {
-                allVerts.add(v[i * 3].toFloat())
-                allVerts.add(v[i * 3 + 1].toFloat())
-                allVerts.add(v[i * 3 + 2].toFloat())
+                val x = v[i * 3].toFloat().let { if (it.isFinite()) it else 0f }
+                val y = v[i * 3 + 1].toFloat().let { if (it.isFinite()) it else 0f }
+                val z = v[i * 3 + 2].toFloat().let { if (it.isFinite()) it else 0f }
+                allVerts.add(x); allVerts.add(y); allVerts.add(z)
                 allNorms.add(0f); allNorms.add(0f); allNorms.add(0f)
-                val u = if (currentUvs != null && i * 2 + 1 < currentUvs!!.size) currentUvs!![i * 2].toFloat() else 0f
-                val w = if (currentUvs != null && i * 2 + 1 < currentUvs!!.size) currentUvs!![i * 2 + 1].toFloat() else 0f
+                val u = if (uvs != null && i * 2 + 1 < uvs.size) uvs[i * 2].toFloat().let { if (it.isFinite()) it else 0f } else 0f
+                val w = if (uvs != null && i * 2 + 1 < uvs.size) uvs[i * 2 + 1].toFloat().let { if (it.isFinite()) it else 0f } else 0f
                 allUvs.add(u); allUvs.add(w)
             }
-            val poly = ArrayList<Int>(4)
-            for (rawIdx in p) {
-                val isEnd = rawIdx < 0
-                val idx = if (isEnd) (rawIdx xor -1) else rawIdx
-                if (idx in 0 until vc) poly.add(baseV + idx)
-                if (isEnd) {
-                    if (poly.size >= 3) {
-                        for (t in 1 until poly.size - 1) {
-                            allIndices.add(poly[0]); allIndices.add(poly[t]); allIndices.add(poly[t + 1])
-                        }
-                    }
-                    poly.clear()
-                }
-            }
             meshCount++
-            currentVerts = null; currentPolyIdx = null; currentUvs = null
         }
 
         fun readFbxArrayBytes(start: Int): Triple<ByteArray, Int, Int>? {
-            if (start + 12 > bytes.size) return null
+            if (start < 0 || start > bytes.size - 12) return null
             val arrayLen = bb.getInt(start)
             val encoding = bb.getInt(start + 4)
             val compressedLen = bb.getInt(start + 8)
             val dataStart = start + 12
-            if (compressedLen < 0 || dataStart + compressedLen > bytes.size) return null
-            val raw = if (encoding == 1) {
-                inflateZlib(bytes, dataStart, compressedLen) ?: return null
-            } else {
-                bytes.copyOfRange(dataStart, dataStart + compressedLen)
+            if (arrayLen < 0 || arrayLen > 10_000_000 || compressedLen < 0 || compressedLen > bytes.size - dataStart) {
+                hadCompressionError = true
+                return null
+            }
+            val raw = when (encoding) {
+                0 -> bytes.copyOfRange(dataStart, dataStart + compressedLen)
+                1 -> {
+                    val inflated = inflateZlib(bytes, dataStart, compressedLen)
+                    if (inflated == null) {
+                        hadCompressionError = true
+                        return null
+                    }
+                    inflated
+                }
+                else -> {
+                    hadCompressionError = true
+                    return null
+                }
             }
             return Triple(raw, arrayLen, dataStart + compressedLen)
         }
 
         fun skipProperty(start: Int): Int {
-            if (start >= bytes.size) return bytes.size
+            if (start < 0 || start >= bytes.size) return bytes.size
             val type = bytes[start].toInt().toChar()
             val p = start + 1
             return when (type) {
-                'Y' -> p + 2
-                'C' -> p + 1
-                'I', 'F' -> p + 4
-                'D', 'L' -> p + 8
-                'S', 'R' -> if (p + 4 <= bytes.size) p + 4 + bb.getInt(p).coerceAtLeast(0) else bytes.size
-                'f', 'd', 'l', 'i', 'b' -> if (p + 12 <= bytes.size) p + 12 + bb.getInt(p + 8).coerceAtLeast(0) else bytes.size
+                'Y' -> min(bytes.size, p + 2)
+                'C' -> min(bytes.size, p + 1)
+                'I', 'F' -> min(bytes.size, p + 4)
+                'D', 'L' -> min(bytes.size, p + 8)
+                'S', 'R' -> {
+                    if (p > bytes.size - 4) bytes.size
+                    else {
+                        val len = bb.getInt(p).coerceAtLeast(0)
+                        if (len > bytes.size - (p + 4)) bytes.size else p + 4 + len
+                    }
+                }
+                'f', 'd', 'l', 'i', 'b' -> {
+                    if (p > bytes.size - 12) bytes.size
+                    else {
+                        val len = bb.getInt(p + 8).coerceAtLeast(0)
+                        if (len > bytes.size - (p + 12)) bytes.size else p + 12 + len
+                    }
+                }
                 else -> bytes.size
             }
         }
 
         fun readNode(offset: Int, depth: Int): Int {
-            val headerSize = if (is64) 25 else 13
-            if (offset + headerSize > bytes.size || depth > 24) return bytes.size
+            if (offset < 0 || offset > bytes.size - headerSize || depth > 24) return bytes.size
             val endOffset: Long
             val numProps: Long
             val propListLen: Long
@@ -664,57 +754,68 @@ object ModelImporter {
             }
             if (endOffset == 0L) return offset + headerSize
             val nameStart = offset + headerSize
-            if (nameStart + nameLen > bytes.size) return bytes.size
+            if (nameLen < 0 || nameLen > bytes.size - nameStart) return bytes.size
+            val endLong = endOffset.coerceAtMost(bytes.size.toLong())
+            if (endLong < (nameStart + nameLen).toLong()) return bytes.size
+            val endInt = endLong.toInt()
             val nodeName = String(bytes, nameStart, nameLen, Charsets.UTF_8)
-            var propPos = nameStart + nameLen
+            val propPos = nameStart + nameLen
 
             if (nodeName == "Geometry") {
                 flushGeometry()
             } else if (nodeName == "NodeAttribute" || nodeName == "Deformer") {
                 boneCount++
-            } else if (nodeName == "Vertices" && numProps >= 1 && propPos < bytes.size) {
+            } else if (nodeName == "Vertices" && numProps >= 1 && propPos < endInt) {
                 val pType = bytes[propPos].toInt().toChar()
                 if (pType == 'd' || pType == 'f') {
                     readFbxArrayBytes(propPos + 1)?.let { (raw, len, _) ->
                         val rbb = ByteBuffer.wrap(raw).order(ByteOrder.LITTLE_ENDIAN)
                         currentVerts = if (pType == 'd') {
-                            DoubleArray(min(len, raw.size / 8)) { rbb.double }
+                            val safeLen = min(len.coerceAtLeast(0), raw.size / 8)
+                            DoubleArray(safeLen) { rbb.double }
                         } else {
-                            DoubleArray(min(len, raw.size / 4)) { rbb.float.toDouble() }
+                            val safeLen = min(len.coerceAtLeast(0), raw.size / 4)
+                            DoubleArray(safeLen) { rbb.float.toDouble() }
                         }
                     }
                 }
-            } else if (nodeName == "PolygonVertexIndex" && numProps >= 1 && propPos < bytes.size) {
+            } else if (nodeName == "PolygonVertexIndex" && numProps >= 1 && propPos < endInt) {
                 val pType = bytes[propPos].toInt().toChar()
                 if (pType == 'i') {
                     readFbxArrayBytes(propPos + 1)?.let { (raw, len, _) ->
                         val rbb = ByteBuffer.wrap(raw).order(ByteOrder.LITTLE_ENDIAN)
-                        currentPolyIdx = IntArray(min(len, raw.size / 4)) { rbb.int }
+                        val safeLen = min(len.coerceAtLeast(0), raw.size / 4)
+                        currentPolyIdx = IntArray(safeLen) { rbb.int }
                     }
                 }
-            } else if (nodeName == "UV" && numProps >= 1 && propPos < bytes.size && currentUvs == null) {
+            } else if (nodeName == "UV" && numProps >= 1 && propPos < endInt && currentUvs == null) {
                 val pType = bytes[propPos].toInt().toChar()
                 if (pType == 'd' || pType == 'f') {
                     readFbxArrayBytes(propPos + 1)?.let { (raw, len, _) ->
                         val rbb = ByteBuffer.wrap(raw).order(ByteOrder.LITTLE_ENDIAN)
                         currentUvs = if (pType == 'd') {
-                            DoubleArray(min(len, raw.size / 8)) { rbb.double }
+                            val safeLen = min(len.coerceAtLeast(0), raw.size / 8)
+                            DoubleArray(safeLen) { rbb.double }
                         } else {
-                            DoubleArray(min(len, raw.size / 4)) { rbb.float.toDouble() }
+                            val safeLen = min(len.coerceAtLeast(0), raw.size / 4)
+                            DoubleArray(safeLen) { rbb.float.toDouble() }
                         }
                     }
                 }
             }
 
             // Advance past properties into nested child nodes
-            var childPos = (propPos + propListLen).toInt()
-            if (childPos < propPos || childPos > bytes.size) {
+            val childPosLong = propPos.toLong() + propListLen
+            var childPos = if (propListLen >= 0L && childPosLong >= propPos.toLong() && childPosLong <= endInt.toLong()) {
+                childPosLong.toInt()
+            } else {
                 var p = propPos
-                repeat(numProps.toInt().coerceAtMost(64)) { p = skipProperty(p) }
-                childPos = p
+                val cappedProps = numProps.coerceIn(0L, 64L).toInt()
+                repeat(cappedProps) { p = skipProperty(p) }
+                p.coerceAtMost(endInt)
             }
-            val endInt = endOffset.toInt().coerceAtMost(bytes.size)
-            while (childPos + headerSize <= endInt) {
+
+            while (childPos <= endInt - headerSize) {
                 val next = readNode(childPos, depth + 1)
                 if (next <= childPos) break
                 childPos = next
@@ -723,7 +824,7 @@ object ModelImporter {
             return endInt
         }
 
-        while (pos + (if (is64) 25 else 13) <= bytes.size) {
+        while (pos <= bytes.size - headerSize) {
             val next = readNode(pos, 0)
             if (next <= pos) break
             pos = next
@@ -736,12 +837,13 @@ object ModelImporter {
             allUvs.toFloatArray(),
             allIndices.toIntArray(),
             meshCount = meshCount,
-            boneCount = min(boneCount, 32)
+            boneCount = min(boneCount, 32),
+            hadCompressionError = hadCompressionError
         )
     }
 
     private fun parseFbxAscii(bytes: ByteArray): RawGeometryPack {
-        val text = String(bytes, Charsets.UTF_8)
+        val text = String(bytes, Charsets.UTF_8).removePrefix("\uFEFF")
         val allVerts = ArrayList<Float>()
         val allNorms = ArrayList<Float>()
         val allUvs = ArrayList<Float>()
@@ -753,32 +855,43 @@ object ModelImporter {
 
         val vMatches = vertsRegex.findAll(text).toList()
         val pMatches = polyRegex.findAll(text).toList()
-        val count = min(vMatches.size, pMatches.size)
 
-        for (m in 0 until count) {
-            val nums = vMatches[m].groupValues[1].split(',').mapNotNull { it.trim().toFloatOrNull() }
-            val polys = pMatches[m].groupValues[1].split(',').mapNotNull { it.trim().toIntOrNull() }
+        // Pair each PolygonVertexIndex block with its nearest preceding Vertices block so multi-mesh FBX files
+        // containing non-mesh Geometry (curves/shapes) never mismatch or drop secondary meshes.
+        var lastUsedVertIdx = -1
+        for (pMatch in pMatches) {
+            val pStart = pMatch.range.first
+            var chosenVertIdx = -1
+            for (vi in (lastUsedVertIdx + 1) until vMatches.size) {
+                if (vMatches[vi].range.last < pStart) {
+                    chosenVertIdx = vi
+                } else {
+                    break
+                }
+            }
+            if (chosenVertIdx < 0) continue
+            lastUsedVertIdx = chosenVertIdx
+
+            val nums = vMatches[chosenVertIdx].groupValues[1].split(',').mapNotNull { it.trim().toFloatOrNull() }
+            val polys = pMatch.groupValues[1].split(',').mapNotNull { it.trim().toIntOrNull() }.toIntArray()
             val vc = nums.size / 3
-            if (vc < 3) continue
+            if (vc < 3 || polys.size < 3) continue
+
             val baseV = allVerts.size / 3
+            val trisBefore = allIndices.size
+            val addedTris = triangulateFbxPolygons(polys, vc, baseV, allIndices)
+            if (addedTris <= 0) {
+                while (allIndices.size > trisBefore) allIndices.removeAt(allIndices.lastIndex)
+                continue
+            }
+
             for (i in 0 until vc) {
-                allVerts.add(nums[i * 3]); allVerts.add(nums[i * 3 + 1]); allVerts.add(nums[i * 3 + 2])
+                val x = nums[i * 3].let { if (it.isFinite()) it else 0f }
+                val y = nums[i * 3 + 1].let { if (it.isFinite()) it else 0f }
+                val z = nums[i * 3 + 2].let { if (it.isFinite()) it else 0f }
+                allVerts.add(x); allVerts.add(y); allVerts.add(z)
                 allNorms.add(0f); allNorms.add(0f); allNorms.add(0f)
                 allUvs.add(0f); allUvs.add(0f)
-            }
-            val face = ArrayList<Int>(4)
-            for (raw in polys) {
-                val isEnd = raw < 0
-                val idx = if (isEnd) (raw xor -1) else raw
-                if (idx in 0 until vc) face.add(baseV + idx)
-                if (isEnd) {
-                    if (face.size >= 3) {
-                        for (t in 1 until face.size - 1) {
-                            allIndices.add(face[0]); allIndices.add(face[t]); allIndices.add(face[t + 1])
-                        }
-                    }
-                    face.clear()
-                }
             }
             meshCount++
         }
@@ -1742,6 +1855,17 @@ object ModelImporter {
             return out
         }
 
+        fun readBufferViewSlice(bufferViewIndex: Int): ByteArray? {
+            if (bufferViewIndex < 0 || bufferViewIndex >= bufferViews.length()) return null
+            val bv = bufferViews.optJSONObject(bufferViewIndex) ?: return null
+            val bufIdx = bv.optInt("buffer", 0)
+            val bin = buffers.getOrNull(bufIdx) ?: return null
+            val byteOffset = bv.optInt("byteOffset", 0)
+            val byteLength = bv.optInt("byteLength", 0)
+            if (byteOffset < 0 || byteLength <= 0 || byteOffset + byteLength > bin.size) return null
+            return bin.copyOfRange(byteOffset, byteOffset + byteLength)
+        }
+
         val allVerts = ArrayList<Float>()
         val allNorms = ArrayList<Float>()
         val allUvs = ArrayList<Float>()
@@ -1749,6 +1873,7 @@ object ModelImporter {
         val allJIdx = ArrayList<Int>()
         val allJWgt = ArrayList<Float>()
         var importedPrimitives = 0
+        var dracoDecodedPrimitives = 0
         var dracoSkippedPrimitives = 0
 
         val meshInstances = collectGltfMeshInstances(root, meshesJson.length())
@@ -1763,26 +1888,72 @@ object ModelImporter {
 
             for (p in 0 until prims.length()) {
                 val prim = prims.optJSONObject(p) ?: continue
-                val primHasDraco = prim.optJSONObject("extensions")?.has(dracoKey) == true
-                val attrs = prim.optJSONObject("attributes") ?: continue
-                val posIdx = attrs.optInt("POSITION", -1)
-                val positions = readAccessorFloats(posIdx, 3)
+                val dracoExt = prim.optJSONObject("extensions")?.optJSONObject(dracoKey)
+                val primHasDraco = dracoExt != null
+                val attrs = prim.optJSONObject("attributes")
+
+                var positions: FloatArray? = null
+                var normals: FloatArray? = null
+                var uvs: FloatArray? = null
+                var joints: IntArray? = null
+                var weights: FloatArray? = null
+                var rawIndices: IntArray? = null
+
+                if (dracoExt != null) {
+                    val dracoBvIdx = dracoExt.optInt("bufferView", -1)
+                    val dracoSlice = readBufferViewSlice(dracoBvIdx)
+                    val dracoAttrs = dracoExt.optJSONObject("attributes")
+                    val decoded = if (dracoSlice != null) {
+                        NativeDracoBridge.decodeDracoMesh(
+                            dracoBytes = dracoSlice,
+                            posUniqueId = dracoAttrs?.optInt("POSITION", -1) ?: -1,
+                            normUniqueId = dracoAttrs?.optInt("NORMAL", -1) ?: -1,
+                            uvUniqueId = dracoAttrs?.optInt("TEXCOORD_0", -1) ?: -1,
+                            jointsUniqueId = dracoAttrs?.optInt("JOINTS_0", -1) ?: -1,
+                            weightsUniqueId = dracoAttrs?.optInt("WEIGHTS_0", -1) ?: -1
+                        )
+                    } else {
+                        null
+                    }
+                    if (decoded != null && decoded.positions.size >= 9 && decoded.indices.size >= 3) {
+                        positions = decoded.positions
+                        normals = decoded.normals
+                        uvs = decoded.uvs
+                        joints = decoded.jointIndices
+                        weights = decoded.jointWeights
+                        rawIndices = decoded.indices
+                        dracoDecodedPrimitives++
+                    }
+                }
+
+                if (positions == null && attrs != null) {
+                    val posIdx = attrs.optInt("POSITION", -1)
+                    positions = readAccessorFloats(posIdx, 3)
+                    if (positions != null) {
+                        normals = readAccessorFloats(attrs.optInt("NORMAL", -1), 3)
+                        uvs = readAccessorFloats(attrs.optInt("TEXCOORD_0", -1), 2)
+                        joints = readAccessorInts(attrs.optInt("JOINTS_0", -1), 4)
+                        weights = readAccessorFloats(attrs.optInt("WEIGHTS_0", -1), 4)
+                        rawIndices = readAccessorInts(prim.optInt("indices", -1), 1)
+                    }
+                }
+
                 if (positions == null) {
                     if (primHasDraco) dracoSkippedPrimitives++
                     continue
                 }
                 val vc = positions.size / 3
                 if (vc == 0) continue
-                val normals = readAccessorFloats(attrs.optInt("NORMAL", -1), 3) ?: FloatArray(vc * 3)
-                val uvs = readAccessorFloats(attrs.optInt("TEXCOORD_0", -1), 2) ?: FloatArray(vc * 2)
-                val joints = readAccessorInts(attrs.optInt("JOINTS_0", -1), 4) ?: IntArray(vc * 4)
-                val weights = readAccessorFloats(attrs.optInt("WEIGHTS_0", -1), 4) ?: FloatArray(vc * 4) { idx -> if (idx % 4 == 0) 1f else 0f }
-                val rawIndices = readAccessorInts(prim.optInt("indices", -1), 1) ?: IntArray(vc) { it }
+                val resolvedNormals = normals ?: FloatArray(vc * 3)
+                val resolvedUvs = uvs ?: FloatArray(vc * 2)
+                val resolvedJoints = joints ?: IntArray(vc * 4)
+                val resolvedWeights = weights ?: FloatArray(vc * 4) { idx -> if (idx % 4 == 0) 1f else 0f }
+                val resolvedIndices = rawIndices ?: IntArray(vc) { it }
 
                 val baseV = allVerts.size / 3
                 if (isIdentity) {
                     positions.forEach { allVerts.add(it) }
-                    for (i in 0 until vc * 3) allNorms.add(normals.getOrElse(i) { 0f })
+                    for (i in 0 until vc * 3) allNorms.add(resolvedNormals.getOrElse(i) { 0f })
                 } else {
                     val m0 = worldMat[0]; val m1 = worldMat[1]; val m2 = worldMat[2]
                     val m4 = worldMat[4]; val m5 = worldMat[5]; val m6 = worldMat[6]
@@ -1796,9 +1967,9 @@ object ModelImporter {
                         allVerts.add(m1 * px + m5 * py + m9 * pz + m13)
                         allVerts.add(m2 * px + m6 * py + m10 * pz + m14)
 
-                        val nx = normals.getOrElse(i * 3) { 0f }
-                        val ny = normals.getOrElse(i * 3 + 1) { 0f }
-                        val nz = normals.getOrElse(i * 3 + 2) { 0f }
+                        val nx = resolvedNormals.getOrElse(i * 3) { 0f }
+                        val ny = resolvedNormals.getOrElse(i * 3 + 1) { 0f }
+                        val nz = resolvedNormals.getOrElse(i * 3 + 2) { 0f }
                         if (nx != 0f || ny != 0f || nz != 0f) {
                             val tnx = m0 * nx + m4 * ny + m8 * nz
                             val tny = m1 * nx + m5 * ny + m9 * nz
@@ -1814,13 +1985,13 @@ object ModelImporter {
                         }
                     }
                 }
-                for (i in 0 until vc * 2) allUvs.add(uvs.getOrElse(i) { 0f })
-                for (i in 0 until vc * 4) allJIdx.add(joints.getOrElse(i) { 0 }.coerceIn(0, SkeletonData.MAX_BONES - 1))
-                for (i in 0 until vc * 4) allJWgt.add(weights.getOrElse(i) { if (i % 4 == 0) 1f else 0f })
-                for (t in 0 until rawIndices.size / 3) {
-                    val a = rawIndices[t * 3]
-                    val b = rawIndices[t * 3 + 1]
-                    val c = rawIndices[t * 3 + 2]
+                for (i in 0 until vc * 2) allUvs.add(resolvedUvs.getOrElse(i) { 0f })
+                for (i in 0 until vc * 4) allJIdx.add(resolvedJoints.getOrElse(i) { 0 }.coerceIn(0, SkeletonData.MAX_BONES - 1))
+                for (i in 0 until vc * 4) allJWgt.add(resolvedWeights.getOrElse(i) { if (i % 4 == 0) 1f else 0f })
+                for (t in 0 until resolvedIndices.size / 3) {
+                    val a = resolvedIndices[t * 3]
+                    val b = resolvedIndices[t * 3 + 1]
+                    val c = resolvedIndices[t * 3 + 2]
                     if (a in 0 until vc && b in 0 until vc && c in 0 until vc) {
                         allIndices.add(a + baseV)
                         allIndices.add(b + baseV)
@@ -1829,6 +2000,10 @@ object ModelImporter {
                 }
                 importedPrimitives++
             }
+        }
+
+        if (dracoDecodedPrimitives > 0) {
+            notes += "Decoded $dracoDecodedPrimitives Draco-compressed primitive(s) offline via native Google Draco decoder."
         }
 
         if (allVerts.isEmpty()) {

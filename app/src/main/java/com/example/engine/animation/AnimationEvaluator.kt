@@ -340,24 +340,109 @@ object AnimationEvaluator {
                 }
             }
 
-            // Drive real audio-amplitude AUTO_LIP_SYNC when a timeline audio track is loaded & active
+            // Drive Pro Viseme AUTO_LIP_SYNC (with legacy waveformPeaks fallback) when a timeline audio track is active
             val audio = scene.audioTrack
-            if (audio != null && !audio.muted && audio.driveAutoLipSync && audio.waveformPeaks.isNotEmpty() && audio.durationMs > 0L) {
-                val activeModular = modularClips.lastOrNull { clip ->
-                    val endFrame = clip.startFrame + clip.durationFrames
-                    frame >= clip.startFrame && (clip.loop || frame <= endFrame)
-                }
-                val sel = activeModular?.let { ModularActionEngine.decodeSelection(it.presetId, it.durationFrames) }
-                if (sel == null || sel.speakingMode == SpeakingMode.AUTO_LIP_SYNC) {
-                    val audioSec = (audio.durationMs / 1000f).coerceAtLeast(0.05f)
-                    val normT = (timeSec / audioSec).coerceIn(0f, 1f)
-                    val peakIdx = (normT * (audio.waveformPeaks.size - 1)).toInt().coerceIn(0, audio.waveformPeaks.lastIndex)
-                    val amp = (audio.waveformPeaks[peakIdx] * audio.volume).coerceIn(0f, 1f)
-                    if (timeSec <= audioSec && amp > 0.04f) {
-                        nodeFacialState = nodeFacialState.copy(
-                            mouthOpen = maxOf(nodeFacialState.mouthOpen, (amp * 1.15f).coerceIn(0f, 1f)),
-                            mouthWidth = (0.35f + amp * 0.45f).coerceIn(0f, 1f)
-                        )
+            if (audio != null && !audio.muted && audio.driveAutoLipSync) {
+                val targetId = audio.lipSyncTargetNodeId
+                val isTargeted = targetId == null || targetId == node.id
+                if (isTargeted && (audio.lipSyncFrames.isNotEmpty() || (audio.waveformPeaks.isNotEmpty() && audio.durationMs > 0L))) {
+                    var activeModular: AnimationClipTrack? = null
+                    for (cIdx in modularClips.lastIndex downTo 0) {
+                        val clip = modularClips[cIdx]
+                        val endFrame = clip.startFrame + clip.durationFrames
+                        if (frame >= clip.startFrame && (clip.loop || frame <= endFrame)) {
+                            activeModular = clip
+                            break
+                        }
+                    }
+                    val sel = activeModular?.let { ModularActionEngine.decodeSelection(it.presetId, it.durationFrames) }
+                    if (sel == null || sel.speakingMode == SpeakingMode.AUTO_LIP_SYNC) {
+                        val frames = audio.lipSyncFrames
+                        if (frames.isNotEmpty()) {
+                            val fps = audio.lipSyncSampleRateHz.coerceAtLeast(1)
+                            val audioSec = if (audio.durationMs > 0L) {
+                                (audio.durationMs / 1000f).coerceAtLeast(0.05f)
+                            } else {
+                                (frames.size.toFloat() / fps.toFloat()).coerceAtLeast(0.05f)
+                            }
+                            val fIdx = timeSec * fps.toFloat()
+                            if (timeSec >= 0f && timeSec <= audioSec && fIdx <= frames.lastIndex + 0.5f) {
+                                val i0 = fIdx.toInt().coerceIn(0, frames.lastIndex)
+                                val i1 = (i0 + 1).coerceAtMost(frames.lastIndex)
+                                val frac = (fIdx - i0).coerceIn(0f, 1f)
+                                val f0 = frames[i0]
+                                val f1 = frames[i1]
+
+                                val energy = f0.energy + (f1.energy - f0.energy) * frac
+                                val rawOpen = f0.mouthOpen + (f1.mouthOpen - f0.mouthOpen) * frac
+                                val rawWidth = f0.mouthWidth + (f1.mouthWidth - f0.mouthWidth) * frac
+                                val rawSmile = f0.mouthSmile + (f1.mouthSmile - f0.mouthSmile) * frac
+                                val emphasis = f0.emphasis + (f1.emphasis - f0.emphasis) * frac
+
+                                val vol = audio.volume.coerceIn(0f, 1f)
+                                val gatedEnergy = energy * vol
+                                val noiseGate = audio.lipSyncNoiseGate.coerceIn(0f, 0.5f)
+                                if (gatedEnergy >= noiseGate && rawOpen > 0.005f) {
+                                    val gateFade = ((gatedEnergy - noiseGate) / 0.06f).coerceIn(0f, 1f)
+                                    val sens = audio.lipSyncSensitivity.coerceIn(0.2f, 2.5f)
+                                    val scaledOpen = (rawOpen * vol * sens * gateFade).coerceIn(0f, 1f)
+                                    val finalWidth = (0.96f + (rawWidth - 0.96f) * gateFade).coerceIn(0.45f, 1.45f)
+                                    val finalSmile = (nodeFacialState.mouthSmile + rawSmile * gateFade * 0.7f).coerceIn(-1f, 1f)
+                                    val speechMotionAmp = if (audio.lipSyncSpeechHeadMotion) {
+                                        (emphasis * vol * gateFade).coerceIn(0f, 1f)
+                                    } else {
+                                        0f
+                                    }
+                                    val finalBrowRaise = (nodeFacialState.browRaise + speechMotionAmp * 0.28f).coerceIn(-1f, 1f)
+
+                                    nodeFacialState = nodeFacialState.copy(
+                                        active = true,
+                                        mouthOpen = maxOf(nodeFacialState.mouthOpen, scaledOpen),
+                                        mouthWidth = finalWidth,
+                                        mouthSmile = finalSmile,
+                                        browRaise = finalBrowRaise
+                                    )
+
+                                    if (speechMotionAmp > 0.02f) {
+                                        val bones = node.skeleton?.bones
+                                        if (bones != null) {
+                                            var headBoneId: String? = null
+                                            for (bIdx in bones.indices) {
+                                                val bId = bones[bIdx].id
+                                                if (bId == "head") {
+                                                    headBoneId = bId
+                                                    break
+                                                } else if (headBoneId == null && bId == "neck") {
+                                                    headBoneId = bId
+                                                }
+                                            }
+                                            if (headBoneId != null) {
+                                                val pitchDeg = (kotlin.math.sin(timeSec * 5.2f) * 3.0f + 1.2f) * speechMotionAmp
+                                                val yawDeg = kotlin.math.cos(timeSec * 3.1f) * 1.8f * speechMotionAmp
+                                                val existing = boneRotations[headBoneId] ?: Vec3.ZERO
+                                                boneRotations[headBoneId] = Vec3(
+                                                    existing.x + pitchDeg,
+                                                    existing.y + yawDeg,
+                                                    existing.z
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        } else if (audio.waveformPeaks.isNotEmpty() && audio.durationMs > 0L) {
+                            // Legacy waveformPeaks-only fallback for older saved scenes & backward compatibility
+                            val audioSec = (audio.durationMs / 1000f).coerceAtLeast(0.05f)
+                            val normT = (timeSec / audioSec).coerceIn(0f, 1f)
+                            val peakIdx = (normT * (audio.waveformPeaks.size - 1)).toInt().coerceIn(0, audio.waveformPeaks.lastIndex)
+                            val amp = (audio.waveformPeaks[peakIdx] * audio.volume).coerceIn(0f, 1f)
+                            if (timeSec <= audioSec && amp > 0.04f) {
+                                nodeFacialState = nodeFacialState.copy(
+                                    mouthOpen = maxOf(nodeFacialState.mouthOpen, (amp * 1.15f).coerceIn(0f, 1f)),
+                                    mouthWidth = (0.35f + amp * 0.45f).coerceIn(0f, 1f)
+                                )
+                            }
+                        }
                     }
                 }
             }

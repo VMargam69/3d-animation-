@@ -1,11 +1,15 @@
 package com.example.data
 
+import com.example.engine.audio.LipSyncFrame
+import com.example.engine.audio.LipSyncViseme
 import com.example.engine.model.AnimationClipTrack
 import com.example.engine.model.AudioTrackData
 import com.example.engine.model.BackdropPreset
 import com.example.engine.model.BoneNode
+import com.example.engine.model.CameraCutMarker
 import com.example.engine.model.CameraData
 import com.example.engine.model.CameraPreset
+import com.example.engine.model.CameraShakePreset
 import com.example.engine.model.ChromaKeyMode
 import com.example.engine.model.CullMode
 import com.example.engine.model.InterpolationType
@@ -19,6 +23,8 @@ import com.example.engine.model.MeshData
 import com.example.engine.model.NodeType
 import com.example.engine.model.PhysicsBodyData
 import com.example.engine.model.PhysicsBodyType
+import com.example.engine.physics.ClothPreset
+import com.example.engine.physics.ClothSimConfig
 import com.example.engine.model.PrimitiveKind
 import com.example.engine.model.SceneDocument
 import com.example.engine.model.SceneNode
@@ -64,6 +70,24 @@ object SceneSerializer {
                     put("muted", audio.muted)
                     put("driveAutoLipSync", audio.driveAutoLipSync)
                     put("waveformPeaks", JSONArray(audio.waveformPeaks.map { safeDouble(it) }))
+                    put("lipSyncSampleRateHz", audio.lipSyncSampleRateHz)
+                    put("lipSyncSensitivity", safeDouble(audio.lipSyncSensitivity, 1.0))
+                    put("lipSyncNoiseGate", safeDouble(audio.lipSyncNoiseGate, 0.08))
+                    if (audio.lipSyncTargetNodeId != null) put("lipSyncTargetNodeId", audio.lipSyncTargetNodeId)
+                    put("lipSyncSpeechHeadMotion", audio.lipSyncSpeechHeadMotion)
+                    if (audio.lipSyncFrames.isNotEmpty()) {
+                        val packed = FloatArray(audio.lipSyncFrames.size * 6)
+                        audio.lipSyncFrames.forEachIndexed { idx, lf ->
+                            val base = idx * 6
+                            packed[base] = lf.viseme.ordinal.toFloat()
+                            packed[base + 1] = lf.energy
+                            packed[base + 2] = lf.mouthOpen
+                            packed[base + 3] = lf.mouthWidth
+                            packed[base + 4] = lf.mouthSmile
+                            packed[base + 5] = lf.emphasis
+                        }
+                        put("lipSyncPacked", encodeFloats(packed))
+                    }
                 })
             }
             put("ambientColor", doc.ambientColor)
@@ -117,6 +141,17 @@ object SceneSerializer {
                             put("loop", clip.loop)
                             put("enabled", clip.enabled)
                             put("colorHex", clip.colorHex)
+                        })
+                    }
+                })
+                put("cameraCuts", JSONArray().apply {
+                    doc.timeline.cameraCuts.forEach { cut ->
+                        put(JSONObject().apply {
+                            put("id", cut.id)
+                            put("frame", cut.frame)
+                            put("cameraNodeId", cut.cameraNodeId)
+                            put("blendFrames", cut.blendFrames)
+                            put("label", cut.label)
                         })
                     }
                 })
@@ -192,6 +227,22 @@ object SceneSerializer {
                     )
                 }
             }
+            val cameraCuts = mutableListOf<CameraCutMarker>()
+            tlObj.optJSONArray("cameraCuts")?.let { arr ->
+                for (i in 0 until arr.length()) {
+                    val o = arr.getJSONObject(i)
+                    val camId = o.optString("cameraNodeId")
+                    if (camId.isNotEmpty()) {
+                        cameraCuts += CameraCutMarker(
+                            id = o.optString("id").takeIf { it.isNotEmpty() } ?: java.util.UUID.randomUUID().toString(),
+                            frame = o.optInt("frame", 0).coerceAtLeast(0),
+                            cameraNodeId = camId,
+                            blendFrames = o.optInt("blendFrames", 0).coerceIn(0, 120),
+                            label = o.optString("label", "")
+                        )
+                    }
+                }
+            }
             TimelineState(
                 fps = tlObj.optInt("fps", 30),
                 totalFrames = tlObj.optInt("totalFrames", 150),
@@ -203,7 +254,8 @@ object SceneSerializer {
                 keyframes = kfs,
                 clips = clips,
                 hiddenTrackNodeIds = hiddenSet,
-                lockedTrackNodeIds = lockedSet
+                lockedTrackNodeIds = lockedSet,
+                cameraCuts = cameraCuts
             )
         } else TimelineState()
 
@@ -236,6 +288,25 @@ object SceneSerializer {
             audioObj.optJSONArray("waveformPeaks")?.let { arr ->
                 for (i in 0 until arr.length()) peaks += arr.optDouble(i, 0.0).toFloat()
             }
+            val lipSyncFrames = mutableListOf<LipSyncFrame>()
+            val packedStr = optNullableString(audioObj, "lipSyncPacked")
+            if (packedStr != null) {
+                val packed = decodeFloats(packedStr)
+                val visemes = LipSyncViseme.entries
+                val count = packed.size / 6
+                for (i in 0 until count) {
+                    val base = i * 6
+                    val vOrd = packed[base].toInt().coerceIn(0, visemes.lastIndex)
+                    lipSyncFrames += LipSyncFrame(
+                        viseme = visemes[vOrd],
+                        energy = packed[base + 1].coerceIn(0f, 1f),
+                        mouthOpen = packed[base + 2].coerceIn(0f, 1f),
+                        mouthWidth = packed[base + 3].coerceIn(0.45f, 1.45f),
+                        mouthSmile = packed[base + 4].coerceIn(-1f, 1f),
+                        emphasis = packed[base + 5].coerceIn(0f, 1f)
+                    )
+                }
+            }
             AudioTrackData(
                 uri = optNullableString(audioObj, "uri"),
                 localCachePath = optNullableString(audioObj, "localCachePath"),
@@ -244,7 +315,13 @@ object SceneSerializer {
                 volume = audioObj.optDouble("volume", 1.0).toFloat(),
                 muted = audioObj.optBoolean("muted", false),
                 driveAutoLipSync = audioObj.optBoolean("driveAutoLipSync", true),
-                waveformPeaks = peaks
+                waveformPeaks = peaks,
+                lipSyncFrames = lipSyncFrames,
+                lipSyncSampleRateHz = audioObj.optInt("lipSyncSampleRateHz", 30).coerceIn(10, 60),
+                lipSyncSensitivity = audioObj.optDouble("lipSyncSensitivity", 1.0).toFloat().coerceIn(0.2f, 2.5f),
+                lipSyncNoiseGate = audioObj.optDouble("lipSyncNoiseGate", 0.08).toFloat().coerceIn(0f, 0.5f),
+                lipSyncTargetNodeId = optNullableString(audioObj, "lipSyncTargetNodeId"),
+                lipSyncSpeechHeadMotion = audioObj.optBoolean("lipSyncSpeechHeadMotion", true)
             )
         } else null
 
@@ -348,6 +425,13 @@ object SceneSerializer {
                 put("nearClip", safeDouble(c.nearClip, 0.1))
                 put("farClip", safeDouble(c.farClip, 120.0))
                 put("isActive", c.isActive)
+                if (c.lookAtTargetNodeId != null) put("lookAtTargetNodeId", c.lookAtTargetNodeId)
+                put("lookAtHeightOffset", safeDouble(c.lookAtHeightOffset, 1.15))
+                put("followTargetOffset", c.followTargetOffset)
+                put("shakePreset", c.shakePreset.name)
+                put("shakeIntensity", safeDouble(c.shakeIntensity, 0.0))
+                put("shakeFrequency", safeDouble(c.shakeFrequency, 6.0))
+                put("dutchRollDeg", safeDouble(c.dutchRollDeg, 0.0))
             })
         }
         node.textData?.let { td ->
@@ -380,6 +464,19 @@ object SceneSerializer {
                 put("friction", safeDouble(ph.friction, 0.35))
                 put("gravityScale", safeDouble(ph.gravityScale, 1.0))
                 put("initialVelocity", vec3ToJson(ph.initialVelocity))
+            })
+        }
+        node.cloth?.let { cl ->
+            put("cloth", JSONObject().apply {
+                put("preset", cl.preset.name)
+                put("windDirection", vec3ToJson(cl.windDirection))
+                put("windStrength", safeDouble(cl.windStrength, 3.5))
+                put("gustFrequency", safeDouble(cl.gustFrequency, 2.2))
+                put("gravityY", safeDouble(cl.gravityY, -9.81))
+                put("damping", safeDouble(cl.damping, 0.985))
+                put("iterations", cl.iterations)
+                put("cols", cl.cols)
+                put("rows", cl.rows)
             })
         }
     }
@@ -474,7 +571,16 @@ object SceneSerializer {
                 fov = camObj.optDouble("fov", 45.0).toFloat(),
                 nearClip = camObj.optDouble("nearClip", 0.1).toFloat(),
                 farClip = camObj.optDouble("farClip", 120.0).toFloat(),
-                isActive = camObj.optBoolean("isActive", true)
+                isActive = camObj.optBoolean("isActive", true),
+                lookAtTargetNodeId = optNullableString(camObj, "lookAtTargetNodeId"),
+                lookAtHeightOffset = camObj.optDouble("lookAtHeightOffset", 1.15).toFloat().coerceIn(-5f, 10f),
+                followTargetOffset = camObj.optBoolean("followTargetOffset", false),
+                shakePreset = runCatching {
+                    CameraShakePreset.valueOf(camObj.optString("shakePreset", CameraShakePreset.NONE.name))
+                }.getOrDefault(CameraShakePreset.NONE),
+                shakeIntensity = camObj.optDouble("shakeIntensity", 0.0).toFloat().coerceIn(0f, 1f),
+                shakeFrequency = camObj.optDouble("shakeFrequency", 6.0).toFloat().coerceIn(1f, 20f),
+                dutchRollDeg = camObj.optDouble("dutchRollDeg", 0.0).toFloat().coerceIn(-35f, 35f)
             )
         } else null
 
@@ -516,6 +622,21 @@ object SceneSerializer {
             )
         } else null
 
+        val clothObj = o.optJSONObject("cloth")
+        val cloth = if (clothObj != null) {
+            ClothSimConfig(
+                preset = runCatching { ClothPreset.valueOf(clothObj.optString("preset", "FLAG")) }.getOrDefault(ClothPreset.FLAG),
+                windDirection = jsonToVec3(clothObj.optJSONArray("windDirection"), Vec3(1f, 0.1f, 0.25f)),
+                windStrength = clothObj.optDouble("windStrength", 3.5).toFloat(),
+                gustFrequency = clothObj.optDouble("gustFrequency", 2.2).toFloat(),
+                gravityY = clothObj.optDouble("gravityY", -9.81).toFloat(),
+                damping = clothObj.optDouble("damping", 0.985).toFloat(),
+                iterations = clothObj.optInt("iterations", 4),
+                cols = clothObj.optInt("cols", 12),
+                rows = clothObj.optInt("rows", 10)
+            )
+        } else null
+
         return SceneNode(
             id = o.optString("id"),
             parentId = optNullableString(o, "parentId"),
@@ -535,6 +656,7 @@ object SceneSerializer {
             textData = textData,
             mediaPlane = mediaPlane,
             physics = physics,
+            cloth = cloth,
             categoryTag = o.optString("categoryTag", "CUSTOM"),
             sourceFormat = optNullableString(o, "sourceFormat")
         )

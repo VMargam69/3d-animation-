@@ -27,6 +27,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.Archive
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.DriveFileRenameOutline
@@ -36,6 +37,7 @@ import androidx.compose.material.icons.automirrored.rounded.HelpOutline
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Restore
+import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.ViewInAr
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -98,6 +100,8 @@ fun ProjectsHubScreen(
     onDeleteProject: (String) -> Unit,
     onImportBlenderFile: () -> Unit,
     onOpenBlenderGuide: () -> Unit,
+    onImportDraftRigProject: () -> Unit = {},
+    onExportDraftRigProject: (String) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     var showNewDialog by remember { mutableStateOf(false) }
@@ -208,24 +212,51 @@ fun ProjectsHubScreen(
                                 }
                             }
 
-                            OutlinedButton(
-                                onClick = onImportBlenderFile,
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .height(44.dp)
-                                    .testTag("hub_import_blender_button"),
-                                shape = RoundedCornerShape(10.dp),
-                                border = BorderStroke(1.dp, HairlineBorder)
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
                             ) {
-                                Icon(Icons.Rounded.FileUpload, contentDescription = null, tint = StudioCyan, modifier = Modifier.size(18.dp))
-                                Spacer(Modifier.width(8.dp))
-                                Text(
-                                    "Import 3D Model (.glb • .obj • .fbx • .stl • .zip)",
-                                    color = TextPrimary,
-                                    style = MaterialTheme.typography.labelMedium,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
+                                OutlinedButton(
+                                    onClick = onImportBlenderFile,
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .height(48.dp)
+                                        .testTag("hub_import_blender_button"),
+                                    shape = RoundedCornerShape(10.dp),
+                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+                                    border = BorderStroke(1.dp, HairlineBorder)
+                                ) {
+                                    Icon(Icons.Rounded.FileUpload, contentDescription = null, tint = StudioCyan, modifier = Modifier.size(18.dp))
+                                    Spacer(Modifier.width(6.dp))
+                                    Text(
+                                        "Import 3D Model",
+                                        color = TextPrimary,
+                                        style = MaterialTheme.typography.labelMedium,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+
+                                OutlinedButton(
+                                    onClick = onImportDraftRigProject,
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .height(48.dp)
+                                        .testTag("hub_import_draftrig_button"),
+                                    shape = RoundedCornerShape(10.dp),
+                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+                                    border = BorderStroke(1.dp, StudioCyan.copy(alpha = 0.55f))
+                                ) {
+                                    Icon(Icons.Rounded.Archive, contentDescription = null, tint = StudioCyan, modifier = Modifier.size(18.dp))
+                                    Spacer(Modifier.width(6.dp))
+                                    Text(
+                                        "Import .draftrig",
+                                        color = TextPrimary,
+                                        style = MaterialTheme.typography.labelMedium,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
                             }
                         }
                     }
@@ -329,6 +360,7 @@ fun ProjectsHubScreen(
                             renameText = project.name
                         },
                         onDuplicate = { onDuplicateProject(project.id) },
+                        onExportDraftRig = { onExportDraftRigProject(project.id) },
                         onDelete = { onDeleteProject(project.id) }
                     )
                 }
@@ -477,6 +509,7 @@ private fun ProjectCard(
     onRecover: () -> Unit,
     onRename: () -> Unit,
     onDuplicate: () -> Unit,
+    onExportDraftRig: () -> Unit,
     onDelete: () -> Unit
 ) {
     var menuExpanded by remember { mutableStateOf(false) }
@@ -608,6 +641,12 @@ private fun ProjectCard(
                             text = { Text("Duplicate", color = TextPrimary) },
                             leadingIcon = { Icon(Icons.Rounded.ContentCopy, null, tint = TextSecondary) },
                             onClick = { menuExpanded = false; onDuplicate() }
+                        )
+                        DropdownMenuItem(
+                            text = { Text("Export .draftrig", color = StudioCyan) },
+                            leadingIcon = { Icon(Icons.Rounded.Share, null, tint = StudioCyan) },
+                            onClick = { menuExpanded = false; onExportDraftRig() },
+                            modifier = Modifier.testTag("export_draftrig_${project.id}")
                         )
                         DropdownMenuItem(
                             text = { Text("Delete", color = DangerRed) },

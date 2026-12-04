@@ -5,6 +5,7 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.media.MediaCodec
 import android.media.MediaCodecInfo
+import android.media.MediaCodecList
 import android.media.MediaFormat
 import android.media.MediaMuxer
 import android.net.Uri
@@ -61,11 +62,26 @@ data class VideoExportRequest(
     val cinemaTone: Boolean = RenderAlgorithmMode.CINEMA_PRO.cinemaToneDefault
 )
 
+internal data class EncoderAttemptSpec(
+    val tier: Int,
+    val label: String,
+    val mimeType: String,
+    val explicitCodecName: String?,
+    val targetWidth: Int,
+    val targetHeight: Int,
+    val fps: Int,
+    val require16Aligned: Boolean,
+    val conservativeFlagsOnly: Boolean,
+    val maxBitrateCap: Int? = null
+)
+
 object VideoExporter {
 
     private const val EGL_RECORDABLE_ANDROID = 0x3142
     private const val EGL_OPENGL_ES3_BIT_KHR = 0x0040
     private const val EOS_DRAIN_TIMEOUT_MS = 5_500L
+    internal const val SOFTWARE_AVC_CODEC_C2 = "c2.android.avc.encoder"
+    internal const val SOFTWARE_AVC_CODEC_OMX = "OMX.google.h264.encoder"
 
     /**
      * Resolves the internal SSAA supersampling multiplier from the chosen Render Algorithm and Quality tier.
@@ -130,6 +146,97 @@ object VideoExporter {
     }
 
     /**
+     * Builds the deterministic 4-tier Hardware -> Software H.264 encoder fallback plan:
+     * - Tier 1: Default hardware encoder at requested codec/resolution (aspect-preserving alignment).
+     * - Tier 2: Default hardware H.264 (`video/avc`) with strict 16-aligned dimensions & conservative CBR/baseline-safe flags.
+     * - Tier 3: Explicit Android Software H.264 (`c2.android.avc.encoder`) with strict 16-aligned dimensions & safe bitrate.
+     * - Tier 4 (Emergency Guarantee): Explicit Software H.264 (`c2.android.avc.encoder` -> `OMX.google.h264.encoder`)
+     *   clamped to 16-aligned 720p @ 30fps so budget MediaTek/Unisoc phones always finish exporting a valid MP4.
+     */
+    internal fun buildEncoderFallbackPlan(
+        request: VideoExportRequest,
+        fps: Int
+    ): List<EncoderAttemptSpec> {
+        val safeFps = fps.coerceIn(15, 60)
+        val reqW = request.resolution.width.coerceIn(256, 3840)
+        val reqH = request.resolution.height.coerceIn(256, 3840)
+        val isHighRes = reqW >= 2560 || reqH >= 2560
+
+        val primaryMime = when (request.videoCodec) {
+            VideoCodec.HEVC_H265 -> MediaFormat.MIMETYPE_VIDEO_HEVC
+            VideoCodec.H264_HIGH -> MediaFormat.MIMETYPE_VIDEO_AVC
+            VideoCodec.AUTO -> if (isHighRes) MediaFormat.MIMETYPE_VIDEO_HEVC else MediaFormat.MIMETYPE_VIDEO_AVC
+        }
+
+        val (aligned16W, aligned16H) = computeAspectPreservingDimensions(reqW, reqH, 16, 16)
+        val (emergMaxW, emergMaxH) = if (reqW >= reqH) 1280 to 720 else 720 to 1280
+        val (emergW, emergH) = computeClampedAspectDimensions(reqW, reqH, emergMaxW, emergMaxH, 16, 16)
+        val emergFps = safeFps.coerceAtMost(30)
+
+        return listOf(
+            EncoderAttemptSpec(
+                tier = 1,
+                label = "Tier 1: Hardware Default ($primaryMime)",
+                mimeType = primaryMime,
+                explicitCodecName = null,
+                targetWidth = reqW,
+                targetHeight = reqH,
+                fps = safeFps,
+                require16Aligned = false,
+                conservativeFlagsOnly = false
+            ),
+            EncoderAttemptSpec(
+                tier = 2,
+                label = "Tier 2: Hardware H.264 16-Aligned Conservative",
+                mimeType = MediaFormat.MIMETYPE_VIDEO_AVC,
+                explicitCodecName = null,
+                targetWidth = aligned16W,
+                targetHeight = aligned16H,
+                fps = safeFps,
+                require16Aligned = true,
+                conservativeFlagsOnly = true,
+                maxBitrateCap = 24_000_000
+            ),
+            EncoderAttemptSpec(
+                tier = 3,
+                label = "Tier 3: Software H.264 ($SOFTWARE_AVC_CODEC_C2) 16-Aligned",
+                mimeType = MediaFormat.MIMETYPE_VIDEO_AVC,
+                explicitCodecName = SOFTWARE_AVC_CODEC_C2,
+                targetWidth = aligned16W,
+                targetHeight = aligned16H,
+                fps = safeFps,
+                require16Aligned = true,
+                conservativeFlagsOnly = true,
+                maxBitrateCap = 12_000_000
+            ),
+            EncoderAttemptSpec(
+                tier = 4,
+                label = "Tier 4: Emergency Software H.264 ($SOFTWARE_AVC_CODEC_C2) 720p/30fps",
+                mimeType = MediaFormat.MIMETYPE_VIDEO_AVC,
+                explicitCodecName = SOFTWARE_AVC_CODEC_C2,
+                targetWidth = emergW,
+                targetHeight = emergH,
+                fps = emergFps,
+                require16Aligned = true,
+                conservativeFlagsOnly = true,
+                maxBitrateCap = 6_000_000
+            ),
+            EncoderAttemptSpec(
+                tier = 4,
+                label = "Tier 4: Emergency Legacy Software H.264 ($SOFTWARE_AVC_CODEC_OMX) 720p/30fps",
+                mimeType = MediaFormat.MIMETYPE_VIDEO_AVC,
+                explicitCodecName = SOFTWARE_AVC_CODEC_OMX,
+                targetWidth = emergW,
+                targetHeight = emergH,
+                fps = emergFps,
+                require16Aligned = true,
+                conservativeFlagsOnly = true,
+                maxBitrateCap = 6_000_000
+            )
+        )
+    }
+
+    /**
      * Computes a razor-sharp, macroblock-free target bitrate tuned per resolution (480p/720p/1080p/2K/4K),
      * frame rate (24/30/60 FPS), quality tier, and codec (H.264 High vs H.265 HEVC), clamped to hardware limits.
      */
@@ -173,6 +280,11 @@ object VideoExporter {
             val muxedTempFile = File(context.cacheDir, "export_mux_${System.currentTimeMillis()}.mp4")
             try {
                 val (encoder, configuredFormat) = createAndConfigureBestEncoder(request, fps)
+                val effectiveFps = if (configuredFormat.containsKey(MediaFormat.KEY_FRAME_RATE)) {
+                    configuredFormat.getInteger(MediaFormat.KEY_FRAME_RATE).coerceIn(15, 60)
+                } else {
+                    fps
+                }
                 var inputSurface: Surface? = null
                 var muxer: MediaMuxer? = null
                 var eglDisplay: EGLDisplay = EGL14.EGL_NO_DISPLAY
@@ -263,7 +375,7 @@ object VideoExporter {
                         showSkeleton = false,
                         showGizmo = false
                     )
-                    val nsPerFrame = 1_000_000_000L / fps
+                    val nsPerFrame = 1_000_000_000L / effectiveFps
 
                     for (i in 0 until totalFrames) {
                         coroutineContext.ensureActive()
@@ -293,7 +405,7 @@ object VideoExporter {
                 }
 
                 // Optionally mux AAC audio track into exported MP4 when Timeline Audio is active
-                val totalDurationUs = (totalFrames.toLong() * 1_000_000L) / fps.coerceAtLeast(1)
+                val totalDurationUs = (totalFrames.toLong() * 1_000_000L) / effectiveFps.coerceAtLeast(1)
                 val finalFile = if (TimelineAudioManager.tryMuxAudioIntoMp4(tempFile, scene.audioTrack, muxedTempFile, totalDurationUs)) {
                     muxedTempFile
                 } else {
@@ -498,82 +610,154 @@ object VideoExporter {
     }
 
     /**
-     * Selects the optimal hardware video encoder (H.265 HEVC Main Profile or H.264 High Profile)
-     * for the requested resolution (720p / 1080p / 2K / 4K UHD) with graceful multi-tier fallback.
+     * Queries `MediaCodecList(REGULAR_CODECS)` for available encoder names supporting the given MIME type.
+     * Returns `null` if the platform codec list cannot be queried (allowing callers to still attempt creation).
+     */
+    private fun queryAvailableEncoderNames(mimeType: String): Set<String>? = runCatching {
+        MediaCodecList(MediaCodecList.REGULAR_CODECS).codecInfos
+            .asSequence()
+            .filter { info ->
+                info.isEncoder && info.supportedTypes.any { it.equals(mimeType, ignoreCase = true) }
+            }
+            .map { it.name.lowercase(Locale.US) }
+            .toSet()
+    }.getOrNull()
+
+    /**
+     * Selects the optimal video encoder using the deterministic 4-tier Hardware -> Software H.264 fallback plan
+     * (`buildEncoderFallbackPlan`), releasing any failed [MediaCodec] immediately so native codec slots never leak.
      */
     private fun createAndConfigureBestEncoder(
         request: VideoExportRequest,
         fps: Int
     ): Pair<MediaCodec, MediaFormat> {
-        val isHighRes = request.resolution.width >= 2560 || request.resolution.height >= 2560
-        val preferredMimes = when (request.videoCodec) {
-            VideoCodec.HEVC_H265 -> listOf(MediaFormat.MIMETYPE_VIDEO_HEVC, MediaFormat.MIMETYPE_VIDEO_AVC)
-            VideoCodec.H264_HIGH -> listOf(MediaFormat.MIMETYPE_VIDEO_AVC, MediaFormat.MIMETYPE_VIDEO_HEVC)
-            VideoCodec.AUTO -> if (isHighRes) {
-                listOf(MediaFormat.MIMETYPE_VIDEO_HEVC, MediaFormat.MIMETYPE_VIDEO_AVC)
-            } else {
-                listOf(MediaFormat.MIMETYPE_VIDEO_AVC, MediaFormat.MIMETYPE_VIDEO_HEVC)
-            }
-        }
-
+        val plan = buildEncoderFallbackPlan(request, fps)
+        val availableAvcEncoders = queryAvailableEncoderNames(MediaFormat.MIMETYPE_VIDEO_AVC)
         var lastError: Throwable? = null
-        for (mime in preferredMimes) {
+
+        for (attempt in plan) {
+            if (attempt.explicitCodecName != null &&
+                availableAvcEncoders != null &&
+                attempt.explicitCodecName.lowercase(Locale.US) !in availableAvcEncoders
+            ) {
+                continue
+            }
+
             var encoder: MediaCodec? = null
             try {
-                encoder = MediaCodec.createEncoderByType(mime)
-                val isHevc = mime == MediaFormat.MIMETYPE_VIDEO_HEVC
-                val codecCaps = runCatching { encoder.codecInfo.getCapabilitiesForType(mime) }.getOrNull()
+                encoder = if (attempt.explicitCodecName != null) {
+                    MediaCodec.createByCodecName(attempt.explicitCodecName)
+                } else {
+                    MediaCodec.createEncoderByType(attempt.mimeType)
+                }
+                val isHevc = attempt.mimeType == MediaFormat.MIMETYPE_VIDEO_HEVC
+                val codecCaps = runCatching { encoder.codecInfo.getCapabilitiesForType(attempt.mimeType) }.getOrNull()
                 val videoCaps = codecCaps?.videoCapabilities
                 val encCaps = codecCaps?.encoderCapabilities
 
-                // If user asked for 4K/2K in H.264 but this device's H.264 encoder caps below target while HEVC is next, skip to HEVC
-                if (!isHevc && isHighRes && preferredMimes.size > 1 && videoCaps != null &&
-                    !videoCaps.isSizeSupported(request.resolution.width, request.resolution.height) &&
-                    request.videoCodec == VideoCodec.AUTO
-                ) {
-                    runCatching { encoder.release() }
-                    continue
+                val wAlign = if (attempt.require16Aligned) {
+                    16
+                } else {
+                    videoCaps?.widthAlignment?.coerceIn(2, 16) ?: 2
                 }
-
-                val wAlign = videoCaps?.widthAlignment?.coerceIn(2, 16) ?: 2
-                val hAlign = videoCaps?.heightAlignment?.coerceIn(2, 16) ?: 2
+                val hAlign = if (attempt.require16Aligned) {
+                    16
+                } else {
+                    videoCaps?.heightAlignment?.coerceIn(2, 16) ?: 2
+                }
                 val maxCodecW = videoCaps?.supportedWidths?.upper ?: 3840
                 val maxCodecH = videoCaps?.supportedHeights?.upper ?: 2160
                 val (width, height) = computeClampedAspectDimensions(
-                    reqWidth = request.resolution.width,
-                    reqHeight = request.resolution.height,
+                    reqWidth = attempt.targetWidth,
+                    reqHeight = attempt.targetHeight,
                     maxCodecW = maxCodecW,
                     maxCodecH = maxCodecH,
                     widthAlignment = wAlign,
                     heightAlignment = hAlign
                 )
 
-                val maxSupportedBitrate = videoCaps?.bitrateRange?.upper ?: 100_000_000
+                val codecMaxBitrate = videoCaps?.bitrateRange?.upper ?: 100_000_000
+                val effectiveMaxBitrate = attempt.maxBitrateCap?.let { minOf(it, codecMaxBitrate) } ?: codecMaxBitrate
                 val targetBitrate = computeTargetExportBitrate(
                     width = width,
                     height = height,
-                    fps = fps,
+                    fps = attempt.fps,
                     quality = request.quality,
-                    maxSupportedBitrate = maxSupportedBitrate,
+                    maxSupportedBitrate = effectiveMaxBitrate,
                     isHevc = isHevc
                 )
-                val maxComplexity = encCaps?.complexityRange?.upper
-                val configuredFormat = configureEncoderWithProfileFallback(
-                    encoder = encoder,
-                    mime = mime,
-                    width = width,
-                    height = height,
-                    fps = fps,
-                    bitrate = targetBitrate,
-                    maxComplexity = maxComplexity
-                )
+
+                val configuredFormat = if (attempt.conservativeFlagsOnly) {
+                    configureConservativeEncoder(
+                        encoder = encoder,
+                        mime = attempt.mimeType,
+                        width = width,
+                        height = height,
+                        fps = attempt.fps,
+                        bitrate = targetBitrate
+                    )
+                } else {
+                    configureEncoderWithProfileFallback(
+                        encoder = encoder,
+                        mime = attempt.mimeType,
+                        width = width,
+                        height = height,
+                        fps = attempt.fps,
+                        bitrate = targetBitrate,
+                        maxComplexity = encCaps?.complexityRange?.upper
+                    )
+                }
                 return encoder to configuredFormat
             } catch (t: Throwable) {
                 lastError = t
                 runCatching { encoder?.release() }
             }
         }
-        throw lastError ?: IllegalStateException("Unable to configure hardware video encoder on this device")
+        throw lastError ?: IllegalStateException("Unable to configure hardware or software video encoder on this device")
+    }
+
+    /**
+     * Conservative baseline-safe H.264 configuration (no `KEY_COMPLEXITY`, no `KEY_PROFILE`/`KEY_LEVEL` override)
+     * with strict 16-aligned dimensions for budget hardware and software encoders (`c2.android.avc.encoder`,
+     * `OMX.google.h264.encoder`).
+     */
+    private fun configureConservativeEncoder(
+        encoder: MediaCodec,
+        mime: String,
+        width: Int,
+        height: Int,
+        fps: Int,
+        bitrate: Int
+    ): MediaFormat {
+        val (safeW, safeH) = computeAspectPreservingDimensions(width, height, 16, 16)
+
+        fun buildConservativeFormat(useCbr: Boolean): MediaFormat =
+            MediaFormat.createVideoFormat(mime, safeW, safeH).apply {
+                setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)
+                setInteger(MediaFormat.KEY_BIT_RATE, bitrate)
+                setInteger(MediaFormat.KEY_FRAME_RATE, fps)
+                setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1)
+                if (useCbr) {
+                    setInteger(MediaFormat.KEY_BITRATE_MODE, MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_CBR)
+                }
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    setInteger(MediaFormat.KEY_MAX_B_FRAMES, 0)
+                }
+            }
+
+        val attempts = listOf(true, false)
+        var lastErr: Exception? = null
+        for (useCbr in attempts) {
+            val fmt = buildConservativeFormat(useCbr)
+            try {
+                encoder.configure(fmt, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
+                return fmt
+            } catch (e: Exception) {
+                lastErr = e
+                runCatching { encoder.reset() }
+            }
+        }
+        throw lastErr ?: IllegalStateException("Conservative H.264 encoder configuration failed")
     }
 
     private fun configureEncoderWithProfileFallback(

@@ -1,10 +1,10 @@
 package com.example.viewmodel
 
 import android.app.Application
-import android.content.ComponentCallbacks2
 import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.data.DraftRigProjectPackager
 import com.example.data.LibraryAssetEntity
 import com.example.data.ProjectEntity
 import com.example.data.SavedMaterialEntity
@@ -19,21 +19,21 @@ import com.example.engine.gl.GizmoAxisHit
 import com.example.engine.gl.SceneViewportPicker
 import com.example.engine.gl.SkyEnvironmentManager
 import com.example.engine.gl.ViewportCameraMath
-import com.example.engine.io.GlbExporter
 import com.example.engine.io.MediaPlaneManager
 import com.example.engine.io.ModelImporter
-import com.example.engine.io.VideoExportRequest
-import com.example.engine.io.VideoExporter
 import com.example.engine.model.AnimationClipTrack
 import com.example.engine.model.AssetCategory
 import com.example.engine.model.BackdropPreset
 import com.example.engine.model.BoneNode
+import com.example.engine.model.CameraCutMarker
 import com.example.engine.model.CameraData
 import com.example.engine.model.CameraPreset
+import com.example.engine.model.CameraShakePreset
 import com.example.engine.model.CharacterBuildSpec
 import com.example.engine.model.CharacterCategory
 import com.example.engine.model.CharacterMeshBuilder
 import com.example.engine.model.ChromaKeyMode
+import com.example.engine.model.CullMode
 import com.example.engine.model.EditSubMode
 import com.example.engine.model.EditorMode
 import com.example.engine.model.Environment3DFactory
@@ -73,6 +73,9 @@ import com.example.engine.model.TransformTool
 import com.example.engine.model.Vec3
 import com.example.engine.model.VideoCodec
 import com.example.engine.model.ViewportCameraState
+import com.example.engine.physics.ClothPhysicsSolver
+import com.example.engine.physics.ClothPreset
+import com.example.engine.physics.ClothSimConfig
 import com.example.engine.physics.RigidBodyPhysicsEngine
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -84,13 +87,10 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
-import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.UUID
-import kotlin.math.cos
-import kotlin.math.sin
 
 class StudioAppViewModel(application: Application) : AndroidViewModel(application) {
     private val repository = StudioRepository(application)
@@ -111,26 +111,38 @@ class StudioAppViewModel(application: Application) : AndroidViewModel(applicatio
     val uiState: StateFlow<StudioUiState> = _uiState.asStateFlow()
 
     companion object {
-        const val MAX_UNDO_STEPS = 25
-        private const val MODERATE_TRIM_UNDO_LIMIT = 8
-        private const val CRITICAL_TRIM_UNDO_LIMIT = 3
+        const val MAX_UNDO_STEPS = HistoryController.MAX_UNDO_STEPS
     }
 
-    private val undoStack = ArrayDeque<SceneDocument>()
-    private val redoStack = ArrayDeque<SceneDocument>()
+    private val historyController = HistoryController()
 
     internal val undoStackSize: Int
-        get() = undoStack.size
+        get() = historyController.undoStackSize
 
     internal val redoStackSize: Int
-        get() = redoStack.size
-    private var playbackJob: Job? = null
-    private var turntableJob: Job? = null
+        get() = historyController.redoStackSize
+
     private var autosaveJob: Job? = null
-    private var exportJob: Job? = null
     private var modularPreviewSnapshot: SceneDocument? = null
     private var fullBodyPreviewSnapshot: SceneDocument? = null
     private val audioManager = TimelineAudioManager()
+
+    private val timelineController = TimelineController(
+        scope = viewModelScope,
+        uiState = _uiState,
+        onOrbitTurntable = { dy, dp -> orbitCamera(dy, dp) },
+        onSyncAudio = { track, ms, playing -> audioManager.prepareAndSync(track, ms, isPlaying = playing) },
+        onPauseAudio = { audioManager.pause() },
+        onNotify = { msg -> notify(msg) }
+    )
+
+    private val exportController = ExportController(
+        application = application,
+        scope = viewModelScope,
+        uiState = _uiState,
+        onStopPlayback = { stopPlayback() },
+        onNotify = { msg -> notify(msg) }
+    )
 
     init {
         safeLaunch("Database initialization failed") {
@@ -139,10 +151,9 @@ class StudioAppViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     override fun onCleared() {
-        playbackJob?.cancel()
-        turntableJob?.cancel()
+        timelineController.stopAll()
         autosaveJob?.cancel()
-        exportJob?.cancel()
+        exportController.release()
         audioManager.release()
         super.onCleared()
     }
@@ -225,9 +236,59 @@ class StudioAppViewModel(application: Application) : AndroidViewModel(applicatio
         }
     }
 
+    fun exportProjectAsDraftRig(projectId: String, onReadyToShare: (File) -> Unit) {
+        safeLaunch("Could not export .draftrig project") {
+            val doc = repository.loadProject(projectId)
+            if (doc == null) {
+                notify("Could not load project for export")
+                return@safeLaunch
+            }
+            val safeName = doc.projectName
+                .replace(Regex("[^A-Za-z0-9._-]"), "_")
+                .trim('_')
+                .take(50)
+                .ifBlank { "draftrig_scene" }
+            val exportDir = File(getApplication<Application>().cacheDir, "exports").apply { mkdirs() }
+            val outFile = File(exportDir, "$safeName.${DraftRigProjectPackager.FILE_EXTENSION}")
+            val result = withContext(Dispatchers.IO) {
+                DraftRigProjectPackager.exportProjectToFile(doc, outFile)
+            }
+            result.fold(
+                onSuccess = { exportedFile ->
+                    notify("Exported '${doc.projectName}.draftrig'")
+                    onReadyToShare(exportedFile)
+                },
+                onFailure = { err ->
+                    notify("Export failed: ${err.message ?: "Unknown error"}")
+                }
+            )
+        }
+    }
+
+    fun importDraftRigProject(uri: Uri) {
+        safeLaunch("Could not import .draftrig project") {
+            val app = getApplication<Application>()
+            val result = withContext(Dispatchers.IO) {
+                val extractRoot = File(app.filesDir, "draftrig_projects").apply { mkdirs() }
+                app.contentResolver.openInputStream(uri)?.use { stream ->
+                    DraftRigProjectPackager.importProjectFromStream(stream, extractRoot)
+                } ?: Result.failure(IllegalArgumentException("Unable to read selected .draftrig file."))
+            }
+            result.fold(
+                onSuccess = { restored ->
+                    repository.saveProject(restored, isRecovery = false)
+                    openSceneInEditor(restored)
+                    notify("Imported '${restored.projectName}' (.draftrig)")
+                },
+                onFailure = { err ->
+                    notify(err.message ?: "Not a valid .draftrig project file.")
+                }
+            )
+        }
+    }
+
     fun exitEditorToHub() {
-        stopPlayback()
-        stopTurntable()
+        timelineController.stopAll()
         val snap = modularPreviewSnapshot ?: fullBodyPreviewSnapshot
         modularPreviewSnapshot = null
         fullBodyPreviewSnapshot = null
@@ -239,13 +300,11 @@ class StudioAppViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     private fun openSceneInEditor(doc: SceneDocument) {
-        stopPlayback()
-        stopTurntable()
+        timelineController.stopAll()
         audioManager.release()
         modularPreviewSnapshot = null
         fullBodyPreviewSnapshot = null
-        undoStack.clear()
-        redoStack.clear()
+        historyController.clear()
         val firstNode = doc.nodes.firstOrNull { it.nodeType == NodeType.CHARACTER } ?: doc.nodes.firstOrNull()
         _uiState.update {
             it.copy(
@@ -299,38 +358,12 @@ class StudioAppViewModel(application: Application) : AndroidViewModel(applicatio
         }
     }
 
-    private fun pushUndoSnapshot(snapshot: SceneDocument) {
-        undoStack.addLast(snapshot)
-        while (undoStack.size > MAX_UNDO_STEPS) {
-            undoStack.removeFirst()
-        }
-    }
-
-    private fun pushRedoSnapshot(snapshot: SceneDocument) {
-        redoStack.addLast(snapshot)
-        while (redoStack.size > MAX_UNDO_STEPS) {
-            redoStack.removeFirst()
-        }
-    }
-
-    @Suppress("DEPRECATION")
     fun onSystemTrimMemory(level: Int) {
-        val targetUndoLimit = when {
-            level == ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL ||
-                level >= ComponentCallbacks2.TRIM_MEMORY_MODERATE -> CRITICAL_TRIM_UNDO_LIMIT
-            level == ComponentCallbacks2.TRIM_MEMORY_RUNNING_MODERATE ||
-                level == ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW ||
-                level == ComponentCallbacks2.TRIM_MEMORY_BACKGROUND -> MODERATE_TRIM_UNDO_LIMIT
-            else -> return
-        }
         _uiState.update { state ->
-            redoStack.clear()
-            while (undoStack.size > targetUndoLimit) {
-                undoStack.removeFirst()
-            }
+            if (!historyController.onSystemTrimMemory(level)) return@update state
             state.copy(
-                canUndo = undoStack.isNotEmpty(),
-                canRedo = redoStack.isNotEmpty()
+                canUndo = historyController.canUndo,
+                canRedo = historyController.canRedo
             )
         }
     }
@@ -338,14 +371,13 @@ class StudioAppViewModel(application: Application) : AndroidViewModel(applicatio
     private fun mutateScene(recordUndo: Boolean = true, transform: (SceneDocument) -> SceneDocument) {
         _uiState.update { state ->
             if (recordUndo) {
-                pushUndoSnapshot(state.scene)
-                redoStack.clear()
+                historyController.pushUndo(state.scene)
             }
             val next = transform(state.scene)
             state.copy(
                 scene = next,
-                canUndo = undoStack.isNotEmpty(),
-                canRedo = redoStack.isNotEmpty(),
+                canUndo = historyController.canUndo,
+                canRedo = historyController.canRedo,
                 isDirty = true
             )
         }
@@ -359,10 +391,9 @@ class StudioAppViewModel(application: Application) : AndroidViewModel(applicatio
      */
     fun beginGestureUndoSnapshot() {
         _uiState.update { state ->
-            pushUndoSnapshot(state.scene)
-            redoStack.clear()
+            historyController.pushUndo(state.scene)
             state.copy(
-                canUndo = undoStack.isNotEmpty(),
+                canUndo = historyController.canUndo,
                 canRedo = false,
                 isDirty = true
             )
@@ -371,28 +402,26 @@ class StudioAppViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     fun undo() {
-        if (undoStack.isEmpty()) return
+        if (!historyController.canUndo) return
         _uiState.update { state ->
-            pushRedoSnapshot(state.scene)
-            val prev = undoStack.removeLast()
+            val prev = historyController.undo(state.scene) ?: return@update state
             state.copy(
                 scene = prev,
-                canUndo = undoStack.isNotEmpty(),
-                canRedo = redoStack.isNotEmpty(),
+                canUndo = historyController.canUndo,
+                canRedo = historyController.canRedo,
                 isDirty = true
             )
         }
     }
 
     fun redo() {
-        if (redoStack.isEmpty()) return
+        if (!historyController.canRedo) return
         _uiState.update { state ->
-            pushUndoSnapshot(state.scene)
-            val next = redoStack.removeLast()
+            val next = historyController.redo(state.scene) ?: return@update state
             state.copy(
                 scene = next,
-                canUndo = undoStack.isNotEmpty(),
-                canRedo = redoStack.isNotEmpty(),
+                canUndo = historyController.canUndo,
+                canRedo = historyController.canRedo,
                 isDirty = true
             )
         }
@@ -531,27 +560,9 @@ class StudioAppViewModel(application: Application) : AndroidViewModel(applicatio
     fun dismissImportReport() = _uiState.update { it.copy(importReport = null) }
     fun clearToast() = _uiState.update { it.copy(toastMessage = null) }
 
-    fun toggleTurntable() {
-        if (_uiState.value.turntableMode) {
-            stopTurntable()
-        } else {
-            _uiState.update { it.copy(turntableMode = true) }
-            turntableJob?.cancel()
-            turntableJob = viewModelScope.launch {
-                while (isActive && _uiState.value.turntableMode) {
-                    orbitCamera(0.85f, 0f)
-                    delay(24L)
-                }
-            }
-            notify("360° Turntable Showcase ON")
-        }
-    }
+    fun toggleTurntable() = timelineController.toggleTurntable()
 
-    private fun stopTurntable() {
-        turntableJob?.cancel()
-        turntableJob = null
-        _uiState.update { it.copy(turntableMode = false) }
-    }
+    private fun stopTurntable() = timelineController.stopTurntable()
 
     // --- 3D World Backgrounds & Skin Presets ---
 
@@ -867,6 +878,119 @@ class StudioAppViewModel(application: Application) : AndroidViewModel(applicatio
                 }
             })
         }
+    }
+
+    fun updateCameraCinematicSettings(
+        nodeId: String,
+        lookAtTargetNodeId: String? = null,
+        clearLookAtTarget: Boolean = false,
+        lookAtHeightOffset: Float? = null,
+        followTargetOffset: Boolean? = null,
+        shakePreset: CameraShakePreset? = null,
+        shakeIntensity: Float? = null,
+        dutchRollDeg: Float? = null
+    ) {
+        mutateScene { doc ->
+            doc.copy(
+                nodes = doc.nodes.map { n ->
+                    if (n.id == nodeId && n.nodeType == NodeType.CAMERA) {
+                        val cur = n.camera ?: CameraData()
+                        val resolvedTarget = when {
+                            clearLookAtTarget -> null
+                            lookAtTargetNodeId != null -> lookAtTargetNodeId
+                            else -> cur.lookAtTargetNodeId
+                        }
+                        val resolvedPreset = shakePreset ?: cur.shakePreset
+                        val resolvedIntensity = when {
+                            shakeIntensity != null -> shakeIntensity.coerceIn(0f, 1f)
+                            shakePreset == CameraShakePreset.NONE -> 0f
+                            shakePreset != null && cur.shakeIntensity < 0.05f -> 0.35f
+                            else -> cur.shakeIntensity
+                        }
+                        n.copy(
+                            camera = cur.copy(
+                                lookAtTargetNodeId = resolvedTarget,
+                                lookAtHeightOffset = lookAtHeightOffset?.coerceIn(0f, 2.5f) ?: cur.lookAtHeightOffset,
+                                followTargetOffset = followTargetOffset ?: cur.followTargetOffset,
+                                shakePreset = resolvedPreset,
+                                shakeIntensity = resolvedIntensity,
+                                dutchRollDeg = dutchRollDeg?.coerceIn(-35f, 35f) ?: cur.dutchRollDeg
+                            )
+                        )
+                    } else {
+                        n
+                    }
+                }
+            )
+        }
+    }
+
+    fun addCameraCutAtCurrentFrame(cameraNodeId: String, blendFrames: Int = 0) {
+        val docNow = _uiState.value.scene
+        val camNode = docNow.nodes.firstOrNull { it.id == cameraNodeId && it.nodeType == NodeType.CAMERA } ?: return
+        val cutFrame = docNow.timeline.currentFrame.toInt().coerceAtLeast(0)
+        val safeBlend = blendFrames.coerceIn(0, 120)
+        val marker = CameraCutMarker(
+            frame = cutFrame,
+            cameraNodeId = camNode.id,
+            blendFrames = safeBlend,
+            label = camNode.name
+        )
+        mutateScene { doc ->
+            val updatedCuts = (doc.timeline.cameraCuts.filterNot { it.frame == cutFrame } + marker)
+                .sortedBy { it.frame }
+            doc.copy(timeline = doc.timeline.copy(cameraCuts = updatedCuts))
+        }
+        val blendNote = if (safeBlend > 0) " (${safeBlend}f smooth blend)" else ""
+        notify("Camera cut → ${camNode.name} at F$cutFrame$blendNote")
+    }
+
+    fun removeCameraCut(cutId: String) {
+        mutateScene { doc ->
+            val updated = doc.timeline.cameraCuts.filterNot { it.id == cutId }
+            doc.copy(timeline = doc.timeline.copy(cameraCuts = updated))
+        }
+        notify("Removed camera cut")
+    }
+
+    fun addCinematicCameraNode() {
+        val docNow = _uiState.value.scene
+        val existingCount = docNow.nodes.count { it.nodeType == NodeType.CAMERA }
+        val nextNum = existingCount + 1
+        val spawnPos = when (existingCount % 4) {
+            0 -> Vec3(0f, 1.8f, 5.5f)
+            1 -> Vec3(2.8f, 1.65f, 3.6f)
+            2 -> Vec3(-3.0f, 1.85f, 3.8f)
+            else -> Vec3(0.4f, 3.3f, 5.0f)
+        }
+        val defaultFov = if (existingCount == 1) 35f else 45f
+        val heroTargetId = docNow.nodes.firstOrNull {
+            it.nodeType == NodeType.CHARACTER ||
+                (it.nodeType == NodeType.MESH && it.categoryTag != Environment3DFactory.ENV_NODE_TAG)
+        }?.id
+
+        val node = SceneNode(
+            name = "Camera $nextNum",
+            nodeType = NodeType.CAMERA,
+            transform = Transform3D(position = spawnPos),
+            camera = CameraData(
+                fov = defaultFov,
+                isActive = true,
+                lookAtTargetNodeId = heroTargetId
+            )
+        )
+        mutateScene { doc ->
+            val updated = doc.nodes.map { n ->
+                if (n.nodeType == NodeType.CAMERA && n.camera != null) {
+                    n.copy(camera = n.camera.copy(isActive = false))
+                } else {
+                    n
+                }
+            } + node
+            doc.copy(nodes = updated)
+        }
+        selectNode(node.id)
+        notify("Added ${node.name} (Cinematic Angle)")
     }
 
     // --- Real Edit Mode Mesh Operations ---
@@ -1295,72 +1419,13 @@ class StudioAppViewModel(application: Application) : AndroidViewModel(applicatio
 
     // --- Timeline, Keyframes & Animation Clips ---
 
-    fun togglePlayback() {
-        if (_uiState.value.scene.timeline.isPlaying) {
-            stopPlayback()
-        } else {
-            startPlayback()
-        }
-    }
+    fun togglePlayback() = timelineController.togglePlayback()
 
-    private fun startPlayback() {
-        playbackJob?.cancel()
-        _uiState.update { s ->
-            val tl = s.scene.timeline
-            val startFrame = if (!tl.isLooping && tl.currentFrame >= tl.totalFrames.toFloat()) 0f else tl.currentFrame
-            s.copy(scene = s.scene.copy(timeline = tl.copy(currentFrame = startFrame, isPlaying = true)))
-        }
-        playbackJob = viewModelScope.launch {
-            var lastNs = System.nanoTime()
-            while (isActive) {
-                val tl = _uiState.value.scene.timeline
-                if (!tl.isPlaying) break
-                val nowNs = System.nanoTime()
-                val dtSec = ((nowNs - lastNs) / 1_000_000_000.0).toFloat().coerceIn(0f, 0.1f)
-                lastNs = nowNs
-                var nextF = tl.currentFrame + dtSec * tl.fps
-                if (nextF >= tl.totalFrames) {
-                    if (tl.isLooping) {
-                        nextF = 0f
-                    } else {
-                        _uiState.update { s ->
-                            s.copy(scene = s.scene.copy(timeline = s.scene.timeline.copy(currentFrame = tl.totalFrames.toFloat())))
-                        }
-                        stopPlayback()
-                        break
-                    }
-                }
-                _uiState.update { s ->
-                    s.copy(scene = s.scene.copy(timeline = s.scene.timeline.copy(currentFrame = nextF)))
-                }
-                val ms = ((nextF / tl.fps.coerceAtLeast(1).toFloat()) * 1000f).toLong()
-                audioManager.prepareAndSync(_uiState.value.scene.audioTrack, ms, isPlaying = true)
-                delay((1000L / tl.fps.coerceIn(15, 60)).coerceAtLeast(16L))
-            }
-        }
-    }
+    fun stopPlayback() = timelineController.stopPlayback()
 
-    fun stopPlayback() {
-        playbackJob?.cancel()
-        playbackJob = null
-        audioManager.pause()
-        _uiState.update { s -> s.copy(scene = s.scene.copy(timeline = s.scene.timeline.copy(isPlaying = false))) }
-    }
+    fun scrubToFrame(frame: Float) = timelineController.scrubToFrame(frame)
 
-    fun scrubToFrame(frame: Float) {
-        val clamped = frame.coerceIn(0f, _uiState.value.scene.timeline.totalFrames.toFloat())
-        _uiState.update { s ->
-            s.copy(scene = s.scene.copy(timeline = s.scene.timeline.copy(currentFrame = clamped)))
-        }
-        val tl = _uiState.value.scene.timeline
-        val ms = ((clamped / tl.fps.coerceAtLeast(1).toFloat()) * 1000f).toLong()
-        audioManager.prepareAndSync(_uiState.value.scene.audioTrack, ms, isPlaying = tl.isPlaying)
-    }
-
-    fun stepFrame(delta: Int) {
-        stopPlayback()
-        scrubToFrame(_uiState.value.scene.timeline.currentFrame + delta)
-    }
+    fun stepFrame(delta: Int) = timelineController.stepFrame(delta)
 
     fun toggleLoop() = mutateScene(recordUndo = false) { doc ->
         doc.copy(timeline = doc.timeline.copy(isLooping = !doc.timeline.isLooping))
@@ -1677,13 +1742,12 @@ class StudioAppViewModel(application: Application) : AndroidViewModel(applicatio
         val finalDoc = buildSceneWithModularSelection(baseDoc, node, selection, start)
 
         _uiState.update { state ->
-            pushUndoSnapshot(baseDoc)
-            redoStack.clear()
+            historyController.pushUndo(baseDoc)
             state.copy(
                 scene = finalDoc,
                 selectedNodeId = node.id,
                 activeModal = EditorModalSheet.NONE,
-                canUndo = undoStack.isNotEmpty(),
+                canUndo = historyController.canUndo,
                 canRedo = false,
                 isDirty = true
             )
@@ -1832,13 +1896,12 @@ class StudioAppViewModel(application: Application) : AndroidViewModel(applicatio
         val finalDoc = buildSceneWithFullBodyAnimation(baseDoc, node, spec.id, start, autoFaceAngleDeg)
 
         _uiState.update { state ->
-            pushUndoSnapshot(baseDoc)
-            redoStack.clear()
+            historyController.pushUndo(baseDoc)
             state.copy(
                 scene = finalDoc,
                 selectedNodeId = node.id,
                 activeModal = EditorModalSheet.NONE,
-                canUndo = undoStack.isNotEmpty(),
+                canUndo = historyController.canUndo,
                 canRedo = false,
                 isDirty = true
             )
@@ -1966,24 +2029,15 @@ class StudioAppViewModel(application: Application) : AndroidViewModel(applicatio
         endFrame: Int = _uiState.value.exportState.endFrame,
         quality: RenderQuality = _uiState.value.exportState.quality,
         imageCodec: ImageSequenceCodec = _uiState.value.exportState.imageCodec
-    ) {
-        _uiState.update {
-            val safeStart = startFrame.coerceAtLeast(0)
-            val safeEnd = endFrame.coerceAtLeast(safeStart + 1)
-            it.copy(
-                exportState = it.exportState.copy(
-                    format = format,
-                    resolution = resolution,
-                    fps = fps,
-                    startFrame = safeStart,
-                    endFrame = safeEnd,
-                    quality = quality,
-                    imageCodec = imageCodec,
-                    errorMessage = null
-                )
-            )
-        }
-    }
+    ) = exportController.updateExportConfig(
+        format = format,
+        resolution = resolution,
+        fps = fps,
+        startFrame = startFrame,
+        endFrame = endFrame,
+        quality = quality,
+        imageCodec = imageCodec
+    )
 
     fun updateExportProSettings(
         videoCodec: VideoCodec = _uiState.value.exportState.videoCodec,
@@ -1991,113 +2045,17 @@ class StudioAppViewModel(application: Application) : AndroidViewModel(applicatio
         sharpness: Float = _uiState.value.exportState.sharpness,
         detailClarity: Float = _uiState.value.exportState.detailClarity,
         cinemaTone: Boolean = _uiState.value.exportState.cinemaTone
-    ) {
-        _uiState.update {
-            it.copy(
-                exportState = it.exportState.copy(
-                    videoCodec = videoCodec,
-                    algorithmMode = algorithmMode,
-                    sharpness = sharpness.coerceIn(0f, 1f),
-                    detailClarity = detailClarity.coerceIn(0f, 1f),
-                    cinemaTone = cinemaTone,
-                    errorMessage = null
-                )
-            )
-        }
-    }
+    ) = exportController.updateExportProSettings(
+        videoCodec = videoCodec,
+        algorithmMode = algorithmMode,
+        sharpness = sharpness,
+        detailClarity = detailClarity,
+        cinemaTone = cinemaTone
+    )
 
-    fun startExport() {
-        if (_uiState.value.exportState.isExporting) return
-        stopPlayback()
-        val cfg = _uiState.value.exportState
-        val doc = _uiState.value.scene
-        val currentShading = _uiState.value.shadingMode
+    fun startExport() = exportController.startExport()
 
-        _uiState.update {
-            it.copy(exportState = cfg.copy(isExporting = true, progress = 0f, completedUri = null, completedFileName = null, errorMessage = null))
-        }
-
-        exportJob = viewModelScope.launch {
-            val result = try {
-                val exportReq = VideoExportRequest(
-                    resolution = cfg.resolution,
-                    fps = cfg.fps,
-                    startFrame = cfg.startFrame,
-                    endFrame = cfg.endFrame,
-                    quality = cfg.quality,
-                    shadingMode = currentShading,
-                    imageCodec = cfg.imageCodec,
-                    videoCodec = cfg.videoCodec,
-                    algorithmMode = cfg.algorithmMode,
-                    sharpness = cfg.sharpness,
-                    detailClarity = cfg.detailClarity,
-                    cinemaTone = cfg.cinemaTone
-                )
-                when (cfg.format) {
-                    ExportFormat.MP4 -> VideoExporter.exportToMp4(
-                        context = getApplication(),
-                        scene = doc,
-                        request = exportReq,
-                        onProgress = { pct ->
-                            _uiState.update { s -> s.copy(exportState = s.exportState.copy(progress = pct)) }
-                        }
-                    )
-                    ExportFormat.IMAGE_SEQUENCE -> VideoExporter.exportToImageSequence(
-                        context = getApplication(),
-                        scene = doc,
-                        request = exportReq,
-                        onProgress = { pct ->
-                            _uiState.update { s -> s.copy(exportState = s.exportState.copy(progress = pct)) }
-                        }
-                    )
-                    ExportFormat.GLB,
-                    ExportFormat.OBJ,
-                    ExportFormat.FBX,
-                    ExportFormat.STL,
-                    ExportFormat.PLY,
-                    ExportFormat.DAE -> withContext(Dispatchers.IO) {
-                        _uiState.update { s -> s.copy(exportState = s.exportState.copy(progress = 0.5f)) }
-                        GlbExporter.exportScene(getApplication(), doc, cfg.format)
-                    }
-                }
-            } catch (ce: CancellationException) {
-                throw ce
-            } catch (t: Throwable) {
-                Result.failure(t)
-            }
-            result.fold(
-                onSuccess = { (uri, name) ->
-                    _uiState.update {
-                        it.copy(
-                            exportState = it.exportState.copy(
-                                isExporting = false,
-                                progress = 1f,
-                                completedUri = uri,
-                                completedFileName = name
-                            )
-                        )
-                    }
-                    notify("Exported $name offline")
-                },
-                onFailure = { err ->
-                    _uiState.update {
-                        it.copy(
-                            exportState = it.exportState.copy(
-                                isExporting = false,
-                                errorMessage = err.message ?: "Export failed on this device"
-                            )
-                        )
-                    }
-                }
-            )
-        }
-    }
-
-    fun cancelExport() {
-        exportJob?.cancel()
-        exportJob = null
-        _uiState.update { it.copy(exportState = it.exportState.copy(isExporting = false, progress = 0f)) }
-    }
+    fun cancelExport() = exportController.cancelExport()
 
     // --- Phase B & C Pro 3D Studio Actions ---
 
@@ -2475,21 +2433,44 @@ class StudioAppViewModel(application: Application) : AndroidViewModel(applicatio
             res.fold(
                 onSuccess = { track ->
                     mutateScene { doc -> doc.copy(audioTrack = track) }
-                    notify("Loaded audio \"${track.displayName}\" (Auto Lip-Sync ready)")
+                    val modeLabel = if (track.lipSyncFrames.isNotEmpty()) {
+                        "Pro Viseme Lip-Sync ready"
+                    } else {
+                        "Auto Lip-Sync ready"
+                    }
+                    notify("Loaded audio \"${track.displayName}\" ($modeLabel)")
                 },
                 onFailure = { err -> notify("Audio import failed: ${err.message}") }
             )
         }
     }
 
-    fun updateAudioTrack(volume: Float? = null, muted: Boolean? = null, driveAutoLipSync: Boolean? = null) {
+    fun updateAudioTrack(
+        volume: Float? = null,
+        muted: Boolean? = null,
+        driveAutoLipSync: Boolean? = null,
+        lipSyncSensitivity: Float? = null,
+        lipSyncNoiseGate: Float? = null,
+        lipSyncTargetNodeId: String? = null,
+        clearLipSyncTarget: Boolean = false,
+        lipSyncSpeechHeadMotion: Boolean? = null
+    ) {
         mutateScene(recordUndo = false) { doc ->
             val cur = doc.audioTrack ?: return@mutateScene doc
+            val resolvedTarget = when {
+                clearLipSyncTarget -> null
+                lipSyncTargetNodeId != null -> lipSyncTargetNodeId
+                else -> cur.lipSyncTargetNodeId
+            }
             doc.copy(
                 audioTrack = cur.copy(
                     volume = volume?.coerceIn(0f, 1f) ?: cur.volume,
                     muted = muted ?: cur.muted,
-                    driveAutoLipSync = driveAutoLipSync ?: cur.driveAutoLipSync
+                    driveAutoLipSync = driveAutoLipSync ?: cur.driveAutoLipSync,
+                    lipSyncSensitivity = lipSyncSensitivity?.coerceIn(0.4f, 1.8f) ?: cur.lipSyncSensitivity,
+                    lipSyncNoiseGate = lipSyncNoiseGate?.coerceIn(0f, 0.30f) ?: cur.lipSyncNoiseGate,
+                    lipSyncTargetNodeId = resolvedTarget,
+                    lipSyncSpeechHeadMotion = lipSyncSpeechHeadMotion ?: cur.lipSyncSpeechHeadMotion
                 )
             )
         }
@@ -2599,11 +2580,88 @@ class StudioAppViewModel(application: Application) : AndroidViewModel(applicatio
         }
         mutateScene { cur ->
             val kept = cur.timeline.keyframes.filterNot {
-                it.targetNodeId in res.simulatedNodeIds && it.property == KeyframeProperty.POSITION
+                it.targetNodeId in res.simulatedNodeIds &&
+                    (it.property == KeyframeProperty.POSITION || it.property == KeyframeProperty.ROTATION)
             }
             cur.copy(timeline = cur.timeline.copy(keyframes = kept + res.bakedKeyframes))
         }
-        notify("Baked ${res.bakedKeyframes.size} rigid-body physics keyframes")
+        val engineTag = if (res.usedNativeJolt) "Jolt 3D" else "3D"
+        notify("Baked ${res.bakedKeyframes.size} $engineTag physics keyframes")
+    }
+
+    fun bakeRagdollForSelectedCharacter(impulseStrength: Float = 3.5f) {
+        val sel = selectedNode()
+        if (sel == null || sel.skeleton == null || sel.skeleton.bones.isEmpty()) {
+            notify("Select a rigged character to bake Ragdoll physics")
+            return
+        }
+        val doc = _uiState.value.scene
+        val impulse = Vec3(0f, 1.5f, -impulseStrength.coerceIn(0.5f, 12f))
+        val res = RigidBodyPhysicsEngine.simulateAndBakeRagdoll(
+            scene = doc,
+            targetNodeId = sel.id,
+            impulse = impulse,
+            startFrame = 0,
+            endFrame = doc.timeline.totalFrames
+        )
+        if (res.bakedKeyframes.isEmpty()) {
+            notify("Ragdoll simulation produced no keyframes")
+            return
+        }
+        mutateScene { cur ->
+            val kept = cur.timeline.keyframes.filterNot {
+                it.targetNodeId == sel.id &&
+                    (it.property == KeyframeProperty.POSITION || it.property == KeyframeProperty.BONE_ROTATION)
+            }
+            cur.copy(timeline = cur.timeline.copy(keyframes = kept + res.bakedKeyframes))
+        }
+        val engineTag = if (res.usedNativeJolt) "Jolt Ragdoll" else "Ragdoll"
+        notify("Baked ${res.bakedKeyframes.size} $engineTag keyframes for ${sel.name}")
+    }
+
+    fun addClothPresetNode(preset: ClothPreset) {
+        val clothMesh = ClothPhysicsSolver.createClothMesh(
+            preset = preset,
+            width = preset.defaultWidth,
+            height = preset.defaultHeight
+        )
+        val clothConfig = ClothSimConfig(
+            preset = preset,
+            windStrength = preset.defaultWind
+        )
+        val existingCount = _uiState.value.scene.nodes.count { it.cloth != null }
+        val offsetX = (existingCount % 3) * 1.4f
+        val node = SceneNode(
+            name = "${preset.label} Cloth",
+            nodeType = NodeType.MESH,
+            primitiveKind = PrimitiveKind.PLANE,
+            transform = Transform3D(position = Vec3(offsetX, 0f, 0f)),
+            mesh = clothMesh,
+            material = MaterialData(
+                name = "${preset.label} Fabric",
+                baseColor = preset.defaultColorHex,
+                roughness = 0.72f,
+                metallic = 0.04f,
+                cullMode = CullMode.NONE
+            ),
+            cloth = clothConfig
+        )
+        mutateScene { doc -> doc.copy(nodes = doc.nodes + node) }
+        _uiState.update { it.copy(selectedNodeId = node.id) }
+        notify("Added ${preset.label} cloth with live wind simulation")
+    }
+
+    fun updateSelectedClothWind(windStrength: Float) {
+        val sel = selectedNode() ?: return
+        val curCloth = sel.cloth ?: return
+        val clamped = windStrength.coerceIn(0f, 20f)
+        mutateScene(recordUndo = false) { doc ->
+            doc.copy(
+                nodes = doc.nodes.map {
+                    if (it.id == sel.id) it.copy(cloth = curCloth.copy(windStrength = clamped)) else it
+                }
+            )
+        }
     }
 
     // --- Helpers ---
