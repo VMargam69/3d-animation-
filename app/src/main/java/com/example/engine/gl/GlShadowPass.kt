@@ -259,7 +259,8 @@ internal class GlShadowPass {
             val dy = (focusMaxY - focusMinY) * 0.5f
             val dz = (focusMaxZ - focusMinZ) * 0.5f
             val radius = sqrt(dx * dx + dy * dy + dz * dz)
-            orthoHalf = (radius * 1.18f).coerceIn(2.6f, 28.0f)
+            // Keep frustum tight (<= 15.5m half-extent) so 1024/2048px texels stay razor-sharp under characters, cows, houses & carts
+            orthoHalf = (radius * 1.12f).coerceIn(2.8f, 15.5f)
         } else {
             centerX = 0f; centerY = 0.7f; centerZ = 0f
             orthoHalf = 6.5f
@@ -294,9 +295,10 @@ internal class GlShadowPass {
         GLES30.glViewport(0, 0, activeShadowMapSize, activeShadowMapSize)
         GLES30.glEnable(GLES30.GL_DEPTH_TEST)
         GLES30.glDepthMask(true)
+        GLES30.glDisable(GLES30.GL_CULL_FACE)
         GLES30.glClear(GLES30.GL_DEPTH_BUFFER_BIT)
         GLES30.glEnable(GLES30.GL_POLYGON_OFFSET_FILL)
-        GLES30.glPolygonOffset(1.4f, 2.2f)
+        GLES30.glPolygonOffset(1.0f, 1.5f)
 
         val shadowSingles: List<MeshDrawEntry> = if (
             instancedShadowProgram != 0 &&

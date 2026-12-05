@@ -385,8 +385,8 @@ object ProceduralGeometryNodes {
             material = MaterialData(
                 name = "${name.ifBlank { style.label }} Mat",
                 baseColor = 0xFFFFFFFFL,
-                roughness = 0.78f,
-                metallic = 0.02f,
+                roughness = 0.84f,
+                metallic = 0.0f,
                 cullMode = CullMode.NONE
             )
         )
@@ -401,30 +401,79 @@ object ProceduralGeometryNodes {
         val rng = DeterministicGeoRng(seed.toLong() * 31L + style.ordinal * 997L)
         val builder = ColoredMeshBuilder()
 
-        val barkDark = floatArrayOf(0.36f, 0.23f, 0.13f)
-        val barkLight = floatArrayOf(0.45f, 0.30f, 0.17f)
+        val barkDark = floatArrayOf(0.34f, 0.21f, 0.12f)
+        val barkLight = floatArrayOf(0.45f, 0.29f, 0.16f)
 
         when (style) {
             TreeStyle.MANGO -> {
-                val trunkH = h * 0.48f
-                val trunkTop = Vec3(rng.signed(0.08f), trunkH, rng.signed(0.08f))
-                builder.addTaperedCylinder(Vec3.ZERO, trunkTop, h * 0.085f, h * 0.055f, 8, barkDark)
+                // 2-segment organic tapered bark trunk
+                val trunkMid = Vec3(rng.signed(0.05f), h * 0.24f, rng.signed(0.05f))
+                val trunkH = h * 0.47f
+                val trunkTop = Vec3(trunkMid.x + rng.signed(0.06f), trunkH, trunkMid.z + rng.signed(0.06f))
+                builder.addTaperedCylinder(Vec3.ZERO, trunkMid, h * 0.095f, h * 0.072f, 7, barkDark)
+                builder.addTaperedCylinder(trunkMid, trunkTop, h * 0.072f, h * 0.050f, 7, barkLight)
 
-                // Primary branches + lush rounded canopy puffs
-                val leafBase = floatArrayOf(0.14f, 0.44f, 0.16f)
-                val leafHighlight = floatArrayOf(0.24f, 0.56f, 0.19f)
-                val branchCount = 5
-                for (b in 0 until branchCount) {
-                    val ang = (2f * PI.toFloat() * b / branchCount) + rng.signed(0.25f)
-                    val spread = h * (0.24f + rng.nextFloat() * 0.12f)
-                    val tipY = trunkH + h * (0.26f + rng.nextFloat() * 0.14f)
-                    val tip = Vec3(trunkTop.x + cos(ang) * spread, tipY, trunkTop.z + sin(ang) * spread)
-                    builder.addTaperedCylinder(trunkTop, tip, h * 0.042f, h * 0.018f, 6, barkLight)
-                    val col = if (b % 2 == 0) leafBase else leafHighlight
-                    builder.addDisplacedSphere(tip + Vec3(0f, h * 0.08f, 0f), h * (0.24f + rng.nextFloat() * 0.06f), 8, 6, seed + b * 17, 0.16f, col)
+                // 4 flared surface roots gripping Y = 0
+                val rootCount = 4
+                for (rIdx in 0 until rootCount) {
+                    val rAng = (2f * PI.toFloat() * rIdx / rootCount) + rng.signed(0.24f)
+                    val rootStart = Vec3(cos(rAng) * h * 0.045f, h * 0.13f, sin(rAng) * h * 0.045f)
+                    val rootEnd = Vec3(cos(rAng) * h * 0.175f, 0f, sin(rAng) * h * 0.175f)
+                    builder.addTaperedCylinder(rootStart, rootEnd, h * 0.036f, h * 0.014f, 5, barkDark)
                 }
-                // Central crown cluster
-                builder.addDisplacedSphere(Vec3(trunkTop.x, h * 0.80f, trunkTop.z), h * 0.32f, 10, 7, seed + 101, 0.15f, leafHighlight)
+
+                // 3 layered green shades for organic canopy depth (shaded underside, lush mid, sunlit crown)
+                val leafDeep = floatArrayOf(0.10f, 0.34f, 0.12f)
+                val leafMid = floatArrayOf(0.17f, 0.46f, 0.16f)
+                val leafSunlit = floatArrayOf(0.28f, 0.58f, 0.20f)
+
+                // 4 Y-forked upper primary branches + secondary twigs + 12 varied-size foliage clusters (< 800 tris total)
+                val branchCount = 4
+                for (b in 0 until branchCount) {
+                    val ang = (2f * PI.toFloat() * b / branchCount) + rng.signed(0.22f)
+                    val forkSpread = h * (0.18f + rng.nextFloat() * 0.07f)
+                    val forkY = trunkH + h * (0.16f + rng.nextFloat() * 0.06f)
+                    val forkPt = Vec3(trunkTop.x + cos(ang) * forkSpread, forkY, trunkTop.z + sin(ang) * forkSpread)
+                    builder.addTaperedCylinder(trunkTop, forkPt, h * 0.042f, h * 0.026f, 5, barkLight)
+
+                    // Secondary forked sub-branch extending outward & upward
+                    val twigAng = ang + (if (b % 2 == 0) 0.48f else -0.48f)
+                    val twigTip = Vec3(
+                        forkPt.x + cos(twigAng) * h * 0.15f,
+                        forkY + h * (0.14f + rng.nextFloat() * 0.06f),
+                        forkPt.z + sin(twigAng) * h * 0.15f
+                    )
+                    builder.addTaperedCylinder(forkPt, twigTip, h * 0.024f, h * 0.012f, 5, barkDark)
+
+                    // Lower shaded cluster near outer fork
+                    builder.addDisplacedSphere(
+                        center = forkPt + Vec3(cos(ang) * h * 0.07f, h * 0.04f, sin(ang) * h * 0.07f),
+                        radius = h * (0.17f + rng.nextFloat() * 0.04f),
+                        lonSegs = 6,
+                        latSegs = 4,
+                        seed = seed + b * 17,
+                        noiseAmount = 0.22f,
+                        colorRgb = leafDeep,
+                        flattenY = 0.80f
+                    )
+                    // Mid-canopy cluster at forked twig tip
+                    builder.addDisplacedSphere(
+                        center = twigTip + Vec3(0f, h * 0.05f, 0f),
+                        radius = h * (0.19f + rng.nextFloat() * 0.045f),
+                        lonSegs = 6,
+                        latSegs = 4,
+                        seed = seed + 41 + b * 23,
+                        noiseAmount = 0.22f,
+                        colorRgb = if (b % 2 == 0) leafMid else leafSunlit,
+                        flattenY = 0.84f
+                    )
+                }
+
+                // 4 layered upper crown clusters (mid + sunlit peaks) for natural organic silhouette
+                builder.addDisplacedSphere(Vec3(trunkTop.x + h * 0.08f, h * 0.78f, trunkTop.z - h * 0.06f), h * 0.22f, 6, 4, seed + 101, 0.21f, leafMid, flattenY = 0.84f)
+                builder.addDisplacedSphere(Vec3(trunkTop.x - h * 0.09f, h * 0.80f, trunkTop.z + h * 0.07f), h * 0.21f, 6, 4, seed + 137, 0.21f, leafMid, flattenY = 0.84f)
+                builder.addDisplacedSphere(Vec3(trunkTop.x, h * 0.86f, trunkTop.z), h * 0.23f, 6, 4, seed + 173, 0.20f, leafSunlit, flattenY = 0.82f)
+                builder.addDisplacedSphere(Vec3(trunkTop.x + h * 0.04f, h * 0.72f, trunkTop.z + h * 0.11f), h * 0.16f, 6, 4, seed + 211, 0.22f, leafSunlit, flattenY = 0.78f)
             }
 
             TreeStyle.PINE -> {

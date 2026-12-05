@@ -378,6 +378,7 @@ class GlSceneRenderer : GLSurfaceView.Renderer {
     private var uSkySunElevShift = -1
     private var uSkySunStrength = -1
     private var uSkyAspect = -1
+    private var uSkyMode = -1
 
     // Cached uniform locations for infiniteGridProgram
     private var uGridSnapOriginXZ = -1
@@ -603,6 +604,7 @@ class GlSceneRenderer : GLSurfaceView.Renderer {
         uSkySunElevShift = GLES30.glGetUniformLocation(skyProgram, "uSunElevShift")
         uSkySunStrength = GLES30.glGetUniformLocation(skyProgram, "uSunStrength")
         uSkyAspect = GLES30.glGetUniformLocation(skyProgram, "uAspect")
+        uSkyMode = GLES30.glGetUniformLocation(skyProgram, "uSkyMode")
 
         // Cache infinite studio floor grid uniforms
         uGridSnapOriginXZ = GLES30.glGetUniformLocation(infiniteGridProgram, "uSnapOriginXZ")
@@ -1360,9 +1362,17 @@ class GlSceneRenderer : GLSurfaceView.Renderer {
         GLES30.glClear(GLES30.GL_COLOR_BUFFER_BIT or GLES30.GL_DEPTH_BUFFER_BIT)
 
         // 0. Live 3D Sky Dome / Neutral Matte Studio Canvas Backdrop (skipped in Chroma-Key Green Screen mode)
+        val skyMode = when (effectiveSky.preset) {
+            SkyEnvironmentPreset.STUDIO_DARK_GRID -> 0
+            SkyEnvironmentPreset.VILLAGE_SUNSET -> 1
+            SkyEnvironmentPreset.BRIGHT_DAYLIGHT -> 2
+            SkyEnvironmentPreset.NIGHT_MOON -> 3
+            SkyEnvironmentPreset.OCEAN_HORIZON -> 4
+        }
         if (!effectiveSky.greenScreenEnabled) {
             drawSkyBackdrop(
                 preset = effectiveSky.preset.backdrop,
+                skyMode = skyMode,
                 cameraPitchDeg = activeCam.pitchDeg,
                 sunAzimuthDeg = effectiveSky.sunAzimuthDeg,
                 sunElevationDeg = effectiveSky.sunElevationDeg,
@@ -1885,6 +1895,7 @@ class GlSceneRenderer : GLSurfaceView.Renderer {
 
     private fun drawSkyBackdrop(
         preset: BackdropPreset,
+        skyMode: Int,
         cameraPitchDeg: Float,
         sunAzimuthDeg: Float,
         sunElevationDeg: Float,
@@ -1902,12 +1913,13 @@ class GlSceneRenderer : GLSurfaceView.Renderer {
         val pitchShift = (cameraPitchDeg / 180f).coerceIn(-0.35f, 0.35f)
         val azimShift = (sin(Math.toRadians(sunAzimuthDeg.toDouble())).toFloat() * 0.38f).coerceIn(-0.42f, 0.42f)
         val elevShift = ((sunElevationDeg.coerceIn(4f, 88f) / 90f) * 0.44f).coerceIn(0.04f, 0.44f)
-        val sunStrength = if (preset == BackdropPreset.STUDIO_DARK) 0.0f else 1.0f
+        val sunStrength = if (skyMode == 0 || preset == BackdropPreset.STUDIO_DARK) 0.0f else 1.0f
         GLES30.glUniform1f(uSkyShift, pitchShift)
         GLES30.glUniform1f(uSkySunAzimuthShift, azimShift)
         GLES30.glUniform1f(uSkySunElevShift, elevShift)
         GLES30.glUniform1f(uSkySunStrength, sunStrength)
         GLES30.glUniform1f(uSkyAspect, aspect.coerceIn(0.45f, 3.2f))
+        GLES30.glUniform1i(uSkyMode, skyMode)
         GLES30.glBindVertexArray(skyVao)
         GLES30.glDrawArrays(GLES30.GL_TRIANGLES, 0, 3)
         GLES30.glBindVertexArray(0)

@@ -237,7 +237,7 @@ class StudioRepository(private val context: Context) {
                     )
                 ).copy(
                     transform = Transform3D(position = Vec3(-0.6f, 0f, -0.5f)),
-                    material = MaterialData(name = "Street Denim Skin", baseColor = 0xFFFFFFFF, roughness = 0.55f, metallic = 0.08f, skinPreset = SkinPreset.DENIM_STREETWEAR.name)
+                    material = MaterialData(name = "Street Denim Skin", baseColor = 0xFFFFFFFF, roughness = 0.84f, metallic = 0.0f, skinPreset = SkinPreset.DENIM_STREETWEAR.name)
                 )
                 val bot = CharacterMeshBuilder.buildRiggedCharacterNode(
                     CharacterBuildSpec(

@@ -538,6 +538,7 @@ object DpyApiRegistry {
         sb.appendLine("- Minimum clearance: Keep at least 3.0m horizontal spacing between houses, temples, wells, vehicles, and characters so objects NEVER overlap or clip inside each other.")
         sb.appendLine("- Clear camera sightlines: NEVER place cows, trees, or props between a camera and its camera_look_at target.")
         sb.appendLine("- Always include ground dressing (add_road, add_grass_patch) and key/fill lights (add_light) for cinematic depth.")
+        sb.appendLine("- Walking/running locomotion: Whenever applying fb_walk, fb_run, or fb_jogging, ALWAYS pair it with dpy.keyframe(...) or dpy.animate_along_path(...) so the character physically moves forward instead of walking in place.")
         sb.appendLine()
         sb.appendLine("5-STEP CINEMA STORY BLUEPRINT:")
         sb.appendLine("Structure every story cleanly: (1) Stage/Sky/Ground/Lights -> (2) Background Props (z = -6..-3) -> (3) Hero Characters & Desi Presets (z = -1..+1) -> (4) Cloth/Particles/3D Title -> (5) 2+ Cameras with Look-At, Follow & Smooth Blend Cuts.")

@@ -16,8 +16,8 @@ data class CharacterBuildSpec(
     val primaryColor: Long = costume.primaryColor,
     val secondaryColor: Long = costume.secondaryColor,
     val accessory: AccessoryKind = costume.accessory,
-    val roughness: Float = 0.45f,
-    val metallic: Float = 0.15f,
+    val roughness: Float = 0.84f,
+    val metallic: Float = 0.0f,
     val styleId: String? = null,
     val skinColorOverride: Long? = null
 )
@@ -1754,7 +1754,7 @@ object CharacterMeshBuilder {
             name = spec.name,
             nodeType = NodeType.CHARACTER,
             mesh = PrimitiveMeshFactory.mergeColoredSkinnedMeshes(parts, skeleton),
-            material = MaterialData(name = "${spec.name} Feather", baseColor = spec.primaryColor, roughness = 0.55f),
+            material = MaterialData(name = "${spec.name} Feather", baseColor = spec.primaryColor, roughness = 0.78f, metallic = 0.0f),
             skeleton = skeleton,
             categoryTag = spec.category.name
         )
@@ -1937,7 +1937,7 @@ object CharacterMeshBuilder {
             name = spec.name,
             nodeType = NodeType.CHARACTER,
             mesh = PrimitiveMeshFactory.mergeColoredSkinnedMeshes(parts, skeleton),
-            material = MaterialData(name = "${spec.name} Fur", baseColor = spec.primaryColor, roughness = 0.68f),
+            material = MaterialData(name = "${spec.name} Fur", baseColor = spec.primaryColor, roughness = 0.82f, metallic = 0.0f),
             skeleton = skeleton,
             categoryTag = spec.category.name
         )

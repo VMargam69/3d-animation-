@@ -36,8 +36,33 @@ uniform float uSunAzimuthShift;
 uniform float uSunElevShift;
 uniform float uSunStrength;
 uniform float uAspect;
+uniform int uSkyMode; // 0 = Studio Dark, 1 = Village Sunset, 2 = Bright Daylight, 3 = Night Moon, 4 = Ocean Horizon
 
 out vec4 fragColor;
+
+float skyHash21(vec2 p) {
+    p = fract(p * vec2(234.34, 435.345));
+    p += dot(p, p + 34.23);
+    return fract(p.x * p.y);
+}
+
+float skyValueNoise(vec2 p) {
+    vec2 i = floor(p);
+    vec2 f = fract(p);
+    vec2 u = f * f * (3.0 - 2.0 * f);
+    float a = skyHash21(i);
+    float b = skyHash21(i + vec2(1.0, 0.0));
+    float c = skyHash21(i + vec2(0.0, 1.0));
+    float d = skyHash21(i + vec2(1.0, 1.0));
+    return mix(mix(a, b, u.x), mix(c, d, u.x), u.y);
+}
+
+// Fast 2-octave fBm for soft layered sky clouds
+float skyCloudFbm(vec2 p) {
+    float n1 = skyValueNoise(p);
+    float n2 = skyValueNoise(p * 2.15 + vec2(7.3, 13.7));
+    return n1 * 0.65 + n2 * 0.35;
+}
 
 void main() {
     float h = clamp(vUv.y + uHorizonShift, 0.0, 1.0);
@@ -50,18 +75,92 @@ void main() {
         float t = clamp((horizonLine - h) / horizonLine, 0.0, 1.0);
         col = mix(uHorizonColor, uGroundColor, pow(t, 0.68));
     }
+
     float sunAmt = clamp(uSunStrength, 0.0, 1.0);
-    if (sunAmt > 0.005) {
-        float band = exp(-pow((h - horizonLine) * 6.5, 2.0));
-        col += uSunColor * band * 0.20 * sunAmt;
+    if (uSkyMode != 0 && sunAmt > 0.005) {
+        // Warm atmospheric horizon band
+        float band = exp(-pow((h - horizonLine) * 6.2, 2.0));
+        float bandWeight = (uSkyMode == 1) ? 0.30 : ((uSkyMode == 3) ? 0.12 : 0.18);
+        col += uSunColor * band * bandWeight * sunAmt;
+
+        // Crisp Sun / Moon Disc + Warm Golden Mie Scattering Halo
         vec2 sunUv = vec2(
-            clamp(0.50 + uSunAzimuthShift, 0.08, 0.92),
-            clamp(horizonLine + uSunElevShift - uHorizonShift, 0.12, 0.92)
+            clamp(0.50 + uSunAzimuthShift, 0.10, 0.90),
+            clamp(horizonLine + uSunElevShift - uHorizonShift, 0.14, 0.90)
         );
-        vec2 diff = (vUv - sunUv) * vec2(max(uAspect, 0.45), 1.0);
-        float dSun = length(diff);
-        float sunGlow = exp(-dSun * 6.5) * 0.34 + smoothstep(0.055, 0.022, dSun) * 0.46;
-        col += uSunColor * sunGlow * sunAmt;
+        vec2 aspectVec = vec2(max(uAspect, 0.45), 1.0);
+        vec2 sunDiff = (vUv - sunUv) * aspectVec;
+        float dSun = length(sunDiff);
+
+        // Subtle stars in upper night sky dome before moon/clouds
+        if (uSkyMode == 3 && h > horizonLine + 0.06) {
+            vec2 starGrid = vUv * aspectVec * 68.0;
+            vec2 sCell = floor(starGrid);
+            vec2 sFrac = fract(starGrid) - vec2(0.5);
+            float rnd = skyHash21(sCell);
+            if (rnd > 0.968) {
+                vec2 jitter = vec2(skyHash21(sCell + vec2(11.3, 4.1)), skyHash21(sCell + vec2(2.7, 19.8))) - vec2(0.5);
+                float dStar = length(sFrac - jitter * 0.55);
+                float starVis = smoothstep(0.16, 0.02, dStar) * smoothstep(horizonLine + 0.06, horizonLine + 0.24, h);
+                float moonClear = smoothstep(0.06, 0.16, dSun);
+                col += vec3(0.84, 0.90, 1.0) * starVis * moonClear * (0.45 + 0.55 * fract(rnd * 37.0));
+            }
+        }
+
+        // Mie scattering halo + crisp luminous Sun/Moon disc
+        if (uSkyMode == 3) {
+            float moonHalo = exp(-dSun * 6.5) * 0.28 + exp(-dSun * 18.0) * 0.32;
+            float moonDisc = smoothstep(0.038, 0.029, dSun);
+            float crater = 0.88 + 0.12 * skyValueNoise(sunDiff * 65.0 + vec2(2.1, 4.7));
+            vec3 moonCol = vec3(0.92, 0.95, 1.0) * crater;
+            col += uSunColor * moonHalo * sunAmt;
+            col = mix(col, moonCol, moonDisc * sunAmt);
+        } else {
+            float discRadius = (uSkyMode == 1) ? 0.044 : 0.036;
+            float mieWide = exp(-dSun * 3.4) * ((uSkyMode == 1) ? 0.34 : 0.22);
+            float mieCore = exp(-dSun * 11.5) * ((uSkyMode == 1) ? 0.48 : 0.36);
+            float sunDisc = smoothstep(discRadius, discRadius * 0.68, dSun);
+            vec3 coreCol = (uSkyMode == 1) ? vec3(1.0, 0.92, 0.72) : vec3(1.0, 0.98, 0.92);
+            col += uSunColor * (mieWide + mieCore) * sunAmt;
+            col = mix(col, coreCol, sunDisc * sunAmt);
+        }
+
+        // Soft Layered Procedural Sky Clouds (2-octave fBm projected onto upper dome)
+        float skyElev = h - horizonLine;
+        if (skyElev > 0.015) {
+            vec2 domeUv = vec2((vUv.x - 0.5) * max(uAspect, 0.55), 0.72) / (skyElev + 0.18);
+            float cLayerA = skyCloudFbm(domeUv * vec2(0.85, 1.35) + vec2(1.7, 3.2));
+            float cLayerB = skyCloudFbm(domeUv * vec2(1.55, 2.20) + vec2(-4.1, 8.6));
+            float cloudRaw = cLayerA * 0.68 + cLayerB * 0.32;
+            float cloudMask = smoothstep(0.47, 0.76, cloudRaw);
+            float horizonSoft = smoothstep(0.015, 0.14, skyElev);
+            float zenithSoft = 1.0 - smoothstep(0.38, 0.56, skyElev) * 0.35;
+            float cloudAlpha = cloudMask * horizonSoft * zenithSoft;
+
+            float sunBacklight = exp(-dSun * 3.2);
+            vec3 cloudDark;
+            vec3 cloudLit;
+            float maxOpacity;
+            if (uSkyMode == 1) {
+                // VILLAGE_SUNSET: warm golden/peach backlit clouds over rosy-violet undersides
+                cloudDark = vec3(0.54, 0.32, 0.42);
+                cloudLit  = vec3(1.00, 0.74, 0.44);
+                maxOpacity = 0.62;
+            } else if (uSkyMode == 3) {
+                // NIGHT_MOON: soft cool silver wisps
+                cloudDark = vec3(0.08, 0.13, 0.24);
+                cloudLit  = vec3(0.34, 0.44, 0.62);
+                maxOpacity = 0.40;
+            } else {
+                // BRIGHT_DAYLIGHT / OCEAN_HORIZON: crisp sunlit white cumulus wisps
+                cloudDark = vec3(0.76, 0.84, 0.94);
+                cloudLit  = vec3(0.99, 0.99, 1.00);
+                maxOpacity = 0.56;
+            }
+            float litFactor = clamp(smoothstep(0.45, 0.78, cLayerA) * 0.65 + sunBacklight * 0.65, 0.0, 1.0);
+            vec3 cloudCol = mix(cloudDark, cloudLit, litFactor) + uSunColor * sunBacklight * 0.28;
+            col = mix(col, clamp(cloudCol, 0.0, 1.0), cloudAlpha * maxOpacity * sunAmt);
+        }
     } else {
         // Silky pro studio cyclorama soft radial spotlight lift + subtle outer vignette
         vec2 centered = (vUv - vec2(0.5, 0.48)) * vec2(max(uAspect, 0.55), 1.0);
@@ -161,13 +260,14 @@ float computeLodGridMask(vec2 xz, float invCellSize, float invLineWidthPx, out f
 }
 
 // Crisp 3x3 PCF soft directional floor shadow receiver (houses, trees, cows, carts & characters)
-float sampleFloorShadow(vec4 lightSpacePos) {
+float sampleFloorShadow(vec4 lightSpacePos, float sunNdotL) {
     vec3 proj = lightSpacePos.xyz / max(lightSpacePos.w, 0.0001);
     proj = proj * 0.5 + 0.5;
     if (proj.z > 1.0 || proj.x < 0.0 || proj.x > 1.0 || proj.y < 0.0 || proj.y > 1.0) return 0.0;
     float texel = (uShadowTexelSize > 0.00001) ? uShadowTexelSize : (1.0 / 1024.0);
-    vec2 stepUv = vec2(texel * 1.15);
-    float cmp = proj.z - 0.0018;
+    vec2 stepUv = vec2(texel * 1.25);
+    float bias = clamp(0.0012 + (1.0 - clamp(sunNdotL, 0.0, 1.0)) * 0.0020, 0.0012, 0.0035);
+    float cmp = proj.z - bias;
     float shadow = 0.0;
     for (int x = -1; x <= 1; x++) {
         for (int y = -1; y <= 1; y++) {
@@ -176,7 +276,7 @@ float sampleFloorShadow(vec4 lightSpacePos) {
         }
     }
     shadow /= 9.0;
-    vec2 edge = smoothstep(vec2(0.0), vec2(0.07), proj.xy) * smoothstep(vec2(0.0), vec2(0.07), 1.0 - proj.xy);
+    vec2 edge = smoothstep(vec2(0.0), vec2(0.05), proj.xy) * smoothstep(vec2(0.0), vec2(0.05), 1.0 - proj.xy);
     return shadow * edge.x * edge.y;
 }
 
@@ -188,7 +288,7 @@ void main() {
     float horizDist = length(xz - uCameraPos.xz);
     float topSideMask = smoothstep(-0.04, 0.04, viewDir.y);
 
-    // Outdoor Natural Procedural Earth / Grass / Sand Ground with 3x3 PCF Soft Shadows & Horizon Fog
+    // Outdoor Natural Procedural Earth / Grass / Sand Ground with Unmistakable 3x3 PCF Soft Shadows & Horizon Fog
     if (uGroundMode != 0) {
         if (topSideMask <= 0.002) {
             fragColor = vec4(0.0);
@@ -208,44 +308,53 @@ void main() {
         float patchMix = clamp(nMacro * 0.58 + nMid * 0.30 + nMicro * 0.12, 0.0, 1.0);
         float grain = (nMicro - 0.5) * 0.10;
 
-        // Preset-calibrated natural linear earth/meadow palettes (no flat neon orange/yellow floor)
+        // Preset-calibrated natural linear earth/meadow palettes + cinematic shadow tint
         vec3 baseEarth;
         vec3 lushGrass;
         vec3 ambFill;
+        vec3 shadowHue;
         if (uGroundMode == 1) {
-            // VILLAGE_SUNSET: warm earthy Indian village soil + sunlit dry olive grass
-            baseEarth = vec3(0.16, 0.115, 0.068);
-            lushGrass = vec3(0.11, 0.145, 0.055);
-            ambFill   = vec3(0.24, 0.18, 0.14);
+            // VILLAGE_SUNSET: warm earthy Indian village soil + sunlit dry olive grass + warm umber-violet cast shadows
+            baseEarth = vec3(0.18, 0.125, 0.072);
+            lushGrass = vec3(0.12, 0.155, 0.058);
+            ambFill   = vec3(0.22, 0.16, 0.14);
+            shadowHue = vec3(0.62, 0.52, 0.76);
         } else if (uGroundMode == 2) {
-            // BRIGHT_DAYLIGHT: vibrant natural green meadow + warm path soil
-            baseEarth = vec3(0.17, 0.135, 0.082);
-            lushGrass = vec3(0.085, 0.185, 0.052);
-            ambFill   = vec3(0.24, 0.28, 0.32);
+            // BRIGHT_DAYLIGHT: vibrant natural green meadow + warm path soil + cool sky-indigo cast shadows
+            baseEarth = vec3(0.18, 0.14, 0.085);
+            lushGrass = vec3(0.09, 0.195, 0.055);
+            ambFill   = vec3(0.22, 0.26, 0.31);
+            shadowHue = vec3(0.58, 0.68, 0.92);
         } else if (uGroundMode == 3) {
-            // NIGHT_MOON: cool moonlit village turf & dark slate earth
-            baseEarth = vec3(0.032, 0.040, 0.058);
-            lushGrass = vec3(0.025, 0.052, 0.044);
-            ambFill   = vec3(0.06, 0.09, 0.16);
+            // NIGHT_MOON: cool moonlit village turf & dark slate earth + deep midnight cast shadows
+            baseEarth = vec3(0.036, 0.046, 0.068);
+            lushGrass = vec3(0.028, 0.058, 0.050);
+            ambFill   = vec3(0.06, 0.09, 0.15);
+            shadowHue = vec3(0.48, 0.56, 0.84);
         } else {
-            // OCEAN_HORIZON: coastal warm sand & dry dune grass
-            baseEarth = vec3(0.24, 0.195, 0.132);
-            lushGrass = vec3(0.15, 0.175, 0.105);
-            ambFill   = vec3(0.22, 0.27, 0.33);
+            // OCEAN_HORIZON: coastal warm sand & dry dune grass + cool coastal cast shadows
+            baseEarth = vec3(0.25, 0.20, 0.135);
+            lushGrass = vec3(0.155, 0.18, 0.108);
+            ambFill   = vec3(0.21, 0.25, 0.31);
+            shadowHue = vec3(0.60, 0.68, 0.90);
         }
 
         vec3 groundAlbedo = mix(baseEarth, lushGrass, smoothstep(0.28, 0.74, patchMix));
         groundAlbedo *= (1.0 + grain);
 
         vec3 sunDir = normalize(uShadowLightDir);
-        float sunNdotL = clamp(sunDir.y, 0.12, 1.0);
-        float floorShadow = (uHasShadowMap != 0) ? sampleFloorShadow(vLightSpacePos) : 0.0;
-        float shadowFactor = 1.0 - floorShadow * 0.64;
+        float sunNdotL = clamp(sunDir.y, 0.18, 1.0);
+        float floorShadow = (uHasShadowMap != 0) ? sampleFloorShadow(vLightSpacePos, sunNdotL) : 0.0;
 
-        // Direct sun illumination + soft sky bounce + warm distance-attenuated grazing sheen
-        vec3 sunLight = max(uSunColor, vec3(0.35)) * (1.22 * sunNdotL * shadowFactor);
-        vec3 shadowTint = mix(vec3(1.0), vec3(0.74, 0.78, 0.92), floorShadow * 0.45);
-        vec3 linearGround = groundAlbedo * (ambFill * shadowTint + sunLight);
+        // Crisp, unmistakable ~55% ground shadow darkening with warm-umber / cool-violet cinematic tint
+        float sunDarken = 1.0 - floorShadow * 0.86;
+        float sunElevationBoost = clamp(sunNdotL * 1.25 + 0.32, 0.42, 1.08);
+        vec3 sunLight = max(uSunColor, vec3(0.38)) * (1.38 * sunElevationBoost * sunDarken);
+        vec3 shadowTint = mix(vec3(1.0), shadowHue, floorShadow * 0.72);
+        float ambDarken = 1.0 - floorShadow * 0.44;
+        vec3 linearGround = groundAlbedo * (ambFill * shadowTint * ambDarken + sunLight);
+        // Apply overall grounded cast-shadow contrast floor (~0.55 shadow darkening) so silhouettes pop cleanly after ACES
+        linearGround *= mix(vec3(1.0), shadowHue * 0.56, floorShadow * 0.55);
 
         // Smooth atmospheric horizon fog blending distant ground (>18m) seamlessly into sky horizon
         if (uFogEnabled != 0) {
@@ -332,7 +441,8 @@ void main() {
 
     float floorShadow = 0.0;
     if (uHasShadowMap != 0 && topSideMask > 0.01 && radialFade > 0.01) {
-        floorShadow = sampleFloorShadow(vLightSpacePos) * 0.52 * radialFade * topSideMask;
+        float studioSunNdotL = clamp(normalize(uShadowLightDir).y, 0.18, 1.0);
+        floorShadow = sampleFloorShadow(vLightSpacePos, studioSunNdotL) * 0.56 * radialFade * topSideMask;
     }
 
     float baseAlpha = max(floorVeilAlpha, floorShadow);
@@ -812,7 +922,7 @@ float computeShadowFactor(vec4 lightSpacePos, vec3 N, vec3 lightDir) {
     float shadow = 0.0;
 
     if (uHighQualityExport == 1) {
-        float bias = max(0.0018 * (1.0 - ndl), 0.00045);
+        float bias = clamp(0.0012 + (1.0 - ndl) * 0.0020, 0.0012, 0.0035);
         float angle = interleavedGradientNoise(gl_FragCoord.xy) * 6.2831853;
         float ca = cos(angle);
         float sa = sin(angle);
@@ -825,8 +935,8 @@ float computeShadowFactor(vec4 lightSpacePos, vec3 N, vec3 lightDir) {
         }
         shadow /= 16.0;
     } else {
-        float bias = max(0.0028 * (1.0 - ndl), 0.0009);
-        vec2 texelSize = vec2(texel);
+        float bias = clamp(0.0012 + (1.0 - ndl) * 0.0022, 0.0012, 0.0035);
+        vec2 texelSize = vec2(texel * 1.15);
         for (int x = -1; x <= 1; x++) {
             for (int y = -1; y <= 1; y++) {
                 float pcfDepth = texture(uShadowMap, projCoords.xy + vec2(float(x), float(y)) * texelSize).r;
@@ -836,9 +946,9 @@ float computeShadowFactor(vec4 lightSpacePos, vec3 N, vec3 lightDir) {
         shadow /= 9.0;
     }
 
-    vec2 edge = smoothstep(vec2(0.0), vec2(0.06), projCoords.xy) * smoothstep(vec2(0.0), vec2(0.06), 1.0 - projCoords.xy);
+    vec2 edge = smoothstep(vec2(0.0), vec2(0.05), projCoords.xy) * smoothstep(vec2(0.0), vec2(0.05), 1.0 - projCoords.xy);
     float fade = edge.x * edge.y;
-    return 1.0 - shadow * fade * 0.68;
+    return 1.0 - shadow * fade * 0.74;
 }
 
 void main() {

@@ -366,6 +366,92 @@ object IndianStoryGenerators {
             }
         }
 
+        fun addGableWall(
+            cx: Float, baseY: Float, cz: Float,
+            width: Float, peakHeight: Float,
+            colorHex: Long,
+            facingFront: Boolean = true
+        ) {
+            val hw = width * 0.5f
+            val r = red(colorHex); val g = green(colorHex); val b = blue(colorHex)
+            val shade = if (facingFront) 0.99f else 0.93f
+            val cr = (r * shade).coerceIn(0f, 1f)
+            val cg = (g * shade).coerceIn(0f, 1f)
+            val cb = (b * shade).coerceIn(0f, 1f)
+            val base = verts.size / 3
+            if (facingFront) {
+                verts.add(cx - hw); verts.add(baseY); verts.add(cz)
+                verts.add(cx + hw); verts.add(baseY); verts.add(cz)
+                verts.add(cx); verts.add(baseY + peakHeight); verts.add(cz)
+            } else {
+                verts.add(cx + hw); verts.add(baseY); verts.add(cz)
+                verts.add(cx - hw); verts.add(baseY); verts.add(cz)
+                verts.add(cx); verts.add(baseY + peakHeight); verts.add(cz)
+            }
+            uvs.add(0f); uvs.add(0f); uvs.add(1f); uvs.add(0f); uvs.add(0.5f); uvs.add(1f)
+            for (k in 0 until 3) {
+                cols.add(cr); cols.add(cg); cols.add(cb)
+            }
+            idx.add(base); idx.add(base + 1); idx.add(base + 2)
+        }
+
+        fun addCurvedGrassBlade(
+            bx: Float, bz: Float,
+            height: Float,
+            baseHalfWidth: Float,
+            yawRad: Float,
+            bendDist: Float,
+            colorHex: Long
+        ) {
+            // Right (blade width) and forward (blade curve) basis vectors on XZ plane
+            val fx = cos(yawRad)
+            val fz = sin(yawRad)
+            val rx = -fz
+            val rz = fx
+
+            val r = red(colorHex); val g = green(colorHex); val b = blue(colorHex)
+            val base = verts.size / 3
+
+            // 3 height rings + sharp tip (7 vertices, 5 triangles per blade, ground-flush at Y=0)
+            val levels = floatArrayOf(0.0f, 0.36f, 0.72f)
+            val widths = floatArrayOf(1.0f, 0.78f, 0.44f)
+            val shades = floatArrayOf(0.68f, 0.90f, 1.04f)
+            for (lv in 0 until 3) {
+                val t = levels[lv]
+                val hw = baseHalfWidth * widths[lv]
+                val curve = bendDist * t * t
+                val cx = bx + fx * curve
+                val cy = height * t
+                val cz = bz + fz * curve
+                val sh = shades[lv]
+                val cr = (r * sh).coerceIn(0f, 1f)
+                val cg = (g * sh).coerceIn(0f, 1f)
+                val cb = (b * sh).coerceIn(0f, 1f)
+
+                verts.add(cx - rx * hw); verts.add(cy); verts.add(cz - rz * hw)
+                uvs.add(0f); uvs.add(t)
+                cols.add(cr); cols.add(cg); cols.add(cb)
+
+                verts.add(cx + rx * hw); verts.add(cy); verts.add(cz + rz * hw)
+                uvs.add(1f); uvs.add(t)
+                cols.add(cr); cols.add(cg); cols.add(cb)
+            }
+            // Curved tip vertex
+            val tipCurve = bendDist
+            verts.add(bx + fx * tipCurve); verts.add(height); verts.add(bz + fz * tipCurve)
+            uvs.add(0.5f); uvs.add(1f)
+            cols.add((r * 1.12f).coerceIn(0f, 1f))
+            cols.add((g * 1.12f).coerceIn(0f, 1f))
+            cols.add((b * 1.12f).coerceIn(0f, 1f))
+
+            // 2 quads + 1 tip triangle
+            idx.add(base); idx.add(base + 1); idx.add(base + 3)
+            idx.add(base); idx.add(base + 3); idx.add(base + 2)
+            idx.add(base + 2); idx.add(base + 3); idx.add(base + 5)
+            idx.add(base + 2); idx.add(base + 5); idx.add(base + 4)
+            idx.add(base + 4); idx.add(base + 5); idx.add(base + 6)
+        }
+
         fun build(useVertexColors: Boolean = true): MeshData {
             val vArr = verts.toFloatArray()
             val iArr = idx.toIntArray()
@@ -490,27 +576,130 @@ object IndianStoryGenerators {
         val d = depth.coerceIn(1.5f, 16f)
         val h = height.coerceIn(1.4f, 10f)
         val b = PolyBuilder()
-        // Mud/stone plinth base
-        b.addBox(0f, 0.14f, 0f, w + 0.35f, 0.28f, d + 0.35f, 0xFF9CA3AF)
-        // Main house walls
-        b.addBox(0f, 0.28f + h * 0.5f, 0f, w, h, d, wallColorHex)
-        // Pitched terracotta roof slabs (left & right slopes)
-        val roofPeak = h * 0.48f
-        val slopeW = sqrt((w * 0.58f) * (w * 0.58f) + roofPeak * roofPeak)
-        val slopeAngle = (kotlin.math.atan2(roofPeak, w * 0.58f) * 180.0 / PI).toFloat()
-        b.addBox(-w * 0.27f, 0.28f + h + roofPeak * 0.46f, 0f, slopeW, 0.18f, d + 0.55f, roofColorHex, rotZDeg = slopeAngle)
-        b.addBox(w * 0.27f, 0.28f + h + roofPeak * 0.46f, 0f, slopeW, 0.18f, d + 0.55f, roofColorHex, rotZDeg = -slopeAngle)
-        // Ridge beam
-        b.addBox(0f, 0.28f + h + roofPeak * 0.94f, 0f, 0.26f, 0.22f, d + 0.6f, darken(roofColorHex, 0.8f))
-        // Wooden doorway + step
-        b.addBox(0f, 0.28f + h * 0.32f, d * 0.5f + 0.04f, w * 0.26f, h * 0.64f, 0.08f, 0xFF78350F)
-        b.addBox(0f, 0.14f, d * 0.5f + 0.25f, w * 0.34f, 0.16f, 0.32f, 0xFFCBD5E1)
-        // Windows left & right
-        for (s in listOf(-1f, 1f)) {
-            b.addBox(s * w * 0.3f, 0.28f + h * 0.52f, d * 0.5f + 0.04f, w * 0.18f, h * 0.26f, 0.08f, 0xFF38BDF8)
-            b.addBox(s * w * 0.3f, 0.28f + h * 0.39f, d * 0.5f + 0.07f, w * 0.22f, 0.06f, 0.12f, 0xFF78350F)
+
+        val plinthH = 0.28f
+        val verandaD = (d * 0.30f).coerceIn(0.65f, 1.6f)
+        val stoneMain = 0xFF8C857B
+        val stoneDark = 0xFF6B655D
+        val dadoOchre = darken(wallColorHex, 0.86f)
+        val timberDark = 0xFF5C3419
+        val timberMid = 0xFF78350F
+        val interiorDark = 0xFF2B221E
+        val ridgeHex = darken(roofColorHex, 0.78f)
+        val eaveHex = darken(roofColorHex, 0.66f)
+
+        // 1. Stone plinth foundation flush at Y = 0 (extends forward for front veranda)
+        b.addBox(0f, plinthH * 0.5f, verandaD * 0.5f, w + 0.36f, plinthH, d + verandaD + 0.32f, stoneMain)
+        b.addBox(0f, 0.05f, verandaD * 0.5f, w + 0.44f, 0.10f, d + verandaD + 0.40f, stoneDark)
+        // Two-tier front stone entrance steps leading to veranda
+        val frontEdgeZ = d * 0.5f + verandaD + 0.16f
+        b.addBox(0f, plinthH * 0.35f, frontEdgeZ + 0.18f, w * 0.34f, plinthH * 0.70f, 0.34f, stoneMain)
+        b.addBox(0f, plinthH * 0.17f, frontEdgeZ + 0.44f, w * 0.38f, plinthH * 0.34f, 0.24f, stoneDark)
+
+        // 2. Main house mud-plaster walls + warm lower dado band
+        b.addBox(0f, plinthH + h * 0.5f, 0f, w, h, d, wallColorHex)
+        b.addBox(0f, plinthH + h * 0.085f, 0f, w + 0.03f, h * 0.17f, d + 0.03f, dadoOchre)
+
+        // 3. Front & back triangular gable fills under pitched roof
+        val roofPeak = h * 0.46f
+        val wallTopY = plinthH + h
+        b.addGableWall(0f, wallTopY, d * 0.5f - 0.01f, w, roofPeak, wallColorHex, facingFront = true)
+        b.addGableWall(0f, wallTopY, -d * 0.5f + 0.01f, w, roofPeak, wallColorHex, facingFront = false)
+
+        // 4. Pitched terracotta roof with generous eaves overhang, ridge cap & subtle tile ribs
+        val halfSpan = w * 0.59f
+        val slopeW = sqrt(halfSpan * halfSpan + roofPeak * roofPeak)
+        val slopeAngle = (kotlin.math.atan2(roofPeak, halfSpan) * 180.0 / PI).toFloat()
+        val roofLen = d + 0.64f
+        val roofCenterY = wallTopY + roofPeak * 0.46f
+        b.addBox(-w * 0.285f, roofCenterY, 0f, slopeW, 0.16f, roofLen, roofColorHex, rotZDeg = slopeAngle)
+        b.addBox(w * 0.285f, roofCenterY, 0f, slopeW, 0.16f, roofLen, roofColorHex, rotZDeg = -slopeAngle)
+        // Eaves fascia trim boards
+        b.addBox(-w * 0.57f, wallTopY - 0.02f, 0f, 0.07f, 0.14f, roofLen + 0.02f, eaveHex)
+        b.addBox(w * 0.57f, wallTopY - 0.02f, 0f, 0.07f, 0.14f, roofLen + 0.02f, eaveHex)
+        // Top terracotta ridge beam cap
+        b.addBox(0f, wallTopY + roofPeak * 0.96f, 0f, 0.28f, 0.22f, roofLen + 0.08f, ridgeHex)
+        // Subtle roof terracotta rib strips for architectural texture
+        for (ri in -1..1) {
+            val rz = ri * (roofLen * 0.30f)
+            b.addBox(-w * 0.285f, roofCenterY + 0.07f, rz, slopeW * 0.96f, 0.05f, 0.09f, ridgeHex, rotZDeg = slopeAngle)
+            b.addBox(w * 0.285f, roofCenterY + 0.07f, rz, slopeW * 0.96f, 0.05f, 0.09f, ridgeHex, rotZDeg = -slopeAngle)
         }
-        return wrapNode(name, b.build(), position, roughness = 0.78f)
+
+        // 5. Front veranda overhang awning + 2 wooden support pillars with plinth blocks
+        val verandaZ = d * 0.5f + verandaD * 0.92f
+        val pillarH = h * 0.78f
+        val pillarX = w * 0.44f
+        for (s in listOf(-1f, 1f)) {
+            b.addBox(s * pillarX, plinthH + 0.08f, verandaZ, 0.20f, 0.16f, 0.20f, stoneDark)
+            b.addBox(s * pillarX, plinthH + pillarH * 0.5f, verandaZ, 0.12f, pillarH, 0.12f, timberMid)
+            b.addBox(s * pillarX, plinthH + pillarH - 0.05f, verandaZ, 0.22f, 0.10f, 0.18f, timberDark)
+        }
+        // Veranda horizontal lintel beam + sloped terracotta awning roof
+        val verandaTopY = plinthH + pillarH
+        b.addBox(0f, verandaTopY + 0.04f, verandaZ, w + 0.22f, 0.12f, 0.14f, timberDark)
+        val awningDepth = verandaD + 0.38f
+        b.addBox(
+            0f,
+            verandaTopY + 0.16f,
+            d * 0.5f + verandaD * 0.52f,
+            w + 0.52f,
+            0.12f,
+            awningDepth,
+            darken(roofColorHex, 0.92f),
+            rotXDeg = 14f
+        )
+
+        // 6. Recessed paneled wooden door with 3D timber frame & brass handle
+        val doorW = w * 0.24f
+        val doorH = h * 0.64f
+        val doorZ = d * 0.5f
+        val doorCenterY = plinthH + doorH * 0.5f
+        val frameT = 0.075f
+        b.addBox(0f, doorCenterY, doorZ + 0.015f, doorW, doorH, 0.04f, interiorDark)
+        b.addBox(0f, doorCenterY, doorZ + 0.032f, doorW - 0.06f, doorH - 0.05f, 0.04f, timberMid)
+        // Raised door jambs & lintel
+        b.addBox(-doorW * 0.5f - frameT * 0.4f, doorCenterY, doorZ + 0.05f, frameT, doorH + frameT, 0.10f, timberDark)
+        b.addBox(doorW * 0.5f + frameT * 0.4f, doorCenterY, doorZ + 0.05f, frameT, doorH + frameT, 0.10f, timberDark)
+        b.addBox(0f, plinthH + doorH + frameT * 0.45f, doorZ + 0.055f, doorW + frameT * 2.4f, frameT * 1.15f, 0.12f, timberDark)
+        // Brass doorknob
+        b.addBox(doorW * 0.30f, plinthH + doorH * 0.46f, doorZ + 0.068f, 0.05f, 0.05f, 0.04f, 0xFFD97706)
+
+        // 7. Front 3D wooden framed windows with mullions & angled open shutters (no flat blue slabs)
+        val winW = w * 0.17f
+        val winH = h * 0.25f
+        val winY = plinthH + h * 0.50f
+        val fThick = 0.055f
+        for (s in listOf(-1f, 1f)) {
+            val wx = s * w * 0.30f
+            // Shaded warm-dark room opening
+            b.addBox(wx, winY, doorZ + 0.018f, winW, winH, 0.04f, interiorDark)
+            // 3D wooden frame (top lintel, bottom protruding sill, left & right jambs)
+            b.addBox(wx, winY + winH * 0.5f + fThick * 0.4f, doorZ + 0.055f, winW + fThick * 2.2f, fThick, 0.11f, timberDark)
+            b.addBox(wx, winY - winH * 0.5f - fThick * 0.45f, doorZ + 0.075f, winW + fThick * 2.8f, fThick * 1.1f, 0.15f, timberDark)
+            b.addBox(wx - winW * 0.5f - fThick * 0.4f, winY, doorZ + 0.05f, fThick, winH, 0.10f, timberDark)
+            b.addBox(wx + winW * 0.5f + fThick * 0.4f, winY, doorZ + 0.05f, fThick, winH, 0.10f, timberDark)
+            // Cross wooden mullions
+            b.addBox(wx, winY, doorZ + 0.042f, 0.032f, winH, 0.036f, timberMid)
+            b.addBox(wx, winY, doorZ + 0.042f, winW, 0.032f, 0.036f, timberMid)
+            // Open hinged wooden shutters angled outward
+            val shW = winW * 0.48f
+            b.addBox(wx - winW * 0.5f - shW * 0.42f, winY, doorZ + 0.10f, shW, winH * 0.96f, 0.04f, timberMid, rotYDeg = 42f)
+            b.addBox(wx + winW * 0.5f + shW * 0.42f, winY, doorZ + 0.10f, shW, winH * 0.96f, 0.04f, timberMid, rotYDeg = -42f)
+        }
+
+        // 8. Left & right side framed wooden windows for 360-degree camera appeal
+        val sideWinW = d * 0.18f
+        val sideWinH = h * 0.24f
+        for (s in listOf(-1f, 1f)) {
+            val sx = s * (w * 0.5f)
+            b.addBox(sx + s * 0.016f, winY, 0f, 0.04f, sideWinH, sideWinW, interiorDark)
+            b.addBox(sx + s * 0.055f, winY + sideWinH * 0.5f + fThick * 0.4f, 0f, 0.11f, fThick, sideWinW + fThick * 2.2f, timberDark)
+            b.addBox(sx + s * 0.07f, winY - sideWinH * 0.5f - fThick * 0.45f, 0f, 0.14f, fThick * 1.1f, sideWinW + fThick * 2.6f, timberDark)
+            b.addBox(sx + s * 0.045f, winY, 0f, 0.04f, sideWinH, 0.036f, timberMid)
+        }
+
+        return wrapNode(name, b.build(), position, roughness = 0.86f, metallic = 0.0f)
     }
 
     fun createWater(
@@ -775,21 +964,51 @@ object IndianStoryGenerators {
         val r = radius.coerceIn(0.4f, 16f)
         val count = blades.coerceIn(6, 64)
         val b = PolyBuilder()
-        val darkGrass = darken(colorHex, 0.72f)
-        // Subtle earthy base mound
-        b.addCylinder(0f, 0.03f, 0f, r * 0.95f, r * 0.88f, 0.06f, 12, 0xFF3F6212)
-        for (i in 0 until count) {
-            val angle = i * 2.39996f
-            val dist = sqrt((i + 0.5f) / count.toFloat()) * r * 0.88f
-            val gx = cos(angle) * dist
-            val gz = sin(angle) * dist
-            val h = (0.32f + ((i * 37) % 10) * 0.045f)
-            val tiltX = (((i * 19) % 21) - 10).toFloat() * 1.6f
-            val tiltZ = (((i * 29) % 21) - 10).toFloat() * 1.6f
-            val bladeCol = if (i % 3 == 0) darkGrass else colorHex
-            b.addCone(gx, h * 0.5f, gz, 0.085f, h, 5, bladeCol, rotXDeg = tiltX, rotZDeg = tiltZ)
+
+        // 3 natural foliage green shades (olive shadow, fresh meadow, warm sunlit tip)
+        val deepOlive = darken(colorHex, 0.66f)
+        val midMeadow = darken(colorHex, 0.88f)
+        val sunlitGreen = lighten(colorHex, 1.08f)
+        val palette = longArrayOf(deepOlive, midMeadow, sunlitGreen)
+
+        // Ground-flush (Y = 0) clusters of thin curved tapered blades — ZERO raised disc, ZERO spiky cones
+        val tuftCount = (count / 2).coerceIn(4, 24)
+        for (t in 0 until tuftCount) {
+            val spiralAngle = t * 2.39996f
+            val radialDist = sqrt((t + 0.45f) / tuftCount.toFloat()) * r * 0.88f
+            val tx = cos(spiralAngle) * radialDist
+            val tz = sin(spiralAngle) * radialDist
+            val bladesInTuft = 3 + (t % 2) // 3–4 curved blades radiating naturally from each tuft
+
+            for (k in 0 until bladesInTuft) {
+                val seed = t * 31 + k * 17
+                val yaw = (k.toFloat() / bladesInTuft.toFloat()) * 2f * PI.toFloat() + ((seed % 11) - 5) * 0.11f
+                val jitterR = 0.02f + ((seed * 7) % 10) * 0.008f
+                val bx = tx + cos(yaw) * jitterR
+                val bz = tz + sin(yaw) * jitterR
+                val bladeH = (0.14f + ((seed * 13) % 14) * 0.0185f).coerceIn(0.14f, 0.40f)
+                val halfW = (0.016f + ((seed * 5) % 6) * 0.0022f)
+                val bend = bladeH * (0.28f + ((seed * 19) % 10) * 0.032f)
+                val col = palette[(t + k) % palette.size]
+                b.addCurvedGrassBlade(
+                    bx = bx,
+                    bz = bz,
+                    height = bladeH,
+                    baseHalfWidth = halfW,
+                    yawRad = yaw,
+                    bendDist = bend,
+                    colorHex = col
+                )
+            }
         }
-        return wrapNode(name, b.build(), position, roughness = 0.85f)
+        return wrapNode(
+            name = name,
+            mesh = b.build(),
+            position = position,
+            roughness = 0.88f,
+            metallic = 0.0f,
+            cullMode = CullMode.NONE
+        )
     }
 
     fun createLampPost(
