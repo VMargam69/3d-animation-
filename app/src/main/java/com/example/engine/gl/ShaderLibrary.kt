@@ -839,6 +839,18 @@ float proceduralMicroDetail(vec3 wp) {
     return (coarse * 0.62 + fine * 0.38) - 0.5;
 }
 
+// 0-MB procedural micro-bump height field (woven cloth for matte fabrics >= 0.75, wood/stone grain for 0.42..0.74)
+float proceduralBumpHeight(vec3 wp, float rough) {
+    if (rough >= 0.75) {
+        float weave = sin(wp.x * 92.0) * sin((wp.y + wp.z) * 92.0) * 0.35;
+        float fiber = (valueNoise3D(wp * 32.0) - 0.5) * 0.65;
+        return weave + fiber;
+    }
+    float grain = (valueNoise3D(vec3(wp.x * 16.0, wp.y * 8.5, wp.z * 16.0)) - 0.5) * 0.68;
+    float pores = (valueNoise3D(wp * 38.0 + vec3(4.2, 1.7, 9.1)) - 0.5) * 0.32;
+    return grain + pores;
+}
+
 // Cook-Torrance GGX PBR functions
 float distributionGGX(vec3 N, vec3 H, float roughness) {
     float a = roughness * roughness;
@@ -1021,6 +1033,18 @@ void main() {
         N = perturbNormal(N, vWorldPos, tiledUv, normalSample, uNormalStrength);
         NdotV = max(dot(N, V), 0.001);
         fresnelRim = pow(1.0 - NdotV, 2.8);
+    } else if (uShadingMode != 0 && uHasNormalMap == 0 && uRoughness >= 0.42) {
+        // 0-MB screen-space procedural micro-bump (dFdx/dFdy) for matte cloth, wood & stone
+        float hBump = proceduralBumpHeight(vWorldPos, uRoughness);
+        vec3 bumpGrad = dFdx(hBump) * dFdx(vWorldPos) + dFdy(hBump) * dFdy(vWorldPos);
+        float bumpScale = (uRoughness >= 0.75) ? 0.052 : 0.040;
+        float gradMag = length(bumpGrad);
+        if (gradMag > 1e-6) {
+            float safeFactor = min(bumpScale, 0.25 / max(gradMag, 1e-5));
+            N = normalize(N - bumpGrad * safeFactor);
+            NdotV = max(dot(N, V), 0.001);
+            fresnelRim = pow(1.0 - NdotV, 2.8);
+        }
     }
 
     // Ground Contact AO near Y=0 (world + local height, weighted by vertical/downward normal)
@@ -1183,11 +1207,12 @@ void main() {
         vec3 kD = (vec3(1.0) - F) * (1.0 - metal);
         vec3 radiance = vec3(2.25) * shadowVis;
         Lo += (kD * albedo / PI + spec) * radiance * NdotL;
-        if (sss > 0.01) {
+        if (uSubsurface > 0.05) {
             float rawDot = dot(N, L);
-            float wrap = max((rawDot + 0.35 * sss) / (1.0 + 0.35 * sss), 0.0);
-            float scatterBand = pow(max(0.0, 1.0 - abs(rawDot)), 2.2);
-            Lo += albedo * sssTint * (scatterBand * 0.22 + max(wrap - NdotL, 0.0) * 0.45) * sss * (1.0 - metal) * radiance * 0.45;
+            float wrapNdotL = clamp((rawDot + 0.45) / 1.45, 0.0, 1.0);
+            float scatterBand = smoothstep(0.0, 0.55, wrapNdotL) * (1.0 - smoothstep(0.35, 0.85, max(rawDot, 0.0)));
+            vec3 warmSss = vec3(1.0, 0.42, 0.28) * scatterBand * uSubsurface * 0.45;
+            Lo += albedo * warmSss * (1.0 - metal) * radiance;
         }
     } else {
         for (int i = 0; i < count; i++) {
@@ -1226,10 +1251,11 @@ void main() {
 
             Lo += (kD * albedo / PI + specular) * radiance * NdotL * groundContactAo;
 
-            if (sss > 0.01) {
-                float wrap = max((rawDot + 0.40 * sss) / (1.0 + 0.40 * sss), 0.0);
-                float scatterBand = pow(max(0.0, 1.0 - abs(rawDot)), 2.2);
-                Lo += albedo * sssTint * (scatterBand * 0.24 + max(wrap - NdotL, 0.0) * 0.42) * sss * (1.0 - metal) * radiance * 0.35;
+            if (uSubsurface > 0.05) {
+                float wrapNdotL = clamp((rawDot + 0.45) / 1.45, 0.0, 1.0);
+                float scatterBand = smoothstep(0.0, 0.55, wrapNdotL) * (1.0 - smoothstep(0.35, 0.85, max(rawDot, 0.0)));
+                vec3 warmSss = vec3(1.0, 0.42, 0.28) * scatterBand * uSubsurface * 0.45;
+                Lo += albedo * warmSss * (1.0 - metal) * radiance;
             }
         }
     }

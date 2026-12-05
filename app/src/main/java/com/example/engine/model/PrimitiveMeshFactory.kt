@@ -663,7 +663,8 @@ object PrimitiveMeshFactory {
         val colorHex: Long,
         val smoothBones: IntArray? = null, // Explicit candidate bones for smooth LBS, or null for auto parent/child
         val rigid: Boolean = false,
-        val followLegsDrape: Boolean = false // Lower kurta / skirt drape smoothly tracks left/right thigh swing without clipping
+        val followLegsDrape: Boolean = false, // Lower kurta / skirt drape smoothly tracks left/right thigh swing without clipping
+        val excludeFromAo: Boolean = false // Eyes, catchlights & emissive visors stay 100% pure un-darkened brightness
     )
 
     /**
@@ -689,6 +690,7 @@ object PrimitiveMeshFactory {
         val jIdx = IntArray(totalVerts * 4)
         val jWgt = FloatArray(totalVerts * 4)
         val cols = FloatArray(totalVerts * 3)
+        val skipAoMask = BooleanArray(totalVerts)
 
         val boneCount = skeleton.bones.size.coerceAtMost(SkeletonData.MAX_BONES)
         val idToIndex = HashMap<String, Int>(boneCount)
@@ -739,6 +741,7 @@ object PrimitiveMeshFactory {
                 val gIdx = vOffset + v
                 val cBase = gIdx * 3
                 cols[cBase] = r; cols[cBase + 1] = g; cols[cBase + 2] = b
+                if (part.excludeFromAo) skipAoMask[gIdx] = true
 
                 val jBase = gIdx * 4
                 if (candidates.size <= 1) {
@@ -830,7 +833,7 @@ object PrimitiveMeshFactory {
             iOffset += m.indices.size
         }
 
-        return MeshData(
+        val rawMesh = MeshData(
             vertices = verts,
             normals = norms,
             uvs = uvs,
@@ -840,6 +843,7 @@ object PrimitiveMeshFactory {
             colors = cols,
             useVertexColors = true
         )
+        return VertexAoBaker.bakeCreviceAo(rawMesh, strength = 0.30f, skipMask = skipAoMask)
     }
 
     private fun pointToSegmentDistance(p: Vec3, a: Vec3, b: Vec3): Float {
@@ -1028,7 +1032,8 @@ object CharacterMeshBuilder {
             rot: Vec3 = Vec3.ZERO,
             scale: Vec3 = Vec3.ONE,
             smoothBones: IntArray? = null,
-            rigid: Boolean = false
+            rigid: Boolean = false,
+            excludeFromAo: Boolean = false
         ) {
             var m = mesh
             if (scale != Vec3.ONE) m = PrimitiveMeshFactory.scaleMesh(m, scale)
@@ -1039,7 +1044,8 @@ object CharacterMeshBuilder {
                 primaryBone = bone,
                 colorHex = color,
                 smoothBones = smoothBones,
-                rigid = rigid
+                rigid = rigid,
+                excludeFromAo = excludeFromAo
             )
         }
 
@@ -1301,41 +1307,46 @@ object CharacterMeshBuilder {
 
         if (p.isCyberBot) {
             addPart(PrimitiveMeshFactory.createUvSphere(0.205f * hs, 16, 12), 2, 0xFFF8FAFC, Vec3(0f, 1.83f * h, -0.015f * hs), scale = Vec3(1.06f, 0.98f, 1.02f), rigid = true)
-            addPart(PrimitiveMeshFactory.createUvSphere(0.165f * hs, 16, 12), 2, 0xFF0B1120, Vec3(0f, 1.82f * h, 0.065f * hs), scale = Vec3(1.02f, 0.76f, 0.85f), rigid = true)
-            addPart(PrimitiveMeshFactory.createUvSphere(0.036f * hs, 10, 8), 2, 0xFF22D3EE, Vec3(-0.066f * hs, 1.835f * h, 0.188f * hs), scale = Vec3(1.05f, 1.25f, 0.45f), rigid = true)
-            addPart(PrimitiveMeshFactory.createUvSphere(0.036f * hs, 10, 8), 2, 0xFF22D3EE, Vec3(0.066f * hs, 1.835f * h, 0.188f * hs), scale = Vec3(1.05f, 1.25f, 0.45f), rigid = true)
-            addPart(PrimitiveMeshFactory.createUvSphere(0.012f * hs, 6, 6), 2, 0xFFFFFFFF, Vec3(-0.056f * hs, 1.850f * h, 0.204f * hs), rigid = true)
-            addPart(PrimitiveMeshFactory.createUvSphere(0.012f * hs, 6, 6), 2, 0xFFFFFFFF, Vec3(0.076f * hs, 1.850f * h, 0.204f * hs), rigid = true)
-            addPart(PrimitiveMeshFactory.createCube(1f, 0.065f * hs, 0.014f * hs, 0.02f * hs), 2, 0xFF38BDF8, Vec3(0f, 1.76f * h, 0.190f * hs), rigid = true)
+            addPart(PrimitiveMeshFactory.createUvSphere(0.165f * hs, 16, 12), 2, 0xFF0B1120, Vec3(0f, 1.82f * h, 0.065f * hs), scale = Vec3(1.02f, 0.76f, 0.85f), rigid = true, excludeFromAo = true)
+            addPart(PrimitiveMeshFactory.createUvSphere(0.036f * hs, 10, 8), 2, 0xFF22D3EE, Vec3(-0.066f * hs, 1.835f * h, 0.188f * hs), scale = Vec3(1.05f, 1.25f, 0.45f), rigid = true, excludeFromAo = true)
+            addPart(PrimitiveMeshFactory.createUvSphere(0.036f * hs, 10, 8), 2, 0xFF22D3EE, Vec3(0.066f * hs, 1.835f * h, 0.188f * hs), scale = Vec3(1.05f, 1.25f, 0.45f), rigid = true, excludeFromAo = true)
+            addPart(PrimitiveMeshFactory.createUvSphere(0.012f * hs, 6, 6), 2, 0xFFFFFFFF, Vec3(-0.056f * hs, 1.850f * h, 0.204f * hs), rigid = true, excludeFromAo = true)
+            addPart(PrimitiveMeshFactory.createUvSphere(0.012f * hs, 6, 6), 2, 0xFFFFFFFF, Vec3(0.076f * hs, 1.850f * h, 0.204f * hs), rigid = true, excludeFromAo = true)
+            addPart(PrimitiveMeshFactory.createCube(1f, 0.065f * hs, 0.014f * hs, 0.02f * hs), 2, 0xFF38BDF8, Vec3(0f, 1.76f * h, 0.190f * hs), rigid = true, excludeFromAo = true)
             for (sign in listOf(-1f, 1f)) {
                 addPart(PrimitiveMeshFactory.createCylinder(0.052f * hs, 0.052f * hs, 0.06f * hs, 10), 2, 0xFF6366F1, Vec3(sign * 0.205f * hs, 1.83f * h, 0f), rot = Vec3(0f, 0f, 90f), rigid = true)
                 addPart(PrimitiveMeshFactory.createCylinder(0.012f * hs, 0.016f * hs, 0.18f * hs, 8), 2, 0xFF94A3B8, Vec3(sign * 0.13f * hs, 2.04f * h, -0.02f * hs), rot = Vec3(0f, 0f, sign * -22f), rigid = true)
-                addPart(PrimitiveMeshFactory.createUvSphere(0.028f * hs, 8, 6), 2, 0xFF22D3EE, Vec3(sign * 0.165f * hs, 2.13f * h, -0.02f * hs), rigid = true)
+                addPart(PrimitiveMeshFactory.createUvSphere(0.028f * hs, 8, 6), 2, 0xFF22D3EE, Vec3(sign * 0.165f * hs, 2.13f * h, -0.02f * hs), rigid = true, excludeFromAo = true)
             }
         } else if (p.isKnight) {
             addPart(PrimitiveMeshFactory.createUvSphere(0.21f * hs, 16, 12), 2, 0xFFCBD5E1, Vec3(0f, 1.84f * h, -0.01f * hs), scale = Vec3(0.98f, 1.08f, 1.06f), rigid = true)
-            addPart(PrimitiveMeshFactory.createCube(1f, 0.22f * hs, 0.042f * hs, 0.08f * hs), 2, 0xFF0F172A, Vec3(0f, 1.84f * h, 0.175f * hs), rigid = true)
-            addPart(PrimitiveMeshFactory.createCube(1f, 0.036f * hs, 0.13f * hs, 0.08f * hs), 2, 0xFF0F172A, Vec3(0f, 1.78f * h, 0.175f * hs), rigid = true)
-            addPart(PrimitiveMeshFactory.createUvSphere(0.018f * hs, 6, 6), 2, 0xFF38BDF8, Vec3(-0.055f * hs, 1.84f * h, 0.198f * hs), rigid = true)
-            addPart(PrimitiveMeshFactory.createUvSphere(0.018f * hs, 6, 6), 2, 0xFF38BDF8, Vec3(0.055f * hs, 1.84f * h, 0.198f * hs), rigid = true)
+            addPart(PrimitiveMeshFactory.createCube(1f, 0.22f * hs, 0.042f * hs, 0.08f * hs), 2, 0xFF0F172A, Vec3(0f, 1.84f * h, 0.175f * hs), rigid = true, excludeFromAo = true)
+            addPart(PrimitiveMeshFactory.createCube(1f, 0.036f * hs, 0.13f * hs, 0.08f * hs), 2, 0xFF0F172A, Vec3(0f, 1.78f * h, 0.175f * hs), rigid = true, excludeFromAo = true)
+            addPart(PrimitiveMeshFactory.createUvSphere(0.018f * hs, 6, 6), 2, 0xFF38BDF8, Vec3(-0.055f * hs, 1.84f * h, 0.198f * hs), rigid = true, excludeFromAo = true)
+            addPart(PrimitiveMeshFactory.createUvSphere(0.018f * hs, 6, 6), 2, 0xFF38BDF8, Vec3(0.055f * hs, 1.84f * h, 0.198f * hs), rigid = true, excludeFromAo = true)
             addPart(PrimitiveMeshFactory.createTorus(0.185f * hs, 0.022f * hs, 14, 8), 2, 0xFFFACC15, Vec3(0f, 1.91f * h, 0f), rigid = true)
             addPart(PrimitiveMeshFactory.createCube(1f, 0.05f * hs, 0.16f * hs, 0.34f * hs), 2, p.accent, Vec3(0f, 2.04f * h, -0.03f * hs), rot = Vec3(-12f, 0f, 0f), rigid = true)
             addPart(PrimitiveMeshFactory.createUvSphere(0.075f * hs, 10, 8), 2, p.accent, Vec3(0f, 2.02f * h, -0.22f * hs), scale = Vec3(0.65f, 1.15f, 1.45f), rigid = true)
         } else if (p.isMannequin) {
-            addPart(PrimitiveMeshFactory.createCube(1f, 0.25f * hs, 0.072f * hs, 0.08f * hs), 2, 0xFF0F172A, Vec3(0f, 1.83f * h, 0.155f * hs), rigid = true)
-            addPart(PrimitiveMeshFactory.createCube(1f, 0.21f * hs, 0.036f * hs, 0.04f * hs), 2, 0xFF22D3EE, Vec3(0f, 1.83f * h, 0.182f * hs), rigid = true)
+            addPart(PrimitiveMeshFactory.createCube(1f, 0.25f * hs, 0.072f * hs, 0.08f * hs), 2, 0xFF0F172A, Vec3(0f, 1.83f * h, 0.155f * hs), rigid = true, excludeFromAo = true)
+            addPart(PrimitiveMeshFactory.createCube(1f, 0.21f * hs, 0.036f * hs, 0.04f * hs), 2, 0xFF22D3EE, Vec3(0f, 1.83f * h, 0.182f * hs), rigid = true, excludeFromAo = true)
             addPart(PrimitiveMeshFactory.createCube(1f, 0.045f * hs, 0.14f * hs, 0.28f * hs), 2, p.shirt, Vec3(0f, 1.98f * h, -0.01f * hs), rigid = true)
-            addPart(PrimitiveMeshFactory.createCylinder(0.042f * hs, 0.042f * hs, 0.05f * hs, 10), 2, 0xFF22D3EE, Vec3(-0.18f * hs, 1.82f * h, 0f), rot = Vec3(0f, 0f, 90f), rigid = true)
-            addPart(PrimitiveMeshFactory.createCylinder(0.042f * hs, 0.042f * hs, 0.05f * hs, 10), 2, 0xFF22D3EE, Vec3(0.18f * hs, 1.82f * h, 0f), rot = Vec3(0f, 0f, 90f), rigid = true)
+            addPart(PrimitiveMeshFactory.createCylinder(0.042f * hs, 0.042f * hs, 0.05f * hs, 10), 2, 0xFF22D3EE, Vec3(-0.18f * hs, 1.82f * h, 0f), rot = Vec3(0f, 0f, 90f), rigid = true, excludeFromAo = true)
+            addPart(PrimitiveMeshFactory.createCylinder(0.042f * hs, 0.042f * hs, 0.05f * hs, 10), 2, 0xFF22D3EE, Vec3(0.18f * hs, 1.82f * h, 0f), rot = Vec3(0f, 0f, 90f), rigid = true, excludeFromAo = true)
         } else {
-            // Expressive stylized eyes (rigid to head bone so pupils/catchlights stay razor sharp)
-            addPart(PrimitiveMeshFactory.createUvSphere(0.032f * hs, 10, 8), 2, 0xFFF8FAFC, Vec3(-0.062f * hs, 1.825f * h, 0.162f * hs), scale = Vec3(1.08f, 0.92f, 0.55f), rigid = true)
-            addPart(PrimitiveMeshFactory.createUvSphere(0.032f * hs, 10, 8), 2, 0xFFF8FAFC, Vec3(0.062f * hs, 1.825f * h, 0.162f * hs), scale = Vec3(1.08f, 0.92f, 0.55f), rigid = true)
-            addPart(PrimitiveMeshFactory.createUvSphere(0.019f * hs, 8, 6), 2, p.eyeColor, Vec3(-0.062f * hs, 1.825f * h, 0.178f * hs), scale = Vec3(1f, 1.05f, 0.6f), rigid = true)
-            addPart(PrimitiveMeshFactory.createUvSphere(0.019f * hs, 8, 6), 2, p.eyeColor, Vec3(0.062f * hs, 1.825f * h, 0.178f * hs), scale = Vec3(1f, 1.05f, 0.6f), rigid = true)
-            addPart(PrimitiveMeshFactory.createUvSphere(0.007f * hs, 6, 4), 2, 0xFFFFFFFF, Vec3(-0.054f * hs, 1.835f * h, 0.190f * hs), rigid = true)
-            addPart(PrimitiveMeshFactory.createUvSphere(0.007f * hs, 6, 4), 2, 0xFFFFFFFF, Vec3(0.070f * hs, 1.835f * h, 0.190f * hs), rigid = true)
-            // Eyebrows & sculpted nose bridge
+            // Expressive stylized Pixar eyes (excluded from Vertex AO so sclera & dual catchlights sparkle cleanly)
+            addPart(PrimitiveMeshFactory.createUvSphere(0.032f * hs, 10, 8), 2, 0xFFF8FAFC, Vec3(-0.062f * hs, 1.825f * h, 0.162f * hs), scale = Vec3(1.08f, 0.92f, 0.55f), rigid = true, excludeFromAo = true)
+            addPart(PrimitiveMeshFactory.createUvSphere(0.032f * hs, 10, 8), 2, 0xFFF8FAFC, Vec3(0.062f * hs, 1.825f * h, 0.162f * hs), scale = Vec3(1.08f, 0.92f, 0.55f), rigid = true, excludeFromAo = true)
+            addPart(PrimitiveMeshFactory.createUvSphere(0.019f * hs, 8, 6), 2, p.eyeColor, Vec3(-0.062f * hs, 1.825f * h, 0.178f * hs), scale = Vec3(1f, 1.05f, 0.6f), rigid = true, excludeFromAo = true)
+            addPart(PrimitiveMeshFactory.createUvSphere(0.019f * hs, 8, 6), 2, p.eyeColor, Vec3(0.062f * hs, 1.825f * h, 0.178f * hs), scale = Vec3(1f, 1.05f, 0.6f), rigid = true, excludeFromAo = true)
+            // Primary upper-right & secondary lower-left Pixar catchlight sparkles
+            addPart(PrimitiveMeshFactory.createUvSphere(0.0075f * hs, 6, 4), 2, 0xFFFFFFFF, Vec3(-0.0535f * hs, 1.8345f * h, 0.190f * hs), rigid = true, excludeFromAo = true)
+            addPart(PrimitiveMeshFactory.createUvSphere(0.0075f * hs, 6, 4), 2, 0xFFFFFFFF, Vec3(0.0705f * hs, 1.8345f * h, 0.190f * hs), rigid = true, excludeFromAo = true)
+            addPart(PrimitiveMeshFactory.createUvSphere(0.0042f * hs, 6, 4), 2, 0xFFE2E8F0, Vec3(-0.0695f * hs, 1.8185f * h, 0.190f * hs), rigid = true, excludeFromAo = true)
+            addPart(PrimitiveMeshFactory.createUvSphere(0.0042f * hs, 6, 4), 2, 0xFFE2E8F0, Vec3(0.0545f * hs, 1.8185f * h, 0.190f * hs), rigid = true, excludeFromAo = true)
+            // Subtle upper lash rim + eyebrows & sculpted nose bridge
+            addPart(PrimitiveMeshFactory.createCube(1f, 0.066f * hs, 0.008f * hs, 0.014f * hs), 2, 0xFF1A1412, Vec3(-0.062f * hs, 1.852f * h, 0.176f * hs), rigid = true, excludeFromAo = true)
+            addPart(PrimitiveMeshFactory.createCube(1f, 0.066f * hs, 0.008f * hs, 0.014f * hs), 2, 0xFF1A1412, Vec3(0.062f * hs, 1.852f * h, 0.176f * hs), rigid = true, excludeFromAo = true)
             addPart(PrimitiveMeshFactory.createCube(1f, 0.062f * hs, 0.015f * hs, 0.022f * hs), 2, p.hair, Vec3(-0.064f * hs, 1.874f * h, 0.170f * hs), rot = Vec3(0f, 0f, 6f), rigid = true)
             addPart(PrimitiveMeshFactory.createCube(1f, 0.062f * hs, 0.015f * hs, 0.022f * hs), 2, p.hair, Vec3(0.064f * hs, 1.874f * h, 0.170f * hs), rot = Vec3(0f, 0f, -6f), rigid = true)
             addPart(PrimitiveMeshFactory.createUvSphere(0.022f * hs, 10, 8), 2, darkenColor(p.skin, 0.94f), Vec3(0f, 1.785f * h, 0.186f * hs), scale = Vec3(0.82f, 1.25f, 1.15f), rigid = true)
@@ -1618,6 +1629,10 @@ object CharacterMeshBuilder {
                     p.isKnight -> 0.78f
                     p.isMannequin -> 0.55f
                     else -> spec.metallic
+                },
+                subsurface = when {
+                    p.isCyberBot || p.isKnight || p.isMannequin -> 0.0f
+                    else -> 0.28f
                 }
             ),
             skeleton = skeleton,

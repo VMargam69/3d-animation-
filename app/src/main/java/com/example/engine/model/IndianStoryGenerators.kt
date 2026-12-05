@@ -699,7 +699,7 @@ object IndianStoryGenerators {
             b.addBox(sx + s * 0.045f, winY, 0f, 0.04f, sideWinH, 0.036f, timberMid)
         }
 
-        return wrapNode(name, b.build(), position, roughness = 0.86f, metallic = 0.0f)
+        return wrapNode(name, VertexAoBaker.bakeCreviceAo(b.build(), strength = 0.34f), position, roughness = 0.86f, metallic = 0.0f)
     }
 
     fun createWater(
@@ -866,7 +866,7 @@ object IndianStoryGenerators {
         b.addTorus(0f, curY + h * 0.04f, 0f, w * 0.16f, h * 0.035f, 14, 7, stone)
         b.addSphere(0f, curY + h * 0.095f, 0f, w * 0.11f, h * 0.045f, w * 0.11f, 6, 10, gold)
         b.addCone(0f, curY + h * 0.155f, 0f, w * 0.055f, h * 0.09f, 8, gold)
-        return wrapNode(name, b.build(), position, roughness = 0.62f, metallic = 0.15f)
+        return wrapNode(name, VertexAoBaker.bakeCreviceAo(b.build(), strength = 0.36f), position, roughness = 0.62f, metallic = 0.15f)
     }
 
     fun createWell(
@@ -1275,7 +1275,7 @@ object IndianStoryGenerators {
         b.addTubeSegment(-0.45f, 0.86f, 1.1f, -0.18f, 0.92f, 2.6f, 0.055f, dark, 6)
         b.addTubeSegment(0.45f, 0.86f, 1.1f, 0.18f, 0.92f, 2.6f, 0.055f, dark, 6)
         b.addCylinder(0f, 0.95f, 2.55f, 0.06f, 0.06f, 1.55f, 8, colorHex, rotZDeg = 90f)
-        return wrapNode(name, b.build(), position, scale = scale, roughness = 0.82f)
+        return wrapNode(name, VertexAoBaker.bakeCreviceAo(b.build(), strength = 0.34f), position, scale = scale, roughness = 0.82f)
     }
 
     fun createAutoRickshaw(
@@ -1429,7 +1429,7 @@ object IndianStoryGenerators {
         }
         b.addTubeSegment(0f, 1.06f, -0.84f, 0f, 0.55f, -0.98f, 0.032f, colorHex, 6)
         b.addSphere(0f, 0.5f, -1.0f, 0.065f, 0.09f, 0.065f, 5, 6, hoofCol)
-        return wrapNode(name, b.build(), position, scale = scale, roughness = 0.8f)
+        return wrapNode(name, VertexAoBaker.bakeCreviceAo(b.build(), strength = 0.32f), position, scale = scale, roughness = 0.8f)
     }
 
     fun createDog(

@@ -138,7 +138,7 @@ object ProceduralGeometryNodes {
     ): SceneNode {
         val safeProfile = if (profilePoints.size >= 2) profilePoints else LathePreset.KALASH.profile
         val safeSegs = segments.coerceIn(6, 72)
-        val mesh = buildLatheMesh(safeProfile, safeSegs)
+        val mesh = VertexAoBaker.bakeCreviceAo(buildLatheMesh(safeProfile, safeSegs), strength = 0.32f, baseColorHex = colorHex)
         return SceneNode(
             name = name.ifBlank { "Lathe" },
             nodeType = NodeType.MESH,
@@ -556,7 +556,7 @@ object ProceduralGeometryNodes {
             }
         }
 
-        return builder.build(useVertexColors = true)
+        return VertexAoBaker.bakeCreviceAo(builder.build(useVertexColors = true), strength = 0.32f)
     }
 
     /**

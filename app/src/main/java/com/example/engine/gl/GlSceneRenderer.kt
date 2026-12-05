@@ -286,6 +286,9 @@ class GlSceneRenderer : GLSurfaceView.Renderer {
     @Volatile
     var exportShadowMapTarget: Int = GlShadowPass.EXPORT_SHADOW_MAP_SIZE
 
+    @Volatile
+    var isLowRamDevice: Boolean = false
+
     private var skyProgram = 0
     private var infiniteGridProgram = 0
     private var outlineProgram = 0
@@ -365,8 +368,25 @@ class GlSceneRenderer : GLSurfaceView.Renderer {
     private val faceMouthCavityMat = MaterialData(baseColor = 0xFF280E14, roughness = 0.85f, metallic = 0.0f)
     private val faceTeethMat = MaterialData(baseColor = 0xFFF8FAFC, roughness = 0.35f, metallic = 0.0f)
     private val faceLipMat = MaterialData(baseColor = 0xFF8C4646, roughness = 0.60f, metallic = 0.0f)
-    private val faceWideScleraMat = MaterialData(baseColor = 0xFFF8FAFC, roughness = 0.25f, metallic = 0.0f)
-    private val faceWidePupilMat = MaterialData(baseColor = 0xFF11141C, roughness = 0.18f, metallic = 0.0f)
+    private val faceWideScleraMat = MaterialData(baseColor = 0xFFF8FAFC, roughness = 0.22f, metallic = 0.0f)
+    private val faceWidePupilMat = MaterialData(baseColor = 0xFF0C1018, roughness = 0.06f, metallic = 0.0f)
+    private val faceCatchlightPrimaryMat = MaterialData(
+        baseColor = 0xFFFFFFFF,
+        roughness = 0.05f,
+        metallic = 0.0f,
+        emissionColor = 0xFFFFFFFF,
+        emissionStrength = 0.90f,
+        unlit = true
+    )
+    private val faceCatchlightSecondaryMat = MaterialData(
+        baseColor = 0xFFE2E8F0,
+        roughness = 0.08f,
+        metallic = 0.0f,
+        emissionColor = 0xFFE2E8F0,
+        emissionStrength = 0.48f,
+        unlit = true
+    )
+    private val faceUpperEyelidRimMat = MaterialData(baseColor = 0xFF1A1412, roughness = 0.62f, metallic = 0.0f)
 
     // Cached uniform locations for skyProgram
     private var uSkyZenith = -1
@@ -750,7 +770,7 @@ class GlSceneRenderer : GLSurfaceView.Renderer {
         textureManager.initGl()
         initSkyVao()
         initStaticGridVao()
-        shadowPass.initShadowMapFbo(exportHighQuality, exportShadowMapTarget)
+        shadowPass.initShadowMapFbo(exportHighQuality, exportShadowMapTarget, isLowRamDevice)
 
         val dynBuf = IntArray(2)
         GLES30.glGenBuffers(2, dynBuf, 0)
@@ -2180,20 +2200,42 @@ class GlSceneRenderer : GLSurfaceView.Renderer {
             )
         }
 
-        // 1. Dynamic 3D Eyelids (blinking, squint, and wide-eye fear/idea/surprised expansion)
+        // 1. Dynamic 3D Eyelids, Glossy Pupils & Dual Pixar Eye Catchlight Sparkles
         val lidCover = maxOf(facial.blinkAmount, facial.eyeSquint * 0.45f).coerceIn(0f, 1f)
-        if (facial.eyeWide > 0.08f && lidCover < 0.45f) {
-            val wideBoost = facial.eyeWide.coerceIn(0f, 1f) * (1f - lidCover)
-            val eyeW = (0.064f + 0.024f * wideBoost) * h
-            val eyeH = (0.048f + 0.028f * wideBoost) * h
-            val eyeY = (1.825f + facial.eyeLookY * 0.008f) * h
-            val glanceX = facial.eyeLookX * 0.012f * h
+        val eyeY = (1.825f + facial.eyeLookY * 0.008f) * h
+        val glanceX = facial.eyeLookX * 0.012f * h
+        val wideBoost = if (facial.eyeWide > 0.08f && lidCover < 0.45f) {
+            facial.eyeWide.coerceIn(0f, 1f) * (1f - lidCover)
+        } else {
+            0f
+        }
+        val eyeW = (0.064f + 0.024f * wideBoost) * h
+        val eyeH = (0.048f + 0.028f * wideBoost) * h
+
+        if (wideBoost > 0.01f) {
             val scleraScale = Vec3(eyeW, eyeH, 0.014f * h)
             val pupilScale = Vec3(eyeW * 0.44f, eyeH * 0.48f, 0.016f * h)
             drawFaceBox(Vec3(-0.062f * h, eyeY, 0.191f * h), Vec3.ZERO, scleraScale, faceWideScleraMat)
             drawFaceBox(Vec3(0.062f * h, eyeY, 0.191f * h), Vec3.ZERO, scleraScale, faceWideScleraMat)
             drawFaceBox(Vec3(-0.062f * h + glanceX, eyeY, 0.195f * h), Vec3.ZERO, pupilScale, faceWidePupilMat)
             drawFaceBox(Vec3(0.062f * h + glanceX, eyeY, 0.195f * h), Vec3.ZERO, pupilScale, faceWidePupilMat)
+        }
+        // Crisp dual Pixar eye catchlights (primary bright upper-right + soft secondary lower-left) + subtle upper lash rim
+        if (lidCover < 0.68f) {
+            val sparklePrimary = Vec3(0.0115f * h, 0.0115f * h, 0.007f * h)
+            val sparkleSecondary = Vec3(0.0068f * h, 0.0068f * h, 0.006f * h)
+            val rimScale = Vec3(eyeW * 1.06f, 0.0075f * h, 0.014f * h)
+            val glintZ = if (wideBoost > 0.01f) 0.203f * h else 0.194f * h
+            val rimY = eyeY + eyeH * 0.50f
+            for (ex in listOf(-0.062f * h, 0.062f * h)) {
+                val px = ex + glanceX
+                // Primary bright upper-right glint
+                drawFaceBox(Vec3(px + 0.0085f * h, eyeY + 0.0075f * h, glintZ), Vec3.ZERO, sparklePrimary, faceCatchlightPrimaryMat)
+                // Secondary soft lower-left glint
+                drawFaceBox(Vec3(px - 0.0075f * h, eyeY - 0.0065f * h, glintZ), Vec3.ZERO, sparkleSecondary, faceCatchlightSecondaryMat)
+                // Subtle upper eyelid lash rim
+                drawFaceBox(Vec3(ex, rimY, 0.192f * h), Vec3.ZERO, rimScale, faceUpperEyelidRimMat)
+            }
         }
         if (lidCover > 0.04f) {
             val lidH = (0.066f * h * lidCover).coerceAtLeast(0.004f * h)

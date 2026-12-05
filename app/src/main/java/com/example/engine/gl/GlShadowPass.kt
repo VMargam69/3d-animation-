@@ -63,19 +63,29 @@ internal class GlShadowPass {
     private var cachedShadowDirZ: Float = Float.NaN
     private var shadowCacheValid: Boolean = false
 
-    fun initShadowMapFbo(exportHighQuality: Boolean, exportShadowMapTarget: Int) {
+    fun initShadowMapFbo(
+        exportHighQuality: Boolean,
+        exportShadowMapTarget: Int,
+        isLowRamDevice: Boolean = false,
+        maxHeapBytes: Long = Runtime.getRuntime().maxMemory()
+    ) {
         shadowFboReady = false
         val maxTex = IntArray(1)
         GLES30.glGetIntegerv(GLES30.GL_MAX_TEXTURE_SIZE, maxTex, 0)
         val maxTexSize = maxTex[0].coerceAtLeast(LIVE_SHADOW_MAP_SIZE)
+        val tieredRes = AdaptivePerformanceController.selectShadowMapResolution(maxHeapBytes, isLowRamDevice)
         val desiredSize = if (exportHighQuality) {
-            when {
-                exportShadowMapTarget >= ULTRA_SHADOW_MAP_SIZE && maxTexSize >= ULTRA_SHADOW_MAP_SIZE -> ULTRA_SHADOW_MAP_SIZE
-                maxTexSize >= EXPORT_SHADOW_MAP_SIZE -> EXPORT_SHADOW_MAP_SIZE
-                else -> LIVE_SHADOW_MAP_SIZE
+            if (tieredRes <= LIVE_SHADOW_MAP_SIZE) {
+                LIVE_SHADOW_MAP_SIZE
+            } else {
+                when {
+                    exportShadowMapTarget >= ULTRA_SHADOW_MAP_SIZE && maxTexSize >= ULTRA_SHADOW_MAP_SIZE -> ULTRA_SHADOW_MAP_SIZE
+                    maxTexSize >= EXPORT_SHADOW_MAP_SIZE -> EXPORT_SHADOW_MAP_SIZE
+                    else -> LIVE_SHADOW_MAP_SIZE
+                }
             }
         } else {
-            LIVE_SHADOW_MAP_SIZE
+            tieredRes.coerceAtMost(maxTexSize)
         }
         activeShadowMapSize = desiredSize
 

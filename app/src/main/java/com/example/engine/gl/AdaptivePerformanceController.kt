@@ -19,8 +19,25 @@ class AdaptivePerformanceController {
         const val THRESHOLD_STEP_DOWN_1_MS = 24.0f
         const val THRESHOLD_STEP_DOWN_2_MS = 34.0f
 
+        const val LOW_RAM_HEAP_THRESHOLD_BYTES = 384L * 1024L * 1024L
+        const val SHADOW_RES_LOW_RAM = 1024
+        const val SHADOW_RES_STANDARD = 2048
+
         private const val EMA_ALPHA = 0.20f
         private const val RECOVERY_STREAK_REQUIRED = 8
+
+        /**
+         * Selects the GPU shadow map resolution based on device memory tier:
+         * - `1024` on low-RAM phones (`isLowRamDevice` or JVM heap < 384 MB) — saves 75% shadow VRAM.
+         * - `2048` on standard & flagship devices (`>= 384 MB` heap).
+         */
+        fun selectShadowMapResolution(maxHeapBytes: Long, isLowRamDevice: Boolean): Int {
+            return if (isLowRamDevice || maxHeapBytes < LOW_RAM_HEAP_THRESHOLD_BYTES) {
+                SHADOW_RES_LOW_RAM
+            } else {
+                SHADOW_RES_STANDARD
+            }
+        }
     }
 
     var smoothedFrameMs: Float = 16.6f
