@@ -119,8 +119,35 @@ uniform vec3 uBgColor;
 uniform int uHasShadowMap;
 uniform sampler2D uShadowMap;
 uniform float uShadowTexelSize;
+uniform int uGroundMode;       // 0 = Studio Grid, 1 = Village Sunset Earth, 2 = Daylight Meadow, 3 = Night Turf, 4 = Ocean Sand/Ground
+uniform int uShowGridLines;    // 1 = Show studio grid lines, 0 = Ground/Shadow-catcher only
+uniform int uFogEnabled;
+uniform vec3 uFogColor;        // Linear RGB horizon fog color
+uniform vec3 uSunColor;        // Linear RGB sun/moon light color
+uniform vec3 uShadowLightDir;  // Direction toward primary light
 
 out vec4 fragColor;
+
+float hash21(vec2 p) {
+    p = fract(p * vec2(123.34, 456.21));
+    p += dot(p, p + 45.32);
+    return fract(p.x * p.y);
+}
+
+float valueNoise2D(vec2 p) {
+    vec2 i = floor(p);
+    vec2 f = fract(p);
+    vec2 u = f * f * (3.0 - 2.0 * f);
+    float a = hash21(i);
+    float b = hash21(i + vec2(1.0, 0.0));
+    float c = hash21(i + vec2(0.0, 1.0));
+    float d = hash21(i + vec2(1.0, 1.0));
+    return mix(mix(a, b, u.x), mix(c, d, u.x), u.y);
+}
+
+vec3 acesGroundToneMap(vec3 x) {
+    return clamp((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14), 0.0, 1.0);
+}
 
 // Per-axis anisotropic derivative anti-aliased grid mask with independent X/Z Nyquist moire suppression
 float computeLodGridMask(vec2 xz, float invCellSize, float invLineWidthPx, out float nyquistFade) {
@@ -128,28 +155,29 @@ float computeLodGridMask(vec2 xz, float invCellSize, float invLineWidthPx, out f
     vec2 deriv = max(fwidth(coord), vec2(0.00015));
     vec2 grid = abs(fract(coord - 0.5) - 0.5) / deriv;
     vec2 lines = 1.0 - clamp(grid * invLineWidthPx, 0.0, 1.0);
-    // Dissolve each grid direction independently when that axis packs tighter than ~3 screen pixels
     vec2 nyq = 1.0 - smoothstep(0.20, 0.55, deriv);
     nyquistFade = max(nyq.x, nyq.y);
     return max(lines.x * nyq.x, lines.y * nyq.y);
 }
 
-// Fast unrolled 5-tap rotated PCF shadow receiver (45% fewer texture fetches than 3x3 loop)
+// Crisp 3x3 PCF soft directional floor shadow receiver (houses, trees, cows, carts & characters)
 float sampleFloorShadow(vec4 lightSpacePos) {
     vec3 proj = lightSpacePos.xyz / max(lightSpacePos.w, 0.0001);
     proj = proj * 0.5 + 0.5;
     if (proj.z > 1.0 || proj.x < 0.0 || proj.x > 1.0 || proj.y < 0.0 || proj.y > 1.0) return 0.0;
     float texel = (uShadowTexelSize > 0.00001) ? uShadowTexelSize : (1.0 / 1024.0);
-    float r = texel * 1.35;
-    float cmp = proj.z - 0.0022;
-    float s = (cmp > texture(uShadowMap, proj.xy).r) ? 1.0 : 0.0;
-    s += (cmp > texture(uShadowMap, proj.xy + vec2( r,  r * 0.45)).r) ? 1.0 : 0.0;
-    s += (cmp > texture(uShadowMap, proj.xy + vec2(-r, -r * 0.45)).r) ? 1.0 : 0.0;
-    s += (cmp > texture(uShadowMap, proj.xy + vec2(-r * 0.45,  r)).r) ? 1.0 : 0.0;
-    s += (cmp > texture(uShadowMap, proj.xy + vec2( r * 0.45, -r)).r) ? 1.0 : 0.0;
-    s *= 0.2;
-    vec2 edge = smoothstep(vec2(0.0), vec2(0.08), proj.xy) * smoothstep(vec2(0.0), vec2(0.08), 1.0 - proj.xy);
-    return s * edge.x * edge.y;
+    vec2 stepUv = vec2(texel * 1.15);
+    float cmp = proj.z - 0.0018;
+    float shadow = 0.0;
+    for (int x = -1; x <= 1; x++) {
+        for (int y = -1; y <= 1; y++) {
+            float pcfDepth = texture(uShadowMap, proj.xy + vec2(float(x), float(y)) * stepUv).r;
+            shadow += (cmp > pcfDepth) ? 1.0 : 0.0;
+        }
+    }
+    shadow /= 9.0;
+    vec2 edge = smoothstep(vec2(0.0), vec2(0.07), proj.xy) * smoothstep(vec2(0.0), vec2(0.07), 1.0 - proj.xy);
+    return shadow * edge.x * edge.y;
 }
 
 void main() {
@@ -158,14 +186,86 @@ void main() {
     float dist = length(toCam);
     vec3 viewDir = toCam / max(dist, 0.001);
     float horizDist = length(xz - uCameraPos.xz);
+    float topSideMask = smoothstep(-0.04, 0.04, viewDir.y);
 
-    // Scale-aware Blender horizon dissolve clamped strictly inside uPlaneExtent so quad edges NEVER clip
+    // Outdoor Natural Procedural Earth / Grass / Sand Ground with 3x3 PCF Soft Shadows & Horizon Fog
+    if (uGroundMode != 0) {
+        if (topSideMask <= 0.002) {
+            fragColor = vec4(0.0);
+            return;
+        }
+        float maxGroundDist = min(max(uPlaneExtent * 0.90, 42.0), 68.0);
+        float edgeAlpha = 1.0 - smoothstep(maxGroundDist * 0.72, maxGroundDist, horizDist);
+        if (edgeAlpha <= 0.002) {
+            fragColor = vec4(0.0);
+            return;
+        }
+
+        // Cheap 3-octave world-space procedural earth & grass micro-variation (zero texture fetches)
+        float nMacro = valueNoise2D(xz * 0.16);
+        float nMid   = valueNoise2D(xz * 0.62 + vec2(17.3, 9.1));
+        float nMicro = valueNoise2D(xz * 2.85 + vec2(4.7, 31.4));
+        float patchMix = clamp(nMacro * 0.58 + nMid * 0.30 + nMicro * 0.12, 0.0, 1.0);
+        float grain = (nMicro - 0.5) * 0.10;
+
+        // Preset-calibrated natural linear earth/meadow palettes (no flat neon orange/yellow floor)
+        vec3 baseEarth;
+        vec3 lushGrass;
+        vec3 ambFill;
+        if (uGroundMode == 1) {
+            // VILLAGE_SUNSET: warm earthy Indian village soil + sunlit dry olive grass
+            baseEarth = vec3(0.16, 0.115, 0.068);
+            lushGrass = vec3(0.11, 0.145, 0.055);
+            ambFill   = vec3(0.24, 0.18, 0.14);
+        } else if (uGroundMode == 2) {
+            // BRIGHT_DAYLIGHT: vibrant natural green meadow + warm path soil
+            baseEarth = vec3(0.17, 0.135, 0.082);
+            lushGrass = vec3(0.085, 0.185, 0.052);
+            ambFill   = vec3(0.24, 0.28, 0.32);
+        } else if (uGroundMode == 3) {
+            // NIGHT_MOON: cool moonlit village turf & dark slate earth
+            baseEarth = vec3(0.032, 0.040, 0.058);
+            lushGrass = vec3(0.025, 0.052, 0.044);
+            ambFill   = vec3(0.06, 0.09, 0.16);
+        } else {
+            // OCEAN_HORIZON: coastal warm sand & dry dune grass
+            baseEarth = vec3(0.24, 0.195, 0.132);
+            lushGrass = vec3(0.15, 0.175, 0.105);
+            ambFill   = vec3(0.22, 0.27, 0.33);
+        }
+
+        vec3 groundAlbedo = mix(baseEarth, lushGrass, smoothstep(0.28, 0.74, patchMix));
+        groundAlbedo *= (1.0 + grain);
+
+        vec3 sunDir = normalize(uShadowLightDir);
+        float sunNdotL = clamp(sunDir.y, 0.12, 1.0);
+        float floorShadow = (uHasShadowMap != 0) ? sampleFloorShadow(vLightSpacePos) : 0.0;
+        float shadowFactor = 1.0 - floorShadow * 0.64;
+
+        // Direct sun illumination + soft sky bounce + warm distance-attenuated grazing sheen
+        vec3 sunLight = max(uSunColor, vec3(0.35)) * (1.22 * sunNdotL * shadowFactor);
+        vec3 shadowTint = mix(vec3(1.0), vec3(0.74, 0.78, 0.92), floorShadow * 0.45);
+        vec3 linearGround = groundAlbedo * (ambFill * shadowTint + sunLight);
+
+        // Smooth atmospheric horizon fog blending distant ground (>18m) seamlessly into sky horizon
+        if (uFogEnabled != 0) {
+            float fogT = smoothstep(18.0, maxGroundDist * 0.88, horizDist);
+            float fogFactor = clamp(fogT * fogT * 0.92, 0.0, 0.96);
+            linearGround = mix(linearGround, uFogColor, fogFactor);
+        }
+
+        vec3 mapped = acesGroundToneMap(linearGround);
+        vec3 srgbGround = pow(max(mapped, vec3(0.0)), vec3(1.0 / 2.2));
+        fragColor = vec4(srgbGround, edgeAlpha * topSideMask);
+        return;
+    }
+
+    // Studio Mode: Scale-aware Blender horizon dissolve + crisp 3x3 PCF shadow receiver
     float refDist = max(uGridScaleDist, 2.2);
     float maxFadeDist = max(uPlaneExtent * 0.88, 36.0);
     float fadeEnd = min(refDist * 5.6, maxFadeDist);
     float fadeStart = min(refDist * 1.75, fadeEnd * 0.42);
     float radialFade = 1.0 - smoothstep(fadeStart, fadeEnd, horizDist);
-    // Early-out beyond horizon dissolve (no discard preserves hardware Early-Z on mobile TBDR GPUs)
     if (radialFade <= 0.002) {
         fragColor = vec4(0.0);
         return;
@@ -174,80 +274,74 @@ void main() {
     float grazingFade = smoothstep(0.014, 0.13, abs(viewDir.y));
     float masterFade = radialFade * grazingFade;
 
-    // Blender-standard base-10 logarithmic multi-scale LOD (0.001m -> 0.01m -> 0.1m -> 1m -> 10m -> 100m -> 1000m)
-    // Uses CPU-precomputed uniform inverse cell sizes & weights to avoid per-pixel log/pow across 2M+ fragments.
-    float invCellSub = uGridLodCells.x;
-    float invCellMid = uGridLodCells.y;
-    float invCellMajor = uGridLodCells.z;
-    float lodFrac = uGridLodCells.w;
-    float wSub = uGridLodWeights.x;
-    float wMid = uGridLodWeights.y;
-    float wMajor = uGridLodWeights.z;
-    if (invCellMid <= 0.0) {
-        float logScale = log(max(uGridScaleDist * 0.175, 0.0005)) / log(10.0);
-        float lodFloor = floor(logScale);
-        lodFrac = fract(logScale);
-        invCellSub = 1.0 / pow(10.0, lodFloor - 1.0);
-        invCellMid = 1.0 / pow(10.0, lodFloor);
-        invCellMajor = 1.0 / pow(10.0, lodFloor + 1.0);
-        wSub = 0.13 * (1.0 - smoothstep(0.0, 0.90, lodFrac));
-        wMid = mix(0.36, 0.13, smoothstep(0.05, 0.95, lodFrac));
-        wMajor = 0.36;
+    vec3 lineCol = vec3(0.44, 0.44, 0.46);
+    float lineAlpha = 0.0;
+
+    if (uShowGridLines != 0) {
+        float invCellSub = uGridLodCells.x;
+        float invCellMid = uGridLodCells.y;
+        float invCellMajor = uGridLodCells.z;
+        float lodFrac = uGridLodCells.w;
+        float wSub = uGridLodWeights.x;
+        float wMid = uGridLodWeights.y;
+        float wMajor = uGridLodWeights.z;
+        if (invCellMid <= 0.0) {
+            float logScale = log(max(uGridScaleDist * 0.175, 0.0005)) / log(10.0);
+            float lodFloor = floor(logScale);
+            lodFrac = fract(logScale);
+            invCellSub = 1.0 / pow(10.0, lodFloor - 1.0);
+            invCellMid = 1.0 / pow(10.0, lodFloor);
+            invCellMajor = 1.0 / pow(10.0, lodFloor + 1.0);
+            wSub = 0.13 * (1.0 - smoothstep(0.0, 0.90, lodFrac));
+            wMid = mix(0.36, 0.13, smoothstep(0.05, 0.95, lodFrac));
+            wMajor = 0.36;
+        }
+
+        float nyqSub = 0.0, nyqMid = 0.0, nyqMajor = 0.0;
+        float minorLine = (wSub > 0.005) ? computeLodGridMask(xz, invCellSub, 1.1363636, nyqSub) : 0.0;
+        float midLine   = computeLodGridMask(xz, invCellMid,   0.9615385, nyqMid);
+        float majorLine = computeLodGridMask(xz, invCellMajor, 0.8474576, nyqMajor);
+
+        float aSub   = minorLine * wSub   * masterFade;
+        float aMid   = midLine   * wMid   * masterFade;
+        float aMajor = majorLine * wMajor * masterFade;
+
+        float gridAlpha = max(max(aSub, aMid), aMajor);
+        vec3 subCol   = vec3(0.40, 0.40, 0.42);
+        vec3 majorCol = vec3(0.48, 0.48, 0.50);
+        float majorMix = clamp(max(aMajor, aMid * (1.0 - lodFrac)) / max(gridAlpha, 0.001), 0.0, 1.0);
+        lineCol = mix(subCol, majorCol, majorMix);
+        lineAlpha = gridAlpha;
+
+        vec2 fw = max(fwidth(xz), vec2(0.0002));
+        float axisGrazing = smoothstep(0.025, 0.14, abs(viewDir.y));
+        float xAxisMask = (1.0 - clamp(abs(xz.y) / (fw.y * 1.35), 0.0, 1.0)) * axisGrazing;
+        float zAxisMask = (1.0 - clamp(abs(xz.x) / (fw.x * 1.35), 0.0, 1.0)) * axisGrazing;
+        float axisMask = max(xAxisMask, zAxisMask);
+        if (axisMask > 0.01) {
+            vec3 xAxisCol = vec3(0.82, 0.28, 0.30);
+            vec3 zAxisCol = vec3(0.28, 0.48, 0.86);
+            vec3 blendedAxisCol = (xAxisCol * xAxisMask + zAxisCol * zAxisMask) / max(xAxisMask + zAxisMask, 0.001);
+            float aAxis = axisMask * 0.56 * radialFade;
+            lineCol = mix(lineCol, blendedAxisCol, clamp(aAxis / max(max(lineAlpha, aAxis), 0.001), 0.0, 1.0));
+            lineAlpha = max(lineAlpha, aAxis);
+        }
     }
 
-    float nyqSub = 0.0, nyqMid = 0.0, nyqMajor = 0.0;
-    float minorLine = (wSub > 0.005) ? computeLodGridMask(xz, invCellSub, 1.1363636, nyqSub) : 0.0;
-    float midLine   = computeLodGridMask(xz, invCellMid,   0.9615385, nyqMid);
-    float majorLine = computeLodGridMask(xz, invCellMajor, 0.8474576, nyqMajor);
+    float floorVeilAlpha = ((uShowGridLines != 0) ? 0.24 : 0.10) * masterFade;
 
-    float aSub   = minorLine * wSub   * masterFade;
-    float aMid   = midLine   * wMid   * masterFade;
-    float aMajor = majorLine * wMajor * masterFade;
-
-    float gridAlpha = max(max(aSub, aMid), aMajor);
-
-    // Subtle tonal hierarchy between crisp major cells and lower-opacity 10x10 sub-grid cells
-    vec3 subCol   = vec3(0.40, 0.40, 0.42);
-    vec3 majorCol = vec3(0.48, 0.48, 0.50);
-    float majorMix = clamp(max(aMajor, aMid * (1.0 - lodFrac)) / max(gridAlpha, 0.001), 0.0, 1.0);
-    vec3 gridCol = mix(subCol, majorCol, majorMix);
-
-    // Blender-style infinite anti-aliased X (red) and Z (blue) world origin axes with symmetric origin blend
-    vec2 fw = max(fwidth(xz), vec2(0.0002));
-    float axisGrazing = smoothstep(0.025, 0.14, abs(viewDir.y));
-    float xAxisMask = (1.0 - clamp(abs(xz.y) / (fw.y * 1.35), 0.0, 1.0)) * axisGrazing;
-    float zAxisMask = (1.0 - clamp(abs(xz.x) / (fw.x * 1.35), 0.0, 1.0)) * axisGrazing;
-
-    vec3 lineCol = gridCol;
-    float lineAlpha = gridAlpha;
-    float axisMask = max(xAxisMask, zAxisMask);
-    if (axisMask > 0.01) {
-        vec3 xAxisCol = vec3(0.82, 0.28, 0.30);
-        vec3 zAxisCol = vec3(0.28, 0.48, 0.86);
-        vec3 blendedAxisCol = (xAxisCol * xAxisMask + zAxisCol * zAxisMask) / max(xAxisMask + zAxisMask, 0.001);
-        float aAxis = axisMask * 0.56 * radialFade;
-        lineCol = mix(lineCol, blendedAxisCol, clamp(aAxis / max(max(lineAlpha, aAxis), 0.001), 0.0, 1.0));
-        lineAlpha = max(lineAlpha, aAxis);
-    }
-
-    // Subtle translucent 3D floor veil: gives meshes submerged below Y=0 a crisp 3D under-grid depth cue
-    float floorVeilAlpha = 0.22 * masterFade;
-
-    // Soft grounded contact shadow cast onto the top surface of the studio floor (strictly gated)
-    float topSideMask = smoothstep(-0.04, 0.06, viewDir.y);
     float floorShadow = 0.0;
     if (uHasShadowMap != 0 && topSideMask > 0.01 && radialFade > 0.01) {
-        floorShadow = sampleFloorShadow(vLightSpacePos) * 0.28 * radialFade * topSideMask;
+        floorShadow = sampleFloorShadow(vLightSpacePos) * 0.52 * radialFade * topSideMask;
     }
 
-    // Composite floor veil + grounded shadow darkness + crisp multi-scale Blender 3D grid lines
     float baseAlpha = max(floorVeilAlpha, floorShadow);
     float outAlpha = clamp(max(lineAlpha, baseAlpha), 0.0, 1.0);
     if (outAlpha < 0.004) {
         fragColor = vec4(0.0);
         return;
     }
-    vec3 shadowCol = uBgColor * 0.30;
+    vec3 shadowCol = uBgColor * 0.18;
     vec3 baseCol = mix(uBgColor, shadowCol, clamp(floorShadow / max(baseAlpha, 0.001), 0.0, 1.0));
     vec3 finalCol = mix(baseCol, lineCol, clamp(lineAlpha / max(outAlpha, 0.001), 0.0, 1.0));
     fragColor = vec4(finalCol, outAlpha);
@@ -597,10 +691,42 @@ vec3 acesToneMap(vec3 x) {
 vec3 applyAtmosphericFog(vec3 linearColor) {
     if (uFogEnabled == 0 || uFogOpacity <= 0.005) return linearColor;
     float dist = length(uCameraPos - vWorldPos);
-    float fogStart = uFogDistance * 0.22;
-    float fogFactor = clamp((dist - fogStart) / max(uFogDistance, 4.0), 0.0, 1.0);
-    fogFactor = fogFactor * fogFactor * clamp(uFogOpacity, 0.0, 0.72);
+    float fogStart = uFogDistance * 0.20;
+    float d = max(dist - fogStart, 0.0) / max(uFogDistance, 4.0);
+    float fogFactor = clamp((1.0 - exp(-d * d * 2.15)) * clamp(uFogOpacity, 0.0, 0.78), 0.0, 0.82);
     return mix(linearColor, uFogColor, fogFactor);
+}
+
+// Fast pure-ALU world-space 3D micro-grain noise (breaks glossy plastic look on procedural meshes)
+float hash31(vec3 p) {
+    p = fract(p * 0.1031);
+    p += dot(p, p.yzx + 33.33);
+    return fract((p.x + p.y) * p.z);
+}
+
+float valueNoise3D(vec3 p) {
+    vec3 i = floor(p);
+    vec3 f = fract(p);
+    vec3 u = f * f * (3.0 - 2.0 * f);
+    float n000 = hash31(i);
+    float n100 = hash31(i + vec3(1.0, 0.0, 0.0));
+    float n010 = hash31(i + vec3(0.0, 1.0, 0.0));
+    float n110 = hash31(i + vec3(1.0, 1.0, 0.0));
+    float n001 = hash31(i + vec3(0.0, 0.0, 1.0));
+    float n101 = hash31(i + vec3(1.0, 0.0, 1.0));
+    float n011 = hash31(i + vec3(0.0, 1.0, 1.0));
+    float n111 = hash31(i + vec3(1.0, 1.0, 1.0));
+    float nx00 = mix(n000, n100, u.x);
+    float nx10 = mix(n010, n110, u.x);
+    float nx01 = mix(n001, n101, u.x);
+    float nx11 = mix(n011, n111, u.x);
+    return mix(mix(nx00, nx10, u.y), mix(nx01, nx11, u.y), u.z);
+}
+
+float proceduralMicroDetail(vec3 wp) {
+    float coarse = valueNoise3D(wp * 2.6);
+    float fine = valueNoise3D(wp * 11.5 + vec3(7.1, 3.3, 5.9));
+    return (coarse * 0.62 + fine * 0.38) - 0.5;
 }
 
 // Cook-Torrance GGX PBR functions
@@ -712,7 +838,7 @@ float computeShadowFactor(vec4 lightSpacePos, vec3 N, vec3 lightDir) {
 
     vec2 edge = smoothstep(vec2(0.0), vec2(0.06), projCoords.xy) * smoothstep(vec2(0.0), vec2(0.06), 1.0 - projCoords.xy);
     float fade = edge.x * edge.y;
-    return 1.0 - shadow * fade * 0.62;
+    return 1.0 - shadow * fade * 0.68;
 }
 
 void main() {
@@ -787,14 +913,26 @@ void main() {
         fresnelRim = pow(1.0 - NdotV, 2.8);
     }
 
-    // Subtle ground contact ambient occlusion + Pro micro-curvature depth so 3D forms read crisp
-    float groundContactAo = mix(0.76, 1.0, smoothstep(0.0, 0.36, max(vLocalHeight, 0.0)));
+    // Ground Contact AO near Y=0 (world + local height, weighted by vertical/downward normal)
+    float worldContact = smoothstep(0.0, 0.35, max(vWorldPos.y, 0.0));
+    float localContact = smoothstep(0.0, 0.36, max(vLocalHeight, 0.0));
+    float contactHeight = min(worldContact, mix(localContact, 1.0, 0.35));
+    float downWeight = 0.62 + 0.38 * clamp(-N.y * 0.5 + 0.5, 0.0, 1.0);
+    float groundContactAo = mix(1.0 - 0.34 * downWeight, 1.0, contactHeight);
     if (uHighQualityExport == 1) {
         vec3 dNx = dFdx(N);
         vec3 dNy = dFdy(N);
         float curv = clamp(length(dNx) + length(dNy), 0.0, 1.0);
-        groundContactAo *= mix(1.0, 0.92, curv * 0.35);
+        groundContactAo *= mix(1.0, 0.91, curv * 0.38);
     }
+
+    // Procedural world-space micro-surface grain breaks flat plastic look on untextured procedural meshes
+    float microGrain = 0.0;
+    if (uHasTexture == 0 && uShadingMode != 0) {
+        microGrain = proceduralMicroDetail(vWorldPos);
+        albedo *= clamp(1.0 + microGrain * 0.10, 0.94, 1.06);
+    }
+
     float shadowVis = computeShadowFactor(vLightSpacePos, N, normalize(uShadowLightDir));
 
     // 2. SOLID Clay Mode (uShadingMode == 0): neutral Blender-style sculpted clay matcap
@@ -823,6 +961,9 @@ void main() {
     if (uHasRoughnessMap == 1) {
         float rSample = texture(uRoughnessMap, tiledUv, lodBias).g;
         rough = clamp(rSample * rough, 0.04, 1.0);
+    } else if (uHasTexture == 0 && uMetallic < 0.25) {
+        // Subtle tactile roughness modulation so clay/wood/stone/foliage stay matte instead of glossy plastic
+        rough = clamp(max(rough, 0.52) + microGrain * 0.11, 0.22, 0.98);
     }
     // Geometric Specular Anti-Aliasing (Kaplanyan/Tokuyoshi): prevents shimmering specular pixels in 720p/1080p/4K video
     if (uHighQualityExport == 1) {
@@ -985,9 +1126,11 @@ void main() {
 
     vec3 lit = ambient + Lo + emissionLinear;
 
-    // Warm sunset / sky atmospheric rim lighting
+    // View-dependent Fresnel sunset/moonlight rim highlight (pow(1 - NdotV, 3.0))
     if (uRimWarmStrength > 0.005) {
-        lit += uRimWarmColor * fresnelRim * uRimWarmStrength * (0.45 + 0.55 * max(dot(N, normalize(uShadowLightDir)), 0.0));
+        float cinemaFresnel = pow(clamp(1.0 - max(dot(N, V), 0.0), 0.0, 1.0), 3.0);
+        float sunWrap = 0.42 + 0.58 * max(dot(N, normalize(uShadowLightDir)), 0.0);
+        lit += uRimWarmColor * cinemaFresnel * uRimWarmStrength * sunWrap * (0.65 + 0.35 * shadowVis);
     }
 
     if (sss > 0.05) {
@@ -1085,9 +1228,14 @@ uniform vec2 uOutTexelSize;  // 1.0 / finalOutputVideoSize (output pixel)
 uniform float uScaleRatio;   // internalRenderW / outputW (1.0..2.0)
 uniform float uSharpness;    // 0.0..1.0 CAS sharpening strength
 uniform float uDetailClarity;// 0.0..1.0 local micro-contrast detail punch
-uniform int uCinemaTone;     // 1 = subtle highlight bloom glow + filmic micro-contrast + vibrance
+uniform int uCinemaTone;     // 1 = ACES Filmic tone grade + subtle highlight glow + cinema edge vignette
+uniform int uGreenScreen;    // 1 = Pure #00FF00 chroma-key mode (bypass fog/vignette/ACES tint on green bg)
 
 out vec4 fragColor;
+
+vec3 acesFilmicPost(vec3 x) {
+    return clamp((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14), 0.0, 1.0);
+}
 
 float luma(vec3 c) {
     return dot(c, vec3(0.2126, 0.7152, 0.0722));
@@ -1200,7 +1348,18 @@ void main() {
     float detailStrength = clamp(uDetailClarity, 0.0, 1.0) * 0.34;
     vec3 outCol = sharp + highPass * (detailStrength * hpMask);
 
-    // Stage 4: Optional Pro Cinema Polish (subtle highlight glow + micro S-curve + vibrance)
+    // Green Screen Chroma-Key Guardrail: keep pure #00FF00 background pixels 100% untouched (zero vignette/dither/grade)
+    if (uGreenScreen == 1) {
+        float greenDom = c.g - max(c.r, c.b);
+        if (greenDom > 0.72 && c.r < 0.06 && c.b < 0.06) {
+            fragColor = vec4(0.0, 1.0, 0.0, outAlpha);
+            return;
+        }
+        fragColor = vec4(clamp(outCol, 0.0, 1.0), outAlpha);
+        return;
+    }
+
+    // Stage 4: Optional Pro Cinema Polish (ACES Filmic grade + highlight glow + subtle 12% cinema vignette)
     if (uCinemaTone == 1) {
         // Soft highlight sheen from bright specular taps without washing out shadows
         vec3 b0 = max(c  - vec3(0.80), vec3(0.0));
@@ -1212,20 +1371,26 @@ void main() {
         vec3 b6 = max(nw - vec3(0.80), vec3(0.0));
         vec3 b7 = max(se - vec3(0.80), vec3(0.0));
         vec3 b8 = max(sw - vec3(0.80), vec3(0.0));
-        vec3 bloomGlow = (b0 * 2.0 + b1 + b2 + b3 + b4 + (b5 + b6 + b7 + b8) * 0.6) * (0.042);
+        vec3 bloomGlow = (b0 * 2.0 + b1 + b2 + b3 + b4 + (b5 + b6 + b7 + b8) * 0.6) * (0.040);
         outCol = clamp(outCol + bloomGlow, 0.0, 1.0);
 
-        // Gentle studio filmic S-curve micro-contrast (protects shadow detail & highlight rolloff)
-        vec3 scurve = outCol * outCol * (3.0 - 2.0 * outCol);
-        outCol = mix(outCol, scurve, 0.14);
+        // Balanced ACES Filmic polish in linear space blended smoothly to preserve bright midtones
+        vec3 linCol = pow(max(outCol, vec3(0.0)), vec3(2.2));
+        vec3 acesSrgb = pow(acesFilmicPost(linCol * 1.24), vec3(1.0 / 2.2));
+        outCol = mix(outCol, acesSrgb, 0.32);
 
-        // Subtle vibrance boost (lifts muted tones slightly to compensate for YUV 4:2:0 subsampling)
+        // Subtle vibrance boost (compensates for MP4 YUV 4:2:0 chroma subsampling)
         float lum = luma(outCol);
         float maxC = max(outCol.r, max(outCol.g, outCol.b));
         float minC = min(outCol.r, min(outCol.g, outCol.b));
         float sat = maxC - minC;
-        float vibBoost = (1.0 - sat) * 0.09;
+        float vibBoost = (1.0 - sat) * 0.08;
         outCol = clamp(mix(vec3(lum), outCol, 1.0 + vibBoost), 0.0, 1.0);
+
+        // Subtle cinema edge vignette (~12% corner darkening, bypassed in Green Screen mode)
+        vec2 vCentered = (vUv - vec2(0.5)) * vec2(1.15, 1.0);
+        float vig = 1.0 - smoothstep(0.42, 1.18, length(vCentered)) * 0.12;
+        outCol *= vig;
     }
 
     // Stage 5: Interleaved Gradient Noise Triangular Sub-LSB Dithering (zero 8-bit banding)

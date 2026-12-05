@@ -392,6 +392,12 @@ class GlSceneRenderer : GLSurfaceView.Renderer {
     private var uGridHasShadowMap = -1
     private var uGridShadowMap = -1
     private var uGridShadowTexelSize = -1
+    private var uGridGroundMode = -1
+    private var uGridShowGridLines = -1
+    private var uGridFogEnabled = -1
+    private var uGridFogColor = -1
+    private var uGridSunColor = -1
+    private var uGridShadowLightDir = -1
 
     // Cached uniform locations for outlineProgram
     private var uOutlineModel = -1
@@ -486,6 +492,7 @@ class GlSceneRenderer : GLSurfaceView.Renderer {
     private var uPostSharpness = -1
     private var uPostDetailClarity = -1
     private var uPostCinemaTone = -1
+    private var uPostGreenScreen = -1
 
     // Shared pure-Kotlin 3D viewport picker (gizmo axes, IK handles, bones, objects)
     private val picker = SceneViewportPicker()
@@ -610,6 +617,12 @@ class GlSceneRenderer : GLSurfaceView.Renderer {
         uGridHasShadowMap = GLES30.glGetUniformLocation(infiniteGridProgram, "uHasShadowMap")
         uGridShadowMap = GLES30.glGetUniformLocation(infiniteGridProgram, "uShadowMap")
         uGridShadowTexelSize = GLES30.glGetUniformLocation(infiniteGridProgram, "uShadowTexelSize")
+        uGridGroundMode = GLES30.glGetUniformLocation(infiniteGridProgram, "uGroundMode")
+        uGridShowGridLines = GLES30.glGetUniformLocation(infiniteGridProgram, "uShowGridLines")
+        uGridFogEnabled = GLES30.glGetUniformLocation(infiniteGridProgram, "uFogEnabled")
+        uGridFogColor = GLES30.glGetUniformLocation(infiniteGridProgram, "uFogColor")
+        uGridSunColor = GLES30.glGetUniformLocation(infiniteGridProgram, "uSunColor")
+        uGridShadowLightDir = GLES30.glGetUniformLocation(infiniteGridProgram, "uShadowLightDir")
 
         // Cache silhouette selection outline uniforms
         uOutlineModel = GLES30.glGetUniformLocation(outlineProgram, "uModel")
@@ -706,6 +719,7 @@ class GlSceneRenderer : GLSurfaceView.Renderer {
             uPostSharpness = GLES30.glGetUniformLocation(postClarityProgram, "uSharpness")
             uPostDetailClarity = GLES30.glGetUniformLocation(postClarityProgram, "uDetailClarity")
             uPostCinemaTone = GLES30.glGetUniformLocation(postClarityProgram, "uCinemaTone")
+            uPostGreenScreen = GLES30.glGetUniformLocation(postClarityProgram, "uGreenScreen")
         }
 
         // Bind every PBR & shadow sampler uniform upfront to its own dedicated texture unit (0..5)
@@ -929,7 +943,7 @@ class GlSceneRenderer : GLSurfaceView.Renderer {
         return false
     }
 
-    private fun resolveAndApplyClarityPostPass(outWidth: Int, outHeight: Int) {
+    private fun resolveAndApplyClarityPostPass(outWidth: Int, outHeight: Int, greenScreenEnabled: Boolean) {
         if (exportUseMsaa) {
             GLES30.glBindFramebuffer(GLES30.GL_READ_FRAMEBUFFER, exportMsaaFbo)
             GLES30.glBindFramebuffer(GLES30.GL_DRAW_FRAMEBUFFER, exportResolveFbo)
@@ -958,7 +972,8 @@ class GlSceneRenderer : GLSurfaceView.Renderer {
         GLES30.glUniform1f(uPostScaleRatio, scaleRatio)
         GLES30.glUniform1f(uPostSharpness, exportSharpness.coerceIn(0f, 1.0f))
         GLES30.glUniform1f(uPostDetailClarity, exportDetailClarity.coerceIn(0f, 1.0f))
-        GLES30.glUniform1i(uPostCinemaTone, if (exportCinemaTone) 1 else 0)
+        GLES30.glUniform1i(uPostCinemaTone, if (exportCinemaTone && !greenScreenEnabled) 1 else 0)
+        GLES30.glUniform1i(uPostGreenScreen, if (greenScreenEnabled) 1 else 0)
 
         GLES30.glBindVertexArray(skyVao)
         GLES30.glDrawArrays(GLES30.GL_TRIANGLES, 0, 3)
@@ -1400,11 +1415,11 @@ class GlSceneRenderer : GLSurfaceView.Renderer {
             (groundLin[2] * 0.40f + if (isNeutralStudio) 0.070f else 0.08f) * iblScale
         )
         val rimStrength = when (effectiveSky.preset) {
-            SkyEnvironmentPreset.VILLAGE_SUNSET -> 0.58f
-            SkyEnvironmentPreset.BRIGHT_DAYLIGHT -> 0.30f
-            SkyEnvironmentPreset.OCEAN_HORIZON -> 0.36f
-            SkyEnvironmentPreset.NIGHT_MOON -> 0.34f
-            SkyEnvironmentPreset.STUDIO_DARK_GRID -> 0.14f
+            SkyEnvironmentPreset.VILLAGE_SUNSET -> 0.72f
+            SkyEnvironmentPreset.BRIGHT_DAYLIGHT -> 0.36f
+            SkyEnvironmentPreset.OCEAN_HORIZON -> 0.42f
+            SkyEnvironmentPreset.NIGHT_MOON -> 0.48f
+            SkyEnvironmentPreset.STUDIO_DARK_GRID -> 0.18f
         }
         GLES30.glUniform3f(
             uRimWarmColor,
@@ -1591,20 +1606,38 @@ class GlSceneRenderer : GLSurfaceView.Renderer {
             }
         }
 
-        // 3a-bis. Infinite Anti-Aliased 3D Studio Floor Grid + Grounded Shadow Receiver
-        // Drawn AFTER opaque meshes & opaque outline with hardware GL_DEPTH_TEST so objects above Y=0 cleanly
-        // occlude the grid while objects dragged below Y=0 physically sink THROUGH the 3D grid!
-        if (cfg.showGrid && !forExport && litSky.showStudioGrid) {
+        // 3a-bis. Grounded Outdoor Procedural Earth/Grass Floor OR Infinite 3D Studio Grid + 3x3 PCF Shadows
+        // Strictly skipped in #00FF00 Green Screen mode so CapCut/KineMaster chroma keying stays 100% pure green.
+        val groundMode = when (effectiveSky.preset) {
+            SkyEnvironmentPreset.STUDIO_DARK_GRID -> 0
+            SkyEnvironmentPreset.VILLAGE_SUNSET -> 1
+            SkyEnvironmentPreset.BRIGHT_DAYLIGHT -> 2
+            SkyEnvironmentPreset.NIGHT_MOON -> 3
+            SkyEnvironmentPreset.OCEAN_HORIZON -> 4
+        }
+        val shouldDrawGround = !effectiveSky.greenScreenEnabled && (
+            groundMode != 0 ||
+                (cfg.showGrid && !forExport && litSky.showStudioGrid) ||
+                (forExport && useShadows)
+            )
+        if (shouldDrawGround) {
             val effectiveGridCamDist = if (activeCam.preset == CameraPreset.CAMERA_VIEW) {
-                maxOf(abs(camPos.y) * 1.8f, 3.5f)
+                maxOf(abs(camPos.y) * 1.8f, 4.5f)
             } else {
                 activeCam.distance
             }
+            val showLines = groundMode == 0 && cfg.showGrid && !forExport && litSky.showStudioGrid
             drawInfiniteStudioGrid(
                 camPos = camPos,
                 camDistance = effectiveGridCamDist,
                 bgHex = effectiveSky.preset.backdrop.groundHex,
-                useShadows = useShadows
+                useShadows = useShadows,
+                groundMode = groundMode,
+                showGridLines = showLines,
+                fogEnabled = litSky.fogEnabled,
+                fogColorLinear = litSky.fogColorLinear,
+                sunColorLinear = litSky.sunColorLinear,
+                shadowLightDir = effectiveShadowDir
             )
             if (transparentDraws.isNotEmpty()) {
                 GLES30.glUseProgram(meshProgram)
@@ -1759,8 +1792,8 @@ class GlSceneRenderer : GLSurfaceView.Renderer {
             emitGizmoLabelsIfChanged(cfg, nextLabels)
             GLES30.glEnable(GLES30.GL_DEPTH_TEST)
         } else if (useExportPostPipeline) {
-            // Pass 2 (Export Only): Resolve 4x MSAA -> Supersample Texture -> CAS Clarity + Anti-Banding Post-Process
-            resolveAndApplyClarityPostPass(safeW, safeH)
+            // Pass 2 (Export Only): Resolve 4x MSAA -> Supersample Texture -> CAS Clarity + ACES Cinema + IGN Dither
+            resolveAndApplyClarityPostPass(safeW, safeH, effectiveSky.greenScreenEnabled)
         }
     }
 
@@ -1886,7 +1919,13 @@ class GlSceneRenderer : GLSurfaceView.Renderer {
         camPos: Vec3,
         camDistance: Float,
         bgHex: Long,
-        useShadows: Boolean
+        useShadows: Boolean,
+        groundMode: Int,
+        showGridLines: Boolean,
+        fogEnabled: Boolean,
+        fogColorLinear: FloatArray,
+        sunColorLinear: FloatArray,
+        shadowLightDir: Vec3
     ) {
         if (infiniteGridProgram == 0 || gridVao == 0) return
         GLES30.glEnable(GLES30.GL_DEPTH_TEST)
@@ -1900,7 +1939,11 @@ class GlSceneRenderer : GLSurfaceView.Renderer {
 
         GLES30.glUseProgram(infiniteGridProgram)
         val lodScaleDist = maxOf(camDistance, abs(camPos.y) * 1.15f).coerceIn(0.20f, 260f)
-        val planeExtent = (lodScaleDist * 6.8f).coerceIn(56f, 1850f)
+        val planeExtent = if (groundMode != 0) {
+            maxOf(lodScaleDist * 6.8f, 64f).coerceIn(64f, 1850f)
+        } else {
+            (lodScaleDist * 6.8f).coerceIn(56f, 1850f)
+        }
 
         // Precompute Blender base-10 logarithmic decade LOD once on CPU (0.001m .. 1000m)
         val logScale = log10(maxOf(lodScaleDist * 0.175, 0.0005))
@@ -1938,6 +1981,12 @@ class GlSceneRenderer : GLSurfaceView.Renderer {
         GLES30.glUniform4f(uGridLodWeights, wSub, wMid, wMajor, 0f)
         setColorUniform(uGridBgColor, bgHex)
         GLES30.glUniform1f(uGridShadowTexelSize, 1f / shadowPass.activeShadowMapSize.toFloat())
+        GLES30.glUniform1i(uGridGroundMode, groundMode)
+        GLES30.glUniform1i(uGridShowGridLines, if (showGridLines) 1 else 0)
+        GLES30.glUniform1i(uGridFogEnabled, if (fogEnabled) 1 else 0)
+        GLES30.glUniform3f(uGridFogColor, fogColorLinear[0], fogColorLinear[1], fogColorLinear[2])
+        GLES30.glUniform3f(uGridSunColor, sunColorLinear[0], sunColorLinear[1], sunColorLinear[2])
+        GLES30.glUniform3f(uGridShadowLightDir, shadowLightDir.x, shadowLightDir.y, shadowLightDir.z)
         if (useShadows) {
             GLES30.glActiveTexture(GLES30.GL_TEXTURE4)
             GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, shadowPass.shadowDepthTex)

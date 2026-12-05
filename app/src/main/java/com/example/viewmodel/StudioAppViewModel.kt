@@ -1712,35 +1712,52 @@ class StudioAppViewModel(application: Application) : AndroidViewModel(applicatio
 
     fun beginModularControlPreview() {
         if (modularPreviewSnapshot == null) {
-            modularPreviewSnapshot = _uiState.value.scene
+            val cur = _uiState.value.scene
+            modularPreviewSnapshot = cur.copy(timeline = cur.timeline.copy(isPlaying = false))
         }
     }
 
     fun updateModularControlPreview(selection: com.example.engine.animation.ModularControlSelection) {
-        val baseDoc = modularPreviewSnapshot ?: _uiState.value.scene.also { modularPreviewSnapshot = it }
+        val baseDoc = modularPreviewSnapshot ?: _uiState.value.scene.let { cur ->
+            cur.copy(timeline = cur.timeline.copy(isPlaying = false)).also { modularPreviewSnapshot = it }
+        }
         val node = resolveModularTargetNode(baseDoc, _uiState.value.selectedNodeId) ?: return
         val start = baseDoc.timeline.currentFrame.toInt()
-        val previewDoc = buildSceneWithModularSelection(baseDoc, node, selection, start)
+        val rawPreview = buildSceneWithModularSelection(baseDoc, node, selection, start)
+        val previewDoc = rawPreview.copy(
+            timeline = rawPreview.timeline.copy(
+                currentFrame = start.toFloat(),
+                isLooping = true,
+                isPlaying = true
+            )
+        )
         _uiState.update { it.copy(scene = previewDoc, selectedNodeId = node.id) }
+        if (!timelineController.isPlaybackActive) {
+            timelineController.startPlayback()
+        }
     }
 
     fun revertModularControlPreview() {
+        timelineController.stopPlayback()
         val snap = modularPreviewSnapshot ?: return
-        _uiState.update { it.copy(scene = snap) }
+        _uiState.update { it.copy(scene = snap.copy(timeline = snap.timeline.copy(isPlaying = false))) }
     }
 
     fun cancelModularControlPreview() {
+        timelineController.stopPlayback()
         val snap = modularPreviewSnapshot
         modularPreviewSnapshot = null
         _uiState.update { state ->
+            val restored = snap ?: state.scene
             state.copy(
-                scene = snap ?: state.scene,
+                scene = restored.copy(timeline = restored.timeline.copy(isPlaying = false)),
                 activeModal = EditorModalSheet.NONE
             )
         }
     }
 
     fun applyModularControlSelection(selection: com.example.engine.animation.ModularControlSelection) {
+        timelineController.stopPlayback()
         val baseDoc = modularPreviewSnapshot ?: _uiState.value.scene
         modularPreviewSnapshot = null
         val node = resolveModularTargetNode(baseDoc, _uiState.value.selectedNodeId)
@@ -1865,35 +1882,52 @@ class StudioAppViewModel(application: Application) : AndroidViewModel(applicatio
 
     fun beginFullBodyPreview() {
         if (fullBodyPreviewSnapshot == null) {
-            fullBodyPreviewSnapshot = _uiState.value.scene
+            val cur = _uiState.value.scene
+            fullBodyPreviewSnapshot = cur.copy(timeline = cur.timeline.copy(isPlaying = false))
         }
     }
 
     fun updateFullBodyPreview(animId: String, autoFaceAngleDeg: Float?) {
-        val baseDoc = fullBodyPreviewSnapshot ?: _uiState.value.scene.also { fullBodyPreviewSnapshot = it }
+        val baseDoc = fullBodyPreviewSnapshot ?: _uiState.value.scene.let { cur ->
+            cur.copy(timeline = cur.timeline.copy(isPlaying = false)).also { fullBodyPreviewSnapshot = it }
+        }
         val node = resolveModularTargetNode(baseDoc, _uiState.value.selectedNodeId) ?: return
         val start = baseDoc.timeline.currentFrame.toInt()
-        val previewDoc = buildSceneWithFullBodyAnimation(baseDoc, node, animId, start, autoFaceAngleDeg)
+        val rawPreview = buildSceneWithFullBodyAnimation(baseDoc, node, animId, start, autoFaceAngleDeg)
+        val previewDoc = rawPreview.copy(
+            timeline = rawPreview.timeline.copy(
+                currentFrame = start.toFloat(),
+                isLooping = true,
+                isPlaying = true
+            )
+        )
         _uiState.update { it.copy(scene = previewDoc, selectedNodeId = node.id) }
+        if (!timelineController.isPlaybackActive) {
+            timelineController.startPlayback()
+        }
     }
 
     fun revertFullBodyPreview() {
+        timelineController.stopPlayback()
         val snap = fullBodyPreviewSnapshot ?: return
-        _uiState.update { it.copy(scene = snap) }
+        _uiState.update { it.copy(scene = snap.copy(timeline = snap.timeline.copy(isPlaying = false))) }
     }
 
     fun cancelFullBodyPreview() {
+        timelineController.stopPlayback()
         val snap = fullBodyPreviewSnapshot
         fullBodyPreviewSnapshot = null
         _uiState.update { state ->
+            val restored = snap ?: state.scene
             state.copy(
-                scene = snap ?: state.scene,
+                scene = restored.copy(timeline = restored.timeline.copy(isPlaying = false)),
                 activeModal = EditorModalSheet.NONE
             )
         }
     }
 
     fun applyFullBodyAnimation(animId: String, autoFaceAngleDeg: Float?) {
+        timelineController.stopPlayback()
         val baseDoc = fullBodyPreviewSnapshot ?: _uiState.value.scene
         fullBodyPreviewSnapshot = null
         val node = resolveModularTargetNode(baseDoc, _uiState.value.selectedNodeId)

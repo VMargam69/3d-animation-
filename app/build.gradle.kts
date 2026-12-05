@@ -61,6 +61,11 @@ android {
       signingConfig = signingConfigs.getByName("release")
     }
     debug {
+      // Include x86_64 in debug builds so cloud/desktop Android Emulators (AI Studio Live Preview)
+      // can install and load libdraftrig_native.so while release builds remain ARM-only.
+      ndk {
+        abiFilters += listOf("x86_64")
+      }
       // Do not remove or modify this signingConfig assignment. It is necessary for Android apps in
       // AI Studio.
       signingConfig = signingConfigs.getByName("debugConfig")
