@@ -1,26 +1,61 @@
 package com.example.engine.scripting
 
+import com.example.engine.animation.FullBodyAnimationCatalog
+import com.example.engine.animation.ModularActionEngine
+import com.example.engine.animation.ModularChannel
+import com.example.engine.animation.ModularControlSelection
+import com.example.engine.animation.ModularPresetCatalog
+import com.example.engine.animation.SpeakingMode
+import com.example.engine.gl.SkyEnvironmentManager
+import com.example.engine.model.AnimationClipTrack
+import com.example.engine.model.AudioTrackData
 import com.example.engine.model.CameraCutMarker
 import com.example.engine.model.CameraData
 import com.example.engine.model.CameraShakePreset
+import com.example.engine.model.CharacterBuildSpec
+import com.example.engine.model.CharacterCategory
+import com.example.engine.model.CharacterMeshBuilder
+import com.example.engine.model.CostumePreset
 import com.example.engine.model.CullMode
+import com.example.engine.model.DeformMode
+import com.example.engine.model.EmotionIconKind
+import com.example.engine.model.IndianStoryGenerators
 import com.example.engine.model.InterpolationType
 import com.example.engine.model.Keyframe
 import com.example.engine.model.KeyframeProperty
+import com.example.engine.model.LathePreset
+import com.example.engine.model.LightData
+import com.example.engine.model.LightType
 import com.example.engine.model.MaterialData
 import com.example.engine.model.MeshData
+import com.example.engine.model.MeshModifiersAdvanced
+import com.example.engine.model.MeshModifiersEngine
+import com.example.engine.model.ModifierAxis
 import com.example.engine.model.NodeType
+import com.example.engine.model.OrganicKind
+import com.example.engine.model.ParticlePreset
 import com.example.engine.model.PhysicsBodyData
 import com.example.engine.model.PhysicsBodyType
 import com.example.engine.model.PrimitiveKind
 import com.example.engine.model.PrimitiveMeshFactory
+import com.example.engine.model.ProceduralGeometryNodes
 import com.example.engine.model.SceneDocument
 import com.example.engine.model.SceneNode
+import com.example.engine.model.SkeletonData
+import com.example.engine.model.SkyEnvironmentConfig
+import com.example.engine.model.SkyEnvironmentPreset
+import com.example.engine.model.Text3DData
+import com.example.engine.model.Text3DMeshFactory
 import com.example.engine.model.Transform3D
+import com.example.engine.model.TreeStyle
+import com.example.engine.model.UvProjectionMode
 import com.example.engine.model.Vec3
+import com.example.engine.model.WeaponKind
 import com.example.engine.physics.ClothPhysicsSolver
 import com.example.engine.physics.ClothPreset
 import com.example.engine.physics.ClothSimConfig
+import com.example.engine.physics.RigidBodyPhysicsEngine
+import org.json.JSONArray
 import org.json.JSONObject
 import java.util.UUID
 import kotlin.math.PI
@@ -167,8 +202,88 @@ dpy.scatter("cone", "Canopy", count=32, radius=9.5, seed=7, minScale=0.75, maxSc
 dpy.scatter("sphere", "Boulder", count=14, radius=9.0, seed=19, minScale=0.35, maxScale=0.85, color="#64748B")
 print("Scattered 32 instanced trees + 14 boulders")
             """.trimIndent()
+        ),
+        ScriptTemplate(
+            id = "temple_kalash_trees",
+            title = "Temple Kalash & Trees",
+            badge = "GeoNodes",
+            description = "Sacred Lathe Kalash & Temple Dome + Mango/Palm trees + Clouds & Rocks",
+            code = """
+import dpy
+
+dpy.create_lathe("Temple_Dome", points="temple_dome", segments=28, color="#D4AF37")
+dpy.move("Temple_Dome", x=0.0, y=1.2, z=0.0)
+dpy.create_lathe("Sacred_Kalash", points="kalash", segments=24, color="#F59E0B")
+dpy.move("Sacred_Kalash", x=0.0, y=3.9, z=0.0)
+dpy.scale("Sacred_Kalash", sx=0.55, sy=0.55, sz=0.55)
+dpy.add_tree("Mango_Left", style="mango", x=-4.2, y=0.0, z=-1.5, seed=7, height=3.6)
+dpy.add_tree("Palm_Right", style="palm", x=4.4, y=0.0, z=-1.2, seed=19, height=4.2)
+dpy.add_rock("Temple_Boulder", x=-2.2, y=0.0, z=2.1, radius=0.85, seed=5)
+dpy.add_cloud("Sky_Cloud", x=1.5, y=6.5, z=-4.5, radius=1.5, seed=11)
+print("Built Temple Dome, Kalash, Trees, Boulder & Cloud")
+            """.trimIndent()
+        ),
+        ScriptTemplate(
+            id = "flower_petals_flythrough",
+            title = "Flower Petals & Path Flythrough",
+            badge = "Cinema",
+            description = "Curved spline arch + GPU-instanced flower petals + Follow-Path camera",
+            code = """
+import dpy
+
+arch_pts = [[-4.0, 0.2, 0.0], [-2.0, 3.2, 0.0], [0.0, 4.2, 0.0], [2.0, 3.2, 0.0], [4.0, 0.2, 0.0]]
+dpy.create_tube("Garland_Arch", points=arch_pts, radius=0.22, color="#F97316")
+dpy.create_lathe("Center_Diya", points="diya", segments=24, color="#D97706")
+dpy.emit_particles(preset="flower_petals", count=28, radius=4.2, start_frame=0, end_frame=90, seed=13)
+dpy.add_camera("Fly_Cam", x=-6.0, y=2.5, z=6.0, fov=42.0)
+cam_path = [[-6.0, 2.2, 6.0], [-2.5, 3.0, 4.5], [0.0, 2.6, 5.2], [3.5, 2.8, 4.0], [6.0, 2.0, 1.5]]
+dpy.animate_along_path("Fly_Cam", points=cam_path, start_frame=0, end_frame=90, auto_orient=True)
+dpy.camera_look_at("Fly_Cam", "Center_Diya", follow=False)
+dpy.camera_cut(frame=0, camName="Fly_Cam", blendFrames=0)
+print("Baked 28 GPU-instanced flower petals + 90f camera flythrough")
+            """.trimIndent()
+        ),
+        ScriptTemplate(
+            id = "desi_village_story",
+            title = "A-to-Z Desi Village Story",
+            badge = "A-to-Z",
+            description = "Full 180f sunset story: Mango tree, Kalash, Aarav & Maya acting, petals, 3D title & 2 cameras",
+            code = """
+import dpy
+
+dpy.clear_scene()
+dpy.set_timeline(total_frames=180, fps=30)
+dpy.set_sky("VILLAGE_SUNSET")
+
+dpy.add_primitive("plane", "Village_Ground", x=0.0, y=0.0, z=0.0, sx=9.0, sy=1.0, sz=9.0, color="#5C4033")
+dpy.add_tree("Village_Mango", style="mango", x=-3.6, y=0.0, z=-2.4, seed=7, height=3.8)
+dpy.create_lathe("Temple_Kalash", points="kalash", segments=24, color="#F59E0B")
+dpy.move("Temple_Kalash", x=2.6, y=0.0, z=-2.2)
+
+dpy.add_character("Aarav", style="desi_hero", x=-1.4, y=0.0, z=0.6, rot_y=35.0)
+dpy.apply_preset("Aarav", preset_id="fb_walk", start_frame=0, duration=90, loop=True)
+dpy.set_expression("Aarav", mood="HAPPY", start_frame=0, duration=180)
+
+dpy.add_character("Maya", style="streetwear_maya", x=1.3, y=0.0, z=0.5, rot_y=-35.0)
+dpy.apply_preset("Maya", preset_id="fb_namaskar", start_frame=15, duration=120, loop=True)
+dpy.set_expression("Maya", mood="SPEAKING", start_frame=15, duration=150)
+
+dpy.emit_particles(preset="flower_petals", count=24, radius=4.0, start_frame=0, end_frame=180, seed=13)
+dpy.add_text3d("DESI VILLAGE", name="Story_Title", x=0.0, y=3.3, z=-1.8, color="#F59E0B", scale=0.85)
+
+dpy.add_camera("Wide_Cam", x=0.0, y=2.6, z=7.2, fov=45.0, make_active=True)
+dpy.camera_look_at("Wide_Cam", "Aarav", follow=False, height_offset=1.2)
+dpy.add_camera("Close_Cam", x=2.8, y=1.8, z=3.4, fov=36.0, make_active=False)
+dpy.camera_look_at("Close_Cam", "Maya", follow=True, height_offset=1.35)
+dpy.camera_cut(frame=0, camName="Wide_Cam", blendFrames=0)
+dpy.camera_cut(frame=85, camName="Close_Cam", blendFrames=20)
+print("Directed A-to-Z Desi Village Story (180f @ 30fps)")
+            """.trimIndent()
         )
     )
+
+    val AI_PROMPT_HELPER: String
+        get() = DpyApiRegistry.buildDynamicAiStoryPrompt()
 }
 
 /**
@@ -183,6 +298,43 @@ object DraftRigScriptEngine {
     private const val MAX_TERRAIN_RES = 48
     private const val MIN_TERRAIN_RES = 4
     private const val MAX_ORBIT_SAMPLES = 96
+
+    /**
+     * Exact set of all `dpy` ops executed by [applyCommands]. Verified against [DpyApiRegistry.allOps]
+     * in unit tests so newly added ops can never be omitted from the dynamic AI Prompt Helper.
+     */
+    val SUPPORTED_OPS: Set<String> = setOf(
+        // Stage & Timeline (6)
+        "clear_scene", "set_timeline", "set_sky", "set_green_screen", "add_light", "add_text3d",
+        // Characters & Acting (5)
+        "add_character", "apply_preset", "pose_bone", "set_expression", "set_speaker",
+        // Camera Director (6)
+        "add_camera", "set_camera_fov", "camera_roll", "camera_look_at", "camera_shake", "camera_cut",
+        // Primitives & Modifiers (34)
+        "add_primitive", "create_mesh", "add_terrain", "array_linear", "array_radial", "scatter",
+        "set_material", "mirror", "subdivide", "deform", "solidify", "decimate", "merge", "bevel",
+        "displace", "auto_uv",
+        "wireframe", "voxel_remesh", "low_poly_facet", "cast_sphere", "inflate", "ground_snap",
+        "explode_pieces", "squash_stretch", "snap_to_terrain", "auto_smooth", "clean_mesh",
+        "screw_helix", "shear", "flip_normals", "bulge", "paint_gradient", "uv_transform",
+        "normalize_scale",
+        // Geometry Nodes & Particles (6)
+        "create_lathe", "create_tube", "add_tree", "add_cloud", "add_rock", "emit_particles",
+        // Physics & Cloth (4)
+        "set_physics", "add_cloth", "bake_physics", "bake_ragdoll",
+        // Transforms & Animation (10)
+        "move", "rotate", "scale", "delete", "parent", "set_visibility",
+        "keyframe", "keyframe_transform", "animate_orbit", "animate_along_path",
+        // Indian Story & Architecture Generators (37)
+        "add_stairs", "add_arch", "add_house", "add_water", "add_fence", "add_road", "add_gear",
+        "add_temple_tower", "add_well", "add_campfire", "add_boat", "add_grass_patch",
+        "add_lamp_post", "add_charpai", "add_signboard", "add_handpump", "add_haystack",
+        "add_tea_stall", "add_temple_bell", "add_chulha", "add_school_desk",
+        "add_bullock_cart", "add_auto_rickshaw", "add_tractor", "add_bicycle", "add_jeep",
+        "add_cow", "add_dog", "add_bird", "add_elephant",
+        "add_weapon", "add_throne", "add_emotion_icon", "add_magic_aura",
+        "add_lightning", "add_dust_puff", "add_waterfall"
+    )
 
     fun runScript(
         scene: SceneDocument,
@@ -233,8 +385,13 @@ object DraftRigScriptEngine {
 
         val nodes = scene.nodes.toMutableList()
         val keyframes = scene.timeline.keyframes.toMutableList()
+        val clips = scene.timeline.clips.toMutableList()
         val cameraCuts = scene.timeline.cameraCuts.toMutableList()
         var totalFrames = scene.timeline.totalFrames
+        var fps = scene.timeline.fps
+        var backdropPreset = scene.backdropPreset
+        var skyConfig = scene.skyConfig
+        var audioTrack = scene.audioTrack
         var createdNodes = 0
 
         fun findNodeIndex(nameOrId: String): Int {
@@ -270,24 +427,47 @@ object DraftRigScriptEngine {
             return "${clean}_$suffix"
         }
 
-        fun upsertPositionKeyframe(nodeId: String, frame: Int, pos: Vec3, interp: InterpolationType) {
+        fun upsertVec3Keyframe(
+            nodeId: String,
+            frame: Int,
+            property: KeyframeProperty,
+            value: Vec3,
+            interp: InterpolationType,
+            boneId: String? = null
+        ) {
             val safeFrame = frame.coerceIn(0, 6000)
             if (safeFrame > totalFrames) totalFrames = safeFrame
             keyframes.removeAll {
                 it.targetNodeId == nodeId &&
-                    it.targetBoneId == null &&
+                    it.targetBoneId == boneId &&
                     it.frame == safeFrame &&
-                    it.property == KeyframeProperty.POSITION
+                    it.property == property
             }
             keyframes.add(
                 Keyframe(
                     targetNodeId = nodeId,
+                    targetBoneId = boneId,
                     frame = safeFrame,
-                    property = KeyframeProperty.POSITION,
-                    vec3Value = pos,
+                    property = property,
+                    vec3Value = value,
                     interpolation = interp
                 )
             )
+        }
+
+        fun upsertPositionKeyframe(nodeId: String, frame: Int, pos: Vec3, interp: InterpolationType) {
+            upsertVec3Keyframe(nodeId, frame, KeyframeProperty.POSITION, pos, interp)
+        }
+
+        fun wouldCreateCycle(childId: String, proposedParentId: String): Boolean {
+            var cur: String? = proposedParentId
+            var guard = 0
+            while (cur != null && guard < 128) {
+                if (cur == childId) return true
+                cur = nodes.firstOrNull { it.id == cur }?.parentId
+                guard++
+            }
+            return false
         }
 
         return try {
@@ -324,6 +504,15 @@ object DraftRigScriptEngine {
                         val rawName = j.optString("name", "Script Cam")
                         val camName = rawName.trim().ifBlank { uniqueName("Camera") }
                         val fov = j.optFloat("fov", 45f).coerceIn(15f, 120f)
+                        val makeActive = j.optBoolean("make_active", true)
+                        if (makeActive) {
+                            for (k in nodes.indices) {
+                                val existingCam = nodes[k].camera
+                                if (nodes[k].nodeType == NodeType.CAMERA && existingCam != null && existingCam.isActive) {
+                                    nodes[k] = nodes[k].copy(camera = existingCam.copy(isActive = false))
+                                }
+                            }
+                        }
                         val camNode = SceneNode(
                             name = camName,
                             nodeType = NodeType.CAMERA,
@@ -331,7 +520,7 @@ object DraftRigScriptEngine {
                             transform = Transform3D(
                                 position = Vec3(j.optFloat("x", 0f), j.optFloat("y", 2f), j.optFloat("z", 6f))
                             ),
-                            camera = CameraData(fov = fov, isActive = true)
+                            camera = CameraData(fov = fov, isActive = makeActive)
                         )
                         nodes.add(camNode)
                         createdNodes++
@@ -579,7 +768,13 @@ object DraftRigScriptEngine {
                         if (idx >= 0) {
                             val removedId = nodes.removeAt(idx).id
                             keyframes.removeAll { it.targetNodeId == removedId }
+                            clips.removeAll { it.targetNodeId == removedId }
                             cameraCuts.removeAll { it.cameraNodeId == removedId }
+                            for (k in nodes.indices) {
+                                if (nodes[k].parentId == removedId) {
+                                    nodes[k] = nodes[k].copy(parentId = null, parentBoneId = null)
+                                }
+                            }
                         }
                     }
 
@@ -704,10 +899,12 @@ object DraftRigScriptEngine {
                             val camNode = nodes[camIdx]
                             val camData = camNode.camera ?: CameraData()
                             val follow = j.optBoolean("follow", false)
+                            val heightOffset = j.optFloat("height_offset", camData.lookAtHeightOffset).coerceIn(0f, 2.5f)
                             nodes[camIdx] = camNode.copy(
                                 camera = camData.copy(
                                     lookAtTargetNodeId = nodes[targetIdx].id,
-                                    followTargetOffset = follow
+                                    followTargetOffset = follow,
+                                    lookAtHeightOffset = heightOffset
                                 )
                             )
                         }
@@ -750,6 +947,1430 @@ object DraftRigScriptEngine {
                         }
                     }
 
+                    // ---------- Blender-Style Modifiers (9) ----------
+
+                    "mirror" -> {
+                        val idx = findNodeIndex(j.optString("name", ""))
+                        if (idx >= 0) {
+                            val n = nodes[idx]
+                            val mesh = n.mesh
+                            if (mesh != null) {
+                                val axis = parseModifierAxis(j.optString("axis", "X"))
+                                nodes[idx] = n.copy(
+                                    primitiveKind = PrimitiveKind.CUSTOM,
+                                    mesh = MeshModifiersEngine.applyMirror(mesh, axis)
+                                )
+                            }
+                        }
+                    }
+
+                    "subdivide" -> {
+                        val idx = findNodeIndex(j.optString("name", ""))
+                        if (idx >= 0) {
+                            val n = nodes[idx]
+                            val mesh = n.mesh
+                            if (mesh != null) {
+                                val iters = j.optInt("iterations", 1).coerceIn(1, 3)
+                                val smooth = j.optFloat("smooth", 0.45f)
+                                nodes[idx] = n.copy(
+                                    primitiveKind = PrimitiveKind.CUSTOM,
+                                    mesh = MeshModifiersEngine.applySubdivideSmooth(mesh, iters, smooth)
+                                )
+                            }
+                        }
+                    }
+
+                    "deform" -> {
+                        val idx = findNodeIndex(j.optString("name", ""))
+                        if (idx >= 0) {
+                            val n = nodes[idx]
+                            val mesh = n.mesh
+                            if (mesh != null) {
+                                val mode = parseDeformMode(j.optString("mode", "twist"))
+                                val factor = j.optFloat("factor", 1f)
+                                val axis = parseModifierAxis(j.optString("axis", "Y"))
+                                nodes[idx] = n.copy(
+                                    primitiveKind = PrimitiveKind.CUSTOM,
+                                    mesh = MeshModifiersEngine.applySimpleDeform(mesh, mode, factor, axis)
+                                )
+                            }
+                        }
+                    }
+
+                    "solidify" -> {
+                        val idx = findNodeIndex(j.optString("name", ""))
+                        if (idx >= 0) {
+                            val n = nodes[idx]
+                            val mesh = n.mesh
+                            if (mesh != null) {
+                                val thick = j.optFloat("thickness", 0.12f)
+                                nodes[idx] = n.copy(
+                                    primitiveKind = PrimitiveKind.CUSTOM,
+                                    mesh = MeshModifiersEngine.applySolidify(mesh, thick)
+                                )
+                            }
+                        }
+                    }
+
+                    "decimate" -> {
+                        val idx = findNodeIndex(j.optString("name", ""))
+                        if (idx >= 0) {
+                            val n = nodes[idx]
+                            val mesh = n.mesh
+                            if (mesh != null) {
+                                val ratio = j.optFloat("ratio", 0.5f)
+                                nodes[idx] = n.copy(
+                                    primitiveKind = PrimitiveKind.CUSTOM,
+                                    mesh = MeshModifiersEngine.applyDecimate(mesh, ratio)
+                                )
+                            }
+                        }
+                    }
+
+                    "merge" -> {
+                        val namesArr = j.optJSONArray("names")
+                        val outName = j.optString("out_name", "MergedMesh").trim().ifBlank { uniqueName("MergedMesh") }
+                        if (namesArr != null && namesArr.length() >= 2) {
+                            val matchedIndices = LinkedHashSet<Int>()
+                            for (k in 0 until namesArr.length()) {
+                                val idx = findNodeIndex(namesArr.optString(k, ""))
+                                if (idx >= 0) matchedIndices.add(idx)
+                            }
+                            if (matchedIndices.size >= 2) {
+                                val targets = matchedIndices.map { nodes[it] }
+                                val mergedMesh = MeshModifiersEngine.mergeMeshes(targets)
+                                if (mergedMesh != null) {
+                                    val firstMat = targets.first().material
+                                    val removedIds = targets.map { it.id }.toSet()
+                                    nodes.removeAll { it.id in removedIds }
+                                    keyframes.removeAll { it.targetNodeId in removedIds }
+                                    nodes.add(
+                                        SceneNode(
+                                            name = outName,
+                                            nodeType = NodeType.MESH,
+                                            primitiveKind = PrimitiveKind.CUSTOM,
+                                            mesh = mergedMesh,
+                                            material = firstMat.copy(name = "$outName Mat")
+                                        )
+                                    )
+                                    createdNodes++
+                                }
+                            }
+                        }
+                    }
+
+                    "bevel" -> {
+                        val idx = findNodeIndex(j.optString("name", ""))
+                        if (idx >= 0) {
+                            val n = nodes[idx]
+                            val mesh = n.mesh
+                            if (mesh != null) {
+                                val amount = j.optFloat("amount", 0.08f)
+                                nodes[idx] = n.copy(
+                                    primitiveKind = PrimitiveKind.CUSTOM,
+                                    mesh = MeshModifiersEngine.applyBevel(mesh, amount)
+                                )
+                            }
+                        }
+                    }
+
+                    "displace" -> {
+                        val idx = findNodeIndex(j.optString("name", ""))
+                        if (idx >= 0) {
+                            val n = nodes[idx]
+                            val mesh = n.mesh
+                            if (mesh != null) {
+                                val strength = j.optFloat("strength", 0.15f)
+                                val freq = j.optFloat("freq", 2.5f)
+                                val seed = j.optInt("seed", 42)
+                                nodes[idx] = n.copy(
+                                    primitiveKind = PrimitiveKind.CUSTOM,
+                                    mesh = MeshModifiersEngine.applyNoiseDisplace(mesh, strength, freq, seed)
+                                )
+                            }
+                        }
+                    }
+
+                    "auto_uv" -> {
+                        val idx = findNodeIndex(j.optString("name", ""))
+                        if (idx >= 0) {
+                            val n = nodes[idx]
+                            val mesh = n.mesh
+                            if (mesh != null) {
+                                val mode = parseUvProjectionMode(j.optString("mode", "box"))
+                                nodes[idx] = n.copy(mesh = MeshModifiersEngine.applyAutoUv(mesh, mode))
+                            }
+                        }
+                    }
+
+                    // ---------- Geometry Nodes & Follow-Path Animation (7) ----------
+
+                    "create_lathe" -> {
+                        val name = j.optString("name", "Lathe").trim().ifBlank { uniqueName("Lathe") }
+                        val segments = j.optInt("segments", 24)
+                        val color = parseColorHex(j.optString("color", "#D97706"))
+                        val ptsArr = j.optJSONArray("points")
+                        val profile: List<Pair<Float, Float>> = if (ptsArr != null && ptsArr.length() >= 2) {
+                            buildList(ptsArr.length()) {
+                                for (k in 0 until ptsArr.length()) {
+                                    val pair = ptsArr.optJSONArray(k) ?: continue
+                                    if (pair.length() >= 2) {
+                                        add(safeFinite(pair.optDouble(0, 0.0)) to safeFinite(pair.optDouble(1, 0.0)))
+                                    }
+                                }
+                            }
+                        } else {
+                            parseLathePreset(j.optString("preset", "kalash")).profile
+                        }
+                        nodes.add(
+                            ProceduralGeometryNodes.createLathe(
+                                name = name,
+                                profilePoints = profile,
+                                segments = segments,
+                                colorHex = color
+                            )
+                        )
+                        createdNodes++
+                    }
+
+                    "create_tube" -> {
+                        val name = j.optString("name", "Tube").trim().ifBlank { uniqueName("Tube") }
+                        val radius = j.optFloat("radius", 0.12f)
+                        val color = parseColorHex(j.optString("color", "#38BDF8"))
+                        val radialSegs = j.optInt("radial_segments", 12)
+                        val steps = j.optInt("steps", 24)
+                        val pts = parseVec3Array(j.optJSONArray("points"))
+                        if (pts.size < 2) throw IllegalArgumentException("create_tube requires at least 2 points.")
+                        nodes.add(
+                            ProceduralGeometryNodes.createTubeAlongCurve(
+                                name = name,
+                                controlPoints = pts,
+                                radius = radius,
+                                radialSegments = radialSegs,
+                                pathSteps = steps,
+                                colorHex = color
+                            )
+                        )
+                        createdNodes++
+                    }
+
+                    "add_tree" -> {
+                        val name = j.optString("name", "Tree").trim().ifBlank { uniqueName("Tree") }
+                        val style = parseTreeStyle(j.optString("style", "mango"))
+                        val pos = Vec3(j.optFloat("x", 0f), j.optFloat("y", 0f), j.optFloat("z", 0f))
+                        val seed = j.optInt("seed", 7)
+                        val height = j.optFloat("height", 3.2f)
+                        nodes.add(
+                            ProceduralGeometryNodes.createProceduralTree(
+                                name = name,
+                                style = style,
+                                seed = seed,
+                                height = height,
+                                position = pos
+                            )
+                        )
+                        createdNodes++
+                    }
+
+                    "add_cloud" -> {
+                        val name = j.optString("name", "Cloud").trim().ifBlank { uniqueName("Cloud") }
+                        val pos = Vec3(j.optFloat("x", 0f), j.optFloat("y", 3.5f), j.optFloat("z", 0f))
+                        val radius = j.optFloat("radius", 1.2f)
+                        val seed = j.optInt("seed", 11)
+                        nodes.add(
+                            ProceduralGeometryNodes.createOrganicBlob(
+                                name = name,
+                                kind = OrganicKind.CLOUD,
+                                seed = seed,
+                                radius = radius,
+                                position = pos
+                            )
+                        )
+                        createdNodes++
+                    }
+
+                    "add_rock" -> {
+                        val name = j.optString("name", "Rock").trim().ifBlank { uniqueName("Rock") }
+                        val pos = Vec3(j.optFloat("x", 0f), j.optFloat("y", 0f), j.optFloat("z", 0f))
+                        val radius = j.optFloat("radius", 1.0f)
+                        val seed = j.optInt("seed", 11)
+                        nodes.add(
+                            ProceduralGeometryNodes.createOrganicBlob(
+                                name = name,
+                                kind = OrganicKind.ROCK,
+                                seed = seed,
+                                radius = radius,
+                                position = pos
+                            )
+                        )
+                        createdNodes++
+                    }
+
+                    "emit_particles" -> {
+                        val preset = parseParticlePreset(j.optString("preset", "flower_petals"))
+                        val count = j.optInt("count", 24)
+                        val radius = j.optFloat("radius", 4.0f)
+                        val startFrame = j.optInt("start_frame", 0)
+                        val endFrame = j.optInt("end_frame", 90)
+                        val seed = j.optInt("seed", 13)
+                        if (endFrame > totalFrames) totalFrames = endFrame.coerceAtMost(6000)
+                        val baked = ProceduralGeometryNodes.createParticleEffectNodes(
+                            preset = preset,
+                            count = count,
+                            areaRadius = radius,
+                            startFrame = startFrame,
+                            endFrame = endFrame,
+                            seed = seed
+                        )
+                        nodes.addAll(baked.nodes)
+                        keyframes.addAll(baked.keyframes)
+                        createdNodes += baked.nodes.size
+                    }
+
+                    "animate_along_path" -> {
+                        val idx = findNodeIndex(j.optString("name", ""))
+                        val pts = parseVec3Array(j.optJSONArray("points"))
+                        if (idx >= 0 && pts.size >= 2) {
+                            val nodeId = nodes[idx].id
+                            val startFrame = j.optInt("start_frame", 0).coerceIn(0, 5990)
+                            val endFrame = j.optInt("end_frame", 90).coerceIn(startFrame + 2, 6000)
+                            val autoOrient = j.optBoolean("auto_orient", true)
+                            if (endFrame > totalFrames) totalFrames = endFrame
+                            val generated = ProceduralGeometryNodes.generateFollowPathKeyframes(
+                                nodeId = nodeId,
+                                pathPoints = pts,
+                                startFrame = startFrame,
+                                endFrame = endFrame,
+                                autoOrient = autoOrient
+                            )
+                            keyframes.removeAll { kf ->
+                                kf.targetNodeId == nodeId &&
+                                    kf.targetBoneId == null &&
+                                    kf.frame in startFrame..endFrame &&
+                                    (kf.property == KeyframeProperty.POSITION || (autoOrient && kf.property == KeyframeProperty.ROTATION))
+                            }
+                            keyframes.addAll(generated)
+                            nodes[idx] = nodes[idx].copy(
+                                transform = nodes[idx].transform.copy(position = pts.first())
+                            )
+                        }
+                    }
+
+                    // ---------- A-to-Z Full Director API (18 new ops) ----------
+
+                    "clear_scene" -> {
+                        nodes.clear()
+                        keyframes.clear()
+                        clips.clear()
+                        cameraCuts.clear()
+                        skyConfig = SkyEnvironmentConfig()
+                        backdropPreset = skyConfig.preset.backdrop
+                        nodes.add(
+                            SceneNode(
+                                name = "Main Camera",
+                                nodeType = NodeType.CAMERA,
+                                transform = Transform3D(position = Vec3(0f, 2.2f, 6.8f)),
+                                camera = CameraData(fov = 45f, isActive = true)
+                            )
+                        )
+                        nodes.add(
+                            SceneNode(
+                                name = "Key Light",
+                                nodeType = NodeType.LIGHT,
+                                transform = Transform3D(position = Vec3(5f, 8f, 5f)),
+                                light = LightData(
+                                    lightType = LightType.DIRECTIONAL,
+                                    color = 0xFFFFF8E7,
+                                    intensity = 1.6f
+                                )
+                            )
+                        )
+                    }
+
+                    "set_timeline" -> {
+                        totalFrames = j.optInt("total_frames", 180).coerceIn(30, 1800)
+                        fps = j.optInt("fps", 30).coerceIn(15, 60)
+                    }
+
+                    "set_sky" -> {
+                        val preset = parseSkyPreset(j.optString("preset", "VILLAGE_SUNSET"))
+                        skyConfig = SkyEnvironmentManager.presetConfig(preset).copy(greenScreenEnabled = false)
+                        backdropPreset = preset.backdrop
+                    }
+
+                    "set_green_screen" -> {
+                        val enabled = j.optBoolean("enabled", true)
+                        skyConfig = skyConfig.copy(greenScreenEnabled = enabled)
+                    }
+
+                    "add_light" -> {
+                        val kind = parseLightType(j.optString("kind", "POINT"))
+                        val name = j.optString("name", "Key_Light").trim().ifBlank { uniqueName("Light") }
+                        val color = parseColorHex(j.optString("color", "#FFF8E7"))
+                        val intensity = j.optFloat("intensity", 1.6f).coerceIn(0.05f, 12f)
+                        nodes.add(
+                            SceneNode(
+                                name = name,
+                                nodeType = NodeType.LIGHT,
+                                transform = Transform3D(
+                                    position = Vec3(j.optFloat("x", 4f), j.optFloat("y", 6f), j.optFloat("z", 4f))
+                                ),
+                                light = LightData(
+                                    lightType = kind,
+                                    color = color,
+                                    intensity = intensity
+                                )
+                            )
+                        )
+                        createdNodes++
+                    }
+
+                    "add_text3d" -> {
+                        val text = j.optString("text", "TITLE").trim().ifBlank { "TITLE" }
+                        val name = j.optString("name", "Title_3D").trim().ifBlank { uniqueName("Title_3D") }
+                        val color = parseColorHex(j.optString("color", "#F59E0B"))
+                        val scale = j.optFloat("scale", 1f).coerceIn(0.05f, 50f)
+                        val textData = Text3DData(text = text)
+                        val mesh = Text3DMeshFactory.buildTextMesh(textData)
+                        nodes.add(
+                            SceneNode(
+                                name = name,
+                                nodeType = NodeType.TEXT_3D,
+                                primitiveKind = PrimitiveKind.CUSTOM,
+                                transform = Transform3D(
+                                    position = Vec3(j.optFloat("x", 0f), j.optFloat("y", 3.2f), j.optFloat("z", 0f)),
+                                    scale = Vec3(scale, scale, scale)
+                                ),
+                                mesh = mesh,
+                                material = MaterialData(
+                                    name = "$name Mat",
+                                    baseColor = color,
+                                    roughness = 0.35f,
+                                    metallic = 0.25f
+                                ),
+                                textData = textData
+                            )
+                        )
+                        createdNodes++
+                    }
+
+                    "add_character" -> {
+                        val name = j.optString("name", "Aarav").trim().ifBlank { uniqueName("Character") }
+                        val style = j.optString("style", "desi_hero")
+                        val spec = buildCharacterSpec(name, style)
+                        val built = CharacterMeshBuilder.buildRiggedCharacterNode(spec)
+                        val pos = Vec3(j.optFloat("x", 0f), j.optFloat("y", 0f), j.optFloat("z", 0f))
+                        val rotY = j.optFloat("rot_y", 0f)
+                        nodes.add(
+                            built.copy(
+                                name = name,
+                                transform = built.transform.copy(
+                                    position = pos,
+                                    rotation = Vec3(0f, rotY, 0f)
+                                )
+                            )
+                        )
+                        createdNodes++
+                    }
+
+                    "apply_preset" -> {
+                        val idx = findNodeIndex(j.optString("name", ""))
+                        if (idx >= 0) {
+                            val nodeId = nodes[idx].id
+                            val rawPreset = j.optString("preset_id", "fb_walk").trim()
+                            val resolved = resolveAnimationPreset(rawPreset)
+                            val startFrame = j.optInt("start_frame", 0).coerceIn(0, 6000)
+                            val duration = j.optInt("duration", resolved.defaultDuration).coerceIn(6, 3000)
+                            val loop = j.optBoolean("loop", true)
+                            if (startFrame + duration > totalFrames) {
+                                totalFrames = (startFrame + duration).coerceAtMost(6000)
+                            }
+                            clips.add(
+                                AnimationClipTrack(
+                                    targetNodeId = nodeId,
+                                    clipName = resolved.label,
+                                    presetId = resolved.encodedPresetId,
+                                    startFrame = startFrame,
+                                    durationFrames = duration,
+                                    loop = loop
+                                )
+                            )
+                        }
+                    }
+
+                    "pose_bone" -> {
+                        val idx = findNodeIndex(j.optString("name", ""))
+                        if (idx >= 0) {
+                            val node = nodes[idx]
+                            val skel = node.skeleton
+                            if (skel != null && skel.bones.isNotEmpty()) {
+                                val boneId = normalizeBoneId(j.optString("bone", "head"), skel)
+                                val frame = j.optInt("frame", 0).coerceIn(0, 6000)
+                                val rot = Vec3(j.optFloat("rx", 0f), j.optFloat("ry", 0f), j.optFloat("rz", 0f))
+                                upsertVec3Keyframe(
+                                    nodeId = node.id,
+                                    frame = frame,
+                                    property = KeyframeProperty.BONE_ROTATION,
+                                    value = rot,
+                                    interp = InterpolationType.EASE_IN_OUT,
+                                    boneId = boneId
+                                )
+                                if (frame == 0) {
+                                    nodes[idx] = node.copy(
+                                        skeleton = skel.copy(
+                                            bones = skel.bones.map { b ->
+                                                if (b.id == boneId) b.copy(poseRotation = rot) else b
+                                            }
+                                        )
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    "set_expression" -> {
+                        val idx = findNodeIndex(j.optString("name", ""))
+                        if (idx >= 0) {
+                            val nodeId = nodes[idx].id
+                            val mood = j.optString("mood", "HAPPY").trim()
+                            val startFrame = j.optInt("start_frame", 0).coerceIn(0, 6000)
+                            val duration = j.optInt("duration", 90).coerceIn(6, 3000)
+                            if (startFrame + duration > totalFrames) {
+                                totalFrames = (startFrame + duration).coerceAtMost(6000)
+                            }
+                            val sel = resolveExpressionSelection(mood)
+                            clips.add(
+                                AnimationClipTrack(
+                                    targetNodeId = nodeId,
+                                    clipName = "Mood: ${mood.uppercase().ifBlank { "HAPPY" }}",
+                                    presetId = ModularActionEngine.encodeSelection(sel),
+                                    startFrame = startFrame,
+                                    durationFrames = duration,
+                                    loop = true,
+                                    colorHex = 0xFFEC4899
+                                )
+                            )
+                        }
+                    }
+
+                    "set_speaker" -> {
+                        val raw = j.optString("name", "").trim()
+                        val targetId = if (
+                            raw.isEmpty() ||
+                            raw.equals("ALL", ignoreCase = true) ||
+                            raw.equals("None", ignoreCase = true)
+                        ) {
+                            null
+                        } else {
+                            val idx = findNodeIndex(raw)
+                            if (idx >= 0) nodes[idx].id else null
+                        }
+                        val baseAudio = audioTrack ?: AudioTrackData(
+                            displayName = "Voiceover Track",
+                            driveAutoLipSync = true
+                        )
+                        audioTrack = baseAudio.copy(
+                            driveAutoLipSync = true,
+                            lipSyncTargetNodeId = targetId
+                        )
+                    }
+
+                    "set_camera_fov" -> {
+                        val camIdx = findCameraIndex(j.optString("name", ""))
+                        if (camIdx >= 0) {
+                            val camNode = nodes[camIdx]
+                            val camData = camNode.camera ?: CameraData()
+                            val fov = j.optFloat("fov", 45f).coerceIn(15f, 120f)
+                            val frame = j.optInt("frame", -1)
+                            if (frame <= 0) {
+                                nodes[camIdx] = camNode.copy(camera = camData.copy(fov = fov))
+                            }
+                            if (frame >= 0) {
+                                val safeFrame = frame.coerceIn(0, 6000)
+                                if (safeFrame > totalFrames) totalFrames = safeFrame
+                                keyframes.removeAll {
+                                    it.targetNodeId == camNode.id &&
+                                        it.targetBoneId == null &&
+                                        it.frame == safeFrame &&
+                                        it.property == KeyframeProperty.CAMERA_FOV
+                                }
+                                keyframes.add(
+                                    Keyframe(
+                                        targetNodeId = camNode.id,
+                                        frame = safeFrame,
+                                        property = KeyframeProperty.CAMERA_FOV,
+                                        floatValue = fov,
+                                        interpolation = InterpolationType.EASE_IN_OUT
+                                    )
+                                )
+                            }
+                        }
+                    }
+
+                    "camera_roll" -> {
+                        val camIdx = findCameraIndex(j.optString("name", ""))
+                        if (camIdx >= 0) {
+                            val camNode = nodes[camIdx]
+                            val camData = camNode.camera ?: CameraData()
+                            val deg = j.optFloat("deg", 0f).coerceIn(-35f, 35f)
+                            nodes[camIdx] = camNode.copy(camera = camData.copy(dutchRollDeg = deg))
+                        }
+                    }
+
+                    "parent" -> {
+                        val childIdx = findNodeIndex(j.optString("child_name", ""))
+                        if (childIdx >= 0) {
+                            val child = nodes[childIdx]
+                            val parentName = j.optString("parent_name", "").trim()
+                            val rawBone = j.optString("bone_name", "").trim()
+                            if (parentName.isEmpty() || parentName.equals("None", ignoreCase = true)) {
+                                nodes[childIdx] = child.copy(parentId = null, parentBoneId = null)
+                            } else {
+                                val parentIdx = findNodeIndex(parentName)
+                                if (parentIdx >= 0 && parentIdx != childIdx) {
+                                    val parentNode = nodes[parentIdx]
+                                    if (!wouldCreateCycle(child.id, parentNode.id)) {
+                                        val resolvedBone = if (
+                                            rawBone.isNotEmpty() &&
+                                            !rawBone.equals("None", ignoreCase = true)
+                                        ) {
+                                            val skel = parentNode.skeleton
+                                            if (skel != null) normalizeBoneId(rawBone, skel) else rawBone
+                                        } else {
+                                            null
+                                        }
+                                        nodes[childIdx] = child.copy(
+                                            parentId = parentNode.id,
+                                            parentBoneId = resolvedBone
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    "set_visibility" -> {
+                        val idx = findNodeIndex(j.optString("name", ""))
+                        if (idx >= 0) {
+                            val node = nodes[idx]
+                            val visible = j.optBoolean("visible", true)
+                            val frame = j.optInt("frame", 0).coerceIn(0, 6000)
+                            if (frame > totalFrames) totalFrames = frame
+                            if (frame == 0) {
+                                nodes[idx] = node.copy(visible = visible)
+                            }
+                            keyframes.removeAll {
+                                it.targetNodeId == node.id &&
+                                    it.targetBoneId == null &&
+                                    it.frame == frame &&
+                                    it.property == KeyframeProperty.VISIBILITY
+                            }
+                            keyframes.add(
+                                Keyframe(
+                                    targetNodeId = node.id,
+                                    frame = frame,
+                                    property = KeyframeProperty.VISIBILITY,
+                                    boolValue = visible,
+                                    interpolation = InterpolationType.STEP
+                                )
+                            )
+                        }
+                    }
+
+                    "keyframe_transform" -> {
+                        val idx = findNodeIndex(j.optString("name", ""))
+                        if (idx >= 0) {
+                            val nodeId = nodes[idx].id
+                            val frame = j.optInt("frame", 0).coerceIn(0, 6000)
+                            val pos = Vec3(j.optFloat("x", 0f), j.optFloat("y", 0f), j.optFloat("z", 0f))
+                            val rot = Vec3(j.optFloat("rx", 0f), j.optFloat("ry", 0f), j.optFloat("rz", 0f))
+                            val scl = Vec3(
+                                j.optFloat("sx", 1f).coerceIn(0.01f, 200f),
+                                j.optFloat("sy", 1f).coerceIn(0.01f, 200f),
+                                j.optFloat("sz", 1f).coerceIn(0.01f, 200f)
+                            )
+                            upsertVec3Keyframe(nodeId, frame, KeyframeProperty.POSITION, pos, InterpolationType.EASE_IN_OUT)
+                            upsertVec3Keyframe(nodeId, frame, KeyframeProperty.ROTATION, rot, InterpolationType.EASE_IN_OUT)
+                            upsertVec3Keyframe(nodeId, frame, KeyframeProperty.SCALE, scl, InterpolationType.EASE_IN_OUT)
+                        }
+                    }
+
+                    "bake_physics" -> {
+                        val startFrame = j.optInt("start_frame", 0).coerceIn(0, 5990)
+                        val endFrame = j.optInt("end_frame", 120).coerceIn(startFrame + 2, 6000)
+                        if (endFrame > totalFrames) totalFrames = endFrame
+                        val snapshot = scene.copy(
+                            nodes = nodes.toList(),
+                            timeline = scene.timeline.copy(fps = fps, totalFrames = totalFrames)
+                        )
+                        val bake = RigidBodyPhysicsEngine.simulateAndBake(
+                            scene = snapshot,
+                            startFrame = startFrame,
+                            endFrame = endFrame
+                        )
+                        if (bake.bakedKeyframes.isNotEmpty()) {
+                            keyframes.removeAll { kf ->
+                                kf.targetNodeId in bake.simulatedNodeIds &&
+                                    kf.targetBoneId == null &&
+                                    kf.frame in startFrame..endFrame &&
+                                    (kf.property == KeyframeProperty.POSITION || kf.property == KeyframeProperty.ROTATION)
+                            }
+                            keyframes.addAll(bake.bakedKeyframes)
+                        }
+                    }
+
+                    "bake_ragdoll" -> {
+                        val idx = findNodeIndex(j.optString("name", ""))
+                        if (idx >= 0 && nodes[idx].skeleton != null) {
+                            val targetId = nodes[idx].id
+                            val impulseMag = j.optFloat("impulse", 3.5f).coerceIn(0f, 40f)
+                            val startFrame = j.optInt("start_frame", 0).coerceIn(0, 5990)
+                            val endFrame = j.optInt("end_frame", 120).coerceIn(startFrame + 2, 6000)
+                            if (endFrame > totalFrames) totalFrames = endFrame
+                            val snapshot = scene.copy(
+                                nodes = nodes.toList(),
+                                timeline = scene.timeline.copy(fps = fps, totalFrames = totalFrames)
+                            )
+                            val bake = RigidBodyPhysicsEngine.simulateAndBakeRagdoll(
+                                scene = snapshot,
+                                targetNodeId = targetId,
+                                impulse = Vec3(0f, impulseMag * 0.45f, -impulseMag),
+                                startFrame = startFrame,
+                                endFrame = endFrame
+                            )
+                            if (bake.bakedKeyframes.isNotEmpty()) {
+                                keyframes.removeAll { kf ->
+                                    kf.targetNodeId == targetId &&
+                                        kf.frame in startFrame..endFrame &&
+                                        (kf.property == KeyframeProperty.POSITION || kf.property == KeyframeProperty.BONE_ROTATION)
+                                }
+                                keyframes.addAll(bake.bakedKeyframes)
+                            }
+                        }
+                    }
+
+                    // ---------- 18 Pro Mesh Modifiers ----------
+                    "wireframe" -> {
+                        val idx = findNodeIndex(j.optString("name", ""))
+                        if (idx >= 0) {
+                            val n = nodes[idx]
+                            n.mesh?.let { m ->
+                                val out = MeshModifiersAdvanced.applyWireframe(m, j.optFloat("thickness", 0.04f))
+                                nodes[idx] = n.copy(primitiveKind = PrimitiveKind.CUSTOM, mesh = out)
+                            }
+                        }
+                    }
+
+                    "voxel_remesh" -> {
+                        val idx = findNodeIndex(j.optString("name", ""))
+                        if (idx >= 0) {
+                            val n = nodes[idx]
+                            n.mesh?.let { m ->
+                                val out = MeshModifiersAdvanced.applyVoxelRemesh(m, j.optFloat("voxel_size", 0.22f))
+                                nodes[idx] = n.copy(primitiveKind = PrimitiveKind.CUSTOM, mesh = out)
+                            }
+                        }
+                    }
+
+                    "low_poly_facet" -> {
+                        val idx = findNodeIndex(j.optString("name", ""))
+                        if (idx >= 0) {
+                            val n = nodes[idx]
+                            n.mesh?.let { m ->
+                                val out = MeshModifiersAdvanced.applyLowPolyFacet(m, j.optFloat("jitter", 0f))
+                                nodes[idx] = n.copy(primitiveKind = PrimitiveKind.CUSTOM, mesh = out)
+                            }
+                        }
+                    }
+
+                    "cast_sphere" -> {
+                        val idx = findNodeIndex(j.optString("name", ""))
+                        if (idx >= 0) {
+                            val n = nodes[idx]
+                            n.mesh?.let { m ->
+                                val out = MeshModifiersAdvanced.applyCastSphere(m, j.optFloat("factor", 0.8f))
+                                nodes[idx] = n.copy(primitiveKind = PrimitiveKind.CUSTOM, mesh = out)
+                            }
+                        }
+                    }
+
+                    "inflate" -> {
+                        val idx = findNodeIndex(j.optString("name", ""))
+                        if (idx >= 0) {
+                            val n = nodes[idx]
+                            n.mesh?.let { m ->
+                                val out = MeshModifiersAdvanced.applyInflate(m, j.optFloat("amount", 0.12f))
+                                nodes[idx] = n.copy(primitiveKind = PrimitiveKind.CUSTOM, mesh = out)
+                            }
+                        }
+                    }
+
+                    "ground_snap" -> {
+                        val idx = findNodeIndex(j.optString("name", ""))
+                        if (idx >= 0) {
+                            val n = nodes[idx]
+                            n.mesh?.let { m ->
+                                val out = MeshModifiersAdvanced.applyGroundSnap(m)
+                                nodes[idx] = n.copy(primitiveKind = PrimitiveKind.CUSTOM, mesh = out)
+                            }
+                        }
+                    }
+
+                    "explode_pieces" -> {
+                        val idx = findNodeIndex(j.optString("name", ""))
+                        if (idx >= 0) {
+                            val n = nodes[idx]
+                            val m = n.mesh
+                            if (m != null) {
+                                val pieces = j.optInt("pieces", 8).coerceIn(2, 32)
+                                val spread = j.optFloat("spread", 1.2f)
+                                val shards = MeshModifiersAdvanced.applyExplodePieces(m, pieces, spread)
+                                if (shards.isNotEmpty()) {
+                                    nodes.removeAt(idx)
+                                    val basePos = n.transform.position
+                                    val baseScale = n.transform.scale
+                                    for (sIdx in shards.indices) {
+                                        val sh = shards[sIdx]
+                                        nodes.add(
+                                            SceneNode(
+                                                name = "${n.name}_Shard_${sIdx + 1}",
+                                                nodeType = NodeType.MESH,
+                                                primitiveKind = PrimitiveKind.CUSTOM,
+                                                transform = Transform3D(
+                                                    position = Vec3(
+                                                        basePos.x + sh.offset.x * baseScale.x,
+                                                        basePos.y + sh.offset.y * baseScale.y,
+                                                        basePos.z + sh.offset.z * baseScale.z
+                                                    ),
+                                                    rotation = n.transform.rotation,
+                                                    scale = baseScale
+                                                ),
+                                                mesh = sh.mesh,
+                                                material = n.material.copy(cullMode = CullMode.NONE)
+                                            )
+                                        )
+                                        createdNodes++
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    "squash_stretch" -> {
+                        val idx = findNodeIndex(j.optString("name", ""))
+                        if (idx >= 0) {
+                            val n = nodes[idx]
+                            val axis = parseModifierAxis(j.optString("axis", "Y"))
+                            n.mesh?.let { m ->
+                                val out = MeshModifiersAdvanced.applySquashStretch(m, j.optFloat("amount", 0.35f), axis)
+                                nodes[idx] = n.copy(primitiveKind = PrimitiveKind.CUSTOM, mesh = out)
+                            }
+                        }
+                    }
+
+                    "snap_to_terrain" -> {
+                        val idx = findNodeIndex(j.optString("name", ""))
+                        if (idx >= 0) {
+                            val tName = j.optString("terrain_name", "").trim()
+                            val tIdx = if (tName.isNotEmpty()) {
+                                findNodeIndex(tName)
+                            } else {
+                                nodes.indexOfFirst { cand ->
+                                    cand.id != nodes[idx].id && cand.mesh != null &&
+                                        (cand.name.contains("terrain", ignoreCase = true) ||
+                                            cand.name.contains("ground", ignoreCase = true) ||
+                                            cand.name.contains("floor", ignoreCase = true))
+                                }.takeIf { it >= 0 } ?: nodes.indexOfFirst { cand ->
+                                    cand.id != nodes[idx].id && cand.mesh != null && cand.skeleton == null
+                                }
+                            }
+                            if (tIdx >= 0 && tIdx != idx) {
+                                nodes[idx] = MeshModifiersAdvanced.snapNodeToTerrain(nodes[idx], nodes[tIdx])
+                            }
+                        }
+                    }
+
+                    "auto_smooth" -> {
+                        val idx = findNodeIndex(j.optString("name", ""))
+                        if (idx >= 0) {
+                            val n = nodes[idx]
+                            n.mesh?.let { m ->
+                                val out = MeshModifiersAdvanced.applyAutoSmooth(m, j.optFloat("angle_deg", 35f))
+                                nodes[idx] = n.copy(primitiveKind = PrimitiveKind.CUSTOM, mesh = out)
+                            }
+                        }
+                    }
+
+                    "clean_mesh" -> {
+                        val idx = findNodeIndex(j.optString("name", ""))
+                        if (idx >= 0) {
+                            val n = nodes[idx]
+                            n.mesh?.let { m ->
+                                val out = MeshModifiersAdvanced.applyCleanMesh(m, j.optFloat("merge_dist", 0.001f))
+                                nodes[idx] = n.copy(primitiveKind = PrimitiveKind.CUSTOM, mesh = out)
+                            }
+                        }
+                    }
+
+                    "screw_helix" -> {
+                        val idx = findNodeIndex(j.optString("name", ""))
+                        if (idx >= 0) {
+                            val n = nodes[idx]
+                            n.mesh?.let { m ->
+                                val out = MeshModifiersAdvanced.applyScrewHelix(
+                                    m,
+                                    turns = j.optFloat("turns", 2.0f),
+                                    height = j.optFloat("height", 2.5f),
+                                    steps = j.optInt("steps", 24)
+                                )
+                                nodes[idx] = n.copy(primitiveKind = PrimitiveKind.CUSTOM, mesh = out)
+                            }
+                        }
+                    }
+
+                    "shear" -> {
+                        val idx = findNodeIndex(j.optString("name", ""))
+                        if (idx >= 0) {
+                            val n = nodes[idx]
+                            val axis = parseModifierAxis(j.optString("axis", "X"))
+                            val along = parseModifierAxis(j.optString("along", "Y"))
+                            n.mesh?.let { m ->
+                                val out = MeshModifiersAdvanced.applyShear(m, j.optFloat("amount", 0.4f), axis, along)
+                                nodes[idx] = n.copy(primitiveKind = PrimitiveKind.CUSTOM, mesh = out)
+                            }
+                        }
+                    }
+
+                    "flip_normals" -> {
+                        val idx = findNodeIndex(j.optString("name", ""))
+                        if (idx >= 0) {
+                            val n = nodes[idx]
+                            n.mesh?.let { m ->
+                                val out = MeshModifiersAdvanced.applyFlipNormals(m)
+                                nodes[idx] = n.copy(primitiveKind = PrimitiveKind.CUSTOM, mesh = out)
+                            }
+                        }
+                    }
+
+                    "bulge" -> {
+                        val idx = findNodeIndex(j.optString("name", ""))
+                        if (idx >= 0) {
+                            val n = nodes[idx]
+                            val axis = parseModifierAxis(j.optString("axis", "Y"))
+                            n.mesh?.let { m ->
+                                val out = MeshModifiersAdvanced.applyBulge(m, j.optFloat("strength", 0.35f), axis)
+                                nodes[idx] = n.copy(primitiveKind = PrimitiveKind.CUSTOM, mesh = out)
+                            }
+                        }
+                    }
+
+                    "paint_gradient" -> {
+                        val idx = findNodeIndex(j.optString("name", ""))
+                        if (idx >= 0) {
+                            val n = nodes[idx]
+                            val bottomHex = parseColorHex(j.optString("bottom_color", "#1E3A8A"))
+                            val topHex = parseColorHex(j.optString("top_color", "#F59E0B"))
+                            val axis = parseModifierAxis(j.optString("axis", "Y"))
+                            n.mesh?.let { m ->
+                                val out = MeshModifiersAdvanced.applyPaintGradient(m, bottomHex, topHex, axis)
+                                nodes[idx] = n.copy(primitiveKind = PrimitiveKind.CUSTOM, mesh = out)
+                            }
+                        }
+                    }
+
+                    "uv_transform" -> {
+                        val idx = findNodeIndex(j.optString("name", ""))
+                        if (idx >= 0) {
+                            val n = nodes[idx]
+                            n.mesh?.let { m ->
+                                val out = MeshModifiersAdvanced.applyUvTransform(
+                                    m,
+                                    scaleU = j.optFloat("scale_u", 2.0f),
+                                    scaleV = j.optFloat("scale_v", 2.0f),
+                                    offsetU = j.optFloat("offset_u", 0.0f),
+                                    offsetV = j.optFloat("offset_v", 0.0f),
+                                    rotateDeg = j.optFloat("rotate_deg", 0.0f)
+                                )
+                                nodes[idx] = n.copy(mesh = out)
+                            }
+                        }
+                    }
+
+                    "normalize_scale" -> {
+                        val idx = findNodeIndex(j.optString("name", ""))
+                        if (idx >= 0) {
+                            val n = nodes[idx]
+                            n.mesh?.let { m ->
+                                val out = MeshModifiersAdvanced.applyNormalizeScale(m, j.optFloat("target_size", 2.0f))
+                                nodes[idx] = n.copy(primitiveKind = PrimitiveKind.CUSTOM, mesh = out)
+                            }
+                        }
+                    }
+
+                    // ---------- 37 Indian Story & Architecture Generators ----------
+                    "add_stairs" -> {
+                        val name = j.optString("name", "Stairs").trim().ifBlank { uniqueName("Stairs") }
+                        nodes.add(IndianStoryGenerators.createStairs(
+                            name = name,
+                            steps = j.optInt("steps", 8),
+                            width = j.optFloat("width", 2.0f),
+                            height = j.optFloat("height", 2.2f),
+                            depth = j.optFloat("depth", 3.0f),
+                            position = Vec3(j.optFloat("x", 0f), j.optFloat("y", 0f), j.optFloat("z", 0f)),
+                            colorHex = parseColorHex(j.optString("color", "#CBD5E1"))
+                        ))
+                        createdNodes++
+                    }
+
+                    "add_arch" -> {
+                        val name = j.optString("name", "Arch").trim().ifBlank { uniqueName("Arch") }
+                        nodes.add(IndianStoryGenerators.createArch(
+                            name = name,
+                            width = j.optFloat("width", 3.0f),
+                            height = j.optFloat("height", 3.4f),
+                            thickness = j.optFloat("thickness", 0.45f),
+                            position = Vec3(j.optFloat("x", 0f), j.optFloat("y", 0f), j.optFloat("z", 0f)),
+                            colorHex = parseColorHex(j.optString("color", "#D4B483"))
+                        ))
+                        createdNodes++
+                    }
+
+                    "add_house" -> {
+                        val name = j.optString("name", "Village_House").trim().ifBlank { uniqueName("Village_House") }
+                        nodes.add(IndianStoryGenerators.createHouse(
+                            name = name,
+                            width = j.optFloat("width", 3.6f),
+                            depth = j.optFloat("depth", 3.2f),
+                            height = j.optFloat("height", 2.4f),
+                            position = Vec3(j.optFloat("x", 0f), j.optFloat("y", 0f), j.optFloat("z", 0f)),
+                            wallColorHex = parseColorHex(j.optString("wall_color", "#F5E6CA")),
+                            roofColorHex = parseColorHex(j.optString("roof_color", "#B45309"))
+                        ))
+                        createdNodes++
+                    }
+
+                    "add_water" -> {
+                        val name = j.optString("name", "Pond").trim().ifBlank { uniqueName("Pond") }
+                        nodes.add(IndianStoryGenerators.createWater(
+                            name = name,
+                            width = j.optFloat("width", 8.0f),
+                            depth = j.optFloat("depth", 8.0f),
+                            position = Vec3(j.optFloat("x", 0f), j.optFloat("y", 0.05f), j.optFloat("z", 0f)),
+                            colorHex = parseColorHex(j.optString("color", "#0EA5E9"))
+                        ))
+                        createdNodes++
+                    }
+
+                    "add_fence" -> {
+                        val name = j.optString("name", "Fence").trim().ifBlank { uniqueName("Fence") }
+                        nodes.add(IndianStoryGenerators.createFence(
+                            name = name,
+                            length = j.optFloat("length", 6.0f),
+                            height = j.optFloat("height", 1.1f),
+                            posts = j.optInt("posts", 6),
+                            position = Vec3(j.optFloat("x", 0f), j.optFloat("y", 0f), j.optFloat("z", 0f)),
+                            colorHex = parseColorHex(j.optString("color", "#8B5A2B"))
+                        ))
+                        createdNodes++
+                    }
+
+                    "add_road" -> {
+                        val name = j.optString("name", "Village_Road").trim().ifBlank { uniqueName("Village_Road") }
+                        nodes.add(IndianStoryGenerators.createRoad(
+                            name = name,
+                            length = j.optFloat("length", 12.0f),
+                            width = j.optFloat("width", 3.2f),
+                            position = Vec3(j.optFloat("x", 0f), j.optFloat("y", 0.02f), j.optFloat("z", 0f)),
+                            colorHex = parseColorHex(j.optString("color", "#57534E"))
+                        ))
+                        createdNodes++
+                    }
+
+                    "add_gear" -> {
+                        val name = j.optString("name", "Gear").trim().ifBlank { uniqueName("Gear") }
+                        nodes.add(IndianStoryGenerators.createGear(
+                            name = name,
+                            teeth = j.optInt("teeth", 12),
+                            radius = j.optFloat("radius", 1.0f),
+                            thickness = j.optFloat("thickness", 0.25f),
+                            position = Vec3(j.optFloat("x", 0f), j.optFloat("y", 1.0f), j.optFloat("z", 0f)),
+                            colorHex = parseColorHex(j.optString("color", "#94A3B8"))
+                        ))
+                        createdNodes++
+                    }
+
+                    "add_temple_tower" -> {
+                        val name = j.optString("name", "Mandir_Shikhara").trim().ifBlank { uniqueName("Mandir_Shikhara") }
+                        nodes.add(IndianStoryGenerators.createTempleTower(
+                            name = name,
+                            height = j.optFloat("height", 6.5f),
+                            width = j.optFloat("width", 3.2f),
+                            position = Vec3(j.optFloat("x", 0f), j.optFloat("y", 0f), j.optFloat("z", 0f)),
+                            colorHex = parseColorHex(j.optString("color", "#E6A15C"))
+                        ))
+                        createdNodes++
+                    }
+
+                    "add_well" -> {
+                        val name = j.optString("name", "Village_Well").trim().ifBlank { uniqueName("Village_Well") }
+                        nodes.add(IndianStoryGenerators.createWell(
+                            name = name,
+                            radius = j.optFloat("radius", 1.2f),
+                            height = j.optFloat("height", 1.1f),
+                            position = Vec3(j.optFloat("x", 0f), j.optFloat("y", 0f), j.optFloat("z", 0f)),
+                            colorHex = parseColorHex(j.optString("color", "#9CA3AF"))
+                        ))
+                        createdNodes++
+                    }
+
+                    "add_campfire" -> {
+                        val name = j.optString("name", "Campfire").trim().ifBlank { uniqueName("Campfire") }
+                        nodes.add(IndianStoryGenerators.createCampfire(
+                            name = name,
+                            radius = j.optFloat("radius", 0.8f),
+                            position = Vec3(j.optFloat("x", 0f), j.optFloat("y", 0f), j.optFloat("z", 0f))
+                        ))
+                        createdNodes++
+                    }
+
+                    "add_boat" -> {
+                        val name = j.optString("name", "Desi_Boat").trim().ifBlank { uniqueName("Desi_Boat") }
+                        nodes.add(IndianStoryGenerators.createBoat(
+                            name = name,
+                            length = j.optFloat("length", 3.8f),
+                            width = j.optFloat("width", 1.2f),
+                            position = Vec3(j.optFloat("x", 0f), j.optFloat("y", 0f), j.optFloat("z", 0f)),
+                            colorHex = parseColorHex(j.optString("color", "#92400E"))
+                        ))
+                        createdNodes++
+                    }
+
+                    "add_grass_patch" -> {
+                        val name = j.optString("name", "Grass_Patch").trim().ifBlank { uniqueName("Grass_Patch") }
+                        nodes.add(IndianStoryGenerators.createGrassPatch(
+                            name = name,
+                            radius = j.optFloat("radius", 2.5f),
+                            blades = j.optInt("blades", 24),
+                            position = Vec3(j.optFloat("x", 0f), j.optFloat("y", 0f), j.optFloat("z", 0f)),
+                            colorHex = parseColorHex(j.optString("color", "#22C55E"))
+                        ))
+                        createdNodes++
+                    }
+
+                    "add_lamp_post" -> {
+                        val name = j.optString("name", "Lamp_Post").trim().ifBlank { uniqueName("Lamp_Post") }
+                        val res = IndianStoryGenerators.createLampPost(
+                            name = name,
+                            height = j.optFloat("height", 4.2f),
+                            position = Vec3(j.optFloat("x", 0f), j.optFloat("y", 0f), j.optFloat("z", 0f)),
+                            addLight = j.optBoolean("add_light", true),
+                            colorHex = parseColorHex(j.optString("color", "#334155"))
+                        )
+                        nodes.add(res.primaryNode)
+                        nodes.addAll(res.extraNodes)
+                        createdNodes += 1 + res.extraNodes.size
+                    }
+
+                    "add_charpai" -> {
+                        val name = j.optString("name", "Charpai").trim().ifBlank { uniqueName("Charpai") }
+                        nodes.add(IndianStoryGenerators.createCharpai(
+                            name = name,
+                            length = j.optFloat("length", 1.9f),
+                            width = j.optFloat("width", 0.95f),
+                            position = Vec3(j.optFloat("x", 0f), j.optFloat("y", 0f), j.optFloat("z", 0f)),
+                            colorHex = parseColorHex(j.optString("color", "#A16207"))
+                        ))
+                        createdNodes++
+                    }
+
+                    "add_signboard" -> {
+                        val name = j.optString("name", "Signboard").trim().ifBlank { uniqueName("Signboard") }
+                        nodes.add(IndianStoryGenerators.createSignboard(
+                            name = name,
+                            width = j.optFloat("width", 1.6f),
+                            height = j.optFloat("height", 1.8f),
+                            position = Vec3(j.optFloat("x", 0f), j.optFloat("y", 0f), j.optFloat("z", 0f)),
+                            colorHex = parseColorHex(j.optString("color", "#B45309"))
+                        ))
+                        createdNodes++
+                    }
+
+                    "add_handpump" -> {
+                        val name = j.optString("name", "Handpump").trim().ifBlank { uniqueName("Handpump") }
+                        nodes.add(IndianStoryGenerators.createHandpump(
+                            name = name,
+                            height = j.optFloat("height", 1.35f),
+                            position = Vec3(j.optFloat("x", 0f), j.optFloat("y", 0f), j.optFloat("z", 0f)),
+                            colorHex = parseColorHex(j.optString("color", "#1D4ED8"))
+                        ))
+                        createdNodes++
+                    }
+
+                    "add_haystack" -> {
+                        val name = j.optString("name", "Haystack").trim().ifBlank { uniqueName("Haystack") }
+                        nodes.add(IndianStoryGenerators.createHaystack(
+                            name = name,
+                            radius = j.optFloat("radius", 1.4f),
+                            height = j.optFloat("height", 1.8f),
+                            position = Vec3(j.optFloat("x", 0f), j.optFloat("y", 0f), j.optFloat("z", 0f)),
+                            colorHex = parseColorHex(j.optString("color", "#EAB308"))
+                        ))
+                        createdNodes++
+                    }
+
+                    "add_tea_stall" -> {
+                        val name = j.optString("name", "Chai_Stall").trim().ifBlank { uniqueName("Chai_Stall") }
+                        nodes.add(IndianStoryGenerators.createTeaStall(
+                            name = name,
+                            width = j.optFloat("width", 2.8f),
+                            depth = j.optFloat("depth", 1.8f),
+                            height = j.optFloat("height", 2.5f),
+                            position = Vec3(j.optFloat("x", 0f), j.optFloat("y", 0f), j.optFloat("z", 0f)),
+                            colorHex = parseColorHex(j.optString("color", "#D97706"))
+                        ))
+                        createdNodes++
+                    }
+
+                    "add_temple_bell" -> {
+                        val name = j.optString("name", "Temple_Bell").trim().ifBlank { uniqueName("Temple_Bell") }
+                        nodes.add(IndianStoryGenerators.createTempleBell(
+                            name = name,
+                            scale = j.optFloat("scale", 1.0f),
+                            position = Vec3(j.optFloat("x", 0f), j.optFloat("y", 2.6f), j.optFloat("z", 0f)),
+                            colorHex = parseColorHex(j.optString("color", "#F59E0B"))
+                        ))
+                        createdNodes++
+                    }
+
+                    "add_chulha" -> {
+                        val name = j.optString("name", "Mitti_Chulha").trim().ifBlank { uniqueName("Mitti_Chulha") }
+                        nodes.add(IndianStoryGenerators.createChulha(
+                            name = name,
+                            scale = j.optFloat("scale", 1.0f),
+                            position = Vec3(j.optFloat("x", 0f), j.optFloat("y", 0f), j.optFloat("z", 0f)),
+                            colorHex = parseColorHex(j.optString("color", "#A8A29E"))
+                        ))
+                        createdNodes++
+                    }
+
+                    "add_school_desk" -> {
+                        val name = j.optString("name", "School_Desk").trim().ifBlank { uniqueName("School_Desk") }
+                        nodes.add(IndianStoryGenerators.createSchoolDesk(
+                            name = name,
+                            width = j.optFloat("width", 1.4f),
+                            position = Vec3(j.optFloat("x", 0f), j.optFloat("y", 0f), j.optFloat("z", 0f)),
+                            colorHex = parseColorHex(j.optString("color", "#92400E"))
+                        ))
+                        createdNodes++
+                    }
+
+                    "add_bullock_cart" -> {
+                        val name = j.optString("name", "Bullock_Cart").trim().ifBlank { uniqueName("Bullock_Cart") }
+                        val col = j.optString("color", "").ifBlank { "#92400E" }
+                        nodes.add(IndianStoryGenerators.createBullockCart(
+                            name = name,
+                            position = Vec3(j.optFloat("x", 0f), j.optFloat("y", 0f), j.optFloat("z", 0f)),
+                            scale = j.optFloat("scale", 1.0f),
+                            colorHex = parseColorHex(col)
+                        ))
+                        createdNodes++
+                    }
+
+                    "add_auto_rickshaw" -> {
+                        val name = j.optString("name", "Auto_Rickshaw").trim().ifBlank { uniqueName("Auto_Rickshaw") }
+                        val col = j.optString("color", "").ifBlank { "#16A34A" }
+                        nodes.add(IndianStoryGenerators.createAutoRickshaw(
+                            name = name,
+                            position = Vec3(j.optFloat("x", 0f), j.optFloat("y", 0f), j.optFloat("z", 0f)),
+                            scale = j.optFloat("scale", 1.0f),
+                            colorHex = parseColorHex(col)
+                        ))
+                        createdNodes++
+                    }
+
+                    "add_tractor" -> {
+                        val name = j.optString("name", "Village_Tractor").trim().ifBlank { uniqueName("Village_Tractor") }
+                        val col = j.optString("color", "").ifBlank { "#DC2626" }
+                        nodes.add(IndianStoryGenerators.createTractor(
+                            name = name,
+                            position = Vec3(j.optFloat("x", 0f), j.optFloat("y", 0f), j.optFloat("z", 0f)),
+                            scale = j.optFloat("scale", 1.0f),
+                            colorHex = parseColorHex(col)
+                        ))
+                        createdNodes++
+                    }
+
+                    "add_bicycle" -> {
+                        val name = j.optString("name", "Desi_Bicycle").trim().ifBlank { uniqueName("Desi_Bicycle") }
+                        val col = j.optString("color", "").ifBlank { "#1E293B" }
+                        nodes.add(IndianStoryGenerators.createBicycle(
+                            name = name,
+                            position = Vec3(j.optFloat("x", 0f), j.optFloat("y", 0f), j.optFloat("z", 0f)),
+                            scale = j.optFloat("scale", 1.0f),
+                            colorHex = parseColorHex(col)
+                        ))
+                        createdNodes++
+                    }
+
+                    "add_jeep" -> {
+                        val name = j.optString("name", "Village_Jeep").trim().ifBlank { uniqueName("Village_Jeep") }
+                        val col = j.optString("color", "").ifBlank { "#3F6212" }
+                        nodes.add(IndianStoryGenerators.createJeep(
+                            name = name,
+                            position = Vec3(j.optFloat("x", 0f), j.optFloat("y", 0f), j.optFloat("z", 0f)),
+                            scale = j.optFloat("scale", 1.0f),
+                            colorHex = parseColorHex(col)
+                        ))
+                        createdNodes++
+                    }
+
+                    "add_cow" -> {
+                        val name = j.optString("name", "Desi_Cow").trim().ifBlank { uniqueName("Desi_Cow") }
+                        val col = j.optString("color", "").ifBlank { "#F8FAFC" }
+                        nodes.add(IndianStoryGenerators.createCow(
+                            name = name,
+                            position = Vec3(j.optFloat("x", 0f), j.optFloat("y", 0f), j.optFloat("z", 0f)),
+                            scale = j.optFloat("scale", 1.0f),
+                            colorHex = parseColorHex(col)
+                        ))
+                        createdNodes++
+                    }
+
+                    "add_dog" -> {
+                        val name = j.optString("name", "Village_Dog").trim().ifBlank { uniqueName("Village_Dog") }
+                        val col = j.optString("color", "").ifBlank { "#B45309" }
+                        nodes.add(IndianStoryGenerators.createDog(
+                            name = name,
+                            position = Vec3(j.optFloat("x", 0f), j.optFloat("y", 0f), j.optFloat("z", 0f)),
+                            scale = j.optFloat("scale", 1.0f),
+                            colorHex = parseColorHex(col)
+                        ))
+                        createdNodes++
+                    }
+
+                    "add_bird" -> {
+                        val name = j.optString("name", "Story_Bird").trim().ifBlank { uniqueName("Story_Bird") }
+                        val col = j.optString("color", "").ifBlank { "#0EA5E9" }
+                        nodes.add(IndianStoryGenerators.createBird(
+                            name = name,
+                            position = Vec3(j.optFloat("x", 0f), j.optFloat("y", 2.5f), j.optFloat("z", 0f)),
+                            scale = j.optFloat("scale", 1.0f),
+                            colorHex = parseColorHex(col)
+                        ))
+                        createdNodes++
+                    }
+
+                    "add_elephant" -> {
+                        val name = j.optString("name", "Temple_Elephant").trim().ifBlank { uniqueName("Temple_Elephant") }
+                        val col = j.optString("color", "").ifBlank { "#64748B" }
+                        nodes.add(IndianStoryGenerators.createElephant(
+                            name = name,
+                            position = Vec3(j.optFloat("x", 0f), j.optFloat("y", 0f), j.optFloat("z", 0f)),
+                            scale = j.optFloat("scale", 1.0f),
+                            colorHex = parseColorHex(col)
+                        ))
+                        createdNodes++
+                    }
+
+                    "add_weapon" -> {
+                        val name = j.optString("name", "Divine_Weapon").trim().ifBlank { uniqueName("Divine_Weapon") }
+                        val kind = when (j.optString("kind", "SWORD").trim().uppercase()) {
+                            "BOW", "DHANUSH" -> WeaponKind.BOW
+                            "GADA", "MACE" -> WeaponKind.GADA
+                            "STAFF", "TRISHUL" -> WeaponKind.STAFF
+                            else -> WeaponKind.SWORD
+                        }
+                        nodes.add(IndianStoryGenerators.createWeapon(
+                            name = name,
+                            kind = kind,
+                            position = Vec3(j.optFloat("x", 0f), j.optFloat("y", 1.0f), j.optFloat("z", 0f)),
+                            scale = j.optFloat("scale", 1.0f),
+                            colorHex = parseColorHex(j.optString("color", "#F59E0B"))
+                        ))
+                        createdNodes++
+                    }
+
+                    "add_throne" -> {
+                        val name = j.optString("name", "Royal_Throne").trim().ifBlank { uniqueName("Royal_Throne") }
+                        val col = j.optString("color", "").ifBlank { "#D4AF37" }
+                        nodes.add(IndianStoryGenerators.createThrone(
+                            name = name,
+                            position = Vec3(j.optFloat("x", 0f), j.optFloat("y", 0f), j.optFloat("z", 0f)),
+                            scale = j.optFloat("scale", 1.0f),
+                            colorHex = parseColorHex(col)
+                        ))
+                        createdNodes++
+                    }
+
+                    "add_emotion_icon" -> {
+                        val name = j.optString("name", "Emotion_Icon").trim().ifBlank { uniqueName("Emotion_Icon") }
+                        val kind = when (j.optString("kind", "HEART").trim().uppercase()) {
+                            "IDEA", "BULB", "LIGHTBULB" -> EmotionIconKind.IDEA
+                            "EXCLAMATION", "ALERT", "!" -> EmotionIconKind.EXCLAMATION
+                            "QUESTION", "QUERY", "?" -> EmotionIconKind.QUESTION
+                            else -> EmotionIconKind.HEART
+                        }
+                        nodes.add(IndianStoryGenerators.createEmotionIcon(
+                            name = name,
+                            kind = kind,
+                            position = Vec3(j.optFloat("x", 0f), j.optFloat("y", 2.4f), j.optFloat("z", 0f)),
+                            scale = j.optFloat("scale", 0.6f),
+                            colorHex = parseColorHex(j.optString("color", "#EF4444"))
+                        ))
+                        createdNodes++
+                    }
+
+                    "add_magic_aura" -> {
+                        val name = j.optString("name", "Divine_Halo").trim().ifBlank { uniqueName("Divine_Halo") }
+                        val res = IndianStoryGenerators.createMagicAura(
+                            name = name,
+                            radius = j.optFloat("radius", 1.2f),
+                            position = Vec3(j.optFloat("x", 0f), j.optFloat("y", 1.5f), j.optFloat("z", 0f)),
+                            colorHex = parseColorHex(j.optString("color", "#FACC15")),
+                            rotate = j.optBoolean("rotate", true)
+                        )
+                        nodes.add(res.primaryNode)
+                        keyframes.addAll(res.keyframes)
+                        if (res.keyframes.isNotEmpty() && totalFrames < 120) totalFrames = 120
+                        createdNodes++
+                    }
+
+                    "add_lightning" -> {
+                        val name = j.optString("name", "Lightning_Bolt").trim().ifBlank { uniqueName("Lightning_Bolt") }
+                        nodes.add(IndianStoryGenerators.createLightning(
+                            name = name,
+                            height = j.optFloat("height", 5.0f),
+                            position = Vec3(j.optFloat("x", 0f), j.optFloat("y", 0f), j.optFloat("z", 0f)),
+                            seed = j.optInt("seed", 7),
+                            colorHex = parseColorHex(j.optString("color", "#38BDF8"))
+                        ))
+                        createdNodes++
+                    }
+
+                    "add_dust_puff" -> {
+                        val name = j.optString("name", "Dust_Puff").trim().ifBlank { uniqueName("Dust_Puff") }
+                        nodes.add(IndianStoryGenerators.createDustPuff(
+                            name = name,
+                            radius = j.optFloat("radius", 1.0f),
+                            position = Vec3(j.optFloat("x", 0f), j.optFloat("y", 0.4f), j.optFloat("z", 0f)),
+                            seed = j.optInt("seed", 5),
+                            colorHex = parseColorHex(j.optString("color", "#D6D3D1"))
+                        ))
+                        createdNodes++
+                    }
+
+                    "add_waterfall" -> {
+                        val name = j.optString("name", "Waterfall").trim().ifBlank { uniqueName("Waterfall") }
+                        nodes.add(IndianStoryGenerators.createWaterfall(
+                            name = name,
+                            width = j.optFloat("width", 2.2f),
+                            height = j.optFloat("height", 4.5f),
+                            position = Vec3(j.optFloat("x", 0f), j.optFloat("y", 0f), j.optFloat("z", 0f)),
+                            colorHex = parseColorHex(j.optString("color", "#38BDF8"))
+                        ))
+                        createdNodes++
+                    }
+
                     else -> {
                         throw IllegalArgumentException("Unsupported dpy command: '${cmd.op}'")
                     }
@@ -759,10 +2380,15 @@ object DraftRigScriptEngine {
             val updatedScene = scene.copy(
                 nodes = nodes,
                 timeline = scene.timeline.copy(
+                    fps = fps,
                     totalFrames = totalFrames,
                     keyframes = keyframes,
+                    clips = clips,
                     cameraCuts = cameraCuts
                 ),
+                backdropPreset = backdropPreset,
+                skyConfig = skyConfig,
+                audioTrack = audioTrack,
                 updatedAt = System.currentTimeMillis()
             )
             ScriptApplyResult(
@@ -1059,6 +2685,58 @@ object DraftRigScriptEngine {
         else -> CameraShakePreset.HANDHELD
     }
 
+    private fun parseModifierAxis(raw: String): ModifierAxis = when (raw.trim().uppercase()) {
+        "X" -> ModifierAxis.X
+        "Z" -> ModifierAxis.Z
+        else -> ModifierAxis.Y
+    }
+
+    private fun parseDeformMode(raw: String): DeformMode = when (raw.trim().lowercase()) {
+        "bend" -> DeformMode.BEND
+        "taper" -> DeformMode.TAPER
+        "wave" -> DeformMode.WAVE
+        else -> DeformMode.TWIST
+    }
+
+    private fun parseUvProjectionMode(raw: String): UvProjectionMode = when (raw.trim().lowercase()) {
+        "cylindrical", "cylinder", "cyl" -> UvProjectionMode.CYLINDRICAL
+        else -> UvProjectionMode.BOX
+    }
+
+    private fun parseLathePreset(raw: String): LathePreset = when (raw.trim().lowercase()) {
+        "clay_pot", "pot", "matka" -> LathePreset.CLAY_POT
+        "diya", "lamp" -> LathePreset.DIYA
+        "temple_dome", "dome", "shikhara" -> LathePreset.TEMPLE_DOME
+        "vase" -> LathePreset.VASE
+        else -> LathePreset.KALASH
+    }
+
+    private fun parseTreeStyle(raw: String): TreeStyle = when (raw.trim().lowercase()) {
+        "pine", "conifer" -> TreeStyle.PINE
+        "palm", "coconut" -> TreeStyle.PALM
+        "banyan", "bar" -> TreeStyle.BANYAN
+        else -> TreeStyle.MANGO
+    }
+
+    private fun parseParticlePreset(raw: String): ParticlePreset = when (raw.trim().lowercase()) {
+        "rain" -> ParticlePreset.RAIN
+        "fireflies", "firefly" -> ParticlePreset.FIREFLIES
+        "snow" -> ParticlePreset.SNOW
+        else -> ParticlePreset.FLOWER_PETALS
+    }
+
+    private fun parseVec3Array(arr: JSONArray?): List<Vec3> {
+        if (arr == null) return emptyList()
+        val out = ArrayList<Vec3>(arr.length())
+        for (k in 0 until arr.length()) {
+            val pt = arr.optJSONArray(k) ?: continue
+            if (pt.length() >= 3) {
+                out.add(Vec3(safeFinite(pt.optDouble(0, 0.0)), safeFinite(pt.optDouble(1, 0.0)), safeFinite(pt.optDouble(2, 0.0))))
+            }
+        }
+        return out
+    }
+
     private fun parseColorHex(raw: String): Long {
         val trimmed = raw.trim()
         when (trimmed.lowercase()) {
@@ -1076,6 +2754,190 @@ object DraftRigScriptEngine {
         val hex = trimmed.removePrefix("#").removePrefix("0x").removePrefix("0X")
         val parsed = hex.toLongOrNull(16) ?: return 0xFF38BDF8
         return if (hex.length <= 6) (0xFF000000L or parsed) else parsed
+    }
+
+    private data class ResolvedAnimationPreset(
+        val encodedPresetId: String,
+        val label: String,
+        val defaultDuration: Int
+    )
+
+    private fun parseSkyPreset(raw: String): SkyEnvironmentPreset = when (raw.trim().uppercase()) {
+        "VILLAGE_SUNSET", "SUNSET", "VILLAGE", "GOLDEN_HOUR" -> SkyEnvironmentPreset.VILLAGE_SUNSET
+        "BRIGHT_DAYLIGHT", "DAY", "DAYLIGHT", "FOREST", "SUNNY" -> SkyEnvironmentPreset.BRIGHT_DAYLIGHT
+        "NIGHT_MOON", "NIGHT", "MOON", "SPACE", "DARK_NIGHT" -> SkyEnvironmentPreset.NIGHT_MOON
+        "OCEAN_HORIZON", "OCEAN", "TWILIGHT", "BEACH" -> SkyEnvironmentPreset.OCEAN_HORIZON
+        "STUDIO_DARK_GRID", "STUDIO", "STUDIO_DARK", "GRID" -> SkyEnvironmentPreset.STUDIO_DARK_GRID
+        else -> SkyEnvironmentPreset.entries.firstOrNull {
+            it.name.equals(raw.trim(), ignoreCase = true)
+        } ?: SkyEnvironmentPreset.VILLAGE_SUNSET
+    }
+
+    private fun parseLightType(raw: String): LightType = when (raw.trim().uppercase()) {
+        "DIRECTIONAL", "SUN", "DIR" -> LightType.DIRECTIONAL
+        "SPOT", "SPOTLIGHT" -> LightType.SPOT
+        else -> LightType.POINT
+    }
+
+    private fun buildCharacterSpec(name: String, styleRaw: String): CharacterBuildSpec {
+        val key = styleRaw.trim().lowercase().removePrefix("char_")
+        return when (key) {
+            "streetwear_maya", "maya", "female", "woman", "girl" -> CharacterBuildSpec(
+                name = name,
+                category = CharacterCategory.WESTERN,
+                costume = CostumePreset.FORMAL,
+                styleId = "char_streetwear_maya"
+            )
+            "village_farmer", "farmer", "villager", "kisan" -> CharacterBuildSpec(
+                name = name,
+                category = CharacterCategory.VILLAGE,
+                costume = CostumePreset.VILLAGE,
+                styleId = "char_village_farmer"
+            )
+            "desi_police", "police", "inspector", "cop" -> CharacterBuildSpec(
+                name = name,
+                category = CharacterCategory.DESI,
+                costume = CostumePreset.POLICE,
+                styleId = "char_desi_police"
+            )
+            "doctor", "nurse", "medic" -> CharacterBuildSpec(
+                name = name,
+                category = CharacterCategory.DESI,
+                costume = CostumePreset.DOCTOR,
+                styleId = "char_doctor"
+            )
+            "school_student", "student", "kid", "school" -> CharacterBuildSpec(
+                name = name,
+                category = CharacterCategory.DESI,
+                costume = CostumePreset.SCHOOL_UNIFORM,
+                styleId = "char_school_student"
+            )
+            "royal_knight", "knight", "warrior", "king" -> CharacterBuildSpec(
+                name = name,
+                category = CharacterCategory.WESTERN,
+                costume = CostumePreset.HISTORICAL,
+                styleId = "char_royal_knight"
+            )
+            "cyber_bot", "robot", "bot", "mech" -> CharacterBuildSpec(
+                name = name,
+                category = CharacterCategory.CUSTOM,
+                costume = CostumePreset.ORIGINAL_HERO,
+                styleId = "char_cyber_bot"
+            )
+            "indo_dancer", "dancer", "mythological", "deva" -> CharacterBuildSpec(
+                name = name,
+                category = CharacterCategory.INDONESIAN,
+                costume = CostumePreset.MYTHOLOGICAL,
+                styleId = "char_indo_dancer"
+            )
+            "western_ranger", "ranger", "cowboy" -> CharacterBuildSpec(
+                name = name,
+                category = CharacterCategory.WESTERN,
+                costume = CostumePreset.FORMAL,
+                styleId = "char_western_ranger"
+            )
+            else -> CharacterBuildSpec(
+                name = name,
+                category = CharacterCategory.DESI,
+                costume = CostumePreset.INDIAN_TRADITIONAL,
+                styleId = "char_desi_hero"
+            )
+        }
+    }
+
+    private fun resolveAnimationPreset(raw: String): ResolvedAnimationPreset {
+        val cleaned = raw.trim()
+        if (cleaned.startsWith(FullBodyAnimationCatalog.FULL_BODY_CLIP_PREFIX)) {
+            val id = cleaned.removePrefix(FullBodyAnimationCatalog.FULL_BODY_CLIP_PREFIX)
+            val spec = FullBodyAnimationCatalog.byId(id)
+            return ResolvedAnimationPreset(
+                encodedPresetId = cleaned,
+                label = spec?.name ?: id,
+                defaultDuration = spec?.defaultDurationFrames ?: 60
+            )
+        }
+        if (cleaned.startsWith(ModularActionEngine.MODULAR_CLIP_PREFIX)) {
+            return ResolvedAnimationPreset(encodedPresetId = cleaned, label = "Modular Action", defaultDuration = 60)
+        }
+        val fbDirect = FullBodyAnimationCatalog.byId(cleaned)
+            ?: FullBodyAnimationCatalog.byId("fb_${cleaned.lowercase()}")
+            ?: FullBodyAnimationCatalog.allAnimations.firstOrNull {
+                it.id.equals(cleaned, ignoreCase = true) || it.name.equals(cleaned, ignoreCase = true)
+            }
+        if (fbDirect != null) {
+            return ResolvedAnimationPreset(
+                encodedPresetId = FullBodyAnimationCatalog.encodeClipId(fbDirect.id),
+                label = fbDirect.name,
+                defaultDuration = fbDirect.defaultDurationFrames
+            )
+        }
+        val modDirect = ModularPresetCatalog.byId(cleaned)
+            ?: ModularPresetCatalog.allPresets.firstOrNull {
+                it.id.equals(cleaned, ignoreCase = true) || it.name.equals(cleaned, ignoreCase = true)
+            }
+        if (modDirect != null) {
+            val sel = when (modDirect.channel) {
+                ModularChannel.EXPRESSION -> ModularControlSelection(expressionId = modDirect.id)
+                ModularChannel.HAND_PART -> ModularControlSelection(handPartId = modDirect.id)
+                ModularChannel.LEG_PART -> ModularControlSelection(legPartId = modDirect.id)
+            }
+            return ResolvedAnimationPreset(
+                encodedPresetId = ModularActionEngine.encodeSelection(sel),
+                label = modDirect.name,
+                defaultDuration = modDirect.defaultDurationFrames
+            )
+        }
+        val fallback = FullBodyAnimationCatalog.byId("fb_walk")
+        return ResolvedAnimationPreset(
+            encodedPresetId = FullBodyAnimationCatalog.encodeClipId(fallback?.id ?: "fb_walk"),
+            label = fallback?.name ?: "Walk",
+            defaultDuration = fallback?.defaultDurationFrames ?: 60
+        )
+    }
+
+    private fun resolveExpressionSelection(moodRaw: String): ModularControlSelection {
+        val key = moodRaw.trim().uppercase()
+        return when (key) {
+            "HAPPY", "SMILE", "JOY", "CHEERFUL" -> ModularControlSelection(expressionId = "expr_idle_happy")
+            "ANGRY", "MAD", "FURIOUS", "RAGE" -> ModularControlSelection(expressionId = "expr_idle_angry")
+            "SAD", "CRY", "SORROW", "UPSET" -> ModularControlSelection(expressionId = "expr_idle_sad")
+            "SURPRISED", "SHOCKED", "FEAR", "SCARED" -> ModularControlSelection(expressionId = "expr_fear")
+            "SPEAKING", "TALK", "TALKING", "DIALOGUE" -> ModularControlSelection(
+                speakingMode = SpeakingMode.YES,
+                expressionId = "expr_idle_happy"
+            )
+            "NEUTRAL", "CALM", "IDLE", "LISTENING" -> ModularControlSelection(
+                speakingMode = SpeakingMode.NO,
+                expressionId = "expr_listener_face"
+            )
+            else -> {
+                val matched = ModularPresetCatalog.byId(moodRaw.trim())
+                ModularControlSelection(expressionId = matched?.id ?: "expr_idle_happy")
+            }
+        }
+    }
+
+    private fun normalizeBoneId(raw: String, skeleton: SkeletonData): String {
+        val trimmed = raw.trim()
+        val exact = skeleton.bones.firstOrNull {
+            it.id.equals(trimmed, ignoreCase = true) || it.name.equals(trimmed, ignoreCase = true)
+        }
+        if (exact != null) return exact.id
+        val alias = when (trimmed.lowercase().replace('-', '_').replace(' ', '_')) {
+            "hip", "pelvis", "root" -> "hips"
+            "chest", "torso", "back" -> "spine"
+            "neck", "face" -> "head"
+            "left_upper_arm", "left_arm", "l_arm", "left_shoulder" -> "l_upper_arm"
+            "left_forearm", "left_hand", "l_hand" -> "l_forearm"
+            "right_upper_arm", "right_arm", "r_arm", "right_shoulder" -> "r_upper_arm"
+            "right_forearm", "right_hand", "r_hand" -> "r_forearm"
+            "left_thigh", "left_leg", "l_leg" -> "l_thigh"
+            "left_shin", "left_foot", "l_foot" -> "l_shin"
+            "right_thigh", "right_leg", "r_leg" -> "r_thigh"
+            "right_shin", "right_foot", "r_foot" -> "r_shin"
+            else -> trimmed.lowercase()
+        }
+        return skeleton.bones.firstOrNull { it.id == alias }?.id ?: skeleton.bones.first().id
     }
 
     private fun safeFinite(d: Double): Float =

@@ -34,6 +34,7 @@ import com.example.engine.model.CharacterCategory
 import com.example.engine.model.CharacterMeshBuilder
 import com.example.engine.model.ChromaKeyMode
 import com.example.engine.model.CullMode
+import com.example.engine.model.DeformMode
 import com.example.engine.model.EditSubMode
 import com.example.engine.model.EditorMode
 import com.example.engine.model.Environment3DFactory
@@ -44,18 +45,24 @@ import com.example.engine.model.ImageSequenceCodec
 import com.example.engine.model.InterpolationType
 import com.example.engine.model.Keyframe
 import com.example.engine.model.KeyframeProperty
+import com.example.engine.model.LathePreset
 import com.example.engine.model.LightData
 import com.example.engine.model.LightType
 import com.example.engine.model.MaterialData
 import com.example.engine.model.Math3D
 import com.example.engine.model.MediaPlaneData
 import com.example.engine.model.MeshEditingOps
+import com.example.engine.model.MeshModifiersEngine
+import com.example.engine.model.ModifierAxis
 import com.example.engine.model.NodeType
+import com.example.engine.model.OrganicKind
+import com.example.engine.model.ParticlePreset
 import com.example.engine.model.PbrChannelSlot
 import com.example.engine.model.PhysicsBodyData
 import com.example.engine.model.PivotMode
 import com.example.engine.model.PrimitiveKind
 import com.example.engine.model.PrimitiveMeshFactory
+import com.example.engine.model.ProceduralGeometryNodes
 import com.example.engine.model.RenderAlgorithmMode
 import com.example.engine.model.RenderQuality
 import com.example.engine.model.SceneDocument
@@ -63,6 +70,8 @@ import com.example.engine.model.SceneNode
 import com.example.engine.model.ShadingMode
 import com.example.engine.model.SkeletonData
 import com.example.engine.model.SkinPreset
+import com.example.engine.model.TreeStyle
+import com.example.engine.model.UvProjectionMode
 import com.example.engine.scripting.DraftRigScriptEngine
 import com.example.engine.scripting.NativePythonBridge
 import com.example.engine.model.SkyEnvironmentConfig
@@ -2722,6 +2731,297 @@ class StudioAppViewModel(application: Application) : AndroidViewModel(applicatio
                 lastScriptStats = null
             )
         }
+    }
+
+    // --- Blender-Style Mesh Modifiers & Procedural Geo Nodes (1-Tap Undo) ---
+
+    fun applyMeshModifierToSelected(action: MeshModifierAction) {
+        val sel = selectedNode()
+        val mesh = sel?.mesh
+        if (sel == null || mesh == null) {
+            notify("Select a 3D mesh object first")
+            return
+        }
+
+        if (action is MeshModifierAction.ExplodePieces) {
+            val shards = com.example.engine.model.MeshModifiersAdvanced.applyExplodePieces(
+                mesh,
+                pieces = action.pieces,
+                spread = action.spread
+            )
+            if (shards.isEmpty()) {
+                notify("Explode skipped (no geometry)")
+                return
+            }
+            val basePos = sel.transform.position
+            val baseScale = sel.transform.scale
+            val shardNodes = shards.mapIndexed { idx, sh ->
+                SceneNode(
+                    name = "${sel.name}_Shard_${idx + 1}",
+                    nodeType = NodeType.MESH,
+                    primitiveKind = PrimitiveKind.CUSTOM,
+                    transform = Transform3D(
+                        position = Vec3(
+                            basePos.x + sh.offset.x * baseScale.x,
+                            basePos.y + sh.offset.y * baseScale.y,
+                            basePos.z + sh.offset.z * baseScale.z
+                        ),
+                        rotation = sel.transform.rotation,
+                        scale = baseScale
+                    ),
+                    mesh = sh.mesh,
+                    material = sel.material.copy(cullMode = CullMode.NONE)
+                )
+            }
+            mutateScene(recordUndo = true) { doc ->
+                doc.copy(nodes = doc.nodes.filterNot { it.id == sel.id } + shardNodes)
+            }
+            _uiState.update { it.copy(selectedNodeId = shardNodes.first().id) }
+            notify("Exploded ${sel.name} into ${shardNodes.size} shards")
+            return
+        }
+
+        if (action is MeshModifierAction.SnapToTerrain) {
+            val allNodes = _uiState.value.scene.nodes
+            val terrain = allNodes.firstOrNull { cand ->
+                cand.id != sel.id && cand.mesh != null &&
+                    (cand.name.contains("terrain", ignoreCase = true) ||
+                        cand.name.contains("ground", ignoreCase = true) ||
+                        cand.name.contains("floor", ignoreCase = true))
+            } ?: allNodes.firstOrNull { cand ->
+                cand.id != sel.id && cand.mesh != null && cand.skeleton == null
+            }
+            if (terrain == null) {
+                notify("Add a Terrain or Ground mesh first to snap onto")
+                return
+            }
+            val snapped = com.example.engine.model.MeshModifiersAdvanced.snapNodeToTerrain(sel, terrain)
+            mutateScene(recordUndo = true) { doc ->
+                doc.copy(nodes = doc.nodes.map { if (it.id == sel.id) snapped else it })
+            }
+            notify("Snapped ${sel.name} onto ${terrain.name}")
+            return
+        }
+
+        val resultMesh = when (action) {
+            is MeshModifierAction.Mirror -> MeshModifiersEngine.applyMirror(mesh, action.axis)
+            is MeshModifierAction.SubdivideSmooth -> MeshModifiersEngine.applySubdivideSmooth(
+                mesh,
+                iterations = action.iterations,
+                smoothFactor = action.smoothFactor
+            )
+            is MeshModifierAction.SimpleDeform -> MeshModifiersEngine.applySimpleDeform(
+                mesh,
+                mode = action.mode,
+                factor = action.factor,
+                axis = action.axis
+            )
+            is MeshModifierAction.Solidify -> MeshModifiersEngine.applySolidify(mesh, action.thickness)
+            is MeshModifierAction.Decimate -> MeshModifiersEngine.applyDecimate(mesh, action.targetRatio)
+            is MeshModifierAction.Bevel -> MeshModifiersEngine.applyBevel(mesh, action.amount)
+            is MeshModifierAction.NoiseDisplace -> MeshModifiersEngine.applyNoiseDisplace(
+                mesh,
+                strength = action.strength,
+                frequency = action.frequency,
+                seed = action.seed
+            )
+            is MeshModifierAction.AutoUv -> MeshModifiersEngine.applyAutoUv(mesh, action.mode)
+            is MeshModifierAction.Wireframe -> com.example.engine.model.MeshModifiersAdvanced.applyWireframe(mesh, action.thickness)
+            is MeshModifierAction.VoxelRemesh -> com.example.engine.model.MeshModifiersAdvanced.applyVoxelRemesh(mesh, action.voxelSize)
+            is MeshModifierAction.LowPolyFacet -> com.example.engine.model.MeshModifiersAdvanced.applyLowPolyFacet(mesh, action.jitter)
+            is MeshModifierAction.CastSphere -> com.example.engine.model.MeshModifiersAdvanced.applyCastSphere(mesh, action.factor)
+            is MeshModifierAction.Inflate -> com.example.engine.model.MeshModifiersAdvanced.applyInflate(mesh, action.amount)
+            is MeshModifierAction.GroundSnap -> com.example.engine.model.MeshModifiersAdvanced.applyGroundSnap(mesh)
+            is MeshModifierAction.SquashStretch -> com.example.engine.model.MeshModifiersAdvanced.applySquashStretch(mesh, action.amount, action.axis)
+            is MeshModifierAction.AutoSmooth -> com.example.engine.model.MeshModifiersAdvanced.applyAutoSmooth(mesh, action.angleDeg)
+            is MeshModifierAction.CleanMesh -> com.example.engine.model.MeshModifiersAdvanced.applyCleanMesh(mesh, action.mergeDist)
+            is MeshModifierAction.ScrewHelix -> com.example.engine.model.MeshModifiersAdvanced.applyScrewHelix(mesh, action.turns, action.height, action.steps)
+            is MeshModifierAction.Shear -> com.example.engine.model.MeshModifiersAdvanced.applyShear(mesh, action.amount, action.axis, action.along)
+            is MeshModifierAction.FlipNormals -> com.example.engine.model.MeshModifiersAdvanced.applyFlipNormals(mesh)
+            is MeshModifierAction.Bulge -> com.example.engine.model.MeshModifiersAdvanced.applyBulge(mesh, action.strength, action.axis)
+            is MeshModifierAction.PaintGradient -> com.example.engine.model.MeshModifiersAdvanced.applyPaintGradient(mesh, action.bottomColorHex, action.topColorHex, action.axis)
+            is MeshModifierAction.UvTransform -> com.example.engine.model.MeshModifiersAdvanced.applyUvTransform(mesh, action.scaleU, action.scaleV, action.offsetU, action.offsetV, action.rotateDeg)
+            is MeshModifierAction.NormalizeScale -> com.example.engine.model.MeshModifiersAdvanced.applyNormalizeScale(mesh, action.targetSize)
+            is MeshModifierAction.ExplodePieces, is MeshModifierAction.SnapToTerrain -> mesh
+        }
+        if (resultMesh === mesh) {
+            notify("${action.label} skipped (60K triangle safety limit reached)")
+            return
+        }
+        mutateScene(recordUndo = true) { doc ->
+            doc.copy(
+                nodes = doc.nodes.map { node ->
+                    if (node.id == sel.id) {
+                        val keepPrimitiveKind = action is MeshModifierAction.AutoUv || action is MeshModifierAction.UvTransform
+                        node.copy(
+                            primitiveKind = if (keepPrimitiveKind) node.primitiveKind else PrimitiveKind.CUSTOM,
+                            mesh = resultMesh
+                        )
+                    } else {
+                        node
+                    }
+                }
+            )
+        }
+        notify("Applied ${action.label} to ${sel.name} (${resultMesh.triangleCount} tris)")
+    }
+
+    fun joinSelectedStaticMeshes() {
+        val state = _uiState.value
+        val staticMeshes = state.scene.nodes.filter {
+            it.nodeType == NodeType.MESH && it.mesh != null && it.skeleton == null
+        }
+        val multiSelected = staticMeshes.filter { it.id in state.multiSelectedNodeIds }
+        val targets = if (multiSelected.size >= 2) multiSelected else staticMeshes
+        if (targets.size < 2) {
+            notify("Need at least 2 static mesh objects to Join")
+            return
+        }
+        val mergedMesh = MeshModifiersEngine.mergeMeshes(targets)
+        if (mergedMesh == null) {
+            notify("Join skipped (exceeds 60K triangle safety limit)")
+            return
+        }
+        val targetIds = targets.map { it.id }.toSet()
+        val lead = targets.first()
+        val joinedNode = SceneNode(
+            name = "${lead.name}_Joined",
+            nodeType = NodeType.MESH,
+            primitiveKind = PrimitiveKind.CUSTOM,
+            transform = Transform3D(),
+            mesh = mergedMesh,
+            material = lead.material.copy(name = "${lead.name} Joined Mat")
+        )
+        mutateScene(recordUndo = true) { doc ->
+            doc.copy(nodes = doc.nodes.filterNot { it.id in targetIds } + joinedNode)
+        }
+        _uiState.update {
+            it.copy(
+                selectedNodeId = joinedNode.id,
+                multiSelectedNodeIds = emptySet()
+            )
+        }
+        notify("Joined ${targets.size} meshes (${mergedMesh.triangleCount} tris)")
+    }
+
+    fun spawnProceduralLathe(preset: LathePreset) {
+        val offsetX = (_uiState.value.scene.nodes.size % 4) * 1.4f - 2.1f
+        val node = ProceduralGeometryNodes.createLathe(
+            name = preset.label,
+            profilePoints = preset.profile,
+            segments = 24,
+            colorHex = preset.defaultColorHex
+        ).let { created ->
+            created.copy(transform = created.transform.copy(position = Vec3(offsetX, 0f, 0f)))
+        }
+        mutateScene(recordUndo = true) { doc -> doc.copy(nodes = doc.nodes + node) }
+        _uiState.update { it.copy(selectedNodeId = node.id) }
+        notify("Created ${preset.label} Lathe (${node.mesh?.triangleCount ?: 0} tris)")
+    }
+
+    fun spawnProceduralTree(style: TreeStyle) {
+        val existingCount = _uiState.value.scene.nodes.size
+        val offsetX = (existingCount % 5) * 1.8f - 3.6f
+        val node = ProceduralGeometryNodes.createProceduralTree(
+            name = style.label,
+            style = style,
+            seed = 7 + existingCount * 13,
+            height = 3.2f,
+            position = Vec3(offsetX, 0f, -1.2f)
+        )
+        mutateScene(recordUndo = true) { doc -> doc.copy(nodes = doc.nodes + node) }
+        _uiState.update { it.copy(selectedNodeId = node.id) }
+        notify("Spawned ${style.label} (${node.mesh?.triangleCount ?: 0} tris)")
+    }
+
+    fun spawnOrganicBlob(kind: OrganicKind) {
+        val existingCount = _uiState.value.scene.nodes.size
+        val offsetX = (existingCount % 4) * 1.6f - 2.4f
+        val pos = if (kind == OrganicKind.CLOUD) Vec3(offsetX, 4.2f, -2.5f) else Vec3(offsetX, 0f, 0.8f)
+        val node = ProceduralGeometryNodes.createOrganicBlob(
+            name = kind.label,
+            kind = kind,
+            seed = 11 + existingCount * 17,
+            radius = if (kind == OrganicKind.CLOUD) 1.35f else 0.95f,
+            position = pos
+        )
+        mutateScene(recordUndo = true) { doc -> doc.copy(nodes = doc.nodes + node) }
+        _uiState.update { it.copy(selectedNodeId = node.id) }
+        notify("Spawned procedural ${kind.label}")
+    }
+
+    fun spawnStoryGenerator(preset: com.example.engine.model.StoryGeneratorPreset) {
+        val existingCount = _uiState.value.scene.nodes.size
+        val offsetX = (existingCount % 5) * 1.9f - 3.8f
+        val offsetZ = ((existingCount / 5) % 3) * 1.6f - 1.6f
+        val generated = com.example.engine.model.IndianStoryGenerators.createFromPreset(
+            preset = preset,
+            position = Vec3(offsetX, 0f, offsetZ)
+        )
+        mutateScene(recordUndo = true) { doc ->
+            val addedNodes = listOf(generated.primaryNode) + generated.extraNodes
+            val updatedTimeline = if (generated.keyframes.isNotEmpty()) {
+                val maxKf = generated.keyframes.maxOf { it.frame }
+                doc.timeline.copy(
+                    totalFrames = maxOf(doc.timeline.totalFrames, maxKf),
+                    keyframes = doc.timeline.keyframes + generated.keyframes
+                )
+            } else {
+                doc.timeline
+            }
+            doc.copy(
+                nodes = doc.nodes + addedNodes,
+                timeline = updatedTimeline
+            )
+        }
+        _uiState.update { it.copy(selectedNodeId = generated.primaryNode.id) }
+        val tris = generated.primaryNode.mesh?.triangleCount ?: 0
+        notify("Spawned ${preset.label} ($tris tris)")
+    }
+
+    fun spawnCurveTubePreset() {
+        val existingCount = _uiState.value.scene.nodes.size
+        val offsetZ = (existingCount % 3) * 1.4f - 1.4f
+        val archPoints = listOf(
+            Vec3(-2.0f, 0.1f, offsetZ),
+            Vec3(-1.3f, 2.2f, offsetZ),
+            Vec3(0.0f, 2.9f, offsetZ),
+            Vec3(1.3f, 2.2f, offsetZ),
+            Vec3(2.0f, 0.1f, offsetZ)
+        )
+        val node = ProceduralGeometryNodes.createTubeAlongCurve(
+            name = "Curve Arch Tube",
+            controlPoints = archPoints,
+            radius = 0.18f,
+            radialSegments = 12,
+            pathSteps = 26,
+            colorHex = 0xFF38BDF8L
+        )
+        mutateScene(recordUndo = true) { doc -> doc.copy(nodes = doc.nodes + node) }
+        _uiState.update { it.copy(selectedNodeId = node.id) }
+        notify("Created Curve Tube (${node.mesh?.triangleCount ?: 0} tris)")
+    }
+
+    fun spawnParticleEffect(preset: ParticlePreset, count: Int = 24) {
+        val totalFrames = _uiState.value.scene.timeline.totalFrames.coerceAtLeast(60)
+        val bake = ProceduralGeometryNodes.createParticleEffectNodes(
+            preset = preset,
+            count = count,
+            areaRadius = 4.2f,
+            startFrame = 0,
+            endFrame = totalFrames,
+            seed = 13 + _uiState.value.scene.nodes.size * 7
+        )
+        mutateScene(recordUndo = true) { doc ->
+            doc.copy(
+                nodes = doc.nodes + bake.nodes,
+                timeline = doc.timeline.copy(keyframes = doc.timeline.keyframes + bake.keyframes)
+            )
+        }
+        bake.nodes.firstOrNull()?.let { first ->
+            _uiState.update { it.copy(selectedNodeId = first.id) }
+        }
+        notify("Baked ${bake.nodes.size} GPU-instanced ${preset.label} particles")
     }
 
     // --- Helpers ---

@@ -59,6 +59,7 @@ object SceneSerializer {
                 put("fogOpacity", safeDouble(doc.skyConfig.fogOpacity, 0.35))
                 put("bloomStrength", safeDouble(doc.skyConfig.bloomStrength, 0.14))
                 put("exposure", safeDouble(doc.skyConfig.exposure, 1.0))
+                put("greenScreenEnabled", doc.skyConfig.greenScreenEnabled)
             })
             doc.audioTrack?.let { audio ->
                 put("audioTrack", JSONObject().apply {
@@ -278,7 +279,8 @@ object SceneSerializer {
                 fogDistance = skyObj.optDouble("fogDistance", preset.fogDistance.toDouble()).toFloat(),
                 fogOpacity = skyObj.optDouble("fogOpacity", preset.fogOpacity.toDouble()).toFloat(),
                 bloomStrength = skyObj.optDouble("bloomStrength", 0.14).toFloat(),
-                exposure = skyObj.optDouble("exposure", 1.0).toFloat()
+                exposure = skyObj.optDouble("exposure", 1.0).toFloat(),
+                greenScreenEnabled = skyObj.optBoolean("greenScreenEnabled", false)
             )
         } else SkyEnvironmentConfig()
 

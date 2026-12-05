@@ -263,7 +263,7 @@ class DraftRigPythonScriptTest {
 
     @Test
     fun allSixProTemplatesExecuteCleanlyWithinSandboxLimits() {
-        assertEquals(6, DraftRigScriptTemplates.ALL.size)
+        assertEquals(9, DraftRigScriptTemplates.ALL.size)
         for (tpl in DraftRigScriptTemplates.ALL) {
             val res = DraftRigScriptEngine.runScript(SceneDocument(), tpl.code)
             assertTrue("Template '${tpl.title}' failed: ${res.error}", res.ok)

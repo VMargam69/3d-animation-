@@ -343,9 +343,14 @@ class GlSceneRenderer : GLSurfaceView.Renderer {
     private var exportUseMsaa = false
     private var exportFboReady = false
 
-    // FPS tracking (zero allocation)
+    // FPS tracking & 60 FPS adaptive lag-free controllers (zero per-frame heap allocation)
     private var fpsWindowStartNs = 0L
     private var fpsFrameAcc = 0
+    private val frustumCuller = FrustumCuller()
+    private val adaptivePerf = AdaptivePerformanceController()
+    private val visibleOpaqueDraws = ArrayList<MeshDrawEntry>(64)
+    private val localSphereCache = HashMap<Long, FloatArray>(64)
+    private var lastCulledCount = 0
 
     // Reusable Verlet cloth simulation scratch buffers (zero per-frame heap allocation)
     private var clothPosBuffer = FloatArray(512 * 3)
@@ -996,6 +1001,7 @@ class GlSceneRenderer : GLSurfaceView.Renderer {
         instanceMatrixVbo = 0
         instanceMatrixVboCapacityBytes = 0
         meshSignatureCache.clear()
+        localSphereCache.clear()
         cachedEvalSnapshot = null
         frameSkinPaletteCache.clear()
         lastEmittedGizmoLabels = null
@@ -1052,6 +1058,9 @@ class GlSceneRenderer : GLSurfaceView.Renderer {
         postClarityProgram = 0
         fpsWindowStartNs = 0L
         fpsFrameAcc = 0
+        localSphereCache.clear()
+        adaptivePerf.reset()
+        lastCulledCount = 0
         initialized = false
         initGl()
     }
@@ -1086,6 +1095,7 @@ class GlSceneRenderer : GLSurfaceView.Renderer {
             )
             fresh
         }
+        val frameStartNs = System.nanoTime()
         renderSceneFrame(
             width = viewportW,
             height = viewportH,
@@ -1093,8 +1103,16 @@ class GlSceneRenderer : GLSurfaceView.Renderer {
             evaluated = evaluated,
             forExport = false
         )
+        val frameElapsedMs = (System.nanoTime() - frameStartNs) / 1_000_000.0f
+        adaptivePerf.recordFrameTimeMs(frameElapsedMs, forExport = false)
         sampleFps(cfg)
     }
+
+    val currentAdaptiveRenderScale: Float
+        get() = adaptivePerf.effectiveRenderScale(forExport = false)
+
+    val lastFrameCulledMeshCount: Int
+        get() = lastCulledCount
 
     private fun sampleFps(cfg: RenderConfig) {
         val cb = cfg.onFpsSample ?: return
@@ -1140,6 +1158,11 @@ class GlSceneRenderer : GLSurfaceView.Renderer {
             picker.updateCameraSnapshot(tempViewMat, tempProjMat, camPos, safeW, safeH)
         }
         Matrix.multiplyMM(tempViewProj, 0, tempProjMat, 0, tempViewMat, 0)
+        frustumCuller.updateFromViewProj(tempViewProj)
+        val activeRenderScale = adaptivePerf.effectiveRenderScale(forExport)
+        val skipShadowForAdaptiveBudget = !forExport &&
+            activeRenderScale <= AdaptivePerformanceController.SCALE_LOW &&
+            (frameCounter and 1L) == 1L
 
         // Resolve procedural Sky Environment (sun direction, fog, exposure, horizon hills, warm rim)
         val effectiveSky = SkyEnvironmentManager.resolveEffectiveSkyConfig(cfg.scene.skyConfig, cfg.scene.backdropPreset)
@@ -1279,24 +1302,28 @@ class GlSceneRenderer : GLSurfaceView.Renderer {
             ShadingMode.TOON -> 3
         }
 
-        // Pass 0: Render Directional Shadow Map FBO for grounded soft shadows (skipped when only camera moved!)
-        val useShadows = shadowPass.executeIfNeeded(
-            nodes = cfg.scene.nodes,
-            timeline = cfg.scene.timeline,
-            shadingInt = shadingInt,
-            forExport = forExport,
-            effectiveShadowDir = effectiveShadowDir,
-            opaqueDraws = opaqueDraws,
-            shadowProgram = shadowProgram,
-            uShadowModel = uShadowModel,
-            uShadowLightSpace = uShadowLightSpace,
-            uShadowUseSkinning = uShadowUseSkinning,
-            uShadowBoneMatrices = uShadowBoneMatrices,
-            instancedShadowProgram = instancedShadowProgram,
-            uInstShadowLightSpace = uInstShadowLightSpace,
-            instanceMatrixVbo = instanceMatrixVbo,
-            callbacks = shadowDrawCallbacks
-        )
+        // Pass 0: Render Directional Shadow Map FBO for grounded soft shadows (never frustum-culled so off-screen objects still cast shadows!)
+        val useShadows = if (skipShadowForAdaptiveBudget) {
+            shadowPass.shadowDepthTex != 0
+        } else {
+            shadowPass.executeIfNeeded(
+                nodes = cfg.scene.nodes,
+                timeline = cfg.scene.timeline,
+                shadingInt = shadingInt,
+                forExport = forExport,
+                effectiveShadowDir = effectiveShadowDir,
+                opaqueDraws = opaqueDraws,
+                shadowProgram = shadowProgram,
+                uShadowModel = uShadowModel,
+                uShadowLightSpace = uShadowLightSpace,
+                uShadowUseSkinning = uShadowUseSkinning,
+                uShadowBoneMatrices = uShadowBoneMatrices,
+                instancedShadowProgram = instancedShadowProgram,
+                uInstShadowLightSpace = uInstShadowLightSpace,
+                instanceMatrixVbo = instanceMatrixVbo,
+                callbacks = shadowDrawCallbacks
+            )
+        }
 
         // Pass 1: Bind Ultra-Clarity 4x MSAA + Supersampled FBO for export, or default FBO 0 for live viewport
         val useExportPostPipeline = forExport && ensureExportFbos(safeW, safeH)
@@ -1310,17 +1337,23 @@ class GlSceneRenderer : GLSurfaceView.Renderer {
             GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0)
             GLES30.glViewport(0, 0, safeW, safeH)
         }
-        GLES30.glClearColor(0.055f, 0.063f, 0.086f, 1.0f)
+        if (effectiveSky.greenScreenEnabled) {
+            GLES30.glClearColor(0.0f, 1.0f, 0.0f, 1.0f)
+        } else {
+            GLES30.glClearColor(0.055f, 0.063f, 0.086f, 1.0f)
+        }
         GLES30.glClear(GLES30.GL_COLOR_BUFFER_BIT or GLES30.GL_DEPTH_BUFFER_BIT)
 
-        // 0. Live 3D Sky Dome / Neutral Matte Studio Canvas Backdrop
-        drawSkyBackdrop(
-            preset = effectiveSky.preset.backdrop,
-            cameraPitchDeg = activeCam.pitchDeg,
-            sunAzimuthDeg = effectiveSky.sunAzimuthDeg,
-            sunElevationDeg = effectiveSky.sunElevationDeg,
-            aspect = aspect
-        )
+        // 0. Live 3D Sky Dome / Neutral Matte Studio Canvas Backdrop (skipped in Chroma-Key Green Screen mode)
+        if (!effectiveSky.greenScreenEnabled) {
+            drawSkyBackdrop(
+                preset = effectiveSky.preset.backdrop,
+                cameraPitchDeg = activeCam.pitchDeg,
+                sunAzimuthDeg = effectiveSky.sunAzimuthDeg,
+                sunElevationDeg = effectiveSky.sunElevationDeg,
+                aspect = aspect
+            )
+        }
 
         if (meshProgram == 0) return
 
@@ -1418,11 +1451,27 @@ class GlSceneRenderer : GLSurfaceView.Renderer {
             )
         }
 
-        // 3a. Draw Opaque Meshes first with depth writes enabled
-        // Static non-skinned unselected opaque props sharing geometry + material are batched via
-        // OpenGL ES 3.0 hardware GPU instancing (glDrawElementsInstanced); skinned characters,
-        // selected nodes, edit/wireframe mode, and singletons stay on the single-draw path.
+        // 3a. Draw Opaque Meshes first with depth writes enabled.
+        // Zero-allocation Gribb-Hartmann frustum culling skips off-screen static non-selected meshes
+        // (selected nodes, skinned characters, cloth, and export frames are never culled).
         GLES30.glDepthMask(true)
+        visibleOpaqueDraws.clear()
+        var culledThisFrame = 0
+        for (i in 0 until opaqueDraws.size) {
+            val entry = opaqueDraws[i]
+            val isCullCandidate = !forExport &&
+                entry.node.id != cfg.selectedNodeId &&
+                entry.node.skeleton == null &&
+                entry.node.cloth == null &&
+                entry.node.mediaPlane == null
+            if (isCullCandidate && !isEntryInFrustum(entry)) {
+                culledThisFrame++
+                continue
+            }
+            visibleOpaqueDraws.add(entry)
+        }
+        lastCulledCount = culledThisFrame
+
         val isEditOrWireframe = shadingInt == 2 || (!forExport && cfg.editorMode == EditorMode.EDIT)
         val activeInstUniforms = instMeshUniforms
         val singleOpaqueEntries: List<MeshDrawEntry> = if (
@@ -1430,10 +1479,10 @@ class GlSceneRenderer : GLSurfaceView.Renderer {
             instancedMeshProgram != 0 &&
             activeInstUniforms != null &&
             instanceMatrixVbo != 0 &&
-            opaqueDraws.size >= InstancedBatchPlanner.MIN_INSTANCED_BATCH_SIZE
+            visibleOpaqueDraws.size >= InstancedBatchPlanner.MIN_INSTANCED_BATCH_SIZE
         ) {
-            val candidates = ArrayList<InstancedDrawCandidate<MeshDrawEntry>>(opaqueDraws.size)
-            for (entry in opaqueDraws) {
+            val candidates = ArrayList<InstancedDrawCandidate<MeshDrawEntry>>(visibleOpaqueDraws.size)
+            for (entry in visibleOpaqueDraws) {
                 val isSelected = !forExport && entry.node.id == cfg.selectedNodeId
                 candidates.add(
                     InstancedDrawCandidate(
@@ -1480,7 +1529,7 @@ class GlSceneRenderer : GLSurfaceView.Renderer {
             }
             plan.singles
         } else {
-            opaqueDraws
+            visibleOpaqueDraws
         }
 
         for (entry in singleOpaqueEntries) {
@@ -2610,6 +2659,75 @@ class GlSceneRenderer : GLSurfaceView.Renderer {
         val sig = InstancedBatchPlanner.computeMeshSignature(mesh)
         meshSignatureCache[mesh.version] = sig
         return sig
+    }
+
+    /**
+     * Zero-allocation per-frame world bounding-sphere frustum visibility test.
+     * Local bounding sphere `[cx, cy, cz, radius]` is computed once per `mesh.version`
+     * and cached in `localSphereCache`.
+     */
+    private fun isEntryInFrustum(entry: MeshDrawEntry): Boolean {
+        val mesh = entry.mesh
+        val verts = mesh.vertices
+        if (verts.isEmpty()) return false
+        var sphere = localSphereCache[mesh.version]
+        if (sphere == null) {
+            if (localSphereCache.size >= 512) {
+                localSphereCache.clear()
+            }
+            var minX = Float.POSITIVE_INFINITY
+            var minY = Float.POSITIVE_INFINITY
+            var minZ = Float.POSITIVE_INFINITY
+            var maxX = Float.NEGATIVE_INFINITY
+            var maxY = Float.NEGATIVE_INFINITY
+            var maxZ = Float.NEGATIVE_INFINITY
+            var i = 0
+            while (i + 2 < verts.size) {
+                val vx = verts[i]
+                val vy = verts[i + 1]
+                val vz = verts[i + 2]
+                if (vx < minX) minX = vx
+                if (vy < minY) minY = vy
+                if (vz < minZ) minZ = vz
+                if (vx > maxX) maxX = vx
+                if (vy > maxY) maxY = vy
+                if (vz > maxZ) maxZ = vz
+                i += 3
+            }
+            val cx = (minX + maxX) * 0.5f
+            val cy = (minY + maxY) * 0.5f
+            val cz = (minZ + maxZ) * 0.5f
+            var maxDistSq = 0f
+            i = 0
+            while (i + 2 < verts.size) {
+                val dx = verts[i] - cx
+                val dy = verts[i + 1] - cy
+                val dz = verts[i + 2] - cz
+                val dSq = dx * dx + dy * dy + dz * dz
+                if (dSq > maxDistSq) maxDistSq = dSq
+                i += 3
+            }
+            val radius = kotlin.math.sqrt(maxDistSq).coerceAtLeast(0.05f)
+            sphere = floatArrayOf(cx, cy, cz, radius)
+            localSphereCache[mesh.version] = sphere
+        }
+
+        val lcx = sphere[0]
+        val lcy = sphere[1]
+        val lcz = sphere[2]
+        val localRadius = sphere[3]
+
+        val wm = entry.state.worldMatrix
+        val wx = wm[0] * lcx + wm[4] * lcy + wm[8] * lcz + wm[12]
+        val wy = wm[1] * lcx + wm[5] * lcy + wm[9] * lcz + wm[13]
+        val wz = wm[2] * lcx + wm[6] * lcy + wm[10] * lcz + wm[14]
+
+        val sxSq = wm[0] * wm[0] + wm[1] * wm[1] + wm[2] * wm[2]
+        val sySq = wm[4] * wm[4] + wm[5] * wm[5] + wm[6] * wm[6]
+        val szSq = wm[8] * wm[8] + wm[9] * wm[9] + wm[10] * wm[10]
+        val maxScale = kotlin.math.sqrt(maxOf(sxSq, sySq, szSq)).coerceAtLeast(0.01f)
+
+        return frustumCuller.isSphereVisible(wx, wy, wz, localRadius * maxScale * 1.15f)
     }
 
     private fun uploadInstanceMatrices(matrices: List<FloatArray>): Int {

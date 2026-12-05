@@ -172,7 +172,8 @@ data class SkyEnvironmentConfig(
     val fogDistance: Float = preset.fogDistance,
     val fogOpacity: Float = preset.fogOpacity,
     val bloomStrength: Float = if (preset == SkyEnvironmentPreset.STUDIO_DARK_GRID) 0.0f else 0.12f,
-    val exposure: Float = 1.0f
+    val exposure: Float = 1.0f,
+    val greenScreenEnabled: Boolean = false
 )
 
 data class Text3DData(

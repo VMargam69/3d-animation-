@@ -55,9 +55,146 @@ enum class EditorModalSheet {
     AUDIO_TRACK,
     GROUP_PIVOT,
     PHYSICS,
+    MODIFIERS_GEO,
     PYTHON_SCRIPT,
     EXPORT,
     BLENDER_GUIDE
+}
+
+sealed interface MeshModifierAction {
+    val label: String
+
+    data class Mirror(val axis: com.example.engine.model.ModifierAxis) : MeshModifierAction {
+        override val label: String = "Mirror ${axis.label}"
+    }
+
+    data class SubdivideSmooth(val iterations: Int = 1, val smoothFactor: Float = 0.45f) : MeshModifierAction {
+        override val label: String = "Subdivide Smooth"
+    }
+
+    data class SimpleDeform(
+        val mode: com.example.engine.model.DeformMode,
+        val factor: Float = 1.0f,
+        val axis: com.example.engine.model.ModifierAxis = com.example.engine.model.ModifierAxis.Y
+    ) : MeshModifierAction {
+        override val label: String = mode.label
+    }
+
+    data class Solidify(val thickness: Float = 0.12f) : MeshModifierAction {
+        override val label: String = "Solidify"
+    }
+
+    data class Decimate(val targetRatio: Float = 0.5f) : MeshModifierAction {
+        override val label: String = "Decimate"
+    }
+
+    data class Bevel(val amount: Float = 0.08f) : MeshModifierAction {
+        override val label: String = "Bevel"
+    }
+
+    data class NoiseDisplace(
+        val strength: Float = 0.15f,
+        val frequency: Float = 2.5f,
+        val seed: Int = 42
+    ) : MeshModifierAction {
+        override val label: String = "Noise Displace"
+    }
+
+    data class AutoUv(val mode: com.example.engine.model.UvProjectionMode) : MeshModifierAction {
+        override val label: String = mode.label
+    }
+
+    data class Wireframe(val thickness: Float = 0.04f) : MeshModifierAction {
+        override val label: String = "Wireframe"
+    }
+
+    data class VoxelRemesh(val voxelSize: Float = 0.22f) : MeshModifierAction {
+        override val label: String = "Voxel Remesh"
+    }
+
+    data class LowPolyFacet(val jitter: Float = 0.04f) : MeshModifierAction {
+        override val label: String = "Low-Poly Facet"
+    }
+
+    data class CastSphere(val factor: Float = 0.8f) : MeshModifierAction {
+        override val label: String = "Cast Sphere"
+    }
+
+    data class Inflate(val amount: Float = 0.12f) : MeshModifierAction {
+        override val label: String = "Inflate"
+    }
+
+    data object GroundSnap : MeshModifierAction {
+        override val label: String = "Ground Snap"
+    }
+
+    data class ExplodePieces(val pieces: Int = 8, val spread: Float = 1.2f) : MeshModifierAction {
+        override val label: String = "Explode Pieces"
+    }
+
+    data class SquashStretch(
+        val amount: Float = 0.35f,
+        val axis: com.example.engine.model.ModifierAxis = com.example.engine.model.ModifierAxis.Y
+    ) : MeshModifierAction {
+        override val label: String = "Squash & Stretch"
+    }
+
+    data object SnapToTerrain : MeshModifierAction {
+        override val label: String = "Snap to Terrain"
+    }
+
+    data class AutoSmooth(val angleDeg: Float = 35f) : MeshModifierAction {
+        override val label: String = "Auto Smooth"
+    }
+
+    data class CleanMesh(val mergeDist: Float = 0.001f) : MeshModifierAction {
+        override val label: String = "Clean Mesh"
+    }
+
+    data class ScrewHelix(val turns: Float = 2.0f, val height: Float = 2.5f, val steps: Int = 24) : MeshModifierAction {
+        override val label: String = "Screw / Helix"
+    }
+
+    data class Shear(
+        val amount: Float = 0.4f,
+        val axis: com.example.engine.model.ModifierAxis = com.example.engine.model.ModifierAxis.X,
+        val along: com.example.engine.model.ModifierAxis = com.example.engine.model.ModifierAxis.Y
+    ) : MeshModifierAction {
+        override val label: String = "Shear"
+    }
+
+    data object FlipNormals : MeshModifierAction {
+        override val label: String = "Flip Normals"
+    }
+
+    data class Bulge(
+        val strength: Float = 0.35f,
+        val axis: com.example.engine.model.ModifierAxis = com.example.engine.model.ModifierAxis.Y
+    ) : MeshModifierAction {
+        override val label: String = "Bulge"
+    }
+
+    data class PaintGradient(
+        val bottomColorHex: Long = 0xFF1E3A8A,
+        val topColorHex: Long = 0xFFF59E0B,
+        val axis: com.example.engine.model.ModifierAxis = com.example.engine.model.ModifierAxis.Y
+    ) : MeshModifierAction {
+        override val label: String = "Paint Gradient"
+    }
+
+    data class UvTransform(
+        val scaleU: Float = 2.0f,
+        val scaleV: Float = 2.0f,
+        val offsetU: Float = 0.0f,
+        val offsetV: Float = 0.0f,
+        val rotateDeg: Float = 0.0f
+    ) : MeshModifierAction {
+        override val label: String = "Tile UV 2x"
+    }
+
+    data class NormalizeScale(val targetSize: Float = 2.0f) : MeshModifierAction {
+        override val label: String = "Normalize Scale"
+    }
 }
 
 data class ExportUiState(

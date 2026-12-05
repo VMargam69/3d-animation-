@@ -694,11 +694,14 @@ object NativePythonBridge {
             }
             "add_camera" -> {
                 val name = strArg(0, "name", "Script Cam")
+                val makeActiveRaw = kw["make_active"] ?: kw["makeActive"] ?: pos.getOrNull(5)
+                val makeActive = if (makeActiveRaw != null) toBool(makeActiveRaw) else true
                 cmd.put("name", name)
                     .put("x", numArg(1, "x", 0.0))
                     .put("y", numArg(2, "y", 2.0))
                     .put("z", numArg(3, "z", 6.0))
                     .put("fov", numArg(4, "fov", 45.0))
+                    .put("make_active", makeActive)
                 retVal = name
             }
             "create_mesh" -> {
@@ -845,9 +848,13 @@ object NativePythonBridge {
                     .put("loops", numArg(7, "loops", 1.0))
             }
             "camera_look_at" -> {
-                cmd.put("camName", strArg(0, "camName", ""))
-                    .put("targetName", strArg(1, "targetName", ""))
+                val camNameVal = kw["camName"] ?: kw["cam"] ?: pos.getOrNull(0)
+                val targetNameVal = kw["targetName"] ?: kw["target"] ?: pos.getOrNull(1)
+                val heightOffsetVal = kw["height_offset"] ?: kw["heightOffset"] ?: pos.getOrNull(3)
+                cmd.put("camName", if (camNameVal != null) formatPythonValue(camNameVal) else "")
+                    .put("targetName", if (targetNameVal != null) formatPythonValue(targetNameVal) else "")
                     .put("follow", boolArg(2, "follow", false))
+                    .put("height_offset", if (heightOffsetVal != null) toDouble(heightOffsetVal, lineNo) else 1.15)
             }
             "camera_shake" -> {
                 cmd.put("camName", strArg(0, "camName", ""))
@@ -858,6 +865,582 @@ object NativePythonBridge {
                 cmd.put("frame", intArg(0, "frame", 0L))
                     .put("camName", strArg(1, "camName", ""))
                     .put("blendFrames", intArg(2, "blendFrames", 0L))
+            }
+            "mirror" -> {
+                cmd.put("name", strArg(0, "name", ""))
+                    .put("axis", strArg(1, "axis", "X"))
+            }
+            "subdivide" -> {
+                cmd.put("name", strArg(0, "name", ""))
+                    .put("iterations", intArg(1, "iterations", 1L))
+                    .put("smooth", numArg(2, "smooth", 0.45))
+            }
+            "deform" -> {
+                cmd.put("name", strArg(0, "name", ""))
+                    .put("mode", strArg(1, "mode", "twist"))
+                    .put("factor", numArg(2, "factor", 1.0))
+                    .put("axis", strArg(3, "axis", "Y"))
+            }
+            "solidify" -> {
+                cmd.put("name", strArg(0, "name", ""))
+                    .put("thickness", numArg(1, "thickness", 0.12))
+            }
+            "decimate" -> {
+                cmd.put("name", strArg(0, "name", ""))
+                    .put("ratio", numArg(1, "ratio", 0.5))
+            }
+            "merge" -> {
+                val namesAny = kw["names"] ?: pos.getOrNull(0)
+                val namesList = namesAny as? List<*>
+                    ?: throw ScriptAbortException("ValueError at line $lineNo: merge requires a list of node names")
+                val namesJson = JSONArray()
+                for (n in namesList) namesJson.put(formatPythonValue(n))
+                val outName = strArg(1, "out_name", "MergedMesh")
+                cmd.put("names", namesJson).put("out_name", outName)
+                retVal = outName
+            }
+            "bevel" -> {
+                cmd.put("name", strArg(0, "name", ""))
+                    .put("amount", numArg(1, "amount", 0.08))
+            }
+            "displace" -> {
+                cmd.put("name", strArg(0, "name", ""))
+                    .put("strength", numArg(1, "strength", 0.15))
+                    .put("freq", numArg(2, "freq", 2.5))
+                    .put("seed", intArg(3, "seed", 42L))
+            }
+            "auto_uv" -> {
+                cmd.put("name", strArg(0, "name", ""))
+                    .put("mode", strArg(1, "mode", "box"))
+            }
+            "create_lathe" -> {
+                val name = strArg(0, "name", "Lathe")
+                val ptsAny = kw["points"] ?: pos.getOrNull(1)
+                cmd.put("name", name)
+                    .put("segments", intArg(2, "segments", 24L))
+                    .put("color", strArg(3, "color", "#D97706"))
+                when (ptsAny) {
+                    null -> cmd.put("preset", "kalash")
+                    is String -> cmd.put("preset", ptsAny)
+                    is List<*> -> {
+                        val ptsJson = JSONArray()
+                        for (p in ptsAny) {
+                            val pair = p as? List<*>
+                                ?: throw ScriptAbortException("ValueError at line $lineNo: lathe point must be [r, y]")
+                            if (pair.size < 2) throw ScriptAbortException("ValueError at line $lineNo: lathe point needs 2 values")
+                            ptsJson.put(JSONArray().put(toDouble(pair[0], lineNo)).put(toDouble(pair[1], lineNo)))
+                        }
+                        cmd.put("points", ptsJson)
+                    }
+                    else -> throw ScriptAbortException("TypeError at line $lineNo: create_lathe points must be preset str or list")
+                }
+                retVal = name
+            }
+            "create_tube" -> {
+                val name = strArg(0, "name", "Tube")
+                val ptsAny = kw["points"] ?: pos.getOrNull(1)
+                val ptsList = ptsAny as? List<*>
+                    ?: throw ScriptAbortException("ValueError at line $lineNo: create_tube requires points list")
+                val ptsJson = JSONArray()
+                for (p in ptsList) {
+                    val triple = p as? List<*>
+                        ?: throw ScriptAbortException("ValueError at line $lineNo: tube point must be [x, y, z]")
+                    if (triple.size < 3) throw ScriptAbortException("ValueError at line $lineNo: tube point needs 3 coords")
+                    ptsJson.put(JSONArray().put(toDouble(triple[0], lineNo)).put(toDouble(triple[1], lineNo)).put(toDouble(triple[2], lineNo)))
+                }
+                cmd.put("name", name)
+                    .put("points", ptsJson)
+                    .put("radius", numArg(2, "radius", 0.12))
+                    .put("color", strArg(3, "color", "#38BDF8"))
+                    .put("radial_segments", intArg(4, "radial_segments", 12L))
+                    .put("steps", intArg(5, "steps", 24L))
+                retVal = name
+            }
+            "add_tree" -> {
+                val name = strArg(0, "name", "Tree")
+                cmd.put("name", name)
+                    .put("style", strArg(1, "style", "mango"))
+                    .put("x", numArg(2, "x", 0.0))
+                    .put("y", numArg(3, "y", 0.0))
+                    .put("z", numArg(4, "z", 0.0))
+                    .put("seed", intArg(5, "seed", 7L))
+                    .put("height", numArg(6, "height", 3.2))
+                retVal = name
+            }
+            "add_cloud" -> {
+                val name = strArg(0, "name", "Cloud")
+                cmd.put("name", name)
+                    .put("x", numArg(1, "x", 0.0))
+                    .put("y", numArg(2, "y", 3.5))
+                    .put("z", numArg(3, "z", 0.0))
+                    .put("radius", numArg(4, "radius", 1.2))
+                    .put("seed", intArg(5, "seed", 11L))
+                retVal = name
+            }
+            "add_rock" -> {
+                val name = strArg(0, "name", "Rock")
+                cmd.put("name", name)
+                    .put("x", numArg(1, "x", 0.0))
+                    .put("y", numArg(2, "y", 0.0))
+                    .put("z", numArg(3, "z", 0.0))
+                    .put("radius", numArg(4, "radius", 1.0))
+                    .put("seed", intArg(5, "seed", 11L))
+                retVal = name
+            }
+            "emit_particles" -> {
+                cmd.put("preset", strArg(0, "preset", "flower_petals"))
+                    .put("count", intArg(1, "count", 24L))
+                    .put("radius", numArg(2, "radius", 4.0))
+                    .put("start_frame", intArg(3, "start_frame", 0L))
+                    .put("end_frame", intArg(4, "end_frame", 90L))
+                    .put("seed", intArg(5, "seed", 13L))
+            }
+            "animate_along_path" -> {
+                val ptsAny = kw["points"] ?: pos.getOrNull(1)
+                val ptsList = ptsAny as? List<*>
+                    ?: throw ScriptAbortException("ValueError at line $lineNo: animate_along_path requires points list")
+                val ptsJson = JSONArray()
+                for (p in ptsList) {
+                    val triple = p as? List<*>
+                        ?: throw ScriptAbortException("ValueError at line $lineNo: path point must be [x, y, z]")
+                    if (triple.size < 3) throw ScriptAbortException("ValueError at line $lineNo: path point needs 3 coords")
+                    ptsJson.put(JSONArray().put(toDouble(triple[0], lineNo)).put(toDouble(triple[1], lineNo)).put(toDouble(triple[2], lineNo)))
+                }
+                cmd.put("name", strArg(0, "name", ""))
+                    .put("points", ptsJson)
+                    .put("start_frame", intArg(2, "start_frame", 0L))
+                    .put("end_frame", intArg(3, "end_frame", 90L))
+                    .put("auto_orient", boolArg(4, "auto_orient", true))
+            }
+            "clear_scene" -> {
+                // No parameters
+            }
+            "set_timeline" -> {
+                val totalRaw = kw["total_frames"] ?: kw["totalFrames"] ?: pos.getOrNull(0)
+                cmd.put("total_frames", if (totalRaw != null) toLong(totalRaw, lineNo) else 180L)
+                    .put("fps", intArg(1, "fps", 30L))
+            }
+            "set_sky" -> {
+                cmd.put("preset", strArg(0, "preset", "VILLAGE_SUNSET"))
+            }
+            "set_green_screen" -> {
+                cmd.put("enabled", boolArg(0, "enabled", true))
+            }
+            "add_light" -> {
+                val name = strArg(1, "name", "Key_Light")
+                cmd.put("kind", strArg(0, "kind", "POINT"))
+                    .put("name", name)
+                    .put("x", numArg(2, "x", 4.0))
+                    .put("y", numArg(3, "y", 6.0))
+                    .put("z", numArg(4, "z", 4.0))
+                    .put("color", strArg(5, "color", "#FFF8E7"))
+                    .put("intensity", numArg(6, "intensity", 1.6))
+                retVal = name
+            }
+            "add_text3d" -> {
+                val name = strArg(1, "name", "Title_3D")
+                cmd.put("text", strArg(0, "text", "TITLE"))
+                    .put("name", name)
+                    .put("x", numArg(2, "x", 0.0))
+                    .put("y", numArg(3, "y", 3.2))
+                    .put("z", numArg(4, "z", 0.0))
+                    .put("color", strArg(5, "color", "#F59E0B"))
+                    .put("scale", numArg(6, "scale", 1.0))
+                retVal = name
+            }
+            "add_character" -> {
+                val name = strArg(0, "name", "Aarav")
+                val rotYRaw = kw["rot_y"] ?: kw["rotY"] ?: pos.getOrNull(5)
+                cmd.put("name", name)
+                    .put("style", strArg(1, "style", "desi_hero"))
+                    .put("x", numArg(2, "x", 0.0))
+                    .put("y", numArg(3, "y", 0.0))
+                    .put("z", numArg(4, "z", 0.0))
+                    .put("rot_y", if (rotYRaw != null) toDouble(rotYRaw, lineNo) else 0.0)
+                retVal = name
+            }
+            "apply_preset" -> {
+                val presetRaw = kw["preset_id"] ?: kw["presetId"] ?: kw["preset"] ?: pos.getOrNull(1)
+                val startRaw = kw["start_frame"] ?: kw["startFrame"] ?: pos.getOrNull(2)
+                cmd.put("name", strArg(0, "name", ""))
+                    .put("preset_id", if (presetRaw != null) formatPythonValue(presetRaw) else "fb_walk")
+                    .put("start_frame", if (startRaw != null) toLong(startRaw, lineNo) else 0L)
+                    .put("duration", intArg(3, "duration", 60L))
+                    .put("loop", boolArg(4, "loop", true))
+            }
+            "pose_bone" -> {
+                cmd.put("name", strArg(0, "name", ""))
+                    .put("bone", strArg(1, "bone", "head"))
+                    .put("rx", numArg(2, "rx", 0.0))
+                    .put("ry", numArg(3, "ry", 0.0))
+                    .put("rz", numArg(4, "rz", 0.0))
+                    .put("frame", intArg(5, "frame", 0L))
+            }
+            "set_expression" -> {
+                val startRaw = kw["start_frame"] ?: kw["startFrame"] ?: pos.getOrNull(2)
+                cmd.put("name", strArg(0, "name", ""))
+                    .put("mood", strArg(1, "mood", "HAPPY"))
+                    .put("start_frame", if (startRaw != null) toLong(startRaw, lineNo) else 0L)
+                    .put("duration", intArg(3, "duration", 90L))
+            }
+            "set_speaker" -> {
+                val raw = kw["name"] ?: pos.getOrNull(0)
+                val target = if (raw == null) "ALL" else formatPythonValue(raw)
+                cmd.put("name", target)
+            }
+            "set_camera_fov" -> {
+                cmd.put("name", strArg(0, "name", ""))
+                    .put("fov", numArg(1, "fov", 45.0))
+                    .put("frame", intArg(2, "frame", -1L))
+            }
+            "camera_roll" -> {
+                cmd.put("name", strArg(0, "name", ""))
+                    .put("deg", numArg(1, "deg", 0.0))
+            }
+            "parent" -> {
+                val childRaw = kw["child_name"] ?: kw["child"] ?: pos.getOrNull(0)
+                val parentRaw = kw["parent_name"] ?: kw["parent"] ?: pos.getOrNull(1)
+                val boneRaw = kw["bone_name"] ?: kw["bone"] ?: pos.getOrNull(2)
+                cmd.put("child_name", if (childRaw != null) formatPythonValue(childRaw) else "")
+                    .put("parent_name", if (parentRaw != null) formatPythonValue(parentRaw) else "")
+                    .put("bone_name", if (boneRaw != null) formatPythonValue(boneRaw) else "")
+            }
+            "set_visibility" -> {
+                cmd.put("name", strArg(0, "name", ""))
+                    .put("visible", boolArg(1, "visible", true))
+                    .put("frame", intArg(2, "frame", 0L))
+            }
+            "keyframe_transform" -> {
+                cmd.put("name", strArg(0, "name", ""))
+                    .put("frame", intArg(1, "frame", 0L))
+                    .put("x", numArg(2, "x", 0.0))
+                    .put("y", numArg(3, "y", 0.0))
+                    .put("z", numArg(4, "z", 0.0))
+                    .put("rx", numArg(5, "rx", 0.0))
+                    .put("ry", numArg(6, "ry", 0.0))
+                    .put("rz", numArg(7, "rz", 0.0))
+                    .put("sx", numArg(8, "sx", 1.0))
+                    .put("sy", numArg(9, "sy", 1.0))
+                    .put("sz", numArg(10, "sz", 1.0))
+            }
+            "bake_physics" -> {
+                val startRaw = kw["start_frame"] ?: kw["startFrame"] ?: pos.getOrNull(0)
+                val endRaw = kw["end_frame"] ?: kw["endFrame"] ?: pos.getOrNull(1)
+                cmd.put("start_frame", if (startRaw != null) toLong(startRaw, lineNo) else 0L)
+                    .put("end_frame", if (endRaw != null) toLong(endRaw, lineNo) else 120L)
+            }
+            "bake_ragdoll" -> {
+                val startRaw = kw["start_frame"] ?: kw["startFrame"] ?: pos.getOrNull(2)
+                val endRaw = kw["end_frame"] ?: kw["endFrame"] ?: pos.getOrNull(3)
+                cmd.put("name", strArg(0, "name", ""))
+                    .put("impulse", numArg(1, "impulse", 3.5))
+                    .put("start_frame", if (startRaw != null) toLong(startRaw, lineNo) else 0L)
+                    .put("end_frame", if (endRaw != null) toLong(endRaw, lineNo) else 120L)
+            }
+            "wireframe" -> {
+                cmd.put("name", strArg(0, "name", ""))
+                    .put("thickness", numArg(1, "thickness", 0.04))
+            }
+            "voxel_remesh" -> {
+                val vsRaw = kw["voxel_size"] ?: kw["voxelSize"] ?: pos.getOrNull(1)
+                cmd.put("name", strArg(0, "name", ""))
+                    .put("voxel_size", if (vsRaw != null) toDouble(vsRaw, lineNo) else 0.22)
+            }
+            "low_poly_facet" -> {
+                cmd.put("name", strArg(0, "name", ""))
+                    .put("jitter", numArg(1, "jitter", 0.0))
+            }
+            "cast_sphere" -> {
+                cmd.put("name", strArg(0, "name", ""))
+                    .put("factor", numArg(1, "factor", 0.8))
+            }
+            "inflate" -> {
+                cmd.put("name", strArg(0, "name", ""))
+                    .put("amount", numArg(1, "amount", 0.12))
+            }
+            "ground_snap" -> {
+                cmd.put("name", strArg(0, "name", ""))
+            }
+            "explode_pieces" -> {
+                cmd.put("name", strArg(0, "name", ""))
+                    .put("pieces", intArg(1, "pieces", 8L))
+                    .put("spread", numArg(2, "spread", 1.2))
+            }
+            "squash_stretch" -> {
+                cmd.put("name", strArg(0, "name", ""))
+                    .put("amount", numArg(1, "amount", 0.35))
+                    .put("axis", strArg(2, "axis", "Y"))
+            }
+            "snap_to_terrain" -> {
+                val tRaw = kw["terrain_name"] ?: kw["terrainName"] ?: kw["terrain"] ?: pos.getOrNull(1)
+                cmd.put("name", strArg(0, "name", ""))
+                    .put("terrain_name", if (tRaw != null) formatPythonValue(tRaw) else "")
+            }
+            "auto_smooth" -> {
+                val angRaw = kw["angle_deg"] ?: kw["angleDeg"] ?: kw["angle"] ?: pos.getOrNull(1)
+                cmd.put("name", strArg(0, "name", ""))
+                    .put("angle_deg", if (angRaw != null) toDouble(angRaw, lineNo) else 35.0)
+            }
+            "clean_mesh" -> {
+                val mdRaw = kw["merge_dist"] ?: kw["mergeDist"] ?: pos.getOrNull(1)
+                cmd.put("name", strArg(0, "name", ""))
+                    .put("merge_dist", if (mdRaw != null) toDouble(mdRaw, lineNo) else 0.001)
+            }
+            "screw_helix" -> {
+                cmd.put("name", strArg(0, "name", ""))
+                    .put("turns", numArg(1, "turns", 2.0))
+                    .put("height", numArg(2, "height", 2.5))
+                    .put("steps", intArg(3, "steps", 24L))
+            }
+            "shear" -> {
+                cmd.put("name", strArg(0, "name", ""))
+                    .put("amount", numArg(1, "amount", 0.4))
+                    .put("axis", strArg(2, "axis", "X"))
+                    .put("along", strArg(3, "along", "Y"))
+            }
+            "flip_normals" -> {
+                cmd.put("name", strArg(0, "name", ""))
+            }
+            "bulge" -> {
+                cmd.put("name", strArg(0, "name", ""))
+                    .put("strength", numArg(1, "strength", 0.35))
+                    .put("axis", strArg(2, "axis", "Y"))
+            }
+            "paint_gradient" -> {
+                val bRaw = kw["bottom_color"] ?: kw["bottomColor"] ?: pos.getOrNull(1)
+                val tRaw = kw["top_color"] ?: kw["topColor"] ?: pos.getOrNull(2)
+                cmd.put("name", strArg(0, "name", ""))
+                    .put("bottom_color", if (bRaw != null) formatPythonValue(bRaw) else "#1E3A8A")
+                    .put("top_color", if (tRaw != null) formatPythonValue(tRaw) else "#F59E0B")
+                    .put("axis", strArg(3, "axis", "Y"))
+            }
+            "uv_transform" -> {
+                val suRaw = kw["scale_u"] ?: kw["scaleU"] ?: pos.getOrNull(1)
+                val svRaw = kw["scale_v"] ?: kw["scaleV"] ?: pos.getOrNull(2)
+                val ouRaw = kw["offset_u"] ?: kw["offsetU"] ?: pos.getOrNull(3)
+                val ovRaw = kw["offset_v"] ?: kw["offsetV"] ?: pos.getOrNull(4)
+                val rotRaw = kw["rotate_deg"] ?: kw["rotateDeg"] ?: pos.getOrNull(5)
+                cmd.put("name", strArg(0, "name", ""))
+                    .put("scale_u", if (suRaw != null) toDouble(suRaw, lineNo) else 2.0)
+                    .put("scale_v", if (svRaw != null) toDouble(svRaw, lineNo) else 2.0)
+                    .put("offset_u", if (ouRaw != null) toDouble(ouRaw, lineNo) else 0.0)
+                    .put("offset_v", if (ovRaw != null) toDouble(ovRaw, lineNo) else 0.0)
+                    .put("rotate_deg", if (rotRaw != null) toDouble(rotRaw, lineNo) else 0.0)
+            }
+            "normalize_scale" -> {
+                val tsRaw = kw["target_size"] ?: kw["targetSize"] ?: pos.getOrNull(1)
+                cmd.put("name", strArg(0, "name", ""))
+                    .put("target_size", if (tsRaw != null) toDouble(tsRaw, lineNo) else 2.0)
+            }
+            "add_stairs" -> {
+                val name = strArg(0, "name", "Stairs")
+                cmd.put("name", name).put("steps", intArg(1, "steps", 8L))
+                    .put("width", numArg(2, "width", 2.0)).put("height", numArg(3, "height", 2.2))
+                    .put("depth", numArg(4, "depth", 3.0))
+                    .put("x", numArg(5, "x", 0.0)).put("y", numArg(6, "y", 0.0)).put("z", numArg(7, "z", 0.0))
+                    .put("color", strArg(8, "color", "#CBD5E1"))
+                retVal = name
+            }
+            "add_arch" -> {
+                val name = strArg(0, "name", "Arch")
+                cmd.put("name", name).put("width", numArg(1, "width", 3.0))
+                    .put("height", numArg(2, "height", 3.4)).put("thickness", numArg(3, "thickness", 0.45))
+                    .put("x", numArg(4, "x", 0.0)).put("y", numArg(5, "y", 0.0)).put("z", numArg(6, "z", 0.0))
+                    .put("color", strArg(7, "color", "#D4B483"))
+                retVal = name
+            }
+            "add_house" -> {
+                val name = strArg(0, "name", "Village_House")
+                val wColRaw = kw["wall_color"] ?: kw["wallColor"] ?: pos.getOrNull(7)
+                val rColRaw = kw["roof_color"] ?: kw["roofColor"] ?: pos.getOrNull(8)
+                cmd.put("name", name).put("width", numArg(1, "width", 3.6))
+                    .put("depth", numArg(2, "depth", 3.2)).put("height", numArg(3, "height", 2.4))
+                    .put("x", numArg(4, "x", 0.0)).put("y", numArg(5, "y", 0.0)).put("z", numArg(6, "z", 0.0))
+                    .put("wall_color", if (wColRaw != null) formatPythonValue(wColRaw) else "#F5E6CA")
+                    .put("roof_color", if (rColRaw != null) formatPythonValue(rColRaw) else "#B45309")
+                retVal = name
+            }
+            "add_water" -> {
+                val name = strArg(0, "name", "Pond")
+                cmd.put("name", name).put("width", numArg(1, "width", 8.0)).put("depth", numArg(2, "depth", 8.0))
+                    .put("x", numArg(3, "x", 0.0)).put("y", numArg(4, "y", 0.05)).put("z", numArg(5, "z", 0.0))
+                    .put("color", strArg(6, "color", "#0EA5E9"))
+                retVal = name
+            }
+            "add_fence" -> {
+                val name = strArg(0, "name", "Fence")
+                cmd.put("name", name).put("length", numArg(1, "length", 6.0))
+                    .put("height", numArg(2, "height", 1.1)).put("posts", intArg(3, "posts", 6L))
+                    .put("x", numArg(4, "x", 0.0)).put("y", numArg(5, "y", 0.0)).put("z", numArg(6, "z", 0.0))
+                    .put("color", strArg(7, "color", "#8B5A2B"))
+                retVal = name
+            }
+            "add_road" -> {
+                val name = strArg(0, "name", "Village_Road")
+                cmd.put("name", name).put("length", numArg(1, "length", 12.0)).put("width", numArg(2, "width", 3.2))
+                    .put("x", numArg(3, "x", 0.0)).put("y", numArg(4, "y", 0.02)).put("z", numArg(5, "z", 0.0))
+                    .put("color", strArg(6, "color", "#57534E"))
+                retVal = name
+            }
+            "add_gear" -> {
+                val name = strArg(0, "name", "Gear")
+                cmd.put("name", name).put("teeth", intArg(1, "teeth", 12L))
+                    .put("radius", numArg(2, "radius", 1.0)).put("thickness", numArg(3, "thickness", 0.25))
+                    .put("x", numArg(4, "x", 0.0)).put("y", numArg(5, "y", 1.0)).put("z", numArg(6, "z", 0.0))
+                    .put("color", strArg(7, "color", "#94A3B8"))
+                retVal = name
+            }
+            "add_temple_tower" -> {
+                val name = strArg(0, "name", "Mandir_Shikhara")
+                cmd.put("name", name).put("height", numArg(1, "height", 6.5)).put("width", numArg(2, "width", 3.2))
+                    .put("x", numArg(3, "x", 0.0)).put("y", numArg(4, "y", 0.0)).put("z", numArg(5, "z", 0.0))
+                    .put("color", strArg(6, "color", "#E6A15C"))
+                retVal = name
+            }
+            "add_well" -> {
+                val name = strArg(0, "name", "Village_Well")
+                cmd.put("name", name).put("radius", numArg(1, "radius", 1.2)).put("height", numArg(2, "height", 1.1))
+                    .put("x", numArg(3, "x", 0.0)).put("y", numArg(4, "y", 0.0)).put("z", numArg(5, "z", 0.0))
+                    .put("color", strArg(6, "color", "#9CA3AF"))
+                retVal = name
+            }
+            "add_campfire" -> {
+                val name = strArg(0, "name", "Campfire")
+                cmd.put("name", name).put("radius", numArg(1, "radius", 0.8))
+                    .put("x", numArg(2, "x", 0.0)).put("y", numArg(3, "y", 0.0)).put("z", numArg(4, "z", 0.0))
+                retVal = name
+            }
+            "add_boat" -> {
+                val name = strArg(0, "name", "Desi_Boat")
+                cmd.put("name", name).put("length", numArg(1, "length", 3.8)).put("width", numArg(2, "width", 1.2))
+                    .put("x", numArg(3, "x", 0.0)).put("y", numArg(4, "y", 0.0)).put("z", numArg(5, "z", 0.0))
+                    .put("color", strArg(6, "color", "#92400E"))
+                retVal = name
+            }
+            "add_grass_patch" -> {
+                val name = strArg(0, "name", "Grass_Patch")
+                cmd.put("name", name).put("radius", numArg(1, "radius", 2.5)).put("blades", intArg(2, "blades", 24L))
+                    .put("x", numArg(3, "x", 0.0)).put("y", numArg(4, "y", 0.0)).put("z", numArg(5, "z", 0.0))
+                    .put("color", strArg(6, "color", "#22C55E"))
+                retVal = name
+            }
+            "add_lamp_post" -> {
+                val name = strArg(0, "name", "Lamp_Post")
+                val lightRaw = kw["add_light"] ?: kw["addLight"] ?: pos.getOrNull(5)
+                cmd.put("name", name).put("height", numArg(1, "height", 4.2))
+                    .put("x", numArg(2, "x", 0.0)).put("y", numArg(3, "y", 0.0)).put("z", numArg(4, "z", 0.0))
+                    .put("add_light", if (lightRaw != null) toBool(lightRaw) else true)
+                    .put("color", strArg(6, "color", "#334155"))
+                retVal = name
+            }
+            "add_charpai" -> {
+                val name = strArg(0, "name", "Charpai")
+                cmd.put("name", name).put("length", numArg(1, "length", 1.9)).put("width", numArg(2, "width", 0.95))
+                    .put("x", numArg(3, "x", 0.0)).put("y", numArg(4, "y", 0.0)).put("z", numArg(5, "z", 0.0))
+                    .put("color", strArg(6, "color", "#A16207"))
+                retVal = name
+            }
+            "add_signboard" -> {
+                val name = strArg(0, "name", "Signboard")
+                cmd.put("name", name).put("width", numArg(1, "width", 1.6)).put("height", numArg(2, "height", 1.8))
+                    .put("x", numArg(3, "x", 0.0)).put("y", numArg(4, "y", 0.0)).put("z", numArg(5, "z", 0.0))
+                    .put("color", strArg(6, "color", "#B45309"))
+                retVal = name
+            }
+            "add_handpump" -> {
+                val name = strArg(0, "name", "Handpump")
+                cmd.put("name", name).put("height", numArg(1, "height", 1.35))
+                    .put("x", numArg(2, "x", 0.0)).put("y", numArg(3, "y", 0.0)).put("z", numArg(4, "z", 0.0))
+                    .put("color", strArg(5, "color", "#1D4ED8"))
+                retVal = name
+            }
+            "add_haystack" -> {
+                val name = strArg(0, "name", "Haystack")
+                cmd.put("name", name).put("radius", numArg(1, "radius", 1.4)).put("height", numArg(2, "height", 1.8))
+                    .put("x", numArg(3, "x", 0.0)).put("y", numArg(4, "y", 0.0)).put("z", numArg(5, "z", 0.0))
+                    .put("color", strArg(6, "color", "#EAB308"))
+                retVal = name
+            }
+            "add_tea_stall" -> {
+                val name = strArg(0, "name", "Chai_Stall")
+                cmd.put("name", name).put("width", numArg(1, "width", 2.8))
+                    .put("depth", numArg(2, "depth", 1.8)).put("height", numArg(3, "height", 2.5))
+                    .put("x", numArg(4, "x", 0.0)).put("y", numArg(5, "y", 0.0)).put("z", numArg(6, "z", 0.0))
+                    .put("color", strArg(7, "color", "#D97706"))
+                retVal = name
+            }
+            "add_temple_bell" -> {
+                val name = strArg(0, "name", "Temple_Bell")
+                cmd.put("name", name).put("scale", numArg(1, "scale", 1.0))
+                    .put("x", numArg(2, "x", 0.0)).put("y", numArg(3, "y", 2.6)).put("z", numArg(4, "z", 0.0))
+                    .put("color", strArg(5, "color", "#F59E0B"))
+                retVal = name
+            }
+            "add_chulha" -> {
+                val name = strArg(0, "name", "Mitti_Chulha")
+                cmd.put("name", name).put("scale", numArg(1, "scale", 1.0))
+                    .put("x", numArg(2, "x", 0.0)).put("y", numArg(3, "y", 0.0)).put("z", numArg(4, "z", 0.0))
+                    .put("color", strArg(5, "color", "#A8A29E"))
+                retVal = name
+            }
+            "add_school_desk" -> {
+                val name = strArg(0, "name", "School_Desk")
+                cmd.put("name", name).put("width", numArg(1, "width", 1.4))
+                    .put("x", numArg(2, "x", 0.0)).put("y", numArg(3, "y", 0.0)).put("z", numArg(4, "z", 0.0))
+                    .put("color", strArg(5, "color", "#92400E"))
+                retVal = name
+            }
+            "add_bullock_cart", "add_auto_rickshaw", "add_tractor", "add_bicycle", "add_jeep",
+            "add_cow", "add_dog", "add_bird", "add_elephant", "add_throne" -> {
+                val defaultY = if (op == "add_bird") 2.5 else 0.0
+                val name = strArg(0, "name", op.removePrefix("add_"))
+                cmd.put("name", name)
+                    .put("x", numArg(1, "x", 0.0)).put("y", numArg(2, "y", defaultY)).put("z", numArg(3, "z", 0.0))
+                    .put("scale", numArg(4, "scale", 1.0))
+                    .put("color", strArg(5, "color", ""))
+                retVal = name
+            }
+            "add_weapon" -> {
+                val name = strArg(0, "name", "Divine_Weapon")
+                cmd.put("name", name).put("kind", strArg(1, "kind", "SWORD"))
+                    .put("x", numArg(2, "x", 0.0)).put("y", numArg(3, "y", 1.0)).put("z", numArg(4, "z", 0.0))
+                    .put("scale", numArg(5, "scale", 1.0)).put("color", strArg(6, "color", "#F59E0B"))
+                retVal = name
+            }
+            "add_emotion_icon" -> {
+                val name = strArg(0, "name", "Emotion_Icon")
+                cmd.put("name", name).put("kind", strArg(1, "kind", "HEART"))
+                    .put("x", numArg(2, "x", 0.0)).put("y", numArg(3, "y", 2.4)).put("z", numArg(4, "z", 0.0))
+                    .put("scale", numArg(5, "scale", 0.6)).put("color", strArg(6, "color", "#EF4444"))
+                retVal = name
+            }
+            "add_magic_aura" -> {
+                val name = strArg(0, "name", "Divine_Halo")
+                cmd.put("name", name).put("radius", numArg(1, "radius", 1.2))
+                    .put("x", numArg(2, "x", 0.0)).put("y", numArg(3, "y", 1.5)).put("z", numArg(4, "z", 0.0))
+                    .put("color", strArg(5, "color", "#FACC15")).put("rotate", boolArg(6, "rotate", true))
+                retVal = name
+            }
+            "add_lightning" -> {
+                val name = strArg(0, "name", "Lightning_Bolt")
+                cmd.put("name", name).put("height", numArg(1, "height", 5.0))
+                    .put("x", numArg(2, "x", 0.0)).put("y", numArg(3, "y", 0.0)).put("z", numArg(4, "z", 0.0))
+                    .put("seed", intArg(5, "seed", 7L)).put("color", strArg(6, "color", "#38BDF8"))
+                retVal = name
+            }
+            "add_dust_puff" -> {
+                val name = strArg(0, "name", "Dust_Puff")
+                cmd.put("name", name).put("radius", numArg(1, "radius", 1.0))
+                    .put("x", numArg(2, "x", 0.0)).put("y", numArg(3, "y", 0.4)).put("z", numArg(4, "z", 0.0))
+                    .put("seed", intArg(5, "seed", 5L)).put("color", strArg(6, "color", "#D6D3D1"))
+                retVal = name
+            }
+            "add_waterfall" -> {
+                val name = strArg(0, "name", "Waterfall")
+                cmd.put("name", name).put("width", numArg(1, "width", 2.2)).put("height", numArg(2, "height", 4.5))
+                    .put("x", numArg(3, "x", 0.0)).put("y", numArg(4, "y", 0.0)).put("z", numArg(5, "z", 0.0))
+                    .put("color", strArg(6, "color", "#38BDF8"))
+                retVal = name
             }
             else -> throw ScriptAbortException("AttributeError at line $lineNo: module 'dpy' has no function '$op'")
         }

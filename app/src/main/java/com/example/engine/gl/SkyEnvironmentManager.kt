@@ -46,6 +46,7 @@ object SkyEnvironmentManager {
     ): SkyEnvironmentConfig {
         val defaultStudio = SkyEnvironmentConfig()
         val isUntouchedStudioDefault = skyConfig.preset == SkyEnvironmentPreset.STUDIO_DARK_GRID &&
+            !skyConfig.greenScreenEnabled &&
             skyConfig.sunElevationDeg == defaultStudio.sunElevationDeg &&
             skyConfig.sunAzimuthDeg == defaultStudio.sunAzimuthDeg &&
             skyConfig.sunIntensity == defaultStudio.sunIntensity &&
@@ -127,7 +128,12 @@ object SkyEnvironmentManager {
             )
         }
 
-        val effectiveFogEnabled = config.fogEnabled && config.fogOpacity > 0.01f
+        val effectiveClearRgba = if (config.greenScreenEnabled) {
+            floatArrayOf(0.0f, 1.0f, 0.0f, 1.0f)
+        } else {
+            clearRgba
+        }
+        val effectiveFogEnabled = !config.greenScreenEnabled && config.fogEnabled && config.fogOpacity > 0.01f
 
         return EvaluatedSkyLighting(
             preset = preset,
@@ -136,15 +142,15 @@ object SkyEnvironmentManager {
             sunIntensityLux = config.sunIntensity.coerceIn(15_000f, 180_000f),
             iblIntensity = config.iblIntensity.coerceIn(8_000f, 80_000f),
             shIrradianceBands3 = sh,
-            skyClearColorLinear = clearRgba,
+            skyClearColorLinear = effectiveClearRgba,
             fogEnabled = effectiveFogEnabled,
             fogDistance = config.fogDistance.coerceIn(16f, 120f),
             fogOpacity = config.fogOpacity.coerceIn(0f, 0.65f),
             fogColorLinear = fogLin,
             bloomStrength = config.bloomStrength.coerceIn(0f, 0.45f),
             exposure = config.exposure.coerceIn(0.4f, 2.5f),
-            showHorizonHills = preset.showHorizonHills,
-            showStudioGrid = preset.showStudioGrid
+            showHorizonHills = !config.greenScreenEnabled && preset.showHorizonHills,
+            showStudioGrid = !config.greenScreenEnabled && preset.showStudioGrid
         )
     }
 

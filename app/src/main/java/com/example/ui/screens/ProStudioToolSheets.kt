@@ -26,9 +26,17 @@ import androidx.compose.material.icons.rounded.Air
 import androidx.compose.material.icons.rounded.AudioFile
 import androidx.compose.material.icons.rounded.AutoFixHigh
 import androidx.compose.material.icons.rounded.Code
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.material.icons.automirrored.rounded.MergeType
+import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.Build
+import androidx.compose.material.icons.rounded.Cloud
+import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.Grain
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.MovieFilter
+import androidx.compose.material.icons.rounded.Park
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.RecordVoiceOver
 import androidx.compose.material.icons.rounded.WbSunny
@@ -50,31 +58,46 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.engine.scripting.DpyApiRegistry
 import com.example.engine.scripting.DraftRigScriptTemplates
 import com.example.engine.model.AudioTrackData
 import com.example.engine.model.ChromaKeyMode
+import com.example.engine.model.DeformMode
+import com.example.engine.model.LathePreset
 import com.example.engine.model.MediaPlaneData
+import com.example.engine.model.ModifierAxis
 import com.example.engine.model.NodeType
+import com.example.engine.model.OrganicKind
+import com.example.engine.model.ParticlePreset
 import com.example.engine.model.PhysicsBodyData
 import com.example.engine.model.PhysicsBodyType
 import com.example.engine.model.PivotMode
 import com.example.engine.model.SceneNode
 import com.example.engine.model.SkyEnvironmentConfig
 import com.example.engine.model.SkyEnvironmentPreset
+import com.example.engine.model.StoryGeneratorCategory
+import com.example.engine.model.StoryGeneratorPreset
 import com.example.engine.model.Text3DData
+import com.example.engine.model.TreeStyle
+import com.example.engine.model.UvProjectionMode
 import com.example.engine.physics.ClothPreset
 import com.example.ui.theme.CharcoalCanvas
 import com.example.ui.theme.DangerRed
@@ -87,6 +110,7 @@ import com.example.ui.theme.SurfaceElevated
 import com.example.ui.theme.TextMuted
 import com.example.ui.theme.TextPrimary
 import com.example.ui.theme.TextSecondary
+import com.example.viewmodel.MeshModifierAction
 
 @Composable
 fun SkyEnvironmentSheet(
@@ -781,15 +805,18 @@ fun PythonScriptStudioSheet(
     error: String?,
     stats: String?,
     onRunScript: (String) -> Unit,
-    onClearConsole: () -> Unit
+    onClearConsole: () -> Unit,
+    onShowMessage: (String) -> Unit = {}
 ) {
     var scriptCode by remember { mutableStateOf(DraftRigScriptTemplates.ALL.first().code) }
     var activeTemplateId by remember { mutableStateOf<String?>(DraftRigScriptTemplates.ALL.first().id) }
+    val context = LocalContext.current
 
     Column(
         modifier = Modifier
             .fillMaxWidth()
             .verticalScroll(rememberScrollState())
+            .navigationBarsPadding()
             .padding(16.dp)
             .testTag("python_script_studio_sheet"),
         verticalArrangement = Arrangement.spacedBy(12.dp)
@@ -817,8 +844,30 @@ fun PythonScriptStudioSheet(
             }
         }
 
+        OutlinedButton(
+            onClick = {
+                val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                cm?.setPrimaryClip(
+                    ClipData.newPlainText(
+                        "DraftRig AI Prompt Helper",
+                        DpyApiRegistry.buildDynamicAiStoryPrompt()
+                    )
+                )
+                onShowMessage("Copied AI Prompt Helper (${DpyApiRegistry.allCommands.size} dpy APIs) — paste into Gemini/ChatGPT!")
+            },
+            border = BorderStroke(1.dp, StudioCyan.copy(alpha = 0.55f)),
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(48.dp)
+                .testTag("python_copy_ai_prompt_button")
+        ) {
+            Icon(Icons.Rounded.ContentCopy, contentDescription = "Copy AI Prompt Helper", tint = StudioCyan)
+            Spacer(Modifier.width(8.dp))
+            Text("Copy AI Prompt Helper (Gemini / ChatGPT)", color = StudioCyan)
+        }
+
         Text(
-            "1-Tap Pro Templates",
+            "1-Tap Pro Templates (${DraftRigScriptTemplates.ALL.size})",
             style = MaterialTheme.typography.labelMedium,
             color = TextSecondary
         )
@@ -947,7 +996,7 @@ fun PythonScriptStudioSheet(
                     }
                 } else {
                     Text(
-                        text = "API: dpy.add_terrain, create_mesh, array_linear, array_radial, scatter, set_physics, add_cloth, animate_orbit, camera_look_at",
+                        text = "API: mirror, subdivide, deform, solidify, bevel, decimate, create_lathe, create_tube, add_tree, add_cloud, add_rock, emit_particles, animate_along_path",
                         style = MaterialTheme.typography.labelSmall,
                         color = TextMuted
                     )
@@ -958,4 +1007,577 @@ fun PythonScriptStudioSheet(
         Spacer(Modifier.height(10.dp))
     }
 }
+
+@Composable
+fun ModifiersAndGeoNodesSheet(
+    selectedNode: SceneNode?,
+    onApplyModifier: (MeshModifierAction) -> Unit,
+    onJoinMeshes: () -> Unit,
+    onSpawnLathe: (LathePreset) -> Unit,
+    onSpawnTree: (TreeStyle) -> Unit,
+    onSpawnOrganic: (OrganicKind) -> Unit,
+    onSpawnTube: () -> Unit,
+    onSpawnParticles: (ParticlePreset) -> Unit,
+    onSpawnStoryGenerator: (StoryGeneratorPreset) -> Unit = {}
+) {
+    var activeTab by remember(selectedNode?.id) {
+        mutableIntStateOf(if (selectedNode?.mesh != null) 0 else 1)
+    }
+    val hasMesh = selectedNode?.mesh != null
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .verticalScroll(rememberScrollState())
+            .navigationBarsPadding()
+            .padding(16.dp)
+            .testTag("modifiers_geo_nodes_sheet"),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Icon(Icons.Rounded.Build, contentDescription = null, tint = StudioCyan)
+                Text("Modifiers & Geo Nodes", style = MaterialTheme.typography.titleMedium, color = TextPrimary)
+            }
+            val meshNode = selectedNode?.takeIf { it.mesh != null }
+            Surface(
+                shape = RoundedCornerShape(8.dp),
+                color = SurfaceElevated,
+                border = BorderStroke(1.dp, HairlineBorder)
+            ) {
+                Text(
+                    text = if (meshNode != null) "${meshNode.name} • ${meshNode.mesh?.triangleCount ?: 0} tris" else "1-Tap Undo • 60K Cap",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = if (meshNode != null) KeyframeAmber else StudioCyan,
+                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                )
+            }
+        }
+
+        var modifierCategory by remember { mutableIntStateOf(0) } // 0=Deform, 1=Surface, 2=Utility
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            ModifierTabChip(
+                label = "Modifiers (27)",
+                selected = activeTab == 0,
+                onClick = { activeTab = 0 },
+                modifier = Modifier.weight(1f).testTag("tab_mesh_modifiers")
+            )
+            ModifierTabChip(
+                label = "Geo & Story Packs",
+                selected = activeTab == 1,
+                onClick = { activeTab = 1 },
+                modifier = Modifier.weight(1f).testTag("tab_geo_nodes")
+            )
+        }
+
+        if (activeTab == 0) {
+            if (!hasMesh) {
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = SurfaceCard,
+                    border = BorderStroke(1.dp, HairlineBorder),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        text = "Select any 3D mesh in the viewport to apply modifiers, or use Join Meshes in Utility.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = TextSecondary,
+                        modifier = Modifier.padding(12.dp)
+                    )
+                }
+            }
+
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                ModifierTabChip(
+                    label = "Deform",
+                    selected = modifierCategory == 0,
+                    onClick = { modifierCategory = 0 },
+                    modifier = Modifier.weight(1f).testTag("mod_cat_deform")
+                )
+                ModifierTabChip(
+                    label = "Surface",
+                    selected = modifierCategory == 1,
+                    onClick = { modifierCategory = 1 },
+                    modifier = Modifier.weight(1f).testTag("mod_cat_surface")
+                )
+                ModifierTabChip(
+                    label = "Utility",
+                    selected = modifierCategory == 2,
+                    onClick = { modifierCategory = 2 },
+                    modifier = Modifier.weight(1f).testTag("mod_cat_utility")
+                )
+            }
+
+            when (modifierCategory) {
+                0 -> {
+                    Text("Simple Deform (Y-Axis)", style = MaterialTheme.typography.labelMedium, color = TextSecondary)
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        DeformMode.entries.forEach { mode ->
+                            val factor = when (mode) {
+                                DeformMode.TWIST -> 1.57f
+                                DeformMode.BEND -> 0.85f
+                                DeformMode.TAPER -> 0.45f
+                                DeformMode.WAVE -> 0.22f
+                            }
+                            ModifierActionCard(
+                                label = mode.label,
+                                enabled = hasMesh,
+                                accent = KeyframeAmber,
+                                onClick = { onApplyModifier(MeshModifierAction.SimpleDeform(mode, factor)) },
+                                modifier = Modifier.weight(1f).testTag("mod_deform_${mode.name.lowercase()}")
+                            )
+                        }
+                    }
+
+                    Text("Elastic, Sculpt & Spiral Deform", style = MaterialTheme.typography.labelMedium, color = TextSecondary)
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        ModifierActionCard(
+                            label = "Squash",
+                            enabled = hasMesh,
+                            accent = KeyframeAmber,
+                            onClick = { onApplyModifier(MeshModifierAction.SquashStretch(0.35f)) },
+                            modifier = Modifier.weight(1f).testTag("mod_squash_stretch")
+                        )
+                        ModifierActionCard(
+                            label = "Bulge",
+                            enabled = hasMesh,
+                            accent = KeyframeAmber,
+                            onClick = { onApplyModifier(MeshModifierAction.Bulge(0.35f)) },
+                            modifier = Modifier.weight(1f).testTag("mod_bulge")
+                        )
+                        ModifierActionCard(
+                            label = "Shear",
+                            enabled = hasMesh,
+                            accent = KeyframeAmber,
+                            onClick = { onApplyModifier(MeshModifierAction.Shear(0.4f)) },
+                            modifier = Modifier.weight(1f).testTag("mod_shear")
+                        )
+                    }
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        ModifierActionCard(
+                            label = "Cast Sphere",
+                            enabled = hasMesh,
+                            accent = StudioCyan,
+                            onClick = { onApplyModifier(MeshModifierAction.CastSphere(0.8f)) },
+                            modifier = Modifier.weight(1f).testTag("mod_cast_sphere")
+                        )
+                        ModifierActionCard(
+                            label = "Inflate",
+                            enabled = hasMesh,
+                            accent = StudioCyan,
+                            onClick = { onApplyModifier(MeshModifierAction.Inflate(0.12f)) },
+                            modifier = Modifier.weight(1f).testTag("mod_inflate")
+                        )
+                        ModifierActionCard(
+                            label = "Screw Helix",
+                            enabled = hasMesh,
+                            accent = ElectricIndigo,
+                            onClick = { onApplyModifier(MeshModifierAction.ScrewHelix()) },
+                            modifier = Modifier.weight(1f).testTag("mod_screw_helix")
+                        )
+                    }
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        ModifierActionCard(
+                            label = "Noise Displace",
+                            enabled = hasMesh,
+                            accent = KeyframeAmber,
+                            onClick = { onApplyModifier(MeshModifierAction.NoiseDisplace()) },
+                            modifier = Modifier.weight(1f).testTag("mod_noise_displace")
+                        )
+                        ModifierActionCard(
+                            label = "Explode (8)",
+                            enabled = hasMesh,
+                            accent = KeyframeAmber,
+                            onClick = { onApplyModifier(MeshModifierAction.ExplodePieces(8, 1.2f)) },
+                            modifier = Modifier.weight(1f).testTag("mod_explode_pieces")
+                        )
+                    }
+                }
+
+                1 -> {
+                    Text("Mirror Symmetry", style = MaterialTheme.typography.labelMedium, color = TextSecondary)
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        ModifierAxis.entries.forEach { axis ->
+                            ModifierActionCard(
+                                label = "Mirror ${axis.label}",
+                                enabled = hasMesh,
+                                accent = StudioCyan,
+                                onClick = { onApplyModifier(MeshModifierAction.Mirror(axis)) },
+                                modifier = Modifier.weight(1f).testTag("mod_mirror_${axis.name.lowercase()}")
+                            )
+                        }
+                    }
+
+                    Text("Subdivide, Remesh & Faceting", style = MaterialTheme.typography.labelMedium, color = TextSecondary)
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        ModifierActionCard(
+                            label = "Subdivide",
+                            enabled = hasMesh,
+                            accent = ElectricIndigo,
+                            onClick = { onApplyModifier(MeshModifierAction.SubdivideSmooth()) },
+                            modifier = Modifier.weight(1f).testTag("mod_subdivide_smooth")
+                        )
+                        ModifierActionCard(
+                            label = "Solidify",
+                            enabled = hasMesh,
+                            accent = ElectricIndigo,
+                            onClick = { onApplyModifier(MeshModifierAction.Solidify()) },
+                            modifier = Modifier.weight(1f).testTag("mod_solidify")
+                        )
+                        ModifierActionCard(
+                            label = "Bevel",
+                            enabled = hasMesh,
+                            accent = ElectricIndigo,
+                            onClick = { onApplyModifier(MeshModifierAction.Bevel()) },
+                            modifier = Modifier.weight(1f).testTag("mod_bevel")
+                        )
+                    }
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        ModifierActionCard(
+                            label = "Wireframe",
+                            enabled = hasMesh,
+                            accent = StudioCyan,
+                            onClick = { onApplyModifier(MeshModifierAction.Wireframe()) },
+                            modifier = Modifier.weight(1f).testTag("mod_wireframe")
+                        )
+                        ModifierActionCard(
+                            label = "Voxel",
+                            enabled = hasMesh,
+                            accent = StudioCyan,
+                            onClick = { onApplyModifier(MeshModifierAction.VoxelRemesh()) },
+                            modifier = Modifier.weight(1f).testTag("mod_voxel_remesh")
+                        )
+                        ModifierActionCard(
+                            label = "Low-Poly",
+                            enabled = hasMesh,
+                            accent = KeyframeAmber,
+                            onClick = { onApplyModifier(MeshModifierAction.LowPolyFacet()) },
+                            modifier = Modifier.weight(1f).testTag("mod_low_poly_facet")
+                        )
+                    }
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        ModifierActionCard(
+                            label = "Auto Smooth",
+                            enabled = hasMesh,
+                            accent = ElectricIndigo,
+                            onClick = { onApplyModifier(MeshModifierAction.AutoSmooth()) },
+                            modifier = Modifier.weight(1f).testTag("mod_auto_smooth")
+                        )
+                        ModifierActionCard(
+                            label = "Paint Gradient",
+                            enabled = hasMesh,
+                            accent = KeyframeAmber,
+                            onClick = { onApplyModifier(MeshModifierAction.PaintGradient()) },
+                            modifier = Modifier.weight(1f).testTag("mod_paint_gradient")
+                        )
+                    }
+                }
+
+                else -> {
+                    Text("Snap, Clean & Normals", style = MaterialTheme.typography.labelMedium, color = TextSecondary)
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        ModifierActionCard(
+                            label = "Ground Snap",
+                            enabled = hasMesh,
+                            accent = StudioCyan,
+                            onClick = { onApplyModifier(MeshModifierAction.GroundSnap) },
+                            modifier = Modifier.weight(1f).testTag("mod_ground_snap")
+                        )
+                        ModifierActionCard(
+                            label = "Snap Terrain",
+                            enabled = hasMesh,
+                            accent = StudioCyan,
+                            onClick = { onApplyModifier(MeshModifierAction.SnapToTerrain) },
+                            modifier = Modifier.weight(1f).testTag("mod_snap_to_terrain")
+                        )
+                        ModifierActionCard(
+                            label = "Normalize",
+                            enabled = hasMesh,
+                            accent = StudioCyan,
+                            onClick = { onApplyModifier(MeshModifierAction.NormalizeScale()) },
+                            modifier = Modifier.weight(1f).testTag("mod_normalize_scale")
+                        )
+                    }
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        ModifierActionCard(
+                            label = "Clean Mesh",
+                            enabled = hasMesh,
+                            accent = ElectricIndigo,
+                            onClick = { onApplyModifier(MeshModifierAction.CleanMesh()) },
+                            modifier = Modifier.weight(1f).testTag("mod_clean_mesh")
+                        )
+                        ModifierActionCard(
+                            label = "Flip Normals",
+                            enabled = hasMesh,
+                            accent = ElectricIndigo,
+                            onClick = { onApplyModifier(MeshModifierAction.FlipNormals) },
+                            modifier = Modifier.weight(1f).testTag("mod_flip_normals")
+                        )
+                        ModifierActionCard(
+                            label = "Decimate 50%",
+                            enabled = hasMesh,
+                            accent = KeyframeAmber,
+                            onClick = { onApplyModifier(MeshModifierAction.Decimate(0.5f)) },
+                            modifier = Modifier.weight(1f).testTag("mod_decimate")
+                        )
+                    }
+
+                    Text("UV Projection & Tiling", style = MaterialTheme.typography.labelMedium, color = TextSecondary)
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        ModifierActionCard(
+                            label = "Box UV",
+                            enabled = hasMesh,
+                            accent = StudioCyan,
+                            onClick = { onApplyModifier(MeshModifierAction.AutoUv(UvProjectionMode.BOX)) },
+                            modifier = Modifier.weight(1f).testTag("mod_uv_box")
+                        )
+                        ModifierActionCard(
+                            label = "Cyl UV",
+                            enabled = hasMesh,
+                            accent = StudioCyan,
+                            onClick = { onApplyModifier(MeshModifierAction.AutoUv(UvProjectionMode.CYLINDRICAL)) },
+                            modifier = Modifier.weight(1f).testTag("mod_uv_cyl")
+                        )
+                        ModifierActionCard(
+                            label = "Tile UV 2x",
+                            enabled = hasMesh,
+                            accent = StudioCyan,
+                            onClick = { onApplyModifier(MeshModifierAction.UvTransform(2f, 2f)) },
+                            modifier = Modifier.weight(1f).testTag("mod_uv_transform")
+                        )
+                    }
+
+                    OutlinedButton(
+                        onClick = onJoinMeshes,
+                        border = BorderStroke(1.dp, StudioCyan.copy(alpha = 0.6f)),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(48.dp)
+                            .testTag("mod_join_meshes")
+                    ) {
+                        Icon(Icons.AutoMirrored.Rounded.MergeType, contentDescription = null, tint = StudioCyan)
+                        Spacer(Modifier.width(8.dp))
+                        Text("Join / Merge Static Meshes", color = TextPrimary)
+                    }
+                }
+            }
+        } else {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Icon(Icons.Rounded.AutoAwesome, contentDescription = null, tint = KeyframeAmber, modifier = Modifier.size(16.dp))
+                Text("Lathe / Revolve Assets (5 Presets)", style = MaterialTheme.typography.labelMedium, color = TextSecondary)
+            }
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                LathePreset.entries.forEach { preset ->
+                    Surface(
+                        onClick = { onSpawnLathe(preset) },
+                        shape = RoundedCornerShape(10.dp),
+                        color = SurfaceCard,
+                        border = BorderStroke(1.dp, Color(preset.defaultColorHex).copy(alpha = 0.65f)),
+                        modifier = Modifier
+                            .height(48.dp)
+                            .testTag("geo_lathe_${preset.name.lowercase()}")
+                    ) {
+                        Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 14.dp)) {
+                            Text(preset.label, style = MaterialTheme.typography.labelMedium, color = TextPrimary)
+                        }
+                    }
+                }
+            }
+
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Icon(Icons.Rounded.Park, contentDescription = null, tint = StudioCyan, modifier = Modifier.size(16.dp))
+                Text("Procedural Trees (Vertex-Colored)", style = MaterialTheme.typography.labelMedium, color = TextSecondary)
+            }
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                TreeStyle.entries.forEach { style ->
+                    ModifierActionCard(
+                        label = style.label.removeSuffix(" Tree"),
+                        enabled = true,
+                        accent = StudioCyan,
+                        onClick = { onSpawnTree(style) },
+                        modifier = Modifier.weight(1f).testTag("geo_tree_${style.name.lowercase()}")
+                    )
+                }
+            }
+
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Icon(Icons.Rounded.Cloud, contentDescription = null, tint = StudioCyan, modifier = Modifier.size(16.dp))
+                Text("Organic Blobs & Spline Curve Tube", style = MaterialTheme.typography.labelMedium, color = TextSecondary)
+            }
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                ModifierActionCard(
+                    label = "Cloud",
+                    enabled = true,
+                    accent = StudioCyan,
+                    onClick = { onSpawnOrganic(OrganicKind.CLOUD) },
+                    modifier = Modifier.weight(1f).testTag("geo_organic_cloud")
+                )
+                ModifierActionCard(
+                    label = "Rock",
+                    enabled = true,
+                    accent = KeyframeAmber,
+                    onClick = { onSpawnOrganic(OrganicKind.ROCK) },
+                    modifier = Modifier.weight(1f).testTag("geo_organic_rock")
+                )
+                ModifierActionCard(
+                    label = "Curve Tube",
+                    enabled = true,
+                    accent = ElectricIndigo,
+                    onClick = onSpawnTube,
+                    modifier = Modifier.weight(1f).testTag("geo_curve_tube")
+                )
+            }
+
+            HorizontalDivider(color = HairlineBorder)
+
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Icon(Icons.Rounded.Grain, contentDescription = null, tint = KeyframeAmber, modifier = Modifier.size(16.dp))
+                Text("GPU-Instanced Particle Baker (1 Draw Call)", style = MaterialTheme.typography.labelMedium, color = TextSecondary)
+            }
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                ParticlePreset.entries.forEach { preset ->
+                    Surface(
+                        onClick = { onSpawnParticles(preset) },
+                        shape = RoundedCornerShape(10.dp),
+                        color = SurfaceCard,
+                        border = BorderStroke(1.dp, Color(preset.defaultColorHex).copy(alpha = 0.65f)),
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(48.dp)
+                            .testTag("geo_particle_${preset.name.lowercase()}")
+                    ) {
+                        Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 4.dp)) {
+                            Text(
+                                text = preset.label.replace("Flower ", ""),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = TextPrimary,
+                                maxLines = 1
+                            )
+                        }
+                    }
+                }
+            }
+
+            HorizontalDivider(color = HairlineBorder)
+
+            var storyCategory by remember { mutableStateOf(StoryGeneratorCategory.VILLAGE) }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Icon(Icons.Rounded.AutoAwesome, contentDescription = null, tint = KeyframeAmber, modifier = Modifier.size(16.dp))
+                    Text("Indian Story & World Packs (37)", style = MaterialTheme.typography.labelMedium, color = TextPrimary)
+                }
+                Text(
+                    text = "${StoryGeneratorPreset.entries.count { it.category == storyCategory }} assets",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = StudioCyan
+                )
+            }
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                StoryGeneratorCategory.entries.forEach { cat ->
+                    ModifierTabChip(
+                        label = cat.label,
+                        selected = storyCategory == cat,
+                        onClick = { storyCategory = cat },
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("story_cat_${cat.name.lowercase()}")
+                    )
+                }
+            }
+            val categoryPresets = remember(storyCategory) {
+                StoryGeneratorPreset.entries.filter { it.category == storyCategory }
+            }
+            categoryPresets.chunked(3).forEach { rowPresets ->
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    rowPresets.forEach { preset ->
+                        ModifierActionCard(
+                            label = preset.label,
+                            enabled = true,
+                            accent = Color(preset.accentHex),
+                            onClick = { onSpawnStoryGenerator(preset) },
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("story_gen_${preset.name.lowercase()}")
+                        )
+                    }
+                    repeat(3 - rowPresets.size) {
+                        Spacer(Modifier.weight(1f))
+                    }
+                }
+            }
+        }
+
+        Spacer(Modifier.height(10.dp))
+    }
+}
+
+@Composable
+private fun ModifierTabChip(
+    label: String,
+    selected: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        onClick = onClick,
+        shape = RoundedCornerShape(10.dp),
+        color = if (selected) ElectricIndigo.copy(alpha = 0.35f) else SurfaceCard,
+        border = BorderStroke(1.dp, if (selected) StudioCyan else HairlineBorder),
+        modifier = modifier.height(48.dp)
+    ) {
+        Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 8.dp)) {
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelMedium,
+                color = if (selected) TextPrimary else TextSecondary,
+                maxLines = 1
+            )
+        }
+    }
+}
+
+@Composable
+private fun ModifierActionCard(
+    label: String,
+    enabled: Boolean,
+    accent: Color,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        onClick = onClick,
+        enabled = enabled,
+        shape = RoundedCornerShape(10.dp),
+        color = if (enabled) SurfaceCard else SurfaceCard.copy(alpha = 0.45f),
+        border = BorderStroke(1.dp, if (enabled) accent.copy(alpha = 0.55f) else HairlineBorder),
+        modifier = modifier.height(48.dp)
+    ) {
+        Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 6.dp)) {
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelSmall,
+                color = if (enabled) TextPrimary else TextMuted,
+                maxLines = 1
+            )
+        }
+    }
+}
+
 

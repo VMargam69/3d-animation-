@@ -44,6 +44,7 @@ import androidx.compose.material.icons.rounded.AudioFile
 import androidx.compose.material.icons.rounded.AutoFixHigh
 import androidx.compose.material.icons.rounded.BlurOn
 import androidx.compose.material.icons.rounded.Bookmarks
+import androidx.compose.material.icons.rounded.Build
 import androidx.compose.material.icons.rounded.CenterFocusStrong
 import androidx.compose.material.icons.rounded.ChevronLeft
 import androidx.compose.material.icons.rounded.Code
@@ -1451,6 +1452,25 @@ fun EditorScreen(
                 )
             }
         }
+        EditorModalSheet.MODIFIERS_GEO -> {
+            ModalBottomSheet(
+                onDismissRequest = { viewModel.closeModal() },
+                sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+                containerColor = PanelNearBlack
+            ) {
+                ModifiersAndGeoNodesSheet(
+                    selectedNode = selectedNode,
+                    onApplyModifier = viewModel::applyMeshModifierToSelected,
+                    onJoinMeshes = viewModel::joinSelectedStaticMeshes,
+                    onSpawnLathe = viewModel::spawnProceduralLathe,
+                    onSpawnTree = viewModel::spawnProceduralTree,
+                    onSpawnOrganic = viewModel::spawnOrganicBlob,
+                    onSpawnTube = viewModel::spawnCurveTubePreset,
+                    onSpawnParticles = { preset -> viewModel.spawnParticleEffect(preset) },
+                    onSpawnStoryGenerator = viewModel::spawnStoryGenerator
+                )
+            }
+        }
         EditorModalSheet.PYTHON_SCRIPT -> {
             ModalBottomSheet(
                 onDismissRequest = { viewModel.closeModal() },
@@ -1463,7 +1483,8 @@ fun EditorScreen(
                     error = state.lastScriptError,
                     stats = state.lastScriptStats,
                     onRunScript = viewModel::runDraftRigScript,
-                    onClearConsole = viewModel::clearScriptConsole
+                    onClearConsole = viewModel::clearScriptConsole,
+                    onShowMessage = viewModel::showToastMessage
                 )
             }
         }
@@ -1659,6 +1680,15 @@ private fun DockedLeftStudioRail(
                         testTag = "rail_scene_audio"
                     )
                     DockedRailToolButton(
+                        icon = Icons.Rounded.Build,
+                        label = "Geo/Mod",
+                        contentDescription = "Modifiers & Procedural Geo Nodes",
+                        selected = state.activeModal == EditorModalSheet.MODIFIERS_GEO,
+                        accentColor = KeyframeAmber,
+                        onClick = { onOpenModal(EditorModalSheet.MODIFIERS_GEO) },
+                        testTag = "rail_scene_modifiers_geo"
+                    )
+                    DockedRailToolButton(
                         icon = Icons.Rounded.Code,
                         label = "Python",
                         contentDescription = "Python Script Studio (dpy)",
@@ -1794,6 +1824,15 @@ private fun DockedLeftStudioRail(
                         selected = state.activeModal == EditorModalSheet.GROUP_PIVOT,
                         onClick = { onOpenModal(EditorModalSheet.GROUP_PIVOT) },
                         testTag = "rail_tool_group"
+                    )
+                    DockedRailToolButton(
+                        icon = Icons.Rounded.Build,
+                        label = "Modify",
+                        contentDescription = "Mesh Modifiers & Geo Nodes",
+                        selected = state.activeModal == EditorModalSheet.MODIFIERS_GEO,
+                        accentColor = StudioCyan,
+                        onClick = { onOpenModal(EditorModalSheet.MODIFIERS_GEO) },
+                        testTag = "rail_tool_modifiers_geo"
                     )
                     DockedRailToolButton(
                         icon = Icons.Rounded.AutoFixHigh,

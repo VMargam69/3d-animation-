@@ -1,0 +1,570 @@
+package com.example.engine.scripting
+
+import com.example.engine.animation.FullBodyAnimationCatalog
+import com.example.engine.model.CameraShakePreset
+import com.example.engine.model.DeformMode
+import com.example.engine.model.EmotionIconKind
+import com.example.engine.model.LathePreset
+import com.example.engine.model.LightType
+import com.example.engine.model.ModifierAxis
+import com.example.engine.model.ParticlePreset
+import com.example.engine.model.SkyEnvironmentPreset
+import com.example.engine.model.TreeStyle
+import com.example.engine.model.WeaponKind
+import com.example.engine.physics.ClothPreset
+
+data class DpyCommandSpec(
+    val op: String,
+    val signature: String,
+    val category: String,
+    val description: String
+)
+
+/**
+ * Single Source of Truth for every `dpy.*` Python Director command in DraftRig 3D.
+ * Auto-generates the live AI Story Prompt Helper from registered commands, live enums,
+ * and the 166+ Full-Body / Desi animation catalog so external AI assistants never go stale.
+ */
+object DpyApiRegistry {
+
+    const val CAT_STAGE = "Stage & Timeline"
+    const val CAT_CHARACTERS = "Characters & Acting"
+    const val CAT_CAMERA = "Camera Director"
+    const val CAT_PRIMITIVES = "Primitives & Modifiers"
+    const val CAT_GEONODES = "Geometry Nodes & Particles"
+    const val CAT_PHYSICS = "Physics & Cloth"
+    const val CAT_TRANSFORMS = "Transforms & Animation"
+    const val CAT_STORY_PACKS = "Indian Story & Architecture Generators"
+
+    val allCommands: List<DpyCommandSpec> = listOf(
+        // Stage & Timeline
+        DpyCommandSpec(
+            op = "clear_scene",
+            signature = "dpy.clear_scene()",
+            category = CAT_STAGE,
+            description = "Clears stage for a fresh AI scene while keeping a default camera and key light"
+        ),
+        DpyCommandSpec(
+            op = "set_timeline",
+            signature = "dpy.set_timeline(total_frames=180, fps=30)",
+            category = CAT_STAGE,
+            description = "Sets total frames (30..1800) and FPS (15..60)"
+        ),
+        DpyCommandSpec(
+            op = "set_sky",
+            signature = "dpy.set_sky(preset='VILLAGE_SUNSET')",
+            category = CAT_STAGE,
+            description = "Applies sky & lighting preset (e.g. VILLAGE_SUNSET, BRIGHT_DAYLIGHT, NIGHT_MOON, OCEAN_HORIZON, STUDIO_DARK_GRID)"
+        ),
+        DpyCommandSpec(
+            op = "set_green_screen",
+            signature = "dpy.set_green_screen(enabled=True)",
+            category = CAT_STAGE,
+            description = "Toggles pure chroma-key green (#00FF00) background with grid & sky hidden for CapCut/KineMaster"
+        ),
+        DpyCommandSpec(
+            op = "add_light",
+            signature = "dpy.add_light(kind='POINT', name='Key_Light', x=4.0, y=6.0, z=4.0, color='#FFF8E7', intensity=1.6)",
+            category = CAT_STAGE,
+            description = "Adds a POINT, DIRECTIONAL, or SPOT light"
+        ),
+        DpyCommandSpec(
+            op = "add_text3d",
+            signature = "dpy.add_text3d(text='TITLE', name='Title_3D', x=0.0, y=3.2, z=0.0, color='#F59E0B', scale=1.0)",
+            category = CAT_STAGE,
+            description = "Spawns an extruded 3D title mesh"
+        ),
+
+        // Characters & Acting
+        DpyCommandSpec(
+            op = "add_character",
+            signature = "dpy.add_character(name='Aarav', style='desi_hero', x=0.0, y=0.0, z=0.0, rot_y=0.0)",
+            category = CAT_CHARACTERS,
+            description = "Spawns a rigged 3D character (styles: desi_hero, streetwear_maya, village_farmer, desi_police, doctor, school_student, royal_knight, cyber_bot, indo_dancer, western_ranger)"
+        ),
+        DpyCommandSpec(
+            op = "apply_preset",
+            signature = "dpy.apply_preset(name='', preset_id='fb_walk', start_frame=0, duration=60, loop=True)",
+            category = CAT_CHARACTERS,
+            description = "Applies any of the 166+ Full-Body Desi/Core or Modular animation presets as a timeline clip"
+        ),
+        DpyCommandSpec(
+            op = "pose_bone",
+            signature = "dpy.pose_bone(name='', bone='head', rx=0.0, ry=0.0, rz=0.0, frame=0)",
+            category = CAT_CHARACTERS,
+            description = "Keyframes bone rotation in degrees (hips, spine, head, l_upper_arm, l_forearm, r_upper_arm, r_forearm, l_thigh, l_shin, r_thigh, r_shin)"
+        ),
+        DpyCommandSpec(
+            op = "set_expression",
+            signature = "dpy.set_expression(name='', mood='HAPPY', start_frame=0, duration=90)",
+            category = CAT_CHARACTERS,
+            description = "Applies facial acting mood (HAPPY, ANGRY, SAD, SURPRISED, SPEAKING, NEUTRAL)"
+        ),
+        DpyCommandSpec(
+            op = "set_speaker",
+            signature = "dpy.set_speaker(name='')",
+            category = CAT_CHARACTERS,
+            description = "Routes auto lip-sync speech audio to the named character (or 'ALL')"
+        ),
+
+        // Camera Director
+        DpyCommandSpec(
+            op = "add_camera",
+            signature = "dpy.add_camera(name='Cam_1', x=0.0, y=2.0, z=6.0, fov=45.0, make_active=True)",
+            category = CAT_CAMERA,
+            description = "Spawns a director camera and optionally sets it active"
+        ),
+        DpyCommandSpec(
+            op = "set_camera_fov",
+            signature = "dpy.set_camera_fov(name='', fov=45.0, frame=-1)",
+            category = CAT_CAMERA,
+            description = "Sets camera FOV (15..120) and keyframes zoom when frame >= 0"
+        ),
+        DpyCommandSpec(
+            op = "camera_roll",
+            signature = "dpy.camera_roll(name='', deg=0.0)",
+            category = CAT_CAMERA,
+            description = "Sets cinematic Dutch roll angle (-35..35 deg)"
+        ),
+        DpyCommandSpec(
+            op = "camera_look_at",
+            signature = "dpy.camera_look_at(camName='', targetName='', follow=False, height_offset=1.15)",
+            category = CAT_CAMERA,
+            description = "Aims camera at target node with optional follow tracking and vertical aim height (0..2.5)"
+        ),
+        DpyCommandSpec(
+            op = "camera_shake",
+            signature = "dpy.camera_shake(camName='', preset='handheld', intensity=0.5)",
+            category = CAT_CAMERA,
+            description = "Applies deterministic camera shake (NONE, HANDHELD, IMPACT, EARTHQUAKE)"
+        ),
+        DpyCommandSpec(
+            op = "camera_cut",
+            signature = "dpy.camera_cut(frame=0, camName='Camera 1', blendFrames=0)",
+            category = CAT_CAMERA,
+            description = "Schedules a hard cut (blendFrames=0) or smooth camera blend cut on the timeline"
+        ),
+
+        // Primitives & Modifiers
+        DpyCommandSpec(
+            op = "add_primitive",
+            signature = "dpy.add_primitive(kind='cube', name='', x=0.0, y=0.0, z=0.0, rx=0.0, ry=0.0, rz=0.0, sx=1.0, sy=1.0, sz=1.0, color='#38BDF8')",
+            category = CAT_PRIMITIVES,
+            description = "Spawns a primitive (cube, sphere, uv_sphere, cylinder, cone, pyramid, plane, torus, capsule, circle)"
+        ),
+        DpyCommandSpec(
+            op = "create_mesh",
+            signature = "dpy.create_mesh(name='CustomMesh', vertices=None, faces=None, color='#38BDF8')",
+            category = CAT_PRIMITIVES,
+            description = "Builds custom indexed mesh from [[x,y,z],...] vertices and [[i0,i1,i2],...] faces"
+        ),
+        DpyCommandSpec(
+            op = "add_terrain",
+            signature = "dpy.add_terrain(name='Terrain', size=16.0, height=3.5, seed=42, resolution=24, color='#4D7C52')",
+            category = CAT_PRIMITIVES,
+            description = "Generates deterministic fBm mountain terrain"
+        ),
+        DpyCommandSpec(
+            op = "array_linear",
+            signature = "dpy.array_linear(kind='cube', prefix='Item', count=5, startX=0.0, startY=0.5, startZ=0.0, stepX=1.5, stepY=0.0, stepZ=0.0, rotStepY=0.0, sx=1.0, sy=1.0, sz=1.0, color='#38BDF8')",
+            category = CAT_PRIMITIVES,
+            description = "Creates a GPU-instanced linear array of primitives"
+        ),
+        DpyCommandSpec(
+            op = "array_radial",
+            signature = "dpy.array_radial(kind='cylinder', prefix='Pillar', count=8, radius=5.0, centerX=0.0, centerY=0.0, centerZ=0.0, sx=0.5, sy=2.5, sz=0.5, color='#D4AF37')",
+            category = CAT_PRIMITIVES,
+            description = "Creates a radial ring array of primitives"
+        ),
+        DpyCommandSpec(
+            op = "scatter",
+            signature = "dpy.scatter(kind='cone', prefix='Prop', count=20, radius=10.0, seed=7, minScale=0.7, maxScale=1.6, color='#2E7D32')",
+            category = CAT_PRIMITIVES,
+            description = "Scatters seeded GPU-instanced props across a radius"
+        ),
+        DpyCommandSpec(
+            op = "set_material",
+            signature = "dpy.set_material(name='', color='#38BDF8', metallic=0.1, roughness=0.45)",
+            category = CAT_PRIMITIVES,
+            description = "Updates PBR base color, metallic, and roughness"
+        ),
+        DpyCommandSpec(
+            op = "mirror",
+            signature = "dpy.mirror(name='', axis='X')",
+            category = CAT_PRIMITIVES,
+            description = "Mirrors mesh symmetrically across X, Y, or Z (60K tri cap)"
+        ),
+        DpyCommandSpec(
+            op = "subdivide",
+            signature = "dpy.subdivide(name='', iterations=1, smooth=0.45)",
+            category = CAT_PRIMITIVES,
+            description = "Applies 1->4 smooth subdivision (60K tri cap)"
+        ),
+        DpyCommandSpec(
+            op = "deform",
+            signature = "dpy.deform(name='', mode='twist', factor=1.0, axis='Y')",
+            category = CAT_PRIMITIVES,
+            description = "Applies Simple Deform (TWIST, BEND, TAPER, WAVE)"
+        ),
+        DpyCommandSpec(
+            op = "solidify",
+            signature = "dpy.solidify(name='', thickness=0.12)",
+            category = CAT_PRIMITIVES,
+            description = "Extrudes shell thickness with watertight rim"
+        ),
+        DpyCommandSpec(
+            op = "decimate",
+            signature = "dpy.decimate(name='', ratio=0.5)",
+            category = CAT_PRIMITIVES,
+            description = "Reduces triangle count via vertex clustering"
+        ),
+        DpyCommandSpec(
+            op = "merge",
+            signature = "dpy.merge(names=None, out_name='MergedMesh')",
+            category = CAT_PRIMITIVES,
+            description = "Joins multiple static meshes into one combined mesh"
+        ),
+        DpyCommandSpec(
+            op = "bevel",
+            signature = "dpy.bevel(name='', amount=0.08)",
+            category = CAT_PRIMITIVES,
+            description = "Adds smooth edge chamfers to a mesh"
+        ),
+        DpyCommandSpec(
+            op = "displace",
+            signature = "dpy.displace(name='', strength=0.15, freq=2.5, seed=42)",
+            category = CAT_PRIMITIVES,
+            description = "Applies 3D fBm noise surface displacement"
+        ),
+        DpyCommandSpec(
+            op = "auto_uv",
+            signature = "dpy.auto_uv(name='', mode='box')",
+            category = CAT_PRIMITIVES,
+            description = "Recalculates clean Box or Cylindrical UVs"
+        ),
+        DpyCommandSpec(
+            op = "wireframe",
+            signature = "dpy.wireframe(name='', thickness=0.04)",
+            category = CAT_PRIMITIVES,
+            description = "Converts mesh edges into 3D tubular wireframe struts"
+        ),
+        DpyCommandSpec(
+            op = "voxel_remesh",
+            signature = "dpy.voxel_remesh(name='', voxel_size=0.22)",
+            category = CAT_PRIMITIVES,
+            description = "Remeshes geometry into a crisp voxelized block surface"
+        ),
+        DpyCommandSpec(
+            op = "low_poly_facet",
+            signature = "dpy.low_poly_facet(name='', jitter=0.0)",
+            category = CAT_PRIMITIVES,
+            description = "Applies flat-shaded low-poly facets with optional organic jitter"
+        ),
+        DpyCommandSpec(
+            op = "cast_sphere",
+            signature = "dpy.cast_sphere(name='', factor=0.8)",
+            category = CAT_PRIMITIVES,
+            description = "Spherifies mesh vertices toward a sphere around centroid"
+        ),
+        DpyCommandSpec(
+            op = "inflate",
+            signature = "dpy.inflate(name='', amount=0.12)",
+            category = CAT_PRIMITIVES,
+            description = "Pushes vertices outward/inward along welded smooth normals"
+        ),
+        DpyCommandSpec(
+            op = "ground_snap",
+            signature = "dpy.ground_snap(name='')",
+            category = CAT_PRIMITIVES,
+            description = "Shifts mesh vertices so bottom sits cleanly at Y=0"
+        ),
+        DpyCommandSpec(
+            op = "explode_pieces",
+            signature = "dpy.explode_pieces(name='', pieces=8, spread=1.2)",
+            category = CAT_PRIMITIVES,
+            description = "Splits mesh into radial shard nodes for shatter/physics effects"
+        ),
+        DpyCommandSpec(
+            op = "squash_stretch",
+            signature = "dpy.squash_stretch(name='', amount=0.35, axis='Y')",
+            category = CAT_PRIMITIVES,
+            description = "Applies volume-preserving cartoon squash & stretch along X/Y/Z"
+        ),
+        DpyCommandSpec(
+            op = "snap_to_terrain",
+            signature = "dpy.snap_to_terrain(name='', terrain_name='')",
+            category = CAT_PRIMITIVES,
+            description = "Snaps a node's Y position flush onto a terrain mesh surface"
+        ),
+        DpyCommandSpec(
+            op = "auto_smooth",
+            signature = "dpy.auto_smooth(name='', angle_deg=35.0)",
+            category = CAT_PRIMITIVES,
+            description = "Splits hard crease edges above angle_deg while smoothing curves"
+        ),
+        DpyCommandSpec(
+            op = "clean_mesh",
+            signature = "dpy.clean_mesh(name='', merge_dist=0.001)",
+            category = CAT_PRIMITIVES,
+            description = "Welds duplicate vertices and strips degenerate triangles"
+        ),
+        DpyCommandSpec(
+            op = "screw_helix",
+            signature = "dpy.screw_helix(name='', turns=2.0, height=2.5, steps=24)",
+            category = CAT_PRIMITIVES,
+            description = "Sweeps a helical spiral/spring geometry around the Y axis"
+        ),
+        DpyCommandSpec(
+            op = "shear",
+            signature = "dpy.shear(name='', amount=0.4, axis='X', along='Y')",
+            category = CAT_PRIMITIVES,
+            description = "Slants mesh vertices along axis proportional to along-axis height"
+        ),
+        DpyCommandSpec(
+            op = "flip_normals",
+            signature = "dpy.flip_normals(name='')",
+            category = CAT_PRIMITIVES,
+            description = "Reverses triangle winding and flips all surface normals"
+        ),
+        DpyCommandSpec(
+            op = "bulge",
+            signature = "dpy.bulge(name='', strength=0.35, axis='Y')",
+            category = CAT_PRIMITIVES,
+            description = "Smoothly bulges or pinches the midsection along an axis"
+        ),
+        DpyCommandSpec(
+            op = "paint_gradient",
+            signature = "dpy.paint_gradient(name='', bottom_color='#1E3A8A', top_color='#F59E0B', axis='Y')",
+            category = CAT_PRIMITIVES,
+            description = "Applies a two-color vertex gradient along X, Y, or Z"
+        ),
+        DpyCommandSpec(
+            op = "uv_transform",
+            signature = "dpy.uv_transform(name='', scale_u=2.0, scale_v=2.0, offset_u=0.0, offset_v=0.0, rotate_deg=0.0)",
+            category = CAT_PRIMITIVES,
+            description = "Tiles, offsets, and rotates mesh UV coordinates"
+        ),
+        DpyCommandSpec(
+            op = "normalize_scale",
+            signature = "dpy.normalize_scale(name='', target_size=2.0)",
+            category = CAT_PRIMITIVES,
+            description = "Centers X/Z, snaps bottom to Y=0, and scales max dimension to target_size"
+        ),
+
+        // Geometry Nodes & Particles
+        DpyCommandSpec(
+            op = "create_lathe",
+            signature = "dpy.create_lathe(name='Lathe', points=None, segments=24, color='#D97706')",
+            category = CAT_GEONODES,
+            description = "Revolves 2D profile or preset (kalash, clay_pot, diya, temple_dome, vase) 360 deg"
+        ),
+        DpyCommandSpec(
+            op = "create_tube",
+            signature = "dpy.create_tube(name='Tube', points=None, radius=0.12, color='#38BDF8', radial_segments=12, steps=24)",
+            category = CAT_GEONODES,
+            description = "Sweeps a smooth 3D tube along [[x,y,z],...] control points"
+        ),
+        DpyCommandSpec(
+            op = "add_tree",
+            signature = "dpy.add_tree(name='Tree', style='mango', x=0.0, y=0.0, z=0.0, seed=7, height=3.2)",
+            category = CAT_GEONODES,
+            description = "Spawns a vertex-colored procedural tree (MANGO, PINE, PALM, BANYAN)"
+        ),
+        DpyCommandSpec(
+            op = "add_cloud",
+            signature = "dpy.add_cloud(name='Cloud', x=0.0, y=3.5, z=0.0, radius=1.2, seed=11)",
+            category = CAT_GEONODES,
+            description = "Spawns a fluffy multi-lobe procedural cloud"
+        ),
+        DpyCommandSpec(
+            op = "add_rock",
+            signature = "dpy.add_rock(name='Rock', x=0.0, y=0.0, z=0.0, radius=1.0, seed=11)",
+            category = CAT_GEONODES,
+            description = "Spawns an organic noise-sculpted boulder"
+        ),
+        DpyCommandSpec(
+            op = "emit_particles",
+            signature = "dpy.emit_particles(preset='flower_petals', count=24, radius=4.0, start_frame=0, end_frame=90, seed=13)",
+            category = CAT_GEONODES,
+            description = "Bakes GPU-instanced animated particles (RAIN, FLOWER_PETALS, FIREFLIES, SNOW)"
+        ),
+
+        // Physics & Cloth
+        DpyCommandSpec(
+            op = "set_physics",
+            signature = "dpy.set_physics(name='', dynamic=True, mass=1.0, bounciness=0.45)",
+            category = CAT_PHYSICS,
+            description = "Enables Jolt 3D rigid-body physics (dynamic or static floor)"
+        ),
+        DpyCommandSpec(
+            op = "add_cloth",
+            signature = "dpy.add_cloth(preset='flag', name='Cloth', x=0.0, y=2.5, z=0.0, wind=4.0)",
+            category = CAT_PHYSICS,
+            description = "Adds live Verlet wind-simulated cloth (FLAG, CURTAIN, CAPE, DUPATTA)"
+        ),
+        DpyCommandSpec(
+            op = "bake_physics",
+            signature = "dpy.bake_physics(start_frame=0, end_frame=120)",
+            category = CAT_PHYSICS,
+            description = "Runs Jolt rigid-body simulation and bakes keyframes onto the timeline"
+        ),
+        DpyCommandSpec(
+            op = "bake_ragdoll",
+            signature = "dpy.bake_ragdoll(name='', impulse=3.5, start_frame=0, end_frame=120)",
+            category = CAT_PHYSICS,
+            description = "Runs multi-limb ragdoll physics bake on a rigged character"
+        ),
+
+        // Transforms & Animation
+        DpyCommandSpec(
+            op = "move",
+            signature = "dpy.move(name='', x=0.0, y=0.0, z=0.0)",
+            category = CAT_TRANSFORMS,
+            description = "Sets node position"
+        ),
+        DpyCommandSpec(
+            op = "rotate",
+            signature = "dpy.rotate(name='', rx=0.0, ry=0.0, rz=0.0)",
+            category = CAT_TRANSFORMS,
+            description = "Sets node Euler XYZ rotation in degrees"
+        ),
+        DpyCommandSpec(
+            op = "scale",
+            signature = "dpy.scale(name='', sx=1.0, sy=1.0, sz=1.0)",
+            category = CAT_TRANSFORMS,
+            description = "Sets node scale"
+        ),
+        DpyCommandSpec(
+            op = "delete",
+            signature = "dpy.delete(name='')",
+            category = CAT_TRANSFORMS,
+            description = "Removes a node and its keyframes/cuts"
+        ),
+        DpyCommandSpec(
+            op = "parent",
+            signature = "dpy.parent(child_name='', parent_name='', bone_name='')",
+            category = CAT_TRANSFORMS,
+            description = "Parents a child node to a parent node (and optional skeleton bone like r_forearm)"
+        ),
+        DpyCommandSpec(
+            op = "set_visibility",
+            signature = "dpy.set_visibility(name='', visible=True, frame=0)",
+            category = CAT_TRANSFORMS,
+            description = "Keyframes node visibility on/off at frame"
+        ),
+        DpyCommandSpec(
+            op = "keyframe",
+            signature = "dpy.keyframe(name='', frame=0, x=0.0, y=0.0, z=0.0)",
+            category = CAT_TRANSFORMS,
+            description = "Records a smooth POSITION keyframe"
+        ),
+        DpyCommandSpec(
+            op = "keyframe_transform",
+            signature = "dpy.keyframe_transform(name='', frame=0, x=0.0, y=0.0, z=0.0, rx=0.0, ry=0.0, rz=0.0, sx=1.0, sy=1.0, sz=1.0)",
+            category = CAT_TRANSFORMS,
+            description = "Records POSITION, ROTATION, and SCALE keyframes together at frame"
+        ),
+        DpyCommandSpec(
+            op = "animate_orbit",
+            signature = "dpy.animate_orbit(name='', centerX=0.0, centerY=1.5, centerZ=0.0, radius=6.0, startFrame=0, endFrame=120, loops=1.0)",
+            category = CAT_TRANSFORMS,
+            description = "Keyframes a circular orbit path around a center point"
+        ),
+        DpyCommandSpec(
+            op = "animate_along_path",
+            signature = "dpy.animate_along_path(name='', points=None, start_frame=0, end_frame=90, auto_orient=True)",
+            category = CAT_TRANSFORMS,
+            description = "Keyframes Catmull-Rom spline motion + optional auto-orient rotation along waypoints"
+        ),
+
+        // Indian Story & Architecture Generators (37)
+        DpyCommandSpec("add_stairs", "dpy.add_stairs(name='Stairs', steps=8, width=2.0, height=2.2, depth=3.0, x=0.0, y=0.0, z=0.0, color='#CBD5E1')", CAT_STORY_PACKS, "Spawns a stepped stone/concrete staircase"),
+        DpyCommandSpec("add_arch", "dpy.add_arch(name='Arch', width=3.0, height=3.4, thickness=0.45, x=0.0, y=0.0, z=0.0, color='#D4B483')", CAT_STORY_PACKS, "Spawns a decorative doorway/temple arch"),
+        DpyCommandSpec("add_house", "dpy.add_house(name='Village_House', width=3.6, depth=3.2, height=2.4, x=0.0, y=0.0, z=0.0, wall_color='#F5E6CA', roof_color='#B45309')", CAT_STORY_PACKS, "Spawns a vertex-colored village house with pitched terracotta roof"),
+        DpyCommandSpec("add_water", "dpy.add_water(name='Pond', width=8.0, depth=8.0, x=0.0, y=0.05, z=0.0, color='#0EA5E9')", CAT_STORY_PACKS, "Spawns a rippled low-poly pond or river water sheet"),
+        DpyCommandSpec("add_fence", "dpy.add_fence(name='Fence', length=6.0, height=1.1, posts=6, x=0.0, y=0.0, z=0.0, color='#8B5A2B')", CAT_STORY_PACKS, "Spawns a rustic wooden/bamboo village fence"),
+        DpyCommandSpec("add_road", "dpy.add_road(name='Village_Road', length=12.0, width=3.2, x=0.0, y=0.02, z=0.0, color='#57534E')", CAT_STORY_PACKS, "Spawns a village road segment with curbs and markings"),
+        DpyCommandSpec("add_gear", "dpy.add_gear(name='Gear', teeth=12, radius=1.0, thickness=0.25, x=0.0, y=1.0, z=0.0, color='#94A3B8')", CAT_STORY_PACKS, "Spawns a mechanical spur gear"),
+        DpyCommandSpec("add_temple_tower", "dpy.add_temple_tower(name='Mandir_Shikhara', height=6.5, width=3.2, x=0.0, y=0.0, z=0.0, color='#E6A15C')", CAT_STORY_PACKS, "Spawns a tiered Indian Mandir Shikhara with Amalaka and Kalash"),
+        DpyCommandSpec("add_well", "dpy.add_well(name='Village_Well', radius=1.2, height=1.1, x=0.0, y=0.0, z=0.0, color='#9CA3AF')", CAT_STORY_PACKS, "Spawns a circular stone village well with pulley and bucket"),
+        DpyCommandSpec("add_campfire", "dpy.add_campfire(name='Campfire', radius=0.8, x=0.0, y=0.0, z=0.0)", CAT_STORY_PACKS, "Spawns a stone-ringed village campfire with logs and stylized flames"),
+        DpyCommandSpec("add_boat", "dpy.add_boat(name='Desi_Boat', length=3.8, width=1.2, x=0.0, y=0.0, z=0.0, color='#92400E')", CAT_STORY_PACKS, "Spawns a traditional wooden river boat (Nauka) with oar"),
+        DpyCommandSpec("add_grass_patch", "dpy.add_grass_patch(name='Grass_Patch', radius=2.5, blades=24, x=0.0, y=0.0, z=0.0, color='#22C55E')", CAT_STORY_PACKS, "Spawns a multi-blade stylized grass patch"),
+        DpyCommandSpec("add_lamp_post", "dpy.add_lamp_post(name='Lamp_Post', height=4.2, x=0.0, y=0.0, z=0.0, add_light=True, color='#334155')", CAT_STORY_PACKS, "Spawns a village/street lamp post with optional warm point light"),
+        DpyCommandSpec("add_charpai", "dpy.add_charpai(name='Charpai', length=1.9, width=0.95, x=0.0, y=0.0, z=0.0, color='#A16207')", CAT_STORY_PACKS, "Spawns a traditional woven Indian Charpai / Khatiya cot"),
+        DpyCommandSpec("add_signboard", "dpy.add_signboard(name='Signboard', width=1.6, height=1.8, x=0.0, y=0.0, z=0.0, color='#B45309')", CAT_STORY_PACKS, "Spawns a twin-post village signboard"),
+        DpyCommandSpec("add_handpump", "dpy.add_handpump(name='Handpump', height=1.35, x=0.0, y=0.0, z=0.0, color='#1D4ED8')", CAT_STORY_PACKS, "Spawns an Indian village cast-iron handpump on concrete pad"),
+        DpyCommandSpec("add_haystack", "dpy.add_haystack(name='Haystack', radius=1.4, height=1.8, x=0.0, y=0.0, z=0.0, color='#EAB308')", CAT_STORY_PACKS, "Spawns a golden village straw haystack"),
+        DpyCommandSpec("add_tea_stall", "dpy.add_tea_stall(name='Chai_Stall', width=2.8, depth=1.8, height=2.5, x=0.0, y=0.0, z=0.0, color='#D97706')", CAT_STORY_PACKS, "Spawns a Desi Chai Tapri stall with canopy, counter, kettle & cups"),
+        DpyCommandSpec("add_temple_bell", "dpy.add_temple_bell(name='Temple_Bell', scale=1.0, x=0.0, y=2.6, z=0.0, color='#F59E0B')", CAT_STORY_PACKS, "Spawns a hanging brass temple bell (Ghanta)"),
+        DpyCommandSpec("add_chulha", "dpy.add_chulha(name='Mitti_Chulha', scale=1.0, x=0.0, y=0.0, z=0.0, color='#A8A29E')", CAT_STORY_PACKS, "Spawns a traditional clay Mitti Chulha stove with Handi pot"),
+        DpyCommandSpec("add_school_desk", "dpy.add_school_desk(name='School_Desk', width=1.4, x=0.0, y=0.0, z=0.0, color='#92400E')", CAT_STORY_PACKS, "Spawns a classroom wooden school desk with attached bench"),
+        DpyCommandSpec("add_bullock_cart", "dpy.add_bullock_cart(name='Bullock_Cart', x=0.0, y=0.0, z=0.0, scale=1.0, color='#92400E')", CAT_STORY_PACKS, "Spawns a village bullock cart (Bailgadi) with spoked wheels & canopy"),
+        DpyCommandSpec("add_auto_rickshaw", "dpy.add_auto_rickshaw(name='Auto_Rickshaw', x=0.0, y=0.0, z=0.0, scale=1.0, color='#16A34A')", CAT_STORY_PACKS, "Spawns an Indian green-and-yellow 3-wheeler Auto-Rickshaw"),
+        DpyCommandSpec("add_tractor", "dpy.add_tractor(name='Village_Tractor', x=0.0, y=0.0, z=0.0, scale=1.0, color='#DC2626')", CAT_STORY_PACKS, "Spawns a village farm tractor with big rear wheels and exhaust"),
+        DpyCommandSpec("add_bicycle", "dpy.add_bicycle(name='Desi_Bicycle', x=0.0, y=0.0, z=0.0, scale=1.0, color='#1E293B')", CAT_STORY_PACKS, "Spawns a classic Indian bicycle with spoked wheels & carrier"),
+        DpyCommandSpec("add_jeep", "dpy.add_jeep(name='Village_Jeep', x=0.0, y=0.0, z=0.0, scale=1.0, color='#3F6212')", CAT_STORY_PACKS, "Spawns an open-top village Jeep with 4 wheels and roll bar"),
+        DpyCommandSpec("add_cow", "dpy.add_cow(name='Desi_Cow', x=0.0, y=0.0, z=0.0, scale=1.0, color='#F8FAFC')", CAT_STORY_PACKS, "Spawns a stylized Indian Zebu cow (Gai) with hump and horns"),
+        DpyCommandSpec("add_dog", "dpy.add_dog(name='Village_Dog', x=0.0, y=0.0, z=0.0, scale=1.0, color='#B45309')", CAT_STORY_PACKS, "Spawns a friendly low-poly village dog"),
+        DpyCommandSpec("add_bird", "dpy.add_bird(name='Story_Bird', x=0.0, y=2.5, z=0.0, scale=1.0, color='#0EA5E9')", CAT_STORY_PACKS, "Spawns a gliding low-poly story bird"),
+        DpyCommandSpec("add_elephant", "dpy.add_elephant(name='Temple_Elephant', x=0.0, y=0.0, z=0.0, scale=1.0, color='#64748B')", CAT_STORY_PACKS, "Spawns an Indian temple elephant with tusks, trunk & festive saddle cloth"),
+        DpyCommandSpec("add_weapon", "dpy.add_weapon(name='Divine_Weapon', kind='SWORD', x=0.0, y=1.0, z=0.0, scale=1.0, color='#F59E0B')", CAT_STORY_PACKS, "Spawns a mythic weapon (SWORD, BOW, GADA, STAFF)"),
+        DpyCommandSpec("add_throne", "dpy.add_throne(name='Royal_Throne', x=0.0, y=0.0, z=0.0, scale=1.0, color='#D4AF37')", CAT_STORY_PACKS, "Spawns a golden Singhasan royal throne with velvet cushion"),
+        DpyCommandSpec("add_emotion_icon", "dpy.add_emotion_icon(name='Emotion_Icon', kind='HEART', x=0.0, y=2.4, z=0.0, scale=0.6, color='#EF4444')", CAT_STORY_PACKS, "Spawns a 3D comic emotion icon (HEART, IDEA, EXCLAMATION, QUESTION)"),
+        DpyCommandSpec("add_magic_aura", "dpy.add_magic_aura(name='Divine_Halo', radius=1.2, x=0.0, y=1.5, z=0.0, color='#FACC15', rotate=True)", CAT_STORY_PACKS, "Spawns a radiant Divine Halo / Chakra ring with optional 360-deg spin keyframes"),
+        DpyCommandSpec("add_lightning", "dpy.add_lightning(name='Lightning_Bolt', height=5.0, x=0.0, y=0.0, z=0.0, seed=7, color='#38BDF8')", CAT_STORY_PACKS, "Spawns a jagged branched 3D lightning bolt"),
+        DpyCommandSpec("add_dust_puff", "dpy.add_dust_puff(name='Dust_Puff', radius=1.0, x=0.0, y=0.4, z=0.0, seed=5, color='#D6D3D1')", CAT_STORY_PACKS, "Spawns a cartoon multi-lobe dust puff cloud"),
+        DpyCommandSpec("add_waterfall", "dpy.add_waterfall(name='Waterfall', width=2.2, height=4.5, x=0.0, y=0.0, z=0.0, color='#38BDF8')", CAT_STORY_PACKS, "Spawns a cascading 3D waterfall with frothy splash foam")
+    )
+
+    val allOps: Set<String> by lazy { allCommands.map { it.op }.toSet() }
+
+    /**
+     * Dynamically constructs an always-up-to-date AI Director system prompt for Gemini/ChatGPT
+     * from [allCommands], live app enums, and the live [FullBodyAnimationCatalog].
+     */
+    fun buildDynamicAiStoryPrompt(): String {
+        val sb = StringBuilder(4096)
+        sb.appendLine("You are an A-to-Z 3D Animation Director writing Python 3 scripts for DraftRig 3D (offline PocketPy v2.1.6 sandbox).")
+        sb.appendLine("RULES:")
+        sb.appendLine("1. Import ONLY `dpy` and `math`. NEVER use `os`, `sys`, `open()`, `input()`, `time.sleep`, or network modules.")
+        sb.appendLine("2. Max 500 `dpy.*` commands per script. Every run applies atomically under 1-tap Undo.")
+        sb.appendLine("3. In any Python helper function you define, NEVER use `[]` or `{}` as default parameters — use `None` instead.")
+        sb.appendLine("4. Output ONLY clean, runnable Python code using `import dpy` (no markdown prose outside code).")
+        sb.appendLine()
+        sb.appendLine("LIVE ENUM VALUES:")
+        sb.appendLine("- Sky presets: ${SkyEnvironmentPreset.entries.joinToString(", ") { it.name }}")
+        sb.appendLine("- Light kinds: ${LightType.entries.joinToString(", ") { it.name }}")
+        sb.appendLine("- Cloth presets: ${ClothPreset.entries.joinToString(", ") { it.name }}")
+        sb.appendLine("- Particle presets: ${ParticlePreset.entries.joinToString(", ") { it.name }}")
+        sb.appendLine("- Camera shake: ${CameraShakePreset.entries.joinToString(", ") { it.name }}")
+        sb.appendLine("- Tree styles: ${TreeStyle.entries.joinToString(", ") { it.name }}")
+        sb.appendLine("- Lathe presets: ${LathePreset.entries.joinToString(", ") { it.name }}")
+        sb.appendLine("- Deform modes: ${DeformMode.entries.joinToString(", ") { it.name }} | Axes: ${ModifierAxis.entries.joinToString(", ") { it.name }}")
+        sb.appendLine("- Weapon kinds: ${WeaponKind.entries.joinToString(", ") { it.name }} | Emotion icons: ${EmotionIconKind.entries.joinToString(", ") { it.name }}")
+
+        val featuredIds = listOf(
+            "fb_namaskar", "fb_gods_ashirwaad", "fb_walk", "fb_run",
+            "fb_walking_slowly", "fb_walk_with_stick", "fb_walk_with_mashaal"
+        ).filter { FullBodyAnimationCatalog.byId(it) != null }
+        val extraSampleIds = FullBodyAnimationCatalog.allAnimations
+            .map { it.id }
+            .filterNot { it in featuredIds }
+            .take(18)
+        val sampledPresets = (featuredIds + extraSampleIds).joinToString(", ")
+        sb.appendLine("- Full-Body Animation Presets (${FullBodyAnimationCatalog.allAnimations.size} total, sample IDs): $sampledPresets")
+        sb.appendLine()
+        sb.appendLine("COMPLETE `dpy` DIRECTOR API (${allCommands.size} commands):")
+
+        val grouped = allCommands.groupBy { it.category }
+        for ((category, specs) in grouped) {
+            sb.appendLine("## $category")
+            for (spec in specs) {
+                sb.appendLine("  ${spec.signature}  # ${spec.description}")
+            }
+        }
+        sb.appendLine()
+        sb.append("Write ONLY clean runnable Python code using `import dpy` for the 3D story/scene I describe below:")
+        return sb.toString()
+    }
+}
