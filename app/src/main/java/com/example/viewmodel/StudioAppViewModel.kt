@@ -4,6 +4,7 @@ import android.app.Application
 import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import kotlin.math.roundToInt
 import com.example.data.DraftRigProjectPackager
 import com.example.data.LibraryAssetEntity
 import com.example.data.ProjectEntity
@@ -774,19 +775,74 @@ class StudioAppViewModel(application: Application) : AndroidViewModel(applicatio
         _uiState.value.scene.timeline.lockedTrackNodeIds.contains(nodeId)
 
     fun updateSelectedTransform(transform: Transform3D) {
+        applySelectedTransform(transform, editedProperty = null, recordUndo = false)
+    }
+
+    fun updateSelectedTransform(
+        transform: Transform3D,
+        editedProperty: KeyframeProperty?,
+        recordUndo: Boolean = false
+    ) {
+        applySelectedTransform(transform, editedProperty = editedProperty, recordUndo = recordUndo)
+    }
+
+    private fun vec3Changed(a: Vec3, b: Vec3): Boolean =
+        kotlin.math.abs(a.x - b.x) > 1e-4f ||
+            kotlin.math.abs(a.y - b.y) > 1e-4f ||
+            kotlin.math.abs(a.z - b.z) > 1e-4f
+
+    private fun applySelectedTransform(
+        transform: Transform3D,
+        editedProperty: KeyframeProperty?,
+        recordUndo: Boolean
+    ) {
         val selId = _uiState.value.selectedNodeId ?: return
         if (isNodeLocked(selId)) {
             notify("Layer is locked on timeline")
             return
         }
-        mutateScene(recordUndo = false) { doc ->
-            val updatedNodes = doc.nodes.map { if (it.id == selId) it.copy(transform = transform) else it }
+        mutateScene(recordUndo = recordUndo) { doc ->
+            val node = doc.nodes.firstOrNull { it.id == selId } ?: return@mutateScene doc
             var tl = doc.timeline
-            if (tl.autoKey) {
-                val frame = tl.currentFrame.toInt()
+            val frame = tl.currentFrame.roundToInt()
+            val evaluatedBefore = AnimationEvaluator.evaluate(doc, tl.currentFrame)
+                .nodeStates[selId]?.transform ?: node.transform
+
+            val hasPosKfs = tl.keyframes.any {
+                it.targetNodeId == selId && it.targetBoneId == null && it.property == KeyframeProperty.POSITION
+            }
+            val hasRotKfs = tl.keyframes.any {
+                it.targetNodeId == selId && it.targetBoneId == null && it.property == KeyframeProperty.ROTATION
+            }
+            val hasScaleKfs = tl.keyframes.any {
+                it.targetNodeId == selId && it.targetBoneId == null && it.property == KeyframeProperty.SCALE
+            }
+
+            val posChanged = editedProperty == KeyframeProperty.POSITION || vec3Changed(transform.position, evaluatedBefore.position)
+            val rotChanged = editedProperty == KeyframeProperty.ROTATION || vec3Changed(transform.rotation, evaluatedBefore.rotation)
+            val scaleChanged = editedProperty == KeyframeProperty.SCALE || vec3Changed(transform.scale, evaluatedBefore.scale)
+
+            val shouldKeyPos = (hasPosKfs || tl.autoKey) && posChanged
+            val shouldKeyRot = (hasRotKfs || tl.autoKey) && rotChanged
+            val shouldKeyScale = (hasScaleKfs || tl.autoKey) && scaleChanged
+
+            if (shouldKeyPos) {
                 tl = upsertKeyframeInTimeline(tl, selId, null, frame, KeyframeProperty.POSITION, transform.position)
+            }
+            if (shouldKeyRot) {
                 tl = upsertKeyframeInTimeline(tl, selId, null, frame, KeyframeProperty.ROTATION, transform.rotation)
+            }
+            if (shouldKeyScale) {
                 tl = upsertKeyframeInTimeline(tl, selId, null, frame, KeyframeProperty.SCALE, transform.scale)
+            }
+
+            val nextNodeTransform = Transform3D(
+                position = if ((!hasPosKfs && !shouldKeyPos) || frame == 0) transform.position else node.transform.position,
+                rotation = if ((!hasRotKfs && !shouldKeyRot) || frame == 0) transform.rotation else node.transform.rotation,
+                scale = if ((!hasScaleKfs && !shouldKeyScale) || frame == 0) transform.scale else node.transform.scale
+            )
+            val updatedNodes = doc.nodes.map {
+                if (it.id == selId) it.copy(transform = nextNodeTransform) else it
             }
             doc.copy(nodes = updatedNodes, timeline = tl)
         }
@@ -1490,21 +1546,24 @@ class StudioAppViewModel(application: Application) : AndroidViewModel(applicatio
             notify("Layer is locked on timeline")
             return
         }
-        val frame = _uiState.value.scene.timeline.currentFrame.toInt()
+        val frame = _uiState.value.scene.timeline.currentFrame.roundToInt()
         val mode = _uiState.value.editorMode
         val boneId = _uiState.value.selectedBoneId
 
         mutateScene { doc ->
             var tl = doc.timeline
+            val evaluated = AnimationEvaluator.evaluate(doc, tl.currentFrame).nodeStates[node.id]
             if (mode == EditorMode.POSE && boneId != null) {
                 val bone = node.skeleton?.bones?.firstOrNull { it.id == boneId }
                 if (bone != null) {
-                    tl = upsertKeyframeInTimeline(tl, node.id, boneId, frame, KeyframeProperty.BONE_ROTATION, bone.poseRotation)
+                    val evalRot = evaluated?.boneRotations?.get(boneId) ?: bone.poseRotation
+                    tl = upsertKeyframeInTimeline(tl, node.id, boneId, frame, KeyframeProperty.BONE_ROTATION, evalRot)
                 }
             } else {
-                tl = upsertKeyframeInTimeline(tl, node.id, null, frame, KeyframeProperty.POSITION, node.transform.position)
-                tl = upsertKeyframeInTimeline(tl, node.id, null, frame, KeyframeProperty.ROTATION, node.transform.rotation)
-                tl = upsertKeyframeInTimeline(tl, node.id, null, frame, KeyframeProperty.SCALE, node.transform.scale)
+                val evalTr = evaluated?.transform ?: node.transform
+                tl = upsertKeyframeInTimeline(tl, node.id, null, frame, KeyframeProperty.POSITION, evalTr.position)
+                tl = upsertKeyframeInTimeline(tl, node.id, null, frame, KeyframeProperty.ROTATION, evalTr.rotation)
+                tl = upsertKeyframeInTimeline(tl, node.id, null, frame, KeyframeProperty.SCALE, evalTr.scale)
             }
             doc.copy(timeline = tl)
         }
@@ -2240,11 +2299,13 @@ class StudioAppViewModel(application: Application) : AndroidViewModel(applicatio
             return
         }
 
-        val cur = sel.transform
+        val evaluated = AnimationEvaluator.evaluate(ui.scene, ui.scene.timeline.currentFrame)
+        val cur = evaluated.nodeStates[sel.id]?.transform ?: sel.transform
+        val editedProperty: KeyframeProperty?
         val next = when {
             axis == GizmoAxisHit.ROOT_RING || tool == TransformTool.MOVE -> {
+                editedProperty = KeyframeProperty.POSITION
                 val localMoveDelta = if (sel.parentId != null) {
-                    val evaluated = AnimationEvaluator.evaluate(ui.scene, ui.scene.timeline.currentFrame)
                     val parentMat = evaluated.nodeStates[sel.parentId]?.worldMatrix
                     if (parentMat != null) {
                         val invParent = Math3D.invert(parentMat)
@@ -2260,6 +2321,7 @@ class StudioAppViewModel(application: Application) : AndroidViewModel(applicatio
                 cur.copy(position = cur.position + localMoveDelta)
             }
             tool == TransformTool.ROTATE -> {
+                editedProperty = KeyframeProperty.ROTATION
                 val rawDeg = if (rotateAngleDeg != 0f && rotateAngleDeg.isFinite()) {
                     rotateAngleDeg
                 } else {
@@ -2276,6 +2338,7 @@ class StudioAppViewModel(application: Application) : AndroidViewModel(applicatio
                 cur.copy(rotation = nextRot)
             }
             tool == TransformTool.SCALE -> {
+                editedProperty = KeyframeProperty.SCALE
                 // Proportional (exponential) scaling normalized by camera distance so scaling feels
                 // silky and predictable from 0.01x miniature props up to 100x giant characters!
                 val axisDelta = when (axis) {
@@ -2305,9 +2368,12 @@ class StudioAppViewModel(application: Application) : AndroidViewModel(applicatio
                 }
                 cur.copy(scale = nextScale)
             }
-            else -> cur
+            else -> {
+                editedProperty = null
+                cur
+            }
         }
-        updateSelectedTransform(next)
+        applySelectedTransform(next, editedProperty = editedProperty, recordUndo = false)
     }
 
     fun applySkyEnvironmentPreset(preset: SkyEnvironmentPreset) {
@@ -3086,18 +3152,20 @@ class StudioAppViewModel(application: Application) : AndroidViewModel(applicatio
         prop: KeyframeProperty,
         value: Vec3
     ): com.example.engine.model.TimelineState {
+        val existing = tl.keyframes.firstOrNull {
+            it.targetNodeId == nodeId && it.targetBoneId == boneId && it.frame == frame && it.property == prop
+        }
         val filtered = tl.keyframes.filterNot {
             it.targetNodeId == nodeId && it.targetBoneId == boneId && it.frame == frame && it.property == prop
         }
-        return tl.copy(
-            keyframes = filtered + Keyframe(
-                targetNodeId = nodeId,
-                targetBoneId = boneId,
-                frame = frame,
-                property = prop,
-                vec3Value = value
-            )
+        val nextKf = existing?.copy(vec3Value = value) ?: Keyframe(
+            targetNodeId = nodeId,
+            targetBoneId = boneId,
+            frame = frame,
+            property = prop,
+            vec3Value = value
         )
+        return tl.copy(keyframes = filtered + nextKf)
     }
 
     fun showToastMessage(msg: String) = notify(msg)

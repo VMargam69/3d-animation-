@@ -135,7 +135,6 @@ fun FullBodyAnimationLibrarySheet(
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .background(SheetBg)
             .testTag("fullbody_animation_library_sheet")
     ) {
         // 1. Header: Character Badge + Name + Auto-Face Toggle + Live 3D Toggle + Close
@@ -494,7 +493,7 @@ fun FullBodyAnimationLibrarySheet(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .background(SheetBg)
+                .background(Color.White.copy(alpha = 0.04f))
                 .padding(horizontal = 14.dp, vertical = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(10.dp)

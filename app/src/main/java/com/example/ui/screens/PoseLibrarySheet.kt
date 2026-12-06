@@ -50,7 +50,6 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.data.SavedPoseEntity
 import com.example.ui.components.StudioFilterChip
-import com.example.ui.theme.CharcoalCanvas
 import com.example.ui.theme.DangerRed
 import com.example.ui.theme.ElectricIndigo
 import com.example.ui.theme.HairlineBorder
@@ -90,7 +89,6 @@ fun PoseLibrarySheet(
     Column(
         modifier = modifier
             .fillMaxWidth()
-            .background(CharcoalCanvas)
             .padding(horizontal = 16.dp, vertical = 10.dp)
             .testTag("pose_library_sheet"),
         verticalArrangement = Arrangement.spacedBy(10.dp)

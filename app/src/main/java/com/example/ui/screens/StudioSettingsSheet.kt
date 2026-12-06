@@ -45,8 +45,7 @@ import com.example.data.PanelStyle
 import com.example.data.RailStyle
 import com.example.data.StudioSettingsState
 import com.example.data.UiScalePreset
-import com.example.ui.components.GlassFillColor
-import com.example.ui.components.SolidDarkFillColor
+import com.example.ui.components.StudioGlassSheetContainer
 import com.example.ui.components.StudioGlassSurface
 import com.example.ui.theme.ElectricIndigo
 import com.example.ui.theme.HairlineBorder
@@ -62,27 +61,25 @@ fun StudioSettingsSheet(
     onUpdateSettings: ((StudioSettingsState) -> StudioSettingsState) -> Unit,
     onDismiss: () -> Unit
 ) {
-    val sheetContainerColor = if (settings.panelStyle == PanelStyle.GLASS) {
-        GlassFillColor
-    } else {
-        SolidDarkFillColor
-    }
-
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-        containerColor = sheetContainerColor,
+        containerColor = Color.Transparent,
         dragHandle = null
     ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .navigationBarsPadding()
-                .verticalScroll(rememberScrollState())
-                .padding(horizontal = 16.dp, vertical = 14.dp)
-                .testTag("studio_settings_sheet"),
-            verticalArrangement = Arrangement.spacedBy(14.dp)
+        StudioGlassSheetContainer(
+            panelStyle = settings.panelStyle,
+            showDragHandle = true
         ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .navigationBarsPadding()
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = 16.dp, vertical = 10.dp)
+                    .testTag("studio_settings_sheet"),
+                verticalArrangement = Arrangement.spacedBy(14.dp)
+            ) {
             // Sheet Header
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -268,6 +265,7 @@ fun StudioSettingsSheet(
             }
 
             Spacer(Modifier.height(6.dp))
+            }
         }
     }
 }

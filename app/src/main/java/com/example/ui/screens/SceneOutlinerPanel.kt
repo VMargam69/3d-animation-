@@ -58,6 +58,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -103,7 +104,7 @@ fun SceneOutlinerPanel(
     onBatchToggleVisibility: () -> Unit = {},
     onBatchDeleteSelected: () -> Unit = {},
     onClose: () -> Unit,
-    panelStyle: PanelStyle = PanelStyle.GLASS,
+    panelStyle: PanelStyle = PanelStyle.SOLID,
     isPortraitDocked: Boolean = false,
     isCompactHeight: Boolean = false,
     onToggleCompactHeight: (() -> Unit)? = null,
@@ -122,21 +123,28 @@ fun SceneOutlinerPanel(
     var renameTarget by remember { mutableStateOf<SceneNode?>(null) }
     var renameDraft by remember { mutableStateOf("") }
 
-    val panelShape = if (isPortraitDocked) {
-        RoundedCornerShape(topStart = 18.dp, topEnd = 18.dp)
-    } else {
-        RoundedCornerShape(topStart = 14.dp, bottomStart = 14.dp)
-    }
-
     StudioGlassSurface(
         panelStyle = panelStyle,
-        shape = panelShape,
+        shape = RectangleShape,
+        showBorder = false,
         modifier = modifier
             .fillMaxHeight()
             .fillMaxWidth()
             .testTag("scene_outliner_panel")
     ) {
-        Column(modifier = Modifier.fillMaxHeight().fillMaxWidth()) {
+        Row(modifier = Modifier.fillMaxHeight().fillMaxWidth()) {
+            if (!isPortraitDocked) {
+                Box(
+                    modifier = Modifier
+                        .width(1.dp)
+                        .fillMaxHeight()
+                        .background(HairlineBorder)
+                )
+            }
+            Column(modifier = Modifier.weight(1f).fillMaxHeight()) {
+                if (isPortraitDocked) {
+                    HorizontalDivider(color = HairlineBorder, thickness = 1.dp)
+                }
             if (isPortraitDocked) {
                 Box(
                     modifier = Modifier
@@ -339,6 +347,7 @@ fun SceneOutlinerPanel(
                 }
                 emitTree(rootNodes, 0, HashSet())
             }
+        }
         }
     }
 

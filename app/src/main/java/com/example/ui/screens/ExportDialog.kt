@@ -39,6 +39,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
+import com.example.data.PanelStyle
 import com.example.engine.gl.GlSceneRenderer
 import com.example.engine.io.VideoExporter
 import com.example.engine.model.ExportFormat
@@ -48,6 +49,7 @@ import com.example.engine.model.RenderAlgorithmMode
 import com.example.engine.model.RenderQuality
 import com.example.engine.model.VideoCodec
 import com.example.ui.components.StudioFilterChip
+import com.example.ui.components.studioSurfaceFillColor
 import com.example.ui.theme.CharcoalCanvas
 import com.example.ui.theme.DangerRed
 import com.example.ui.theme.ElectricIndigo
@@ -73,7 +75,8 @@ fun ExportStudioDialog(
     onUpdateProSettings: (VideoCodec, RenderAlgorithmMode, Float, Float, Boolean) -> Unit,
     onStartExport: () -> Unit,
     onCancelExport: () -> Unit,
-    onDismiss: () -> Unit
+    onDismiss: () -> Unit,
+    panelStyle: PanelStyle = PanelStyle.SOLID
 ) {
     val context = LocalContext.current
     val isRenderFormat = state.format == ExportFormat.MP4 || state.format == ExportFormat.IMAGE_SEQUENCE
@@ -108,7 +111,7 @@ fun ExportStudioDialog(
 
     AlertDialog(
         onDismissRequest = { if (!state.isExporting) onDismiss() },
-        containerColor = PanelNearBlack,
+        containerColor = studioSurfaceFillColor(panelStyle),
         titleContentColor = TextPrimary,
         icon = { Icon(Icons.Rounded.MovieCreation, contentDescription = null, tint = StudioCyan) },
         title = { Text("Render Setup & 3D Export", style = MaterialTheme.typography.titleMedium) },

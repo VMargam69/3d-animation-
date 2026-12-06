@@ -74,10 +74,12 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.data.PanelStyle
 import com.example.data.SavedMaterialEntity
 import com.example.engine.model.CullMode
 import com.example.engine.model.MaterialData
 import com.example.engine.model.PbrChannelSlot
+import com.example.ui.components.StudioGlassSurface
 import com.example.ui.theme.DangerRed
 import com.example.ui.theme.ElectricIndigo
 import com.example.ui.theme.HairlineBorder
@@ -144,6 +146,7 @@ fun MaterialStripPanel(
     onDeleteSavedMaterial: (String) -> Unit = {},
     onOpenMaterialLibrary: () -> Unit,
     onClose: () -> Unit,
+    panelStyle: PanelStyle = PanelStyle.SOLID,
     modifier: Modifier = Modifier
 ) {
     var activeTab by remember { mutableStateOf<MatPropTab?>(null) }
@@ -157,10 +160,9 @@ fun MaterialStripPanel(
         ((1f - material.roughness) * 0.5f + material.metallic * 0.5f).coerceIn(0f, 1f)
     }
 
-    Surface(
-        color = PanelNearBlack.copy(alpha = 0.96f),
+    StudioGlassSurface(
+        panelStyle = panelStyle,
         shape = RoundedCornerShape(16.dp),
-        border = BorderStroke(1.dp, HairlineBorder),
         modifier = modifier
             .fillMaxWidth()
             .testTag("material_strip_panel")

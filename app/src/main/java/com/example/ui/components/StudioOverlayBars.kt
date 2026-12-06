@@ -235,7 +235,9 @@ fun FloatingTransformCoordinatePill(
     onUpdateTransform: (Transform3D) -> Unit,
     modifier: Modifier = Modifier,
     activeDragAxis: GizmoAxisHit = GizmoAxisHit.NONE,
-    panelStyle: PanelStyle = PanelStyle.GLASS
+    panelStyle: PanelStyle = PanelStyle.SOLID,
+    compact: Boolean = false,
+    onBeginTransformUndo: () -> Unit = {}
 ) {
     if (tool != TransformTool.MOVE && tool != TransformTool.ROTATE && tool != TransformTool.SCALE) return
 
@@ -277,14 +279,14 @@ fun FloatingTransformCoordinatePill(
         modifier = modifier.testTag("floating_xyz_coordinate_pill")
     ) {
         Row(
-            modifier = Modifier.padding(horizontal = 6.dp, vertical = 5.dp),
+            modifier = Modifier.padding(horizontal = if (compact) 4.dp else 6.dp, vertical = 5.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(5.dp)
+            horizontalArrangement = Arrangement.spacedBy(if (compact) 3.dp else 5.dp)
         ) {
             Row(
                 modifier = Modifier
                     .background(Color.White.copy(alpha = 0.06f), RoundedCornerShape(8.dp))
-                    .padding(horizontal = 6.dp, vertical = 5.dp),
+                    .padding(horizontal = if (compact) 4.dp else 6.dp, vertical = 5.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(3.dp)
             ) {
@@ -378,6 +380,7 @@ fun FloatingTransformCoordinatePill(
                                 TransformTool.SCALE -> transform.copy(scale = nextVec)
                                 TransformTool.SELECT -> transform
                             }
+                            onBeginTransformUndo()
                             onUpdateTransform(nextTransform)
                         }
                         editingAxis = null

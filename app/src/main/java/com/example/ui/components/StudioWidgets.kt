@@ -207,7 +207,8 @@ fun AxisSliderRow(
         else -> ElectricIndigo
     },
     unit: String = "",
-    defaultValue: Float? = null
+    defaultValue: Float? = null,
+    onValueChangeFinished: (() -> Unit)? = null
 ) {
     val isModified = defaultValue != null && kotlin.math.abs(value - defaultValue) > 0.015f
     Row(
@@ -235,6 +236,7 @@ fun AxisSliderRow(
         Slider(
             value = value.coerceIn(valueRange.start, valueRange.endInclusive),
             onValueChange = onValueChange,
+            onValueChangeFinished = onValueChangeFinished,
             valueRange = valueRange,
             modifier = Modifier.weight(1f),
             colors = SliderDefaults.colors(
@@ -252,7 +254,10 @@ fun AxisSliderRow(
         )
         if (defaultValue != null) {
             IconButton(
-                onClick = { onValueChange(defaultValue) },
+                onClick = {
+                    onValueChange(defaultValue)
+                    onValueChangeFinished?.invoke()
+                },
                 enabled = isModified,
                 modifier = Modifier.size(32.dp)
             ) {

@@ -89,6 +89,7 @@ fun CharacterLibraryScreen(
     onImportBlenderModel: () -> Unit,
     onOpenCreator: () -> Unit,
     onAddPrimitive: ((PrimitiveKind) -> Unit)? = null,
+    embeddedInSheet: Boolean = false,
     modifier: Modifier = Modifier
 ) {
     var search by remember { mutableStateOf("") }
@@ -119,7 +120,7 @@ fun CharacterLibraryScreen(
     Column(
         modifier = modifier
             .fillMaxSize()
-            .background(CharcoalCanvas)
+            .background(if (embeddedInSheet) Color.Transparent else CharcoalCanvas)
             .padding(horizontal = 14.dp, vertical = 10.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {

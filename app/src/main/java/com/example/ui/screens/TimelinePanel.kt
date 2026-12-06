@@ -77,6 +77,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -133,7 +134,7 @@ fun BottomTimelinePanel(
     onZoomTimeline: (Float) -> Unit,
     onRenameSelectedNode: (String) -> Unit = {},
     hidePlayButton: Boolean = false,
-    panelStyle: PanelStyle = PanelStyle.GLASS,
+    panelStyle: PanelStyle = PanelStyle.SOLID,
     modifier: Modifier = Modifier
 ) {
     val tl = scene.timeline
@@ -173,13 +174,16 @@ fun BottomTimelinePanel(
 
     StudioGlassSurface(
         panelStyle = panelStyle,
-        shape = RoundedCornerShape(topStart = 12.dp, topEnd = 12.dp),
+        shape = RectangleShape,
+        showBorder = false,
         modifier = modifier
             .fillMaxWidth()
             .navigationBarsPadding()
             .testTag("bottom_timeline_panel")
     ) {
-        if (!isExpanded) {
+        Column(modifier = Modifier.fillMaxWidth()) {
+            HorizontalDivider(color = HairlineBorder, thickness = 1.dp)
+            if (!isExpanded) {
             // COLLAPSED STATE: Compact pro mobile scrub bar (~56dp) keeping 75%+ viewport unobstructed
             val nodeKeyFrames = remember(tl.keyframes, selectedNodeId) {
                 if (selectedNodeId != null) {
@@ -195,7 +199,7 @@ fun BottomTimelinePanel(
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .background(CharcoalCanvas.copy(alpha = 0.85f))
+                            .background(Color.White.copy(alpha = 0.04f))
                             .padding(horizontal = 10.dp, vertical = 3.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -1082,6 +1086,7 @@ fun BottomTimelinePanel(
                 }
             }
             }
+        }
         }
     }
 

@@ -106,6 +106,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
@@ -119,6 +120,7 @@ import com.example.data.LibraryAssetEntity
 import com.example.data.PanelStyle
 import com.example.data.SavedMaterialEntity
 import com.example.data.SavedPoseEntity
+import com.example.engine.animation.AnimationEvaluator
 import com.example.engine.gl.GizmoAxisHit
 import com.example.engine.gl.GizmoScreenLabels
 import com.example.engine.gl.RenderConfig
@@ -130,6 +132,7 @@ import com.example.engine.model.LightType
 import com.example.engine.model.PbrChannelSlot
 import com.example.engine.model.PrimitiveKind
 import com.example.engine.model.ShadingMode
+import com.example.engine.model.Transform3D
 import com.example.engine.model.TransformTool
 import com.example.ui.components.AdaptiveViewportLayoutSpec
 import com.example.ui.components.FloatingGizmoAxisLabelsOverlay
@@ -137,6 +140,7 @@ import com.example.ui.components.FloatingTransformCoordinatePill
 import com.example.ui.components.InlineSkyQuickBar
 import com.example.ui.components.InlineSmoothnessSliderBar
 import com.example.ui.components.ModelingBottomActionStrip
+import com.example.ui.components.StudioGlassSheetContainer
 import com.example.ui.components.StudioGlassSurface
 import com.example.ui.theme.CharcoalCanvas
 import com.example.ui.theme.DangerRed
@@ -287,12 +291,21 @@ fun EditorScreen(
     val shortClock = String.format(Locale.US, "%02d:%02d", minsNow, remSecNow)
 
     val hideStatusBar = settings.hideStatusBar
+    val evaluatedSelectedTransform = remember(state.scene, selectedNode?.id) {
+        if (selectedNode == null) {
+            null
+        } else {
+            AnimationEvaluator.evaluate(state.scene, state.scene.timeline.currentFrame)
+                .nodeStates[selectedNode.id]?.transform ?: selectedNode.transform
+        }
+    }
 
     val viewportPane: @Composable (Modifier) -> Unit = { paneModifier ->
         // Full-Bleed Unobstructed 3D Viewport with minimal floating top/bottom HUD
         BoxWithConstraints(modifier = paneModifier) {
             val isNarrow = maxWidth < 340.dp
             val isWideViewport = maxWidth >= 460.dp
+            val isWideBottomHud = maxWidth >= 520.dp
             val compactRightStack = maxHeight < 280.dp
             val topInsetModifier = if (hideStatusBar) Modifier else Modifier.statusBarsPadding()
 
@@ -837,42 +850,97 @@ fun EditorScreen(
                 }
             }
 
-            // Sleek Floating Selected-Object Inline Rename Pill ('✎ Cube') at bottom-center
-            if (selectedNode != null && !hasBottomDrawer && !isNarrow) {
+            // Non-overlapping Bottom-Right / Bottom-Center Selected Node Name Pill + X / Y / Z Coordinate Pill
+            val showCoordPill = selectedNode != null && !hasBottomDrawer && state.transformTool != TransformTool.SELECT
+            if (selectedNode != null && !hasBottomDrawer) {
                 var renameDialogOpen by remember(selectedNode.id) { mutableStateOf(false) }
                 var draftName by remember(selectedNode.id, selectedNode.name) { mutableStateOf(selectedNode.name) }
-                StudioGlassSurface(
-                    panelStyle = panelStyle,
-                    shape = RoundedCornerShape(999.dp),
-                    onClick = {
-                        draftName = selectedNode.name
-                        renameDialogOpen = true
-                    },
-                    modifier = Modifier
-                        .align(Alignment.BottomCenter)
-                        .padding(bottom = 10.dp)
-                        .testTag("viewport_selected_name_pill")
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                val liveTransform = evaluatedSelectedTransform ?: selectedNode.transform
+
+                val selectedNamePill: @Composable (Modifier) -> Unit = { pillModifier ->
+                    StudioGlassSurface(
+                        panelStyle = panelStyle,
+                        shape = RoundedCornerShape(999.dp),
+                        onClick = {
+                            draftName = selectedNode.name
+                            renameDialogOpen = true
+                        },
+                        modifier = pillModifier.testTag("viewport_selected_name_pill")
                     ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Edit,
-                            contentDescription = "Rename ${selectedNode.name}",
-                            tint = TextSecondary,
-                            modifier = Modifier.size(13.dp)
-                        )
-                        Text(
-                            text = selectedNode.name,
-                            style = MaterialTheme.typography.labelMedium,
-                            color = TextPrimary,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
+                        Row(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Edit,
+                                contentDescription = "Rename ${selectedNode.name}",
+                                tint = TextSecondary,
+                                modifier = Modifier.size(12.dp)
+                            )
+                            Text(
+                                text = selectedNode.name,
+                                style = MaterialTheme.typography.labelMedium,
+                                color = TextPrimary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.widthIn(max = 150.dp)
+                            )
+                        }
                     }
                 }
+
+                if (isWideBottomHud) {
+                    // Wide Landscape/Tablet: plenty of horizontal space for BottomCenter name pill + BottomEnd coordinate pill
+                    selectedNamePill(
+                        Modifier
+                            .align(Alignment.BottomCenter)
+                            .padding(bottom = 10.dp)
+                    )
+                    if (showCoordPill) {
+                        FloatingTransformCoordinatePill(
+                            transform = liveTransform,
+                            tool = state.transformTool,
+                            onUpdateTransform = viewModel::updateSelectedTransform,
+                            activeDragAxis = activeDragAxis,
+                            panelStyle = panelStyle,
+                            compact = false,
+                            onBeginTransformUndo = viewModel::beginGestureUndoSnapshot,
+                            modifier = Modifier
+                                .align(Alignment.BottomEnd)
+                                .padding(
+                                    end = if (compactRightStack) 52.dp else 8.dp,
+                                    bottom = 8.dp
+                                )
+                        )
+                    }
+                } else {
+                    // Portrait / Compact width: stack selected name pill cleanly 6dp ABOVE the MOV/ROT/SCL readout so ZERO overlap occurs!
+                    Column(
+                        modifier = Modifier
+                            .align(Alignment.BottomEnd)
+                            .padding(
+                                end = if (compactRightStack) 52.dp else 8.dp,
+                                bottom = 8.dp
+                            ),
+                        horizontalAlignment = Alignment.End,
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        selectedNamePill(Modifier)
+                        if (showCoordPill) {
+                            FloatingTransformCoordinatePill(
+                                transform = liveTransform,
+                                tool = state.transformTool,
+                                onUpdateTransform = viewModel::updateSelectedTransform,
+                                activeDragAxis = activeDragAxis,
+                                panelStyle = panelStyle,
+                                compact = isNarrow,
+                                onBeginTransformUndo = viewModel::beginGestureUndoSnapshot
+                            )
+                        }
+                    }
+                }
+
                 if (renameDialogOpen) {
                     AlertDialog(
                         onDismissRequest = { renameDialogOpen = false },
@@ -900,33 +968,16 @@ fun EditorScreen(
                 }
             }
 
-            // Floating Interactive X / Y / Z Numeric Coordinate Pill (shifts left when tight Landscape height to avoid right stack overlap)
-            if (selectedNode != null && !hasBottomDrawer) {
-                FloatingTransformCoordinatePill(
-                    transform = selectedNode.transform,
-                    tool = state.transformTool,
-                    onUpdateTransform = viewModel::updateSelectedTransform,
-                    activeDragAxis = activeDragAxis,
-                    panelStyle = panelStyle,
-                    modifier = Modifier
-                        .align(Alignment.BottomEnd)
-                        .padding(
-                            end = if (compactRightStack) 52.dp else 8.dp,
-                            bottom = 8.dp
-                        )
-                )
-            }
-
             // Pro-Studio Gesture Hint & Live Axis Readout Pill (isolated leaf composable — zero EditorScreen recomposition)
             ViewportGestureHintOverlay(
                 hintProvider = { gestureHintState.value },
                 hasBottomDrawer = hasBottomDrawer,
-                selectedNode = selectedNode,
+                evaluatedTransform = evaluatedSelectedTransform,
                 activeDragAxis = activeDragAxis,
                 transformTool = state.transformTool,
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
-                    .padding(bottom = 52.dp)
+                    .padding(bottom = if (!isWideBottomHud && showCoordPill) 96.dp else 52.dp)
             )
 
             // Non-Blocking Bottom Modeling Strip with inline rename pill + full Modeling/Object actions
@@ -1018,6 +1069,7 @@ fun EditorScreen(
                     onDeleteSavedMaterial = viewModel::deleteSavedMaterial,
                     onOpenMaterialLibrary = { viewModel.openModal(EditorModalSheet.MATERIAL_LIBRARY) },
                     onClose = { viewModel.toggleMaterialStrip(false) },
+                    panelStyle = panelStyle,
                     modifier = Modifier
                         .align(Alignment.BottomCenter)
                         .padding(horizontal = 6.dp, vertical = 6.dp)
@@ -1118,6 +1170,7 @@ fun EditorScreen(
             onAddCameraCutAtCurrentFrame = viewModel::addCameraCutAtCurrentFrame,
             onRemoveCameraCut = viewModel::removeCameraCut,
             onAddCinematicCamera = viewModel::addCinematicCameraNode,
+            onBeginTransformUndo = viewModel::beginGestureUndoSnapshot,
             panelStyle = panelStyle,
             isPortraitDocked = isPortraitDocked,
             isCompactHeight = compactPortraitPanel,
@@ -1357,14 +1410,14 @@ fun EditorScreen(
             ModalBottomSheet(
                 onDismissRequest = { viewModel.cancelModularControlPreview() },
                 sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-                containerColor = Color(0xFF111317),
+                containerColor = Color.Transparent,
                 scrimColor = if (livePreviewEnabled) Color.Transparent else Color(0x99000000),
                 dragHandle = null
             ) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .fillMaxHeight(if (livePreviewEnabled) 0.54f else 0.92f)
+                StudioGlassSheetContainer(
+                    panelStyle = panelStyle,
+                    showDragHandle = false,
+                    modifier = Modifier.fillMaxHeight(if (livePreviewEnabled) 0.54f else 0.92f)
                 ) {
                     ActionControlSheet(
                         targetCharacterName = targetName,
@@ -1385,23 +1438,27 @@ fun EditorScreen(
             ModalBottomSheet(
                 onDismissRequest = { viewModel.closeModal() },
                 sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-                containerColor = CharcoalCanvas
+                containerColor = Color.Transparent,
+                dragHandle = null
             ) {
-                Box(modifier = Modifier.height(560.dp)) {
-                    CharacterLibraryScreen(
-                        assets = libraryAssets,
-                        onAddAssetToScene = viewModel::addLibraryAssetToScene,
-                        onTogglePin = viewModel::togglePinAsset,
-                        onRenameAsset = viewModel::renameAsset,
-                        onDeleteAsset = viewModel::deleteAsset,
-                        onImportBlenderModel = onImportBlenderModel,
-                        onOpenCreator = {
-                            viewModel.closeModal()
-                            viewModel.exitEditorToHub()
-                            viewModel.selectHubTab(HubTab.CREATOR)
-                        },
-                        onAddPrimitive = viewModel::addPrimitive
-                    )
+                StudioGlassSheetContainer(panelStyle = panelStyle) {
+                    Box(modifier = Modifier.height(560.dp)) {
+                        CharacterLibraryScreen(
+                            assets = libraryAssets,
+                            onAddAssetToScene = viewModel::addLibraryAssetToScene,
+                            onTogglePin = viewModel::togglePinAsset,
+                            onRenameAsset = viewModel::renameAsset,
+                            onDeleteAsset = viewModel::deleteAsset,
+                            onImportBlenderModel = onImportBlenderModel,
+                            onOpenCreator = {
+                                viewModel.closeModal()
+                                viewModel.exitEditorToHub()
+                                viewModel.selectHubTab(HubTab.CREATOR)
+                            },
+                            onAddPrimitive = viewModel::addPrimitive,
+                            embeddedInSheet = true
+                        )
+                    }
                 }
             }
         }
@@ -1417,14 +1474,14 @@ fun EditorScreen(
             ModalBottomSheet(
                 onDismissRequest = { viewModel.cancelFullBodyPreview() },
                 sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-                containerColor = Color(0xFF111317),
+                containerColor = Color.Transparent,
                 scrimColor = if (livePreviewEnabled) Color.Transparent else Color(0x99000000),
                 dragHandle = null
             ) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .fillMaxHeight(if (livePreviewEnabled) 0.54f else 0.92f)
+                StudioGlassSheetContainer(
+                    panelStyle = panelStyle,
+                    showDragHandle = false,
+                    modifier = Modifier.fillMaxHeight(if (livePreviewEnabled) 0.54f else 0.92f)
                 ) {
                     FullBodyAnimationLibrarySheet(
                         targetCharacterName = targetName,
@@ -1445,66 +1502,75 @@ fun EditorScreen(
             ModalBottomSheet(
                 onDismissRequest = { viewModel.closeModal() },
                 sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-                containerColor = CharcoalCanvas
+                containerColor = Color.Transparent,
+                dragHandle = null
             ) {
-                PoseLibrarySheet(
-                    poses = savedPoses,
-                    currentFrame = state.scene.timeline.currentFrame.toInt(),
-                    poseBlendWeight = state.poseBlendWeight,
-                    onChangeBlendWeight = viewModel::setPoseBlendWeight,
-                    onSaveCurrentPose = viewModel::saveCurrentPoseToLibrary,
-                    onApplyPose = { pose, weight, insertKey ->
-                        viewModel.applySavedPose(pose, weight, insertKey)
-                    },
-                    onMirrorPose = { viewModel.mirrorSelectedPose(insertKeyframes = false) },
-                    onDeletePose = viewModel::deleteSavedPose
-                )
+                StudioGlassSheetContainer(panelStyle = panelStyle) {
+                    PoseLibrarySheet(
+                        poses = savedPoses,
+                        currentFrame = state.scene.timeline.currentFrame.toInt(),
+                        poseBlendWeight = state.poseBlendWeight,
+                        onChangeBlendWeight = viewModel::setPoseBlendWeight,
+                        onSaveCurrentPose = viewModel::saveCurrentPoseToLibrary,
+                        onApplyPose = { pose, weight, insertKey ->
+                            viewModel.applySavedPose(pose, weight, insertKey)
+                        },
+                        onMirrorPose = { viewModel.mirrorSelectedPose(insertKeyframes = false) },
+                        onDeletePose = viewModel::deleteSavedPose
+                    )
+                }
             }
         }
         EditorModalSheet.MATERIAL_LIBRARY -> {
             ModalBottomSheet(
                 onDismissRequest = { viewModel.closeModal() },
                 sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-                containerColor = CharcoalCanvas
+                containerColor = Color.Transparent,
+                dragHandle = null
             ) {
-                MaterialLibrarySheet(
-                    materials = savedMaterials,
-                    selectedNodeName = selectedNode?.name,
-                    onApplyMaterial = viewModel::applySavedMaterial,
-                    onSaveCurrentMaterial = viewModel::saveCurrentMaterialToLibrary,
-                    onDeleteMaterial = viewModel::deleteSavedMaterial
-                )
+                StudioGlassSheetContainer(panelStyle = panelStyle) {
+                    MaterialLibrarySheet(
+                        materials = savedMaterials,
+                        selectedNodeName = selectedNode?.name,
+                        onApplyMaterial = viewModel::applySavedMaterial,
+                        onSaveCurrentMaterial = viewModel::saveCurrentMaterialToLibrary,
+                        onDeleteMaterial = viewModel::deleteSavedMaterial
+                    )
+                }
             }
         }
         EditorModalSheet.ADD_PRIMITIVE -> {
             ModalBottomSheet(
                 onDismissRequest = { viewModel.closeModal() },
-                containerColor = PanelNearBlack
+                containerColor = Color.Transparent,
+                dragHandle = null
             ) {
-                Column(
-                    modifier = Modifier.fillMaxWidth().padding(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    Text("Add 3D Primitive Mesh", style = MaterialTheme.typography.titleMedium, color = TextPrimary)
-                    val prims = PrimitiveKind.entries.filter { it != PrimitiveKind.CUSTOM }
-                    prims.chunked(3).forEach { row ->
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                            row.forEach { kind ->
-                                Surface(
-                                    onClick = { viewModel.addPrimitive(kind) },
-                                    shape = RoundedCornerShape(10.dp),
-                                    color = SurfaceCard,
-                                    border = BorderStroke(1.dp, HairlineBorder),
-                                    modifier = Modifier.weight(1f).height(48.dp).testTag("add_primitive_${kind.name}")
-                                ) {
-                                    Box(contentAlignment = Alignment.Center) {
-                                        Text(kind.label, style = MaterialTheme.typography.labelLarge, color = TextPrimary)
+                StudioGlassSheetContainer(panelStyle = panelStyle) {
+                    Column(
+                        modifier = Modifier.fillMaxWidth().padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Text("Add 3D Primitive Mesh", style = MaterialTheme.typography.titleMedium, color = TextPrimary)
+                        val prims = PrimitiveKind.entries.filter { it != PrimitiveKind.CUSTOM }
+                        prims.chunked(3).forEach { row ->
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                                row.forEach { kind ->
+                                    Surface(
+                                        onClick = { viewModel.addPrimitive(kind) },
+                                        shape = RoundedCornerShape(10.dp),
+                                        color = SurfaceCard,
+                                        border = BorderStroke(1.dp, HairlineBorder),
+                                        modifier = Modifier.weight(1f).height(48.dp).testTag("add_primitive_${kind.name}")
+                                    ) {
+                                        Box(contentAlignment = Alignment.Center) {
+                                            Text(kind.label, style = MaterialTheme.typography.labelLarge, color = TextPrimary)
+                                        }
                                     }
                                 }
                             }
                         }
+                        Spacer(Modifier.height(12.dp))
                     }
-                    Spacer(Modifier.height(12.dp))
                 }
             }
         }
@@ -1512,140 +1578,164 @@ fun EditorScreen(
             ModalBottomSheet(
                 onDismissRequest = { viewModel.closeModal() },
                 sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-                containerColor = PanelNearBlack
+                containerColor = Color.Transparent,
+                dragHandle = null
             ) {
-                SkyEnvironmentSheet(
-                    config = state.scene.skyConfig,
-                    onSelectPreset = viewModel::applySkyEnvironmentPreset,
-                    onUpdateConfig = viewModel::updateSkyEnvironmentConfig
-                )
+                StudioGlassSheetContainer(panelStyle = panelStyle) {
+                    SkyEnvironmentSheet(
+                        config = state.scene.skyConfig,
+                        onSelectPreset = viewModel::applySkyEnvironmentPreset,
+                        onUpdateConfig = viewModel::updateSkyEnvironmentConfig
+                    )
+                }
             }
         }
         EditorModalSheet.TEXT_3D -> {
             ModalBottomSheet(
                 onDismissRequest = { viewModel.closeModal() },
                 sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-                containerColor = PanelNearBlack
+                containerColor = Color.Transparent,
+                dragHandle = null
             ) {
-                Text3DToolSheet(
-                    selectedNode = selectedNode,
-                    onAddText3D = viewModel::add3DTextNode,
-                    onUpdateSelectedText3D = viewModel::updateSelectedText3D
-                )
+                StudioGlassSheetContainer(panelStyle = panelStyle) {
+                    Text3DToolSheet(
+                        selectedNode = selectedNode,
+                        onAddText3D = viewModel::add3DTextNode,
+                        onUpdateSelectedText3D = viewModel::updateSelectedText3D
+                    )
+                }
             }
         }
         EditorModalSheet.MEDIA_VFX -> {
             ModalBottomSheet(
                 onDismissRequest = { viewModel.closeModal() },
                 sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-                containerColor = PanelNearBlack
+                containerColor = Color.Transparent,
+                dragHandle = null
             ) {
-                MediaVfxSheet(
-                    selectedNode = selectedNode,
-                    onPickImageOrVideo = onPickMediaVfx,
-                    onAddProceduralVfx = viewModel::addProceduralVfxPlane,
-                    onUpdateMediaPlane = viewModel::updateSelectedMediaPlane
-                )
+                StudioGlassSheetContainer(panelStyle = panelStyle) {
+                    MediaVfxSheet(
+                        selectedNode = selectedNode,
+                        onPickImageOrVideo = onPickMediaVfx,
+                        onAddProceduralVfx = viewModel::addProceduralVfxPlane,
+                        onUpdateMediaPlane = viewModel::updateSelectedMediaPlane
+                    )
+                }
             }
         }
         EditorModalSheet.AUDIO_TRACK -> {
             ModalBottomSheet(
                 onDismissRequest = { viewModel.closeModal() },
                 sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-                containerColor = PanelNearBlack
+                containerColor = Color.Transparent,
+                dragHandle = null
             ) {
-                val riggedCharacters = remember(state.scene.nodes) {
-                    state.scene.nodes.filter { it.skeleton?.bones?.isNotEmpty() == true }
-                }
-                AudioTrackSheet(
-                    audioTrack = state.scene.audioTrack,
-                    onImportAudio = onImportAudioTrack,
-                    onUpdateAudio = { vol, muted, auto ->
-                        viewModel.updateAudioTrack(
-                            volume = vol,
-                            muted = muted,
-                            driveAutoLipSync = auto
-                        )
-                    },
-                    onRemoveAudio = viewModel::removeAudioTrack,
-                    characterNodes = riggedCharacters,
-                    onUpdateLipSync = { sens, gate, targetId, clearTarget, headMotion ->
-                        viewModel.updateAudioTrack(
-                            lipSyncSensitivity = sens,
-                            lipSyncNoiseGate = gate,
-                            lipSyncTargetNodeId = targetId,
-                            clearLipSyncTarget = clearTarget,
-                            lipSyncSpeechHeadMotion = headMotion
-                        )
+                StudioGlassSheetContainer(panelStyle = panelStyle) {
+                    val riggedCharacters = remember(state.scene.nodes) {
+                        state.scene.nodes.filter { it.skeleton?.bones?.isNotEmpty() == true }
                     }
-                )
+                    AudioTrackSheet(
+                        audioTrack = state.scene.audioTrack,
+                        onImportAudio = onImportAudioTrack,
+                        onUpdateAudio = { vol, muted, auto ->
+                            viewModel.updateAudioTrack(
+                                volume = vol,
+                                muted = muted,
+                                driveAutoLipSync = auto
+                            )
+                        },
+                        onRemoveAudio = viewModel::removeAudioTrack,
+                        characterNodes = riggedCharacters,
+                        onUpdateLipSync = { sens, gate, targetId, clearTarget, headMotion ->
+                            viewModel.updateAudioTrack(
+                                lipSyncSensitivity = sens,
+                                lipSyncNoiseGate = gate,
+                                lipSyncTargetNodeId = targetId,
+                                clearLipSyncTarget = clearTarget,
+                                lipSyncSpeechHeadMotion = headMotion
+                            )
+                        }
+                    )
+                }
             }
         }
         EditorModalSheet.GROUP_PIVOT -> {
             ModalBottomSheet(
                 onDismissRequest = { viewModel.closeModal() },
                 sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-                containerColor = PanelNearBlack
+                containerColor = Color.Transparent,
+                dragHandle = null
             ) {
-                GroupAndPivotSheet(
-                    selectedNode = selectedNode,
-                    multiSelectedCount = state.multiSelectedNodeIds.size,
-                    onGroupSelected = viewModel::groupSelectedNodes,
-                    onUngroupSelected = viewModel::ungroupSelectedNode,
-                    onRecenterPivot = viewModel::recenterSelectedPivot
-                )
+                StudioGlassSheetContainer(panelStyle = panelStyle) {
+                    GroupAndPivotSheet(
+                        selectedNode = selectedNode,
+                        multiSelectedCount = state.multiSelectedNodeIds.size,
+                        onGroupSelected = viewModel::groupSelectedNodes,
+                        onUngroupSelected = viewModel::ungroupSelectedNode,
+                        onRecenterPivot = viewModel::recenterSelectedPivot
+                    )
+                }
             }
         }
         EditorModalSheet.PHYSICS -> {
             ModalBottomSheet(
                 onDismissRequest = { viewModel.closeModal() },
                 sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-                containerColor = PanelNearBlack
+                containerColor = Color.Transparent,
+                dragHandle = null
             ) {
-                PhysicsToolSheet(
-                    selectedNode = selectedNode,
-                    onUpdatePhysics = viewModel::updateSelectedPhysics,
-                    onBakePhysics = viewModel::bakePhysicsSimulationToTimeline,
-                    onBakeRagdoll = { viewModel.bakeRagdollForSelectedCharacter() },
-                    onAddCloth = viewModel::addClothPresetNode,
-                    onUpdateClothWind = viewModel::updateSelectedClothWind
-                )
+                StudioGlassSheetContainer(panelStyle = panelStyle) {
+                    PhysicsToolSheet(
+                        selectedNode = selectedNode,
+                        onUpdatePhysics = viewModel::updateSelectedPhysics,
+                        onBakePhysics = viewModel::bakePhysicsSimulationToTimeline,
+                        onBakeRagdoll = { viewModel.bakeRagdollForSelectedCharacter() },
+                        onAddCloth = viewModel::addClothPresetNode,
+                        onUpdateClothWind = viewModel::updateSelectedClothWind
+                    )
+                }
             }
         }
         EditorModalSheet.MODIFIERS_GEO -> {
             ModalBottomSheet(
                 onDismissRequest = { viewModel.closeModal() },
                 sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-                containerColor = PanelNearBlack
+                containerColor = Color.Transparent,
+                dragHandle = null
             ) {
-                ModifiersAndGeoNodesSheet(
-                    selectedNode = selectedNode,
-                    onApplyModifier = viewModel::applyMeshModifierToSelected,
-                    onJoinMeshes = viewModel::joinSelectedStaticMeshes,
-                    onSpawnLathe = viewModel::spawnProceduralLathe,
-                    onSpawnTree = viewModel::spawnProceduralTree,
-                    onSpawnOrganic = viewModel::spawnOrganicBlob,
-                    onSpawnTube = viewModel::spawnCurveTubePreset,
-                    onSpawnParticles = { preset -> viewModel.spawnParticleEffect(preset) },
-                    onSpawnStoryGenerator = viewModel::spawnStoryGenerator
-                )
+                StudioGlassSheetContainer(panelStyle = panelStyle) {
+                    ModifiersAndGeoNodesSheet(
+                        selectedNode = selectedNode,
+                        onApplyModifier = viewModel::applyMeshModifierToSelected,
+                        onJoinMeshes = viewModel::joinSelectedStaticMeshes,
+                        onSpawnLathe = viewModel::spawnProceduralLathe,
+                        onSpawnTree = viewModel::spawnProceduralTree,
+                        onSpawnOrganic = viewModel::spawnOrganicBlob,
+                        onSpawnTube = viewModel::spawnCurveTubePreset,
+                        onSpawnParticles = { preset -> viewModel.spawnParticleEffect(preset) },
+                        onSpawnStoryGenerator = viewModel::spawnStoryGenerator
+                    )
+                }
             }
         }
         EditorModalSheet.PYTHON_SCRIPT -> {
             ModalBottomSheet(
                 onDismissRequest = { viewModel.closeModal() },
                 sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-                containerColor = PanelNearBlack
+                containerColor = Color.Transparent,
+                dragHandle = null
             ) {
-                PythonScriptStudioSheet(
-                    isRunning = state.isScriptRunning,
-                    logs = state.lastScriptLogs,
-                    error = state.lastScriptError,
-                    stats = state.lastScriptStats,
-                    onRunScript = viewModel::runDraftRigScript,
-                    onClearConsole = viewModel::clearScriptConsole,
-                    onShowMessage = viewModel::showToastMessage
-                )
+                StudioGlassSheetContainer(panelStyle = panelStyle) {
+                    PythonScriptStudioSheet(
+                        isRunning = state.isScriptRunning,
+                        logs = state.lastScriptLogs,
+                        error = state.lastScriptError,
+                        stats = state.lastScriptStats,
+                        onRunScript = viewModel::runDraftRigScript,
+                        onClearConsole = viewModel::clearScriptConsole,
+                        onShowMessage = viewModel::showToastMessage
+                    )
+                }
             }
         }
         EditorModalSheet.EXPORT -> {
@@ -1656,7 +1746,8 @@ fun EditorScreen(
                 onUpdateProSettings = viewModel::updateExportProSettings,
                 onStartExport = viewModel::startExport,
                 onCancelExport = viewModel::cancelExport,
-                onDismiss = viewModel::closeModal
+                onDismiss = viewModel::closeModal,
+                panelStyle = panelStyle
             )
         }
         EditorModalSheet.BLENDER_GUIDE, EditorModalSheet.NONE -> Unit
@@ -1697,7 +1788,8 @@ private fun DockedLeftStudioRail(
 ) {
     StudioGlassSurface(
         panelStyle = panelStyle,
-        shape = RoundedCornerShape(0.dp),
+        shape = RectangleShape,
+        showBorder = false,
         modifier = Modifier
             .width(railWidth)
             .fillMaxHeight()
@@ -2330,7 +2422,7 @@ private fun ViewportFpsBadge(fpsProvider: () -> Int) {
 private fun ViewportGestureHintOverlay(
     hintProvider: () -> String?,
     hasBottomDrawer: Boolean,
-    selectedNode: SceneNode?,
+    evaluatedTransform: Transform3D?,
     activeDragAxis: GizmoAxisHit,
     transformTool: TransformTool,
     modifier: Modifier = Modifier
@@ -2349,8 +2441,8 @@ private fun ViewportGestureHintOverlay(
             GizmoAxisHit.ROOT_RING, GizmoAxisHit.EYE_LOOK_AT -> KeyframeAmber
             GizmoAxisHit.NONE -> ElectricIndigo
         }
-        val liveReadout: String? = if (selectedNode != null && activeDragAxis != GizmoAxisHit.NONE) {
-            val tr = selectedNode.transform
+        val liveReadout: String? = if (evaluatedTransform != null && activeDragAxis != GizmoAxisHit.NONE) {
+            val tr = evaluatedTransform
             when (transformTool) {
                 TransformTool.MOVE -> when (activeDragAxis) {
                     GizmoAxisHit.X -> String.format(Locale.US, "%+.2f m", tr.position.x)

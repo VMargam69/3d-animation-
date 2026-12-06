@@ -174,7 +174,6 @@ fun ActionControlSheet(
     Column(
         modifier = modifier
             .fillMaxSize()
-            .background(ControlBg)
             .navigationBarsPadding()
             .testTag("action_control_sheet")
     ) {
@@ -584,7 +583,7 @@ fun ActionControlSheet(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .background(ControlBg)
+                .background(Color.White.copy(alpha = 0.04f))
                 .padding(horizontal = 14.dp, vertical = 10.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {

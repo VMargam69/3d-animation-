@@ -66,9 +66,11 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.example.engine.animation.AnimationEvaluator
 import com.example.engine.model.BackdropPreset
 import com.example.engine.model.CameraData
 import com.example.engine.model.CameraShakePreset
@@ -169,27 +171,44 @@ fun StudioInspectorPanel(
     onAddCameraCutAtCurrentFrame: (cameraNodeId: String, blendFrames: Int) -> Unit = { _, _ -> },
     onRemoveCameraCut: (cutId: String) -> Unit = {},
     onAddCinematicCamera: () -> Unit = onAddCamera,
-    panelStyle: PanelStyle = PanelStyle.GLASS,
+    onBeginTransformUndo: () -> Unit = {},
+    panelStyle: PanelStyle = PanelStyle.SOLID,
     isPortraitDocked: Boolean = false,
     isCompactHeight: Boolean = false,
     onToggleCompactHeight: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val selectedNode = state.scene.nodes.firstOrNull { it.id == state.selectedNodeId }
-    val panelShape = if (isPortraitDocked) {
-        RoundedCornerShape(topStart = 18.dp, topEnd = 18.dp)
-    } else {
-        RoundedCornerShape(topStart = 14.dp, bottomStart = 14.dp)
+    val evaluatedTransform = remember(state.scene, selectedNode?.id) {
+        if (selectedNode == null) {
+            null
+        } else {
+            AnimationEvaluator.evaluate(state.scene, state.scene.timeline.currentFrame)
+                .nodeStates[selectedNode.id]?.transform ?: selectedNode.transform
+        }
     }
 
     StudioGlassSurface(
         panelStyle = panelStyle,
-        shape = panelShape,
+        shape = RectangleShape,
+        showBorder = false,
         modifier = modifier
             .fillMaxHeight()
             .testTag("studio_inspector_panel")
     ) {
-        Column(modifier = Modifier.fillMaxWidth()) {
+        Row(modifier = Modifier.fillMaxHeight().fillMaxWidth()) {
+            if (!isPortraitDocked) {
+                Box(
+                    modifier = Modifier
+                        .width(1.dp)
+                        .fillMaxHeight()
+                        .background(HairlineBorder)
+                )
+            }
+            Column(modifier = Modifier.weight(1f).fillMaxHeight()) {
+                if (isPortraitDocked) {
+                    HorizontalDivider(color = HairlineBorder, thickness = 1.dp)
+                }
             if (isPortraitDocked) {
                 Box(
                     modifier = Modifier
@@ -315,6 +334,8 @@ fun StudioInspectorPanel(
                     )
                     InspectorTab.TRANSFORM -> TransformInspectorContent(
                         node = selectedNode,
+                        evaluatedTransform = evaluatedTransform,
+                        onBeginTransformUndo = onBeginTransformUndo,
                         onUpdateTransform = onUpdateTransform,
                         onDuplicate = onDuplicateSelected,
                         onDelete = onDeleteSelected
@@ -380,6 +401,7 @@ fun StudioInspectorPanel(
                     )
                 }
             }
+        }
         }
     }
 }
@@ -552,6 +574,8 @@ private fun OutlinerInspectorContent(
 @Composable
 private fun TransformInspectorContent(
     node: SceneNode?,
+    evaluatedTransform: Transform3D?,
+    onBeginTransformUndo: () -> Unit,
     onUpdateTransform: (Transform3D) -> Unit,
     onDuplicate: () -> Unit,
     onDelete: () -> Unit
@@ -560,16 +584,26 @@ private fun TransformInspectorContent(
         Text("Tap any 3D object in the viewport to edit its X, Y, Z transform.", style = MaterialTheme.typography.bodySmall, color = TextSecondary)
         return
     }
-    val tr = node.transform
+    val tr = evaluatedTransform ?: node.transform
+    var sliderUndoStarted by remember(node.id) { mutableStateOf(false) }
+    fun applySliderChange(next: Transform3D) {
+        if (!sliderUndoStarted) {
+            onBeginTransformUndo()
+            sliderUndoStarted = true
+        }
+        onUpdateTransform(next)
+    }
+    val finishSliderGesture: () -> Unit = { sliderUndoStarted = false }
+
     Text("Position (Meters)", style = MaterialTheme.typography.labelLarge, color = TextPrimary)
-    AxisSliderRow("X", tr.position.x, -8f..8f, { onUpdateTransform(tr.copy(position = tr.position.copy(x = it))) }, defaultValue = 0f)
-    AxisSliderRow("Y", tr.position.y, -4f..8f, { onUpdateTransform(tr.copy(position = tr.position.copy(y = it))) }, defaultValue = 0f)
-    AxisSliderRow("Z", tr.position.z, -8f..8f, { onUpdateTransform(tr.copy(position = tr.position.copy(z = it))) }, defaultValue = 0f)
+    AxisSliderRow("X", tr.position.x, -8f..8f, { applySliderChange(tr.copy(position = tr.position.copy(x = it))) }, defaultValue = 0f, onValueChangeFinished = finishSliderGesture)
+    AxisSliderRow("Y", tr.position.y, -4f..8f, { applySliderChange(tr.copy(position = tr.position.copy(y = it))) }, defaultValue = 0f, onValueChangeFinished = finishSliderGesture)
+    AxisSliderRow("Z", tr.position.z, -8f..8f, { applySliderChange(tr.copy(position = tr.position.copy(z = it))) }, defaultValue = 0f, onValueChangeFinished = finishSliderGesture)
 
     Text("Rotation (Degrees)", style = MaterialTheme.typography.labelLarge, color = TextPrimary)
-    AxisSliderRow("X", tr.rotation.x, -180f..180f, { onUpdateTransform(tr.copy(rotation = tr.rotation.copy(x = it))) }, unit = "°", defaultValue = 0f)
-    AxisSliderRow("Y", tr.rotation.y, -180f..180f, { onUpdateTransform(tr.copy(rotation = tr.rotation.copy(y = it))) }, unit = "°", defaultValue = 0f)
-    AxisSliderRow("Z", tr.rotation.z, -180f..180f, { onUpdateTransform(tr.copy(rotation = tr.rotation.copy(z = it))) }, unit = "°", defaultValue = 0f)
+    AxisSliderRow("X", tr.rotation.x, -180f..180f, { applySliderChange(tr.copy(rotation = tr.rotation.copy(x = it))) }, unit = "°", defaultValue = 0f, onValueChangeFinished = finishSliderGesture)
+    AxisSliderRow("Y", tr.rotation.y, -180f..180f, { applySliderChange(tr.copy(rotation = tr.rotation.copy(y = it))) }, unit = "°", defaultValue = 0f, onValueChangeFinished = finishSliderGesture)
+    AxisSliderRow("Z", tr.rotation.z, -180f..180f, { applySliderChange(tr.copy(rotation = tr.rotation.copy(z = it))) }, unit = "°", defaultValue = 0f, onValueChangeFinished = finishSliderGesture)
 
     Text("Scale", style = MaterialTheme.typography.labelLarge, color = TextPrimary)
     val avgScale = ((tr.scale.x + tr.scale.y + tr.scale.z) / 3f).coerceIn(0.05f, 25f)
@@ -579,7 +613,7 @@ private fun TransformInspectorContent(
         0.05f..25f,
         { nextUniform ->
             val ratio = (nextUniform / avgScale.coerceAtLeast(0.01f)).coerceIn(0.02f, 50f)
-            onUpdateTransform(
+            applySliderChange(
                 tr.copy(
                     scale = Vec3(
                         (tr.scale.x * ratio).coerceIn(0.01f, 100f),
@@ -590,15 +624,19 @@ private fun TransformInspectorContent(
             )
         },
         axisColor = ElectricIndigo,
-        defaultValue = 1f
+        defaultValue = 1f,
+        onValueChangeFinished = finishSliderGesture
     )
-    AxisSliderRow("X", tr.scale.x, 0.05f..25f, { onUpdateTransform(tr.copy(scale = tr.scale.copy(x = it))) }, defaultValue = 1f)
-    AxisSliderRow("Y", tr.scale.y, 0.05f..25f, { onUpdateTransform(tr.copy(scale = tr.scale.copy(y = it))) }, defaultValue = 1f)
-    AxisSliderRow("Z", tr.scale.z, 0.05f..25f, { onUpdateTransform(tr.copy(scale = tr.scale.copy(z = it))) }, defaultValue = 1f)
+    AxisSliderRow("X", tr.scale.x, 0.05f..25f, { applySliderChange(tr.copy(scale = tr.scale.copy(x = it))) }, defaultValue = 1f, onValueChangeFinished = finishSliderGesture)
+    AxisSliderRow("Y", tr.scale.y, 0.05f..25f, { applySliderChange(tr.copy(scale = tr.scale.copy(y = it))) }, defaultValue = 1f, onValueChangeFinished = finishSliderGesture)
+    AxisSliderRow("Z", tr.scale.z, 0.05f..25f, { applySliderChange(tr.copy(scale = tr.scale.copy(z = it))) }, defaultValue = 1f, onValueChangeFinished = finishSliderGesture)
 
     Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
         OutlinedButton(
-            onClick = { onUpdateTransform(Transform3D()) },
+            onClick = {
+                onBeginTransformUndo()
+                onUpdateTransform(Transform3D())
+            },
             modifier = Modifier.weight(1f),
             border = BorderStroke(1.dp, HairlineBorder)
         ) { Text("Reset", color = StudioCyan) }
