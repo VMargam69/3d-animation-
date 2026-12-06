@@ -761,7 +761,8 @@ data class BoneNode(
     val parentId: String? = null,
     val localOffset: Vec3 = Vec3.ZERO, // Offset from parent head (or root origin)
     val length: Float = 0.45f,
-    val poseRotation: Vec3 = Vec3.ZERO // Local Euler XYZ rotation in degrees
+    val poseRotation: Vec3 = Vec3.ZERO, // Local Euler XYZ rotation in degrees
+    val tailOffset: Vec3? = null // Optional explicit 3D tail direction vector for multi-species rigs
 )
 
 data class SkeletonData(
@@ -776,7 +777,24 @@ data class SkeletonData(
     }
 
     fun boneTailLocalOffset(bone: BoneNode): Vec3 =
-        if (bone.id in DOWNWARD_BONES) Vec3(0f, -bone.length, 0f) else Vec3(0f, bone.length, 0f)
+        bone.tailOffset ?: if (bone.id in DOWNWARD_BONES) Vec3(0f, -bone.length, 0f) else Vec3(0f, bone.length, 0f)
+
+    /**
+     * Resolves a bone by exact ID, case-insensitive ID, exact Name, or case-insensitive Name
+     * (also tolerant of spaces/underscores so "RightHand", "right_hand", and "Right Hand" all match).
+     */
+    fun findBone(nameOrId: String): BoneNode? {
+        val raw = nameOrId.trim()
+        if (raw.isEmpty()) return null
+        bones.firstOrNull { it.id == raw }?.let { return it }
+        bones.firstOrNull { it.id.equals(raw, ignoreCase = true) }?.let { return it }
+        bones.firstOrNull { it.name.equals(raw, ignoreCase = true) }?.let { return it }
+        val norm = raw.lowercase().replace("_", "").replace(" ", "").replace("-", "")
+        return bones.firstOrNull {
+            it.id.lowercase().replace("_", "").replace(" ", "").replace("-", "") == norm ||
+                it.name.lowercase().replace("_", "").replace(" ", "").replace("-", "") == norm
+        }
+    }
 
     fun computeWorldJointPositions(poseOverrides: Map<String, Vec3> = emptyMap()): Map<String, Pair<Vec3, Vec3>> {
         val worldMatrices = computeBoneWorldMatrices(poseOverrides)
@@ -832,6 +850,9 @@ data class SkeletonData(
         }
         return palette
     }
+
+    fun computeDualQuatPalette(poseOverrides: Map<String, Vec3> = emptyMap()): FloatArray =
+        NativeMathBridge.packDualQuatPalette(computeSkinningPalette(poseOverrides), MAX_BONES)
 }
 
 data class LightData(
@@ -897,7 +918,12 @@ data class SceneNode(
     val lightBeam: LightBeamData? = null,
     val ambientParticles: AmbientParticleData? = null,
     val proceduralMotion: ProceduralMotionConfig = ProceduralMotionConfig(),
-    val cullDistance: Float = 0f
+    val cullDistance: Float = 0f,
+    val attachedToNodeId: String? = null,
+    val attachedBoneName: String? = null,
+    val socketOffsetPos: Vec3 = Vec3.ZERO,
+    val socketOffsetRot: Vec3 = Vec3.ZERO,
+    val useDualQuaternionSkinning: Boolean = true
 )
 
 data class Keyframe(

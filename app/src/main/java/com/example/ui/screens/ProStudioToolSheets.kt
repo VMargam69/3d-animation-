@@ -80,6 +80,7 @@ import com.example.engine.scripting.DpyApiRegistry
 import com.example.engine.scripting.DraftRigScriptTemplates
 import com.example.engine.model.AudioTrackData
 import com.example.engine.model.ChromaKeyMode
+import com.example.engine.animation.AutoRigEngine
 import com.example.engine.model.DeformMode
 import com.example.engine.model.LathePreset
 import com.example.engine.model.MediaPlaneData
@@ -918,7 +919,8 @@ fun PythonScriptStudioSheet(
     stats: String?,
     onRunScript: (String) -> Unit,
     onClearConsole: () -> Unit,
-    onShowMessage: (String) -> Unit = {}
+    onShowMessage: (String) -> Unit = {},
+    selectedNode: SceneNode? = null
 ) {
     var scriptCode by remember { mutableStateOf(DraftRigScriptTemplates.ALL.first().code) }
     var activeTemplateId by remember { mutableStateOf<String?>(DraftRigScriptTemplates.ALL.first().id) }
@@ -976,6 +978,39 @@ fun PythonScriptStudioSheet(
             Icon(Icons.Rounded.ContentCopy, contentDescription = "Copy AI Prompt Helper", tint = StudioCyan)
             Spacer(Modifier.width(8.dp))
             Text("Copy AI Prompt Helper (Gemini / ChatGPT)", color = StudioCyan)
+        }
+
+        OutlinedButton(
+            onClick = {
+                val boneMapText = if (selectedNode != null) {
+                    AutoRigEngine.buildBoneMapForAi(selectedNode)
+                } else {
+                    "No object selected. Select a rigged character or mesh in DraftRig 3D first, then copy its bone map."
+                }
+                val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                cm?.setPrimaryClip(
+                    ClipData.newPlainText(
+                        "DraftRig Bone Map for AI",
+                        boneMapText
+                    )
+                )
+                val boneCount = selectedNode?.skeleton?.bones?.size ?: 0
+                if (selectedNode != null && boneCount > 0) {
+                    onShowMessage("Copied Bone Map for '${selectedNode.name}' ($boneCount bones)!")
+                } else {
+                    onShowMessage("Copied Bone Map note — select a rigged character for full bone list")
+                }
+            },
+            border = BorderStroke(1.dp, ElectricIndigo.copy(alpha = 0.7f)),
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(48.dp)
+                .testTag("python_copy_bone_map_button")
+        ) {
+            Icon(Icons.Rounded.AccessibilityNew, contentDescription = "Copy Bone Map for AI", tint = ElectricIndigo)
+            Spacer(Modifier.width(8.dp))
+            val boneBadge = selectedNode?.skeleton?.bones?.size?.takeIf { it > 0 }?.let { " ($it bones)" } ?: ""
+            Text("Copy Bone Map for AI$boneBadge", color = TextPrimary)
         }
 
         Text(

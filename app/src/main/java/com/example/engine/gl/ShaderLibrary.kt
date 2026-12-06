@@ -544,6 +544,30 @@ void main() {
         vec3 sn = mat3(skinMat) * localNorm;
         float sl = length(sn);
         localNorm = (sl > 0.0001) ? (sn / sl) : localNorm;
+    } else if (uUseSkinning == 2) {
+        ivec4 jIdx = clamp(ivec4(aJointIndices), ivec4(0), ivec4(31));
+        vec4 w = aJointWeights;
+        float wSum = w.x + w.y + w.z + w.w;
+        w = (wSum > 0.0001) ? (w / wSum) : vec4(1.0, 0.0, 0.0, 0.0);
+        vec4 r0 = uBoneMatrices[jIdx.x][0]; vec4 d0 = uBoneMatrices[jIdx.x][1];
+        vec4 r1 = uBoneMatrices[jIdx.y][0]; vec4 d1 = uBoneMatrices[jIdx.y][1];
+        vec4 r2 = uBoneMatrices[jIdx.z][0]; vec4 d2 = uBoneMatrices[jIdx.z][1];
+        vec4 r3 = uBoneMatrices[jIdx.w][0]; vec4 d3 = uBoneMatrices[jIdx.w][1];
+        if (dot(r0, r1) < 0.0) { r1 = -r1; d1 = -d1; }
+        if (dot(r0, r2) < 0.0) { r2 = -r2; d2 = -d2; }
+        if (dot(r0, r3) < 0.0) { r3 = -r3; d3 = -d3; }
+        vec4 br = r0 * w.x + r1 * w.y + r2 * w.z + r3 * w.w;
+        vec4 bd = d0 * w.x + d1 * w.y + d2 * w.z + d3 * w.w;
+        float rLen = max(length(br), 0.0001);
+        vec4 qr = br / rLen;
+        vec4 qd = bd / rLen;
+        vec3 p = localPos.xyz;
+        vec3 pRot = p + 2.0 * cross(qr.xyz, cross(qr.xyz, p) + qr.w * p);
+        vec3 pTr = 2.0 * (qr.w * qd.xyz - qd.w * qr.xyz + cross(qr.xyz, qd.xyz));
+        localPos = vec4(pRot + pTr, 1.0);
+        vec3 nRot = localNorm + 2.0 * cross(qr.xyz, cross(qr.xyz, localNorm) + qr.w * localNorm);
+        float nl = length(nRot);
+        localNorm = (nl > 0.0001) ? (nRot / nl) : localNorm;
     }
     vec4 worldPos = uModel * localPos;
     vec3 worldNorm = normalize(uNormalMatrix * localNorm);
@@ -603,6 +627,27 @@ void main() {
             skinMat = uBoneMatrices[clamp(jIdx.x, 0, 31)];
         }
         localPos = skinMat * localPos;
+    } else if (uUseSkinning == 2) {
+        ivec4 jIdx = clamp(ivec4(aJointIndices), ivec4(0), ivec4(31));
+        vec4 w = aJointWeights;
+        float wSum = w.x + w.y + w.z + w.w;
+        w = (wSum > 0.0001) ? (w / wSum) : vec4(1.0, 0.0, 0.0, 0.0);
+        vec4 r0 = uBoneMatrices[jIdx.x][0]; vec4 d0 = uBoneMatrices[jIdx.x][1];
+        vec4 r1 = uBoneMatrices[jIdx.y][0]; vec4 d1 = uBoneMatrices[jIdx.y][1];
+        vec4 r2 = uBoneMatrices[jIdx.z][0]; vec4 d2 = uBoneMatrices[jIdx.z][1];
+        vec4 r3 = uBoneMatrices[jIdx.w][0]; vec4 d3 = uBoneMatrices[jIdx.w][1];
+        if (dot(r0, r1) < 0.0) { r1 = -r1; d1 = -d1; }
+        if (dot(r0, r2) < 0.0) { r2 = -r2; d2 = -d2; }
+        if (dot(r0, r3) < 0.0) { r3 = -r3; d3 = -d3; }
+        vec4 br = r0 * w.x + r1 * w.y + r2 * w.z + r3 * w.w;
+        vec4 bd = d0 * w.x + d1 * w.y + d2 * w.z + d3 * w.w;
+        float rLen = max(length(br), 0.0001);
+        vec4 qr = br / rLen;
+        vec4 qd = bd / rLen;
+        vec3 p = localPos.xyz;
+        vec3 pRot = p + 2.0 * cross(qr.xyz, cross(qr.xyz, p) + qr.w * p);
+        vec3 pTr = 2.0 * (qr.w * qd.xyz - qd.w * qr.xyz + cross(qr.xyz, qd.xyz));
+        localPos = vec4(pRot + pTr, 1.0);
     }
     gl_Position = uLightSpaceMatrix * uModel * localPos;
 }
@@ -684,6 +729,30 @@ void main() {
         vec3 skinnedN = mat3(skinMat) * localNorm;
         float sLen = length(skinnedN);
         localNorm = (sLen > 0.0001) ? (skinnedN / sLen) : localNorm;
+    } else if (uUseSkinning == 2) {
+        ivec4 jIdx = clamp(ivec4(aJointIndices), ivec4(0), ivec4(31));
+        vec4 w = aJointWeights;
+        float wSum = w.x + w.y + w.z + w.w;
+        w = (wSum > 0.0001) ? (w / wSum) : vec4(1.0, 0.0, 0.0, 0.0);
+        vec4 r0 = uBoneMatrices[jIdx.x][0]; vec4 d0 = uBoneMatrices[jIdx.x][1];
+        vec4 r1 = uBoneMatrices[jIdx.y][0]; vec4 d1 = uBoneMatrices[jIdx.y][1];
+        vec4 r2 = uBoneMatrices[jIdx.z][0]; vec4 d2 = uBoneMatrices[jIdx.z][1];
+        vec4 r3 = uBoneMatrices[jIdx.w][0]; vec4 d3 = uBoneMatrices[jIdx.w][1];
+        if (dot(r0, r1) < 0.0) { r1 = -r1; d1 = -d1; }
+        if (dot(r0, r2) < 0.0) { r2 = -r2; d2 = -d2; }
+        if (dot(r0, r3) < 0.0) { r3 = -r3; d3 = -d3; }
+        vec4 br = r0 * w.x + r1 * w.y + r2 * w.z + r3 * w.w;
+        vec4 bd = d0 * w.x + d1 * w.y + d2 * w.z + d3 * w.w;
+        float rLen = max(length(br), 0.0001);
+        vec4 qr = br / rLen;
+        vec4 qd = bd / rLen;
+        vec3 p = localPos.xyz;
+        vec3 pRot = p + 2.0 * cross(qr.xyz, cross(qr.xyz, p) + qr.w * p);
+        vec3 pTr = 2.0 * (qr.w * qd.xyz - qd.w * qr.xyz + cross(qr.xyz, qd.xyz));
+        localPos = vec4(pRot + pTr, 1.0);
+        vec3 nRot = localNorm + 2.0 * cross(qr.xyz, cross(qr.xyz, localNorm) + qr.w * localNorm);
+        float sLen = length(nRot);
+        localNorm = (sLen > 0.0001) ? (nRot / sLen) : localNorm;
     }
 
     vec4 worldPos = uModel * localPos;

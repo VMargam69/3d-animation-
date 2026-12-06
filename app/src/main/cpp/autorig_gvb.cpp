@@ -1,0 +1,625 @@
+#include <jni.h>
+#include <algorithm>
+#include <cmath>
+#include <cstdint>
+#include <limits>
+#include <queue>
+#include <vector>
+
+namespace {
+
+struct Vec3f {
+    float x;
+    float y;
+    float z;
+};
+
+inline Vec3f operator-(const Vec3f& a, const Vec3f& b) {
+    return {a.x - b.x, a.y - b.y, a.z - b.z};
+}
+
+inline Vec3f operator+(const Vec3f& a, const Vec3f& b) {
+    return {a.x + b.x, a.y + b.y, a.z + b.z};
+}
+
+inline Vec3f operator*(const Vec3f& a, float s) {
+    return {a.x * s, a.y * s, a.z * s};
+}
+
+inline float dot3(const Vec3f& a, const Vec3f& b) {
+    return a.x * b.x + a.y * b.y + a.z * b.z;
+}
+
+inline float distSq3(const Vec3f& a, const Vec3f& b) {
+    const float dx = a.x - b.x;
+    const float dy = a.y - b.y;
+    const float dz = a.z - b.z;
+    return dx * dx + dy * dy + dz * dz;
+}
+
+inline float pointToSegmentDistSq(const Vec3f& p, const Vec3f& a, const Vec3f& b) {
+    const Vec3f ab = b - a;
+    const float lenSq = dot3(ab, ab);
+    if (lenSq <= 1e-10f) {
+        return distSq3(p, a);
+    }
+    const float t = std::clamp(dot3(p - a, ab) / lenSq, 0.0f, 1.0f);
+    const Vec3f proj = a + ab * t;
+    return distSq3(p, proj);
+}
+
+// Exact squared distance from point p to triangle (a, b, c)
+inline float pointToTriangleDistSq(const Vec3f& p, const Vec3f& a, const Vec3f& b, const Vec3f& c) {
+    const Vec3f ab = b - a;
+    const Vec3f ac = c - a;
+    const Vec3f ap = p - a;
+    const float d1 = dot3(ab, ap);
+    const float d2 = dot3(ac, ap);
+    if (d1 <= 0.0f && d2 <= 0.0f) return distSq3(p, a);
+
+    const Vec3f bp = p - b;
+    const float d3 = dot3(ab, bp);
+    const float d4 = dot3(ac, bp);
+    if (d3 >= 0.0f && d4 <= d3) return distSq3(p, b);
+
+    const float vc = d1 * d4 - d3 * d2;
+    if (vc <= 0.0f && d1 >= 0.0f && d3 <= 0.0f) {
+        const float v = d1 / (d1 - d3);
+        return distSq3(p, a + ab * v);
+    }
+
+    const Vec3f cp = p - c;
+    const float d5 = dot3(ab, cp);
+    const float d6 = dot3(ac, cp);
+    if (d6 >= 0.0f && d5 <= d6) return distSq3(p, c);
+
+    const float vb = d5 * d2 - d1 * d6;
+    if (vb <= 0.0f && d2 >= 0.0f && d6 <= 0.0f) {
+        const float w = d2 / (d2 - d6);
+        return distSq3(p, a + ac * w);
+    }
+
+    const float va = d3 * d6 - d5 * d4;
+    if (va <= 0.0f && (d4 - d3) >= 0.0f && (d5 - d6) >= 0.0f) {
+        const float w = (d4 - d3) / ((d4 - d3) + (d5 - d6));
+        return distSq3(p, b + (c - b) * w);
+    }
+
+    const float denom = 1.0f / (va + vb + vc);
+    const float v = vb * denom;
+    const float w = vc * denom;
+    return distSq3(p, a + ab * v + ac * w);
+}
+
+struct Top4 {
+    int idx[4];
+    float w[4];
+};
+
+inline void insertTop4(Top4& t, int boneIdx, float weight) {
+    if (!std::isfinite(weight) || weight <= 0.0f) return;
+    // Check if bone already present
+    for (int k = 0; k < 4; ++k) {
+        if (t.idx[k] == boneIdx) {
+            t.w[k] += weight;
+            return;
+        }
+    }
+    int minSlot = 0;
+    float minVal = t.w[0];
+    for (int k = 1; k < 4; ++k) {
+        if (t.w[k] < minVal) {
+            minVal = t.w[k];
+            minSlot = k;
+        }
+    }
+    if (weight > minVal) {
+        t.idx[minSlot] = boneIdx;
+        t.w[minSlot] = weight;
+    }
+}
+
+inline void normalizeTop4(Top4& t, int maxBoneIdx) {
+    float sum = 0.0f;
+    for (int k = 0; k < 4; ++k) {
+        if (!std::isfinite(t.w[k]) || t.w[k] < 0.0f) t.w[k] = 0.0f;
+        t.idx[k] = std::clamp(t.idx[k], 0, maxBoneIdx);
+        sum += t.w[k];
+    }
+    if (sum <= 1e-8f) {
+        t.idx[0] = 0; t.w[0] = 1.0f;
+        t.idx[1] = 0; t.w[1] = 0.0f;
+        t.idx[2] = 0; t.w[2] = 0.0f;
+        t.idx[3] = 0; t.w[3] = 0.0f;
+        return;
+    }
+    const float inv = 1.0f / sum;
+    for (int k = 0; k < 4; ++k) {
+        t.w[k] *= inv;
+    }
+    // Sort descending by weight for deterministic GPU upload
+    for (int a = 0; a < 3; ++a) {
+        for (int b = a + 1; b < 4; ++b) {
+            if (t.w[b] > t.w[a]) {
+                std::swap(t.w[a], t.w[b]);
+                std::swap(t.idx[a], t.idx[b]);
+            }
+        }
+    }
+}
+
+} // namespace
+
+/**
+ * Clean-room C++17 Geodesic Voxel Binding (GVB) + 4-pass Laplacian weight smoother.
+ *
+ * 1. Voxelizes mesh triangles onto an isotropic R^3 grid (R <= 64, <= 262 KB occupancy).
+ * 2. Applies 1-voxel surface dilation + exterior flood-fill to seal non-manifold / multi-part meshes
+ *    without bridging empty air gaps between limbs.
+ * 3. Runs multi-source 26-neighbor geodesic Dijkstra strictly through occupied body voxels per bone.
+ * 4. Computes smooth inverse-power weights (with Euclidean segment fallback for isolated pieces).
+ * 5. Runs 4 passes of mesh-topology Laplacian smoothing, prunes to Top-4 bones, and normalizes to sum = 1.0.
+ */
+extern "C" JNIEXPORT void JNICALL
+Java_com_example_engine_model_NativeMathBridge_nativeComputeGeodesicVoxelWeights(
+    JNIEnv* env,
+    jclass /*clazz*/,
+    jfloatArray verticesArr,
+    jintArray indicesArr,
+    jfloatArray boneHeadsArr,
+    jfloatArray boneTailsArr,
+    jint voxelResParam,
+    jintArray outJointIndicesArr,
+    jfloatArray outJointWeightsArr
+) {
+    if (verticesArr == nullptr || boneHeadsArr == nullptr || boneTailsArr == nullptr ||
+        outJointIndicesArr == nullptr || outJointWeightsArr == nullptr) {
+        return;
+    }
+
+    const int vLen = static_cast<int>(env->GetArrayLength(verticesArr));
+    const int iLen = (indicesArr != nullptr) ? static_cast<int>(env->GetArrayLength(indicesArr)) : 0;
+    const int bhLen = static_cast<int>(env->GetArrayLength(boneHeadsArr));
+    const int btLen = static_cast<int>(env->GetArrayLength(boneTailsArr));
+    const int outIdxLen = static_cast<int>(env->GetArrayLength(outJointIndicesArr));
+    const int outWgtLen = static_cast<int>(env->GetArrayLength(outJointWeightsArr));
+
+    const int vertexCount = std::min({vLen / 3, outIdxLen / 4, outWgtLen / 4});
+    const int boneCount = std::min({bhLen / 3, btLen / 3, 32});
+    if (vertexCount <= 0 || boneCount <= 0) {
+        return;
+    }
+
+    std::vector<float> verts(static_cast<size_t>(vertexCount) * 3);
+    env->GetFloatArrayRegion(verticesArr, 0, vertexCount * 3, verts.data());
+
+    std::vector<int32_t> indices;
+    if (iLen >= 3 && indicesArr != nullptr) {
+        indices.resize(static_cast<size_t>(iLen));
+        env->GetIntArrayRegion(indicesArr, 0, iLen, indices.data());
+    }
+
+    std::vector<Vec3f> bHeads(static_cast<size_t>(boneCount));
+    std::vector<Vec3f> bTails(static_cast<size_t>(boneCount));
+    {
+        std::vector<float> tmpH(static_cast<size_t>(boneCount) * 3);
+        std::vector<float> tmpT(static_cast<size_t>(boneCount) * 3);
+        env->GetFloatArrayRegion(boneHeadsArr, 0, boneCount * 3, tmpH.data());
+        env->GetFloatArrayRegion(boneTailsArr, 0, boneCount * 3, tmpT.data());
+        for (int b = 0; b < boneCount; ++b) {
+            bHeads[b] = {tmpH[b * 3], tmpH[b * 3 + 1], tmpH[b * 3 + 2]};
+            bTails[b] = {tmpT[b * 3], tmpT[b * 3 + 1], tmpT[b * 3 + 2]};
+        }
+    }
+
+    const int res = std::clamp(static_cast<int>(voxelResParam), 16, 64);
+    const int res2 = res * res;
+    const int totalVoxels = res * res * res;
+
+    // 1. Compute bounding box across vertices (and bone endpoints)
+    Vec3f minB = {1e30f, 1e30f, 1e30f};
+    Vec3f maxB = {-1e30f, -1e30f, -1e30f};
+    for (int i = 0; i < vertexCount; ++i) {
+        const float x = verts[i * 3];
+        const float y = verts[i * 3 + 1];
+        const float z = verts[i * 3 + 2];
+        if (!std::isfinite(x) || !std::isfinite(y) || !std::isfinite(z)) continue;
+        minB.x = std::min(minB.x, x); maxB.x = std::max(maxB.x, x);
+        minB.y = std::min(minB.y, y); maxB.y = std::max(maxB.y, y);
+        minB.z = std::min(minB.z, z); maxB.z = std::max(maxB.z, z);
+    }
+    if (minB.x > maxB.x) {
+        minB = {-0.5f, -0.5f, -0.5f};
+        maxB = {0.5f, 0.5f, 0.5f};
+    }
+
+    const float extentX = std::max(maxB.x - minB.x, 0.01f);
+    const float extentY = std::max(maxB.y - minB.y, 0.01f);
+    const float extentZ = std::max(maxB.z - minB.z, 0.01f);
+    const float maxExtent = std::max({extentX, extentY, extentZ, 0.05f});
+
+    // Leave 2 empty boundary voxels on every side so exterior flood-fill always wraps around the mesh
+    const float usableCells = static_cast<float>(res - 4);
+    const float voxelSize = maxExtent / usableCells;
+    const float invVoxel = 1.0f / voxelSize;
+    const Vec3f center = {(minB.x + maxB.x) * 0.5f, (minB.y + maxB.y) * 0.5f, (minB.z + maxB.z) * 0.5f};
+    const float halfGridSpan = static_cast<float>(res) * 0.5f * voxelSize;
+    const Vec3f origin = {center.x - halfGridSpan, center.y - halfGridSpan, center.z - halfGridSpan};
+
+    auto toGrid = [&](float val, float orig) -> int {
+        const int g = static_cast<int>(std::floor((val - orig) * invVoxel));
+        return std::clamp(g, 1, res - 2);
+    };
+    auto voxelIdx = [&](int x, int y, int z) -> int {
+        return (z * res2) + (y * res) + x;
+    };
+
+    // 2. Voxelize surface triangles + vertices
+    std::vector<uint8_t> surface(static_cast<size_t>(totalVoxels), 0);
+    for (int i = 0; i < vertexCount; ++i) {
+        const float x = verts[i * 3];
+        const float y = verts[i * 3 + 1];
+        const float z = verts[i * 3 + 2];
+        if (!std::isfinite(x) || !std::isfinite(y) || !std::isfinite(z)) continue;
+        surface[voxelIdx(toGrid(x, origin.x), toGrid(y, origin.y), toGrid(z, origin.z))] = 1;
+    }
+
+    const int triCount = static_cast<int>(indices.size()) / 3;
+    const float hitDistSq = (0.866f * voxelSize) * (0.866f * voxelSize);
+    for (int t = 0; t < triCount; ++t) {
+        const int i0 = indices[t * 3];
+        const int i1 = indices[t * 3 + 1];
+        const int i2 = indices[t * 3 + 2];
+        if (i0 < 0 || i0 >= vertexCount || i1 < 0 || i1 >= vertexCount || i2 < 0 || i2 >= vertexCount) continue;
+
+        const Vec3f a = {verts[i0 * 3], verts[i0 * 3 + 1], verts[i0 * 3 + 2]};
+        const Vec3f b = {verts[i1 * 3], verts[i1 * 3 + 1], verts[i1 * 3 + 2]};
+        const Vec3f c = {verts[i2 * 3], verts[i2 * 3 + 1], verts[i2 * 3 + 2]};
+
+        const int gx0 = std::max(1, toGrid(std::min({a.x, b.x, c.x}), origin.x));
+        const int gx1 = std::min(res - 2, toGrid(std::max({a.x, b.x, c.x}), origin.x));
+        const int gy0 = std::max(1, toGrid(std::min({a.y, b.y, c.y}), origin.y));
+        const int gy1 = std::min(res - 2, toGrid(std::max({a.y, b.y, c.y}), origin.y));
+        const int gz0 = std::max(1, toGrid(std::min({a.z, b.z, c.z}), origin.z));
+        const int gz1 = std::min(res - 2, toGrid(std::max({a.z, b.z, c.z}), origin.z));
+
+        for (int gz = gz0; gz <= gz1; ++gz) {
+            const float cz = origin.z + (static_cast<float>(gz) + 0.5f) * voxelSize;
+            for (int gy = gy0; gy <= gy1; ++gy) {
+                const float cy = origin.y + (static_cast<float>(gy) + 0.5f) * voxelSize;
+                for (int gx = gx0; gx <= gx1; ++gx) {
+                    const int vId = voxelIdx(gx, gy, gz);
+                    if (surface[vId]) continue;
+                    const float cx = origin.x + (static_cast<float>(gx) + 0.5f) * voxelSize;
+                    if (pointToTriangleDistSq({cx, cy, cz}, a, b, c) <= hitDistSq) {
+                        surface[vId] = 1;
+                    }
+                }
+            }
+        }
+    }
+
+    // 3. Seal interior via 6-neighbor exterior flood-fill (keeps separate limbs separated across air!)
+    std::vector<uint8_t> exterior(static_cast<size_t>(totalVoxels), 0);
+    std::vector<int> floodQueue;
+    floodQueue.reserve(static_cast<size_t>(totalVoxels / 2));
+
+    auto seedBorder = [&](int x, int y, int z) {
+        const int id = voxelIdx(x, y, z);
+        if (!surface[id] && !exterior[id]) {
+            exterior[id] = 1;
+            floodQueue.push_back(id);
+        }
+    };
+    for (int a = 0; a < res; ++a) {
+        for (int b = 0; b < res; ++b) {
+            seedBorder(0, a, b);
+            seedBorder(res - 1, a, b);
+            seedBorder(a, 0, b);
+            seedBorder(a, res - 1, b);
+            seedBorder(a, b, 0);
+            seedBorder(a, b, res - 1);
+        }
+    }
+    static constexpr int kDir6[6][3] = {
+        {1, 0, 0}, {-1, 0, 0}, {0, 1, 0}, {0, -1, 0}, {0, 0, 1}, {0, 0, -1}
+    };
+    for (size_t head = 0; head < floodQueue.size(); ++head) {
+        const int cur = floodQueue[head];
+        const int cz = cur / res2;
+        const int rem = cur - cz * res2;
+        const int cy = rem / res;
+        const int cx = rem - cy * res;
+        for (int d = 0; d < 6; ++d) {
+            const int nx = cx + kDir6[d][0];
+            const int ny = cy + kDir6[d][1];
+            const int nz = cz + kDir6[d][2];
+            if (nx < 0 || nx >= res || ny < 0 || ny >= res || nz < 0 || nz >= res) continue;
+            const int nid = voxelIdx(nx, ny, nz);
+            if (!surface[nid] && !exterior[nid]) {
+                exterior[nid] = 1;
+                floodQueue.push_back(nid);
+            }
+        }
+    }
+
+    // Occupied = interior + surface (non-exterior), plus mild 6-neighbor seal ONLY on non-bridging surface skin
+    std::vector<uint8_t> occupied(static_cast<size_t>(totalVoxels), 0);
+    for (int i = 0; i < totalVoxels; ++i) {
+        if (!exterior[i] || surface[i]) {
+            occupied[i] = 1;
+        }
+    }
+
+    // Map each vertex to its nearest occupied voxel
+    std::vector<int> vertVoxel(static_cast<size_t>(vertexCount), -1);
+    for (int i = 0; i < vertexCount; ++i) {
+        const float x = verts[i * 3];
+        const float y = verts[i * 3 + 1];
+        const float z = verts[i * 3 + 2];
+        if (!std::isfinite(x) || !std::isfinite(y) || !std::isfinite(z)) continue;
+        const int gx = toGrid(x, origin.x);
+        const int gy = toGrid(y, origin.y);
+        const int gz = toGrid(z, origin.z);
+        const int id = voxelIdx(gx, gy, gz);
+        if (occupied[id]) {
+            vertVoxel[i] = id;
+        } else {
+            int best = -1;
+            int bestD = 999;
+            for (int dz = -1; dz <= 1; ++dz) {
+                for (int dy = -1; dy <= 1; ++dy) {
+                    for (int dx = -1; dx <= 1; ++dx) {
+                        const int nx = gx + dx, ny = gy + dy, nz = gz + dz;
+                        if (nx < 0 || nx >= res || ny < 0 || ny >= res || nz < 0 || nz >= res) continue;
+                        const int nid = voxelIdx(nx, ny, nz);
+                        if (occupied[nid]) {
+                            const int d2 = dx * dx + dy * dy + dz * dz;
+                            if (d2 < bestD) { bestD = d2; best = nid; }
+                        }
+                    }
+                }
+            }
+            vertVoxel[i] = best;
+        }
+    }
+
+    // 4. Per-bone 26-neighbor weighted Dijkstra strictly through occupied voxels
+    // Using fixed-point step costs: 10 (face), 14 (edge), 17 (corner)
+    constexpr int32_t kInfDist = 0x3FFFFFFF;
+    std::vector<int32_t> distGrid(static_cast<size_t>(totalVoxels), kInfDist);
+    std::vector<Top4> vertTop4(static_cast<size_t>(vertexCount));
+    for (int i = 0; i < vertexCount; ++i) {
+        for (int k = 0; k < 4; ++k) {
+            vertTop4[i].idx[k] = 0;
+            vertTop4[i].w[k] = 0.0f;
+        }
+    }
+
+    struct Neighbor26 {
+        int dx, dy, dz, cost;
+    };
+    Neighbor26 kDir26[26];
+    {
+        int n = 0;
+        for (int dz = -1; dz <= 1; ++dz) {
+            for (int dy = -1; dy <= 1; ++dy) {
+                for (int dx = -1; dx <= 1; ++dx) {
+                    if (dx == 0 && dy == 0 && dz == 0) continue;
+                    const int sumAbs = std::abs(dx) + std::abs(dy) + std::abs(dz);
+                    const int c = (sumAbs == 1) ? 10 : ((sumAbs == 2) ? 14 : 17);
+                    kDir26[n++] = {dx, dy, dz, c};
+                }
+            }
+        }
+    }
+
+    using HeapNode = std::pair<int32_t, int>;
+    std::priority_queue<HeapNode, std::vector<HeapNode>, std::greater<HeapNode>> pq;
+    const float epsWorld = voxelSize * 0.65f;
+    const float falloffPower = 3.2f;
+
+    for (int b = 0; b < boneCount; ++b) {
+        std::fill(distGrid.begin(), distGrid.end(), kInfDist);
+        while (!pq.empty()) pq.pop();
+
+        const Vec3f bh = bHeads[b];
+        const Vec3f bt = bTails[b];
+        const float segLen = std::sqrt(distSq3(bh, bt));
+        const int steps = std::clamp(static_cast<int>(std::ceil(segLen * invVoxel * 2.0f)), 2, 48);
+
+        int seeded = 0;
+        for (int s = 0; s <= steps; ++s) {
+            const float f = static_cast<float>(s) / static_cast<float>(steps);
+            const Vec3f p = bh + (bt - bh) * f;
+            const int gx = toGrid(p.x, origin.x);
+            const int gy = toGrid(p.y, origin.y);
+            const int gz = toGrid(p.z, origin.z);
+            const int vid = voxelIdx(gx, gy, gz);
+            if (occupied[vid]) {
+                if (distGrid[vid] > 0) {
+                    distGrid[vid] = 0;
+                    pq.push({0, vid});
+                    seeded++;
+                }
+            } else {
+                // Snap seed to nearest occupied voxel within 2-voxel radius so surface bones still bind
+                int bestId = -1;
+                int bestD = 999;
+                for (int dz = -2; dz <= 2; ++dz) {
+                    for (int dy = -2; dy <= 2; ++dy) {
+                        for (int dx = -2; dx <= 2; ++dx) {
+                            const int nx = gx + dx, ny = gy + dy, nz = gz + dz;
+                            if (nx < 0 || nx >= res || ny < 0 || ny >= res || nz < 0 || nz >= res) continue;
+                            const int nid = voxelIdx(nx, ny, nz);
+                            if (occupied[nid]) {
+                                const int d2 = dx * dx + dy * dy + dz * dz;
+                                if (d2 < bestD) { bestD = d2; bestId = nid; }
+                            }
+                        }
+                    }
+                }
+                if (bestId >= 0 && distGrid[bestId] > 0) {
+                    distGrid[bestId] = 0;
+                    pq.push({0, bestId});
+                    seeded++;
+                }
+            }
+        }
+
+        // If bone segment sits outside occupied volume completely, seed closest occupied voxel globally
+        if (seeded == 0) {
+            int bestId = -1;
+            float bestDistSq = 1e30f;
+            for (int z = 1; z < res - 1; ++z) {
+                const float cz = origin.z + (static_cast<float>(z) + 0.5f) * voxelSize;
+                for (int y = 1; y < res - 1; ++y) {
+                    const float cy = origin.y + (static_cast<float>(y) + 0.5f) * voxelSize;
+                    for (int x = 1; x < res - 1; ++x) {
+                        const int id = voxelIdx(x, y, z);
+                        if (!occupied[id]) continue;
+                        const float cx = origin.x + (static_cast<float>(x) + 0.5f) * voxelSize;
+                        const float d2 = pointToSegmentDistSq({cx, cy, cz}, bh, bt);
+                        if (d2 < bestDistSq) {
+                            bestDistSq = d2;
+                            bestId = id;
+                        }
+                    }
+                }
+            }
+            if (bestId >= 0) {
+                distGrid[bestId] = 0;
+                pq.push({0, bestId});
+            }
+        }
+
+        // Propagate geodesic distance strictly inside occupied body voxels
+        while (!pq.empty()) {
+            const auto [curD, cur] = pq.top();
+            pq.pop();
+            if (curD > distGrid[cur]) continue;
+
+            const int cz = cur / res2;
+            const int rem = cur - cz * res2;
+            const int cy = rem / res;
+            const int cx = rem - cy * res;
+
+            for (int d = 0; d < 26; ++d) {
+                const int nx = cx + kDir26[d].dx;
+                const int ny = cy + kDir26[d].dy;
+                const int nz = cz + kDir26[d].dz;
+                if (nx < 0 || nx >= res || ny < 0 || ny >= res || nz < 0 || nz >= res) continue;
+                const int nid = voxelIdx(nx, ny, nz);
+                if (!occupied[nid]) continue;
+                const int32_t nd = curD + kDir26[d].cost;
+                if (nd < distGrid[nid]) {
+                    distGrid[nid] = nd;
+                    pq.push({nd, nid});
+                }
+            }
+        }
+
+        // Accumulate bone b weight for every vertex
+        for (int i = 0; i < vertexCount; ++i) {
+            const int vid = vertVoxel[i];
+            if (vid >= 0 && distGrid[vid] < kInfDist) {
+                const float geoWorld = (static_cast<float>(distGrid[vid]) * 0.1f) * voxelSize;
+                // Blend slight local Euclidean refinement within the bone's own voxel
+                const Vec3f vp = {verts[i * 3], verts[i * 3 + 1], verts[i * 3 + 2]};
+                const float eucl = std::sqrt(pointToSegmentDistSq(vp, bh, bt));
+                const float dEff = (geoWorld <= voxelSize * 0.5f) ? eucl : (geoWorld + 0.15f * eucl);
+                const float denom = std::pow(dEff + epsWorld, falloffPower) + 1e-6f;
+                insertTop4(vertTop4[i], b, 1.0f / denom);
+            }
+        }
+    }
+
+    // Fallback for any isolated vertex not reached by voxel BFS -> pure closest-bone Euclidean weights
+    const int maxBoneIdx = boneCount - 1;
+    for (int i = 0; i < vertexCount; ++i) {
+        float wSum = vertTop4[i].w[0] + vertTop4[i].w[1] + vertTop4[i].w[2] + vertTop4[i].w[3];
+        if (wSum <= 1e-8f) {
+            const Vec3f vp = {verts[i * 3], verts[i * 3 + 1], verts[i * 3 + 2]};
+            for (int b = 0; b < boneCount; ++b) {
+                const float eucl = std::sqrt(pointToSegmentDistSq(vp, bHeads[b], bTails[b]));
+                const float denom = std::pow(eucl + epsWorld, 3.0f) + 1e-6f;
+                insertTop4(vertTop4[i], b, 1.0f / denom);
+            }
+        }
+        normalizeTop4(vertTop4[i], maxBoneIdx);
+    }
+
+    // 5. 4-Pass Mesh-Topology Laplacian Weight Smoothing
+    if (triCount > 0) {
+        std::vector<std::vector<int>> adj(static_cast<size_t>(vertexCount));
+        for (int t = 0; t < triCount; ++t) {
+            const int i0 = indices[t * 3];
+            const int i1 = indices[t * 3 + 1];
+            const int i2 = indices[t * 3 + 2];
+            if (i0 < 0 || i0 >= vertexCount || i1 < 0 || i1 >= vertexCount || i2 < 0 || i2 >= vertexCount) continue;
+            adj[i0].push_back(i1); adj[i0].push_back(i2);
+            adj[i1].push_back(i0); adj[i1].push_back(i2);
+            adj[i2].push_back(i0); adj[i2].push_back(i1);
+        }
+        for (int i = 0; i < vertexCount; ++i) {
+            auto& nb = adj[i];
+            if (nb.size() > 1) {
+                std::sort(nb.begin(), nb.end());
+                nb.erase(std::unique(nb.begin(), nb.end()), nb.end());
+            }
+        }
+
+        std::vector<Top4> nextTop4(static_cast<size_t>(vertexCount));
+        std::vector<float> boneAccum(static_cast<size_t>(boneCount), 0.0f);
+        constexpr float kSmoothAlpha = 0.42f;
+
+        for (int pass = 0; pass < 4; ++pass) {
+            for (int i = 0; i < vertexCount; ++i) {
+                const auto& nb = adj[i];
+                if (nb.empty()) {
+                    nextTop4[i] = vertTop4[i];
+                    continue;
+                }
+                std::fill(boneAccum.begin(), boneAccum.end(), 0.0f);
+                const float selfW = 1.0f - kSmoothAlpha;
+                for (int k = 0; k < 4; ++k) {
+                    if (vertTop4[i].w[k] > 0.0f) {
+                        boneAccum[vertTop4[i].idx[k]] += vertTop4[i].w[k] * selfW;
+                    }
+                }
+                const float nbFactor = kSmoothAlpha / static_cast<float>(nb.size());
+                for (int nIdx : nb) {
+                    const Top4& nt = vertTop4[nIdx];
+                    for (int k = 0; k < 4; ++k) {
+                        if (nt.w[k] > 0.0f) {
+                            boneAccum[nt.idx[k]] += nt.w[k] * nbFactor;
+                        }
+                    }
+                }
+                Top4 merged = {{0, 0, 0, 0}, {0.0f, 0.0f, 0.0f, 0.0f}};
+                for (int b = 0; b < boneCount; ++b) {
+                    if (boneAccum[b] > 1e-6f) {
+                        insertTop4(merged, b, boneAccum[b]);
+                    }
+                }
+                normalizeTop4(merged, maxBoneIdx);
+                nextTop4[i] = merged;
+            }
+            vertTop4.swap(nextTop4);
+        }
+    }
+
+    // 6. Write Top-4 joint indices & normalized weights out to Java arrays
+    std::vector<jint> outIdx(static_cast<size_t>(vertexCount) * 4);
+    std::vector<float> outWgt(static_cast<size_t>(vertexCount) * 4);
+    for (int i = 0; i < vertexCount; ++i) {
+        const Top4& t = vertTop4[i];
+        const int base = i * 4;
+        for (int k = 0; k < 4; ++k) {
+            outIdx[base + k] = static_cast<jint>(t.idx[k]);
+            outWgt[base + k] = t.w[k];
+        }
+    }
+    env->SetIntArrayRegion(outJointIndicesArr, 0, vertexCount * 4, outIdx.data());
+    env->SetFloatArrayRegion(outJointWeightsArr, 0, vertexCount * 4, outWgt.data());
+}

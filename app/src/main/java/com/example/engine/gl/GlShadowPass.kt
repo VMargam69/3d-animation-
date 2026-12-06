@@ -20,7 +20,12 @@ internal interface ShadowDrawCallbacks {
     fun uploadInstanceMatrices(matrices: List<FloatArray>): Int
     fun getOrUploadGpuMesh(cacheKey: String, mesh: MeshData): GpuMeshHandle
     fun drawVaoInstanced(gpuMesh: GpuMeshHandle, instanceCount: Int)
-    fun getOrComputeSkinningPalette(cacheKey: String, skeleton: SkeletonData, bonePose: Map<String, Vec3>): FloatArray
+    fun getOrComputeSkinningPalette(
+        cacheKey: String,
+        skeleton: SkeletonData,
+        bonePose: Map<String, Vec3>,
+        useDualQuaternion: Boolean = false
+    ): FloatArray
 }
 
 /**
@@ -359,9 +364,10 @@ internal class GlShadowPass {
                 GLES30.glUniformMatrix4fv(uShadowModel, 1, false, entry.state.worldMatrix, 0)
                 val skel = entry.node.skeleton
                 val useSkinning = skel != null && skel.bones.isNotEmpty()
-                GLES30.glUniform1i(uShadowUseSkinning, if (useSkinning) 1 else 0)
+                val useDqs = useSkinning && entry.node.useDualQuaternionSkinning
+                GLES30.glUniform1i(uShadowUseSkinning, if (!useSkinning) 0 else if (useDqs) 2 else 1)
                 if (useSkinning) {
-                    val palette = callbacks.getOrComputeSkinningPalette(entry.node.id, skel, entry.state.boneRotations)
+                    val palette = callbacks.getOrComputeSkinningPalette(entry.node.id, skel, entry.state.boneRotations, useDqs)
                     GLES30.glUniformMatrix4fv(uShadowBoneMatrices, SkeletonData.MAX_BONES, false, palette, 0)
                 }
                 val gpuMesh = callbacks.getOrUploadGpuMesh(entry.node.sharedMeshId ?: entry.node.id, entry.mesh)

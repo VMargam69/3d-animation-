@@ -1,5 +1,8 @@
 package com.example.engine.scripting
 
+import com.example.engine.animation.AutoRigEngine
+import com.example.engine.animation.AutoRigTemplate
+import com.example.engine.animation.CreatureMotionEngine
 import com.example.engine.animation.FullBodyAnimationCatalog
 import com.example.engine.animation.ModularActionEngine
 import com.example.engine.animation.ModularChannel
@@ -364,7 +367,10 @@ object DraftRigScriptEngine {
         "add_particles", "set_keyframe_easing", "animate_sway", "animate_spin", "animate_flicker",
         // Phase 3: Heightmap Terrain, Valley Carve, PCG Biome Scatter, Dynamic Weather, Cull Distance & Terrain-Follow (6 new; snap_to_terrain upgraded)
         "import_heightmap_terrain", "carve_terrain_path", "scatter_on_terrain",
-        "set_weather_preset", "set_cull_distance", "animate_terrain_follow"
+        "set_weather_preset", "set_cull_distance", "animate_terrain_follow",
+        // Phase 4A: Offline Auto-Rig (6 Species), AI Bone Control, Socket Attachment & Creature Motion (7 new; pose_bone upgraded)
+        "auto_rig_mesh", "list_bones", "reset_pose", "attach_to_bone",
+        "animate_bone_wave", "animate_wing_flap", "animate_quadruped_walk"
     )
 
     fun runScript(
@@ -396,7 +402,7 @@ object DraftRigScriptEngine {
         }
         val applied = applyCommands(scene, parsed)
         return applied.copy(
-            logs = exec.logs,
+            logs = exec.logs + applied.logs,
             elapsedMs = exec.elapsedMs,
             usedNativePocketPy = exec.usedNativePocketPy
         )
@@ -418,6 +424,7 @@ object DraftRigScriptEngine {
         val keyframes = scene.timeline.keyframes.toMutableList()
         val clips = scene.timeline.clips.toMutableList()
         val cameraCuts = scene.timeline.cameraCuts.toMutableList()
+        val commandLogs = mutableListOf<String>()
         var totalFrames = scene.timeline.totalFrames
         var fps = scene.timeline.fps
         var backdropPreset = scene.backdropPreset
@@ -1434,12 +1441,14 @@ object DraftRigScriptEngine {
                     }
 
                     "pose_bone" -> {
-                        val idx = findNodeIndex(j.optString("name", ""))
+                        val nodeKey = j.optString("name", "").ifBlank { j.optString("node_name", "") }
+                        val idx = findNodeIndex(nodeKey)
                         if (idx >= 0) {
                             val node = nodes[idx]
                             val skel = node.skeleton
                             if (skel != null && skel.bones.isNotEmpty()) {
-                                val boneId = normalizeBoneId(j.optString("bone", "head"), skel)
+                                val rawBone = j.optString("bone", "").ifBlank { j.optString("bone_name", "head") }
+                                val boneId = skel.findBone(rawBone)?.id ?: normalizeBoneId(rawBone, skel)
                                 val frame = j.optInt("frame", 0).coerceIn(0, 6000)
                                 val rot = Vec3(j.optFloat("rx", 0f), j.optFloat("ry", 0f), j.optFloat("rz", 0f))
                                 upsertVec3Keyframe(
@@ -3047,6 +3056,155 @@ object DraftRigScriptEngine {
                         }
                     }
 
+                    "auto_rig_mesh" -> {
+                        val meshKey = j.optString("mesh_name", "").ifBlank { j.optString("name", "") }
+                        val idx = findNodeIndex(meshKey)
+                        if (idx >= 0) {
+                            val node = nodes[idx]
+                            if (node.mesh != null) {
+                                val tmpl = AutoRigTemplate.fromString(j.optString("template", "HUMAN"))
+                                nodes[idx] = AutoRigEngine.autoRigNode(node, tmpl, voxelRes = 40)
+                                commandLogs += "Auto-rigged '${node.name}' as ${tmpl.label} (${nodes[idx].skeleton?.bones?.size ?: 0} bones, GVB + DQS)"
+                            }
+                        }
+                    }
+
+                    "list_bones" -> {
+                        val nodeKey = j.optString("node_name", "").ifBlank { j.optString("name", "") }
+                        val idx = findNodeIndex(nodeKey)
+                        if (idx >= 0) {
+                            val node = nodes[idx]
+                            val skel = node.skeleton
+                            if (skel != null && skel.bones.isNotEmpty()) {
+                                val summary = skel.bones.joinToString(", ") { it.name }
+                                commandLogs += "Bones of '${node.name}' (${skel.bones.size}): $summary"
+                            } else {
+                                commandLogs += "Node '${node.name}' has no skeleton."
+                            }
+                        }
+                    }
+
+                    "reset_pose" -> {
+                        val nodeKey = j.optString("node_name", "").ifBlank { j.optString("name", "") }
+                        val idx = findNodeIndex(nodeKey)
+                        if (idx >= 0) {
+                            val node = nodes[idx]
+                            val skel = node.skeleton
+                            if (skel != null && skel.bones.isNotEmpty()) {
+                                val frame = j.optInt("frame", 0).coerceIn(0, 6000)
+                                for (bone in skel.bones) {
+                                    upsertVec3Keyframe(
+                                        nodeId = node.id,
+                                        frame = frame,
+                                        property = KeyframeProperty.BONE_ROTATION,
+                                        value = Vec3.ZERO,
+                                        interp = InterpolationType.EASE_IN_OUT,
+                                        boneId = bone.id
+                                    )
+                                }
+                                if (frame == 0) {
+                                    nodes[idx] = node.copy(
+                                        skeleton = skel.copy(
+                                            bones = skel.bones.map { it.copy(poseRotation = Vec3.ZERO) }
+                                        )
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    "attach_to_bone" -> {
+                        val propIdx = findNodeIndex(j.optString("prop_name", ""))
+                        val charIdx = findNodeIndex(j.optString("char_name", ""))
+                        if (propIdx >= 0 && charIdx >= 0 && propIdx != charIdx) {
+                            val charNode = nodes[charIdx]
+                            val rawBone = j.optString("bone_name", "RightHand")
+                            val resolvedBone = charNode.skeleton?.findBone(rawBone)?.name ?: rawBone
+                            val offset = Vec3(
+                                j.optFloat("ox", 0f),
+                                j.optFloat("oy", 0f),
+                                j.optFloat("oz", 0f)
+                            )
+                            nodes[propIdx] = nodes[propIdx].copy(
+                                attachedToNodeId = charNode.id,
+                                attachedBoneName = resolvedBone,
+                                socketOffsetPos = offset
+                            )
+                        }
+                    }
+
+                    "animate_bone_wave" -> {
+                        val nodeKey = j.optString("node_name", "").ifBlank { j.optString("name", "") }
+                        val idx = findNodeIndex(nodeKey)
+                        if (idx >= 0) {
+                            val node = nodes[idx]
+                            val sf = j.optInt("start_frame", 0).coerceIn(0, 6000)
+                            val ef = j.optInt("end_frame", 90).coerceIn(sf + 2, 6000)
+                            if (ef > totalFrames) totalFrames = ef
+                            val generated = CreatureMotionEngine.animateBoneWave(
+                                node = node,
+                                bonePrefix = j.optString("bone_prefix", "Spine"),
+                                axis = j.optString("axis", "Y"),
+                                amplitudeDeg = j.optFloat("amplitude_deg", 18f),
+                                speed = j.optFloat("speed", 1.5f),
+                                phaseLag = j.optFloat("phase_lag", 0.6f),
+                                startFrame = sf,
+                                endFrame = ef,
+                                fps = fps
+                            )
+                            val merged = CreatureMotionEngine.mergeBoneKeyframes(keyframes, generated)
+                            keyframes.clear()
+                            keyframes.addAll(merged)
+                        }
+                    }
+
+                    "animate_wing_flap" -> {
+                        val nodeKey = j.optString("node_name", "").ifBlank { j.optString("name", "") }
+                        val idx = findNodeIndex(nodeKey)
+                        if (idx >= 0) {
+                            val node = nodes[idx]
+                            val sf = j.optInt("start_frame", 0).coerceIn(0, 6000)
+                            val ef = j.optInt("end_frame", 90).coerceIn(sf + 2, 6000)
+                            if (ef > totalFrames) totalFrames = ef
+                            val generated = CreatureMotionEngine.animateWingFlap(
+                                node = node,
+                                leftPrefix = j.optString("left_prefix", "L_Wing"),
+                                rightPrefix = j.optString("right_prefix", "R_Wing"),
+                                amplitudeDeg = j.optFloat("amplitude_deg", 35f),
+                                speed = j.optFloat("speed", 2.0f),
+                                startFrame = sf,
+                                endFrame = ef,
+                                fps = fps
+                            )
+                            val merged = CreatureMotionEngine.mergeBoneKeyframes(keyframes, generated)
+                            keyframes.clear()
+                            keyframes.addAll(merged)
+                        }
+                    }
+
+                    "animate_quadruped_walk" -> {
+                        val nodeKey = j.optString("node_name", "").ifBlank { j.optString("name", "") }
+                        val idx = findNodeIndex(nodeKey)
+                        if (idx >= 0) {
+                            val node = nodes[idx]
+                            val sf = j.optInt("start_frame", 0).coerceIn(0, 6000)
+                            val ef = j.optInt("end_frame", 90).coerceIn(sf + 2, 6000)
+                            if (ef > totalFrames) totalFrames = ef
+                            val generated = CreatureMotionEngine.animateQuadrupedWalk(
+                                node = node,
+                                speed = j.optFloat("speed", 1.0f),
+                                strideDeg = j.optFloat("stride_deg", 24f),
+                                bodyWeight = j.optFloat("body_weight", 0.5f),
+                                startFrame = sf,
+                                endFrame = ef,
+                                fps = fps
+                            )
+                            val merged = CreatureMotionEngine.mergeBoneKeyframes(keyframes, generated)
+                            keyframes.clear()
+                            keyframes.addAll(merged)
+                        }
+                    }
+
                     else -> {
                         throw IllegalArgumentException("Unsupported dpy command: '${cmd.op}'")
                     }
@@ -3081,7 +3239,8 @@ object DraftRigScriptEngine {
                 ok = true,
                 scene = updatedScene,
                 appliedOps = commands.size,
-                createdNodes = createdNodes
+                createdNodes = createdNodes,
+                logs = commandLogs
             )
         } catch (t: Throwable) {
             ScriptApplyResult(

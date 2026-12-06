@@ -83,12 +83,14 @@ add_library(
     draftrig_native
     SHARED
     draftrig_native.cpp
+    autorig_gvb.cpp
     draco_jni.cpp
     jolt_jni.cpp
     pocketpy_jni.cpp
 )
 
 set_source_files_properties(
+    autorig_gvb.cpp
     jolt_jni.cpp
     pocketpy_jni.cpp
     PROPERTIES

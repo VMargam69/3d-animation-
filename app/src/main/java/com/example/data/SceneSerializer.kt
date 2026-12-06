@@ -476,6 +476,7 @@ object SceneSerializer {
                         put("localOffset", vec3ToJson(b.localOffset))
                         put("length", safeDouble(b.length, 0.4))
                         put("poseRotation", vec3ToJson(b.poseRotation))
+                        b.tailOffset?.let { put("tailOffset", vec3ToJson(it)) }
                     })
                 }
             })
@@ -621,6 +622,11 @@ object SceneSerializer {
         if (node.cullDistance > 0f) {
             put("cullDistance", safeDouble(node.cullDistance, 0.0))
         }
+        if (node.attachedToNodeId != null) put("attachedToNodeId", node.attachedToNodeId)
+        if (node.attachedBoneName != null) put("attachedBoneName", node.attachedBoneName)
+        if (node.socketOffsetPos != Vec3.ZERO) put("socketOffsetPos", vec3ToJson(node.socketOffsetPos))
+        if (node.socketOffsetRot != Vec3.ZERO) put("socketOffsetRot", vec3ToJson(node.socketOffsetRot))
+        if (!node.useDualQuaternionSkinning) put("useDualQuaternionSkinning", false)
     }
 
     fun deserializeNode(o: JSONObject): SceneNode {
@@ -689,7 +695,8 @@ object SceneSerializer {
                     parentId = optNullableString(bo, "parentId"),
                     localOffset = jsonToVec3(bo.optJSONArray("localOffset"), Vec3.ZERO),
                     length = bo.optDouble("length", 0.4).toFloat(),
-                    poseRotation = jsonToVec3(bo.optJSONArray("poseRotation"), Vec3.ZERO)
+                    poseRotation = jsonToVec3(bo.optJSONArray("poseRotation"), Vec3.ZERO),
+                    tailOffset = bo.optJSONArray("tailOffset")?.let { jsonToVec3(it, Vec3.ZERO) }
                 )
             }
             SkeletonData(bones)
@@ -890,7 +897,12 @@ object SceneSerializer {
             lightBeam = lightBeam,
             ambientParticles = ambientParticles,
             proceduralMotion = proceduralMotion,
-            cullDistance = o.optDouble("cullDistance", 0.0).toFloat().coerceAtLeast(0f)
+            cullDistance = o.optDouble("cullDistance", 0.0).toFloat().coerceAtLeast(0f),
+            attachedToNodeId = optNullableString(o, "attachedToNodeId"),
+            attachedBoneName = optNullableString(o, "attachedBoneName"),
+            socketOffsetPos = jsonToVec3(o.optJSONArray("socketOffsetPos"), Vec3.ZERO),
+            socketOffsetRot = jsonToVec3(o.optJSONArray("socketOffsetRot"), Vec3.ZERO),
+            useDualQuaternionSkinning = o.optBoolean("useDualQuaternionSkinning", true)
         )
     }
 

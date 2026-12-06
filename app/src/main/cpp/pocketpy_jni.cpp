@@ -2700,6 +2700,134 @@ static bool dpy_animate_terrain_follow(int /*argc*/, py_StackRef argv) {
     return true;
 }
 
+static bool dpy_auto_rig_mesh(int /*argc*/, py_StackRef argv) {
+    std::string meshName, tmpl;
+    if (!readStringArg(py_arg(0), &meshName)) return false;
+    if (!readStringArg(py_arg(1), &tmpl)) return false;
+    std::ostringstream oss;
+    oss << "{\"op\":\"auto_rig_mesh\",\"mesh_name\":" << jsonQuoted(meshName)
+        << ",\"template\":" << jsonQuoted(tmpl) << "}";
+    if (!checkGuardsAndPush(activeCtx(), oss.str())) return false;
+    py_newnone(py_retval());
+    return true;
+}
+
+static bool dpy_list_bones(int /*argc*/, py_StackRef argv) {
+    std::string nodeName;
+    if (!readStringArg(py_arg(0), &nodeName)) return false;
+    std::ostringstream oss;
+    oss << "{\"op\":\"list_bones\",\"node_name\":" << jsonQuoted(nodeName) << "}";
+    if (!checkGuardsAndPush(activeCtx(), oss.str())) return false;
+    py_newnone(py_retval());
+    return true;
+}
+
+static bool dpy_reset_pose(int /*argc*/, py_StackRef argv) {
+    std::string nodeName;
+    int64_t frame = 0;
+    if (!readStringArg(py_arg(0), &nodeName)) return false;
+    if (!readIntArg(py_arg(1), &frame)) return false;
+    std::ostringstream oss;
+    oss << "{\"op\":\"reset_pose\",\"node_name\":" << jsonQuoted(nodeName)
+        << ",\"frame\":" << frame << "}";
+    if (!checkGuardsAndPush(activeCtx(), oss.str())) return false;
+    py_newnone(py_retval());
+    return true;
+}
+
+static bool dpy_attach_to_bone(int /*argc*/, py_StackRef argv) {
+    std::string propName, charName, boneName;
+    double ox = 0.0, oy = 0.0, oz = 0.0;
+    if (!readStringArg(py_arg(0), &propName)) return false;
+    if (!readStringArg(py_arg(1), &charName)) return false;
+    if (!readStringArg(py_arg(2), &boneName)) return false;
+    if (!readFloatArg(py_arg(3), &ox)) return false;
+    if (!readFloatArg(py_arg(4), &oy)) return false;
+    if (!readFloatArg(py_arg(5), &oz)) return false;
+    std::ostringstream oss;
+    oss << "{\"op\":\"attach_to_bone\",\"prop_name\":" << jsonQuoted(propName)
+        << ",\"char_name\":" << jsonQuoted(charName)
+        << ",\"bone_name\":" << jsonQuoted(boneName)
+        << ",\"ox\":" << jsonNum(ox)
+        << ",\"oy\":" << jsonNum(oy)
+        << ",\"oz\":" << jsonNum(oz) << "}";
+    if (!checkGuardsAndPush(activeCtx(), oss.str())) return false;
+    py_newnone(py_retval());
+    return true;
+}
+
+static bool dpy_animate_bone_wave(int /*argc*/, py_StackRef argv) {
+    std::string nodeName, bonePrefix, axis;
+    double amplitudeDeg = 18.0, speed = 1.5, phaseLag = 0.6;
+    int64_t startFrame = 0, endFrame = 90;
+    if (!readStringArg(py_arg(0), &nodeName)) return false;
+    if (!readStringArg(py_arg(1), &bonePrefix)) return false;
+    if (!readStringArg(py_arg(2), &axis)) return false;
+    if (!readFloatArg(py_arg(3), &amplitudeDeg)) return false;
+    if (!readFloatArg(py_arg(4), &speed)) return false;
+    if (!readFloatArg(py_arg(5), &phaseLag)) return false;
+    if (!readIntArg(py_arg(6), &startFrame)) return false;
+    if (!readIntArg(py_arg(7), &endFrame)) return false;
+    std::ostringstream oss;
+    oss << "{\"op\":\"animate_bone_wave\",\"node_name\":" << jsonQuoted(nodeName)
+        << ",\"bone_prefix\":" << jsonQuoted(bonePrefix)
+        << ",\"axis\":" << jsonQuoted(axis)
+        << ",\"amplitude_deg\":" << jsonNum(amplitudeDeg)
+        << ",\"speed\":" << jsonNum(speed)
+        << ",\"phase_lag\":" << jsonNum(phaseLag)
+        << ",\"start_frame\":" << startFrame
+        << ",\"end_frame\":" << endFrame << "}";
+    if (!checkGuardsAndPush(activeCtx(), oss.str())) return false;
+    py_newnone(py_retval());
+    return true;
+}
+
+static bool dpy_animate_wing_flap(int /*argc*/, py_StackRef argv) {
+    std::string nodeName, leftPrefix, rightPrefix;
+    double amplitudeDeg = 35.0, speed = 2.0;
+    int64_t startFrame = 0, endFrame = 90;
+    if (!readStringArg(py_arg(0), &nodeName)) return false;
+    if (!readStringArg(py_arg(1), &leftPrefix)) return false;
+    if (!readStringArg(py_arg(2), &rightPrefix)) return false;
+    if (!readFloatArg(py_arg(3), &amplitudeDeg)) return false;
+    if (!readFloatArg(py_arg(4), &speed)) return false;
+    if (!readIntArg(py_arg(5), &startFrame)) return false;
+    if (!readIntArg(py_arg(6), &endFrame)) return false;
+    std::ostringstream oss;
+    oss << "{\"op\":\"animate_wing_flap\",\"node_name\":" << jsonQuoted(nodeName)
+        << ",\"left_prefix\":" << jsonQuoted(leftPrefix)
+        << ",\"right_prefix\":" << jsonQuoted(rightPrefix)
+        << ",\"amplitude_deg\":" << jsonNum(amplitudeDeg)
+        << ",\"speed\":" << jsonNum(speed)
+        << ",\"start_frame\":" << startFrame
+        << ",\"end_frame\":" << endFrame << "}";
+    if (!checkGuardsAndPush(activeCtx(), oss.str())) return false;
+    py_newnone(py_retval());
+    return true;
+}
+
+static bool dpy_animate_quadruped_walk(int /*argc*/, py_StackRef argv) {
+    std::string nodeName;
+    double speed = 1.0, strideDeg = 24.0, bodyWeight = 0.5;
+    int64_t startFrame = 0, endFrame = 90;
+    if (!readStringArg(py_arg(0), &nodeName)) return false;
+    if (!readFloatArg(py_arg(1), &speed)) return false;
+    if (!readFloatArg(py_arg(2), &strideDeg)) return false;
+    if (!readFloatArg(py_arg(3), &bodyWeight)) return false;
+    if (!readIntArg(py_arg(4), &startFrame)) return false;
+    if (!readIntArg(py_arg(5), &endFrame)) return false;
+    std::ostringstream oss;
+    oss << "{\"op\":\"animate_quadruped_walk\",\"node_name\":" << jsonQuoted(nodeName)
+        << ",\"speed\":" << jsonNum(speed)
+        << ",\"stride_deg\":" << jsonNum(strideDeg)
+        << ",\"body_weight\":" << jsonNum(bodyWeight)
+        << ",\"start_frame\":" << startFrame
+        << ",\"end_frame\":" << endFrame << "}";
+    if (!checkGuardsAndPush(activeCtx(), oss.str())) return false;
+    py_newnone(py_retval());
+    return true;
+}
+
 void hardenSandboxAndRegisterDpy() {
     py_Callbacks* cb = py_callbacks();
     cb->importfile = sandboxImportFile;
@@ -2890,6 +3018,15 @@ void hardenSandboxAndRegisterDpy() {
     py_bind(dpy, "set_weather_preset(preset='SNOWY_ALPS', intensity=0.8)", dpy_set_weather_preset);
     py_bind(dpy, "set_cull_distance(layer_name='Scatter', max_distance=45.0)", dpy_set_cull_distance);
     py_bind(dpy, "animate_terrain_follow(object_name='', terrain_name='', start_x=-8.0, start_z=-8.0, end_x=8.0, end_z=8.0, start_frame=0, end_frame=90, align_slope=True)", dpy_animate_terrain_follow);
+
+    // Phase 4A: Offline Auto-Rig (6 Species), AI Bone Control, Socket Attachment & Creature Motion (7 new; pose_bone upgraded)
+    py_bind(dpy, "auto_rig_mesh(mesh_name='', template='HUMAN')", dpy_auto_rig_mesh);
+    py_bind(dpy, "list_bones(node_name='')", dpy_list_bones);
+    py_bind(dpy, "reset_pose(node_name='', frame=0)", dpy_reset_pose);
+    py_bind(dpy, "attach_to_bone(prop_name='', char_name='', bone_name='RightHand', ox=0.0, oy=0.0, oz=0.0)", dpy_attach_to_bone);
+    py_bind(dpy, "animate_bone_wave(node_name='', bone_prefix='Spine', axis='Y', amplitude_deg=18.0, speed=1.5, phase_lag=0.6, start_frame=0, end_frame=90)", dpy_animate_bone_wave);
+    py_bind(dpy, "animate_wing_flap(node_name='', left_prefix='L_Wing', right_prefix='R_Wing', amplitude_deg=35.0, speed=2.0, start_frame=0, end_frame=90)", dpy_animate_wing_flap);
+    py_bind(dpy, "animate_quadruped_walk(node_name='', speed=1.0, stride_deg=24.0, body_weight=0.5, start_frame=0, end_frame=90)", dpy_animate_quadruped_walk);
 
     // Expose `dpy` directly in __main__ globals as well as via `import dpy`
     py_setglobal(py_name("dpy"), dpy);

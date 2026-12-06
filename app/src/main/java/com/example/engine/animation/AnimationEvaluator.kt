@@ -516,8 +516,40 @@ object AnimationEvaluator {
             worldCache[node.id]?.let { return it }
             val local = localMatrixWithPivot(node)
             if (!visiting.add(node.id)) return local
+            val socketTarget = node.attachedToNodeId?.let { nodeMap[it] }
+            val socketBoneName = node.attachedBoneName
             val parent = node.parentId?.let { nodeMap[it] }
-            val world = if (parent != null && parent.id != node.id) {
+            val world = if (socketTarget != null && socketTarget.id != node.id && !socketBoneName.isNullOrBlank()) {
+                val targetWorld = worldMatrixOf(socketTarget)
+                val tr = (localTransforms[node.id] ?: node.transform)
+                val socketLocal = Transform3D(
+                    node.socketOffsetPos,
+                    node.socketOffsetRot,
+                    tr.scale
+                ).toMatrix()
+                val skel = socketTarget.skeleton
+                val matchedBone = skel?.findBone(socketBoneName)
+                if (skel != null && matchedBone != null) {
+                    val targetBones = boneWorldCache.getOrPut(socketTarget.id) {
+                        skel.computeBoneWorldMatrices(bonePoseMaps[socketTarget.id].orEmpty())
+                    }
+                    val boneMat = targetBones[matchedBone.id]
+                    if (boneMat != null) {
+                        multiplyMat4Into(targetWorld, boneMat, matA)
+                        val out = FloatArray(16)
+                        multiplyMat4Into(matA, socketLocal, out)
+                        out
+                    } else {
+                        val out = FloatArray(16)
+                        multiplyMat4Into(targetWorld, socketLocal, out)
+                        out
+                    }
+                } else {
+                    val out = FloatArray(16)
+                    multiplyMat4Into(targetWorld, socketLocal, out)
+                    out
+                }
+            } else if (parent != null && parent.id != node.id) {
                 val parentWorld = worldMatrixOf(parent)
                 val attachBoneId = node.parentBoneId
                 val skel = parent.skeleton
@@ -525,7 +557,8 @@ object AnimationEvaluator {
                     val parentBones = boneWorldCache.getOrPut(parent.id) {
                         skel.computeBoneWorldMatrices(bonePoseMaps[parent.id].orEmpty())
                     }
-                    val boneMat = parentBones[attachBoneId]
+                    val matchedParentBone = skel.findBone(attachBoneId)
+                    val boneMat = parentBones[attachBoneId] ?: matchedParentBone?.let { parentBones[it.id] }
                     if (boneMat != null) {
                         multiplyMat4Into(parentWorld, boneMat, matA)
                         val out = FloatArray(16)

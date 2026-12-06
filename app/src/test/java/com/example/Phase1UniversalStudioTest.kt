@@ -283,7 +283,7 @@ class Phase1UniversalStudioTest {
 
     @Test
     fun dpy123CommandsAreInSyncAndPocketPySignaturesFollowCrashGuardrails() {
-        assertEquals(138, DpyApiRegistry.allCommands.size)
+        assertEquals(145, DpyApiRegistry.allCommands.size)
         assertEquals(DpyApiRegistry.allCommands.map { it.op }.toSet(), DraftRigScriptEngine.SUPPORTED_OPS)
 
         // Verify all 15 new Phase 1 commands execute cleanly through JVM script engine

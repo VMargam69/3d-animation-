@@ -1069,8 +1069,10 @@ object NativePythonBridge {
                     .put("loop", boolArg(4, "loop", true))
             }
             "pose_bone" -> {
-                cmd.put("name", strArg(0, "name", ""))
-                    .put("bone", strArg(1, "bone", "head"))
+                val nVal = kw["name"] ?: kw["node_name"] ?: pos.getOrNull(0)
+                val bVal = kw["bone"] ?: kw["bone_name"] ?: pos.getOrNull(1)
+                cmd.put("name", if (nVal != null) formatPythonValue(nVal) else "")
+                    .put("bone", if (bVal != null) formatPythonValue(bVal) else "head")
                     .put("rx", numArg(2, "rx", 0.0))
                     .put("ry", numArg(3, "ry", 0.0))
                     .put("rz", numArg(4, "rz", 0.0))
@@ -1686,6 +1688,81 @@ object NativePythonBridge {
                     .put("start_frame", if (sf != null) toLong(sf, lineNo) else 0L)
                     .put("end_frame", if (ef != null) toLong(ef, lineNo) else 90L)
                     .put("align_slope", if (al != null) toBool(al) else true)
+            }
+            "auto_rig_mesh" -> {
+                val mVal = kw["mesh_name"] ?: kw["name"] ?: pos.getOrNull(0)
+                val tVal = kw["template"] ?: kw["species"] ?: pos.getOrNull(1)
+                cmd.put("mesh_name", if (mVal != null) formatPythonValue(mVal) else "")
+                    .put("template", if (tVal != null) formatPythonValue(tVal) else "HUMAN")
+            }
+            "list_bones" -> {
+                val nVal = kw["node_name"] ?: kw["name"] ?: pos.getOrNull(0)
+                cmd.put("node_name", if (nVal != null) formatPythonValue(nVal) else "")
+            }
+            "reset_pose" -> {
+                val nVal = kw["node_name"] ?: kw["name"] ?: pos.getOrNull(0)
+                val fVal = kw["frame"] ?: pos.getOrNull(1)
+                cmd.put("node_name", if (nVal != null) formatPythonValue(nVal) else "")
+                    .put("frame", if (fVal != null) toLong(fVal, lineNo) else 0L)
+            }
+            "attach_to_bone" -> {
+                val pVal = kw["prop_name"] ?: kw["prop"] ?: pos.getOrNull(0)
+                val cVal = kw["char_name"] ?: kw["target"] ?: pos.getOrNull(1)
+                val bVal = kw["bone_name"] ?: kw["bone"] ?: pos.getOrNull(2)
+                cmd.put("prop_name", if (pVal != null) formatPythonValue(pVal) else "")
+                    .put("char_name", if (cVal != null) formatPythonValue(cVal) else "")
+                    .put("bone_name", if (bVal != null) formatPythonValue(bVal) else "RightHand")
+                    .put("ox", numArg(3, "ox", 0.0))
+                    .put("oy", numArg(4, "oy", 0.0))
+                    .put("oz", numArg(5, "oz", 0.0))
+            }
+            "animate_bone_wave" -> {
+                val nVal = kw["node_name"] ?: kw["name"] ?: pos.getOrNull(0)
+                val bpVal = kw["bone_prefix"] ?: kw["prefix"] ?: pos.getOrNull(1)
+                val axVal = kw["axis"] ?: pos.getOrNull(2)
+                val ampVal = kw["amplitude_deg"] ?: kw["amplitude"] ?: pos.getOrNull(3)
+                val spdVal = kw["speed"] ?: pos.getOrNull(4)
+                val lagVal = kw["phase_lag"] ?: kw["lag"] ?: pos.getOrNull(5)
+                val sfVal = kw["start_frame"] ?: pos.getOrNull(6)
+                val efVal = kw["end_frame"] ?: pos.getOrNull(7)
+                cmd.put("node_name", if (nVal != null) formatPythonValue(nVal) else "")
+                    .put("bone_prefix", if (bpVal != null) formatPythonValue(bpVal) else "Spine")
+                    .put("axis", if (axVal != null) formatPythonValue(axVal) else "Y")
+                    .put("amplitude_deg", if (ampVal != null) toDouble(ampVal, lineNo) else 18.0)
+                    .put("speed", if (spdVal != null) toDouble(spdVal, lineNo) else 1.5)
+                    .put("phase_lag", if (lagVal != null) toDouble(lagVal, lineNo) else 0.6)
+                    .put("start_frame", if (sfVal != null) toLong(sfVal, lineNo) else 0L)
+                    .put("end_frame", if (efVal != null) toLong(efVal, lineNo) else 90L)
+            }
+            "animate_wing_flap" -> {
+                val nVal = kw["node_name"] ?: kw["name"] ?: pos.getOrNull(0)
+                val lVal = kw["left_prefix"] ?: pos.getOrNull(1)
+                val rVal = kw["right_prefix"] ?: pos.getOrNull(2)
+                val ampVal = kw["amplitude_deg"] ?: kw["amplitude"] ?: pos.getOrNull(3)
+                val spdVal = kw["speed"] ?: pos.getOrNull(4)
+                val sfVal = kw["start_frame"] ?: pos.getOrNull(5)
+                val efVal = kw["end_frame"] ?: pos.getOrNull(6)
+                cmd.put("node_name", if (nVal != null) formatPythonValue(nVal) else "")
+                    .put("left_prefix", if (lVal != null) formatPythonValue(lVal) else "L_Wing")
+                    .put("right_prefix", if (rVal != null) formatPythonValue(rVal) else "R_Wing")
+                    .put("amplitude_deg", if (ampVal != null) toDouble(ampVal, lineNo) else 35.0)
+                    .put("speed", if (spdVal != null) toDouble(spdVal, lineNo) else 2.0)
+                    .put("start_frame", if (sfVal != null) toLong(sfVal, lineNo) else 0L)
+                    .put("end_frame", if (efVal != null) toLong(efVal, lineNo) else 90L)
+            }
+            "animate_quadruped_walk" -> {
+                val nVal = kw["node_name"] ?: kw["name"] ?: pos.getOrNull(0)
+                val spdVal = kw["speed"] ?: pos.getOrNull(1)
+                val strVal = kw["stride_deg"] ?: kw["stride"] ?: pos.getOrNull(2)
+                val bwVal = kw["body_weight"] ?: kw["weight"] ?: pos.getOrNull(3)
+                val sfVal = kw["start_frame"] ?: pos.getOrNull(4)
+                val efVal = kw["end_frame"] ?: pos.getOrNull(5)
+                cmd.put("node_name", if (nVal != null) formatPythonValue(nVal) else "")
+                    .put("speed", if (spdVal != null) toDouble(spdVal, lineNo) else 1.0)
+                    .put("stride_deg", if (strVal != null) toDouble(strVal, lineNo) else 24.0)
+                    .put("body_weight", if (bwVal != null) toDouble(bwVal, lineNo) else 0.5)
+                    .put("start_frame", if (sfVal != null) toLong(sfVal, lineNo) else 0L)
+                    .put("end_frame", if (efVal != null) toLong(efVal, lineNo) else 90L)
             }
             else -> throw ScriptAbortException("AttributeError at line $lineNo: module 'dpy' has no function '$op'")
         }

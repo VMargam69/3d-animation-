@@ -635,6 +635,58 @@ fun EditorScreen(
                     )
                 }
 
+                // Phase 4A: Compact 1-Tap Multi-Angle Camera Chips (Front • Side • Top • Persp) — zero overlap with Top HUD / Right Stack / Bottom Pill
+                StudioGlassSurface(
+                    panelStyle = panelStyle,
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier
+                        .align(Alignment.TopStart)
+                        .then(topInsetModifier)
+                        .padding(
+                            top = if (compactRightStack) 46.dp else 52.dp,
+                            start = 8.dp
+                        )
+                        .testTag("editor_multi_angle_camera_chips")
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 4.dp, vertical = 3.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(2.dp)
+                    ) {
+                        val quickAngles = listOf(
+                            Triple("Front", CameraPreset.FRONT, "camera_chip_front"),
+                            Triple("Side", CameraPreset.RIGHT, "camera_chip_side"),
+                            Triple("Top", CameraPreset.TOP, "camera_chip_top"),
+                            Triple("Persp", CameraPreset.FREE, "camera_chip_persp")
+                        )
+                        quickAngles.forEach { (label, preset, tag) ->
+                            val isActive = state.scene.viewportCamera.preset == preset
+                            Surface(
+                                onClick = { viewModel.setCameraPreset(preset) },
+                                shape = RoundedCornerShape(7.dp),
+                                color = if (isActive) StudioCyan.copy(alpha = 0.24f) else Color.Transparent,
+                                border = if (isActive) BorderStroke(1.dp, StudioCyan.copy(alpha = 0.7f)) else null,
+                                modifier = Modifier
+                                    .height(26.dp)
+                                    .testTag(tag)
+                            ) {
+                                Box(
+                                    modifier = Modifier.padding(horizontal = 7.dp),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Text(
+                                        text = label,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = if (isActive) StudioCyan else TextSecondary,
+                                        maxLines = 1,
+                                        softWrap = false
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+
                 // Clean Right-Edge Utility Mini-Stack (Zen Fullscreen, Inspector, Quick Add +, Camera Views)
                 Column(
                     modifier = Modifier
@@ -1330,6 +1382,14 @@ fun EditorScreen(
             },
             onSnapToTerrain = { viewModel.snapSelectedNodeToTerrain(alignSlope = false) },
             onSetCullDistance = { dist -> viewModel.setSelectedNodeCullDistance(dist) },
+            onFitAutoRig = viewModel::fitAutoRigSkeleton,
+            onBindSkinGvb = { viewModel.bindSelectedSkinGvb() },
+            onToggleDualQuaternion = viewModel::setSelectedDualQuaternionSkinning,
+            onAttachToBone = viewModel::attachSelectedToBone,
+            onDetachFromBone = viewModel::detachSelectedFromBone,
+            onApplyBoneWave = viewModel::applyCreatureBoneWave,
+            onApplyWingFlap = viewModel::applyCreatureWingFlap,
+            onApplyQuadrupedWalk = viewModel::applyCreatureQuadrupedWalk,
             panelStyle = panelStyle,
             isPortraitDocked = isPortraitDocked,
             isCompactHeight = compactPortraitPanel,
@@ -1895,7 +1955,8 @@ fun EditorScreen(
                         stats = state.lastScriptStats,
                         onRunScript = viewModel::runDraftRigScript,
                         onClearConsole = viewModel::clearScriptConsole,
-                        onShowMessage = viewModel::showToastMessage
+                        onShowMessage = viewModel::showToastMessage,
+                        selectedNode = state.scene.nodes.firstOrNull { it.id == state.selectedNodeId }
                     )
                 }
             }

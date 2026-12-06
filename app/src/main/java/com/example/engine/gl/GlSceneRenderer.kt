@@ -329,8 +329,9 @@ class GlSceneRenderer : GLSurfaceView.Renderer {
         override fun getOrComputeSkinningPalette(
             cacheKey: String,
             skeleton: SkeletonData,
-            bonePose: Map<String, Vec3>
-        ): FloatArray = this@GlSceneRenderer.getOrComputeSkinningPalette(cacheKey, skeleton, bonePose)
+            bonePose: Map<String, Vec3>,
+            useDualQuaternion: Boolean
+        ): FloatArray = this@GlSceneRenderer.getOrComputeSkinningPalette(cacheKey, skeleton, bonePose, useDualQuaternion)
     }
     private val gizmoOverlayRenderer = GlGizmoOverlayRenderer(
         object : DynamicOverlayLineSink {
@@ -1726,7 +1727,8 @@ class GlSceneRenderer : GLSurfaceView.Renderer {
                     ghostG = 0f,
                     ghostB = 0f,
                     mediaPlane = entry.node.mediaPlane,
-                    objectLightMask = entry.node.lightMask
+                    objectLightMask = entry.node.lightMask,
+                    useDualQuaternion = entry.node.useDualQuaternionSkinning
                 )
             }
             if (shadingInt == 2 || (!forExport && isSelected && cfg.editorMode == EditorMode.EDIT)) {
@@ -1738,7 +1740,8 @@ class GlSceneRenderer : GLSurfaceView.Renderer {
                     viewProj = tempViewProj,
                     isEditMode = !forExport && isSelected && cfg.editorMode == EditorMode.EDIT,
                     editSubMode = cfg.editSubMode,
-                    selectedElementIndex = cfg.selectedElementIndex
+                    selectedElementIndex = cfg.selectedElementIndex,
+                    useDualQuaternion = entry.node.useDualQuaternionSkinning
                 )
                 GLES30.glUseProgram(meshProgram)
             }
@@ -1761,7 +1764,8 @@ class GlSceneRenderer : GLSurfaceView.Renderer {
                     bonePose = selectedOpaque.state.boneRotations,
                     viewportWidth = safeW,
                     viewportHeight = safeH,
-                    isEditMode = cfg.editorMode == EditorMode.EDIT
+                    isEditMode = cfg.editorMode == EditorMode.EDIT,
+                    useDualQuaternion = selectedOpaque.node.useDualQuaternionSkinning
                 )
             }
         }
@@ -1835,7 +1839,8 @@ class GlSceneRenderer : GLSurfaceView.Renderer {
                         ghostG = 0f,
                         ghostB = 0f,
                         mediaPlane = entry.node.mediaPlane,
-                        objectLightMask = entry.node.lightMask
+                        objectLightMask = entry.node.lightMask,
+                        useDualQuaternion = entry.node.useDualQuaternionSkinning
                     )
                 }
                 if (shadingInt == 2 || (!forExport && isSelected && cfg.editorMode == EditorMode.EDIT)) {
@@ -1847,7 +1852,8 @@ class GlSceneRenderer : GLSurfaceView.Renderer {
                         viewProj = tempViewProj,
                         isEditMode = !forExport && isSelected && cfg.editorMode == EditorMode.EDIT,
                         editSubMode = cfg.editSubMode,
-                        selectedElementIndex = cfg.selectedElementIndex
+                        selectedElementIndex = cfg.selectedElementIndex,
+                        useDualQuaternion = entry.node.useDualQuaternionSkinning
                     )
                     GLES30.glUseProgram(meshProgram)
                 }
@@ -1903,7 +1909,8 @@ class GlSceneRenderer : GLSurfaceView.Renderer {
                     bonePose = selectedTransparent.state.boneRotations,
                     viewportWidth = safeW,
                     viewportHeight = safeH,
-                    isEditMode = cfg.editorMode == EditorMode.EDIT
+                    isEditMode = cfg.editorMode == EditorMode.EDIT,
+                    useDualQuaternion = selectedTransparent.node.useDualQuaternionSkinning
                 )
             }
         }
@@ -2259,7 +2266,8 @@ class GlSceneRenderer : GLSurfaceView.Renderer {
         bonePose: Map<String, Vec3>,
         viewportWidth: Int,
         viewportHeight: Int,
-        isEditMode: Boolean
+        isEditMode: Boolean,
+        useDualQuaternion: Boolean = true
     ) {
         if (outlineProgram == 0) return
         val gpuMesh = getOrUploadGpuMesh(cacheKey, mesh)
@@ -2272,9 +2280,10 @@ class GlSceneRenderer : GLSurfaceView.Renderer {
         GLES30.glUniform2f(uOutlineViewportSize, viewportWidth.toFloat(), viewportHeight.toFloat())
 
         val useSkinning = skeleton != null && skeleton.bones.isNotEmpty()
-        GLES30.glUniform1i(uOutlineUseSkinning, if (useSkinning) 1 else 0)
+        val useDqs = useSkinning && useDualQuaternion
+        GLES30.glUniform1i(uOutlineUseSkinning, if (!useSkinning) 0 else if (useDqs) 2 else 1)
         if (useSkinning) {
-            val palette = getOrComputeSkinningPalette(cacheKey, skeleton, bonePose)
+            val palette = getOrComputeSkinningPalette(cacheKey, skeleton, bonePose, useDqs)
             GLES30.glUniformMatrix4fv(uOutlineBoneMatrices, SkeletonData.MAX_BONES, false, palette, 0)
         }
 
@@ -2551,12 +2560,21 @@ class GlSceneRenderer : GLSurfaceView.Renderer {
     private fun getOrComputeSkinningPalette(
         cacheKey: String,
         skeleton: SkeletonData,
-        bonePose: Map<String, Vec3>
+        bonePose: Map<String, Vec3>,
+        useDualQuaternion: Boolean = false
     ): FloatArray {
-        val existing = frameSkinPaletteCache[cacheKey]
+        val fullKey = if (useDualQuaternion) "${cacheKey}__dqs" else cacheKey
+        val existing = frameSkinPaletteCache[fullKey]
         if (existing != null) return existing
-        val computed = skeleton.computeSkinningPalette(bonePose)
-        frameSkinPaletteCache[cacheKey] = computed
+        val baseMatrixPalette = frameSkinPaletteCache[cacheKey] ?: skeleton.computeSkinningPalette(bonePose).also {
+            frameSkinPaletteCache[cacheKey] = it
+        }
+        val computed = if (useDualQuaternion) {
+            NativeMathBridge.packDualQuatPalette(baseMatrixPalette, SkeletonData.MAX_BONES)
+        } else {
+            baseMatrixPalette
+        }
+        frameSkinPaletteCache[fullKey] = computed
         return computed
     }
 
@@ -2815,7 +2833,8 @@ class GlSceneRenderer : GLSurfaceView.Renderer {
         ghostG: Float,
         ghostB: Float,
         mediaPlane: MediaPlaneData? = null,
-        objectLightMask: Int = LightMasks.ALL
+        objectLightMask: Int = LightMasks.ALL,
+        useDualQuaternion: Boolean = true
     ) {
         GLES30.glUseProgram(meshProgram)
         GLES30.glUniformMatrix4fv(uModel, 1, false, worldMatrix, 0)
@@ -2947,9 +2966,10 @@ class GlSceneRenderer : GLSurfaceView.Renderer {
         }
 
         val useSkinning = skeleton != null && skeleton.bones.isNotEmpty()
-        GLES30.glUniform1i(uUseSkinning, if (useSkinning) 1 else 0)
+        val useDqs = useSkinning && useDualQuaternion
+        GLES30.glUniform1i(uUseSkinning, if (!useSkinning) 0 else if (useDqs) 2 else 1)
         if (useSkinning) {
-            val palette = getOrComputeSkinningPalette(cacheKey, skeleton, bonePose)
+            val palette = getOrComputeSkinningPalette(cacheKey, skeleton, bonePose, useDqs)
             GLES30.glUniformMatrix4fv(uBoneMatrices, SkeletonData.MAX_BONES, false, palette, 0)
         }
 
@@ -3467,7 +3487,8 @@ class GlSceneRenderer : GLSurfaceView.Renderer {
         viewProj: FloatArray,
         isEditMode: Boolean,
         editSubMode: EditSubMode,
-        selectedElementIndex: Int
+        selectedElementIndex: Int,
+        useDualQuaternion: Boolean = true
     ) {
         val vertexCount = mesh.vertexCount
         if (vertexCount <= 0) return
@@ -3489,7 +3510,8 @@ class GlSceneRenderer : GLSurfaceView.Renderer {
             modelMatrix = worldMatrix,
             vertexCount = vertexCount,
             maxBones = SkeletonData.MAX_BONES,
-            outWorldVerts = worldVerts
+            outWorldVerts = worldVerts,
+            useDualQuaternion = useDualQuaternion
         )
 
         val maxTris = mesh.triangleCount.coerceAtMost(2400)

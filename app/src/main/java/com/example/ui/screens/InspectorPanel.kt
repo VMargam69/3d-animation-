@@ -69,6 +69,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.engine.animation.AnimationEvaluator
+import com.example.engine.animation.AutoRigTemplate
 import com.example.engine.model.BackdropPreset
 import com.example.engine.model.CameraData
 import com.example.engine.model.CameraShakePreset
@@ -210,6 +211,14 @@ fun StudioInspectorPanel(
     ) -> Unit = { _, _, _, _, _, _ -> },
     onSnapToTerrain: () -> Unit = {},
     onSetCullDistance: (Float) -> Unit = {},
+    onFitAutoRig: (AutoRigTemplate) -> Unit = {},
+    onBindSkinGvb: () -> Unit = {},
+    onToggleDualQuaternion: (Boolean) -> Unit = {},
+    onAttachToBone: (targetCharNodeId: String, boneName: String, offsetPos: Vec3, offsetRot: Vec3, recordUndo: Boolean) -> Unit = { _, _, _, _, _ -> },
+    onDetachFromBone: () -> Unit = {},
+    onApplyBoneWave: (bonePrefix: String, axis: String, amplitudeDeg: Float, speed: Float, phaseLag: Float) -> Unit = { _, _, _, _, _ -> },
+    onApplyWingFlap: (amplitudeDeg: Float, speed: Float) -> Unit = { _, _ -> },
+    onApplyQuadrupedWalk: (speed: Float, strideDeg: Float, bodyWeight: Float) -> Unit = { _, _, _ -> },
     panelStyle: PanelStyle = PanelStyle.SOLID,
     isPortraitDocked: Boolean = false,
     isCompactHeight: Boolean = false,
@@ -439,6 +448,7 @@ fun StudioInspectorPanel(
                     )
                     InspectorTab.RIG -> RiggingInspectorContent(
                         node = selectedNode,
+                        allNodes = state.scene.nodes,
                         selectedBoneId = state.selectedBoneId,
                         ikEnabled = state.ikEnabled,
                         selectedIkLimb = state.selectedIkLimb,
@@ -459,7 +469,15 @@ fun StudioInspectorPanel(
                         onToggleFootPin = onToggleFootPin,
                         onKeyIkLimb = onKeyIkLimb,
                         onMirrorPose = onMirrorPose,
-                        onOpenPoseLibrary = onOpenPoseLibrary
+                        onOpenPoseLibrary = onOpenPoseLibrary,
+                        onFitAutoRig = onFitAutoRig,
+                        onBindSkinGvb = onBindSkinGvb,
+                        onToggleDualQuaternion = onToggleDualQuaternion,
+                        onAttachToBone = onAttachToBone,
+                        onDetachFromBone = onDetachFromBone,
+                        onApplyBoneWave = onApplyBoneWave,
+                        onApplyWingFlap = onApplyWingFlap,
+                        onApplyQuadrupedWalk = onApplyQuadrupedWalk
                     )
                 }
             }
@@ -1606,6 +1624,7 @@ private fun LightCameraInspectorContent(
 @Composable
 private fun RiggingInspectorContent(
     node: SceneNode?,
+    allNodes: List<SceneNode>,
     selectedBoneId: String?,
     ikEnabled: Boolean,
     selectedIkLimb: IkLimb?,
@@ -1626,15 +1645,40 @@ private fun RiggingInspectorContent(
     onToggleFootPin: () -> Unit,
     onKeyIkLimb: () -> Unit,
     onMirrorPose: () -> Unit,
-    onOpenPoseLibrary: () -> Unit
+    onOpenPoseLibrary: () -> Unit,
+    onFitAutoRig: (AutoRigTemplate) -> Unit,
+    onBindSkinGvb: () -> Unit,
+    onToggleDualQuaternion: (Boolean) -> Unit,
+    onAttachToBone: (targetCharNodeId: String, boneName: String, offsetPos: Vec3, offsetRot: Vec3, recordUndo: Boolean) -> Unit,
+    onDetachFromBone: () -> Unit,
+    onApplyBoneWave: (bonePrefix: String, axis: String, amplitudeDeg: Float, speed: Float, phaseLag: Float) -> Unit,
+    onApplyWingFlap: (amplitudeDeg: Float, speed: Float) -> Unit,
+    onApplyQuadrupedWalk: (speed: Float, strideDeg: Float, bodyWeight: Float) -> Unit
 ) {
     if (node == null) {
-        Text("Select a 3D character or mesh to rig, drag IK handles, and pose its skeleton.", style = MaterialTheme.typography.bodySmall, color = TextSecondary)
+        Text("Select a 3D character or mesh to auto-rig, attach props, drag IK handles, and pose its skeleton.", style = MaterialTheme.typography.bodySmall, color = TextSecondary)
         return
     }
+
+    // Phase 4A: Offline Auto-Rig (6 Species + GVB + Dual Quaternion Skin)
+    Phase4AutoRigCard(
+        node = node,
+        onFitAutoRig = onFitAutoRig,
+        onBindSkinGvb = onBindSkinGvb,
+        onToggleDualQuaternion = onToggleDualQuaternion
+    )
+
+    // Phase 4A: Bone Socket Attachment (Prop -> Character Moving Bone)
+    Phase4BoneSocketCard(
+        node = node,
+        allNodes = allNodes,
+        onAttachToBone = onAttachToBone,
+        onDetachFromBone = onDetachFromBone
+    )
+
     val skel = node.skeleton
     if (skel == null || skel.bones.isEmpty()) {
-        Text("No skeleton attached to \"${node.name}\".", style = MaterialTheme.typography.bodySmall, color = TextSecondary)
+        Text("No skeleton attached to \"${node.name}\" yet. Fit a species template above or add a quick rig below.", style = MaterialTheme.typography.bodySmall, color = TextSecondary)
         Button(
             onClick = onAttachHumanoidRig,
             modifier = Modifier.fillMaxWidth(),
@@ -1647,6 +1691,13 @@ private fun RiggingInspectorContent(
         ) { Text("Create Custom Root Bone", color = StudioCyan) }
         return
     }
+
+    // Phase 4A: Procedural Creature Motion Generators (Bone Wave, Wing Flap, Quadruped Walk)
+    Phase4CreatureMotionCard(
+        onApplyBoneWave = onApplyBoneWave,
+        onApplyWingFlap = onApplyWingFlap,
+        onApplyQuadrupedWalk = onApplyQuadrupedWalk
+    )
 
     // Pro Inverse Kinematics (IK) Handles Control Card
     Surface(

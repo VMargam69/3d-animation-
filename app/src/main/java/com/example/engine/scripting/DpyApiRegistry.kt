@@ -1,5 +1,6 @@
 package com.example.engine.scripting
 
+import com.example.engine.animation.AutoRigTemplate
 import com.example.engine.animation.FullBodyAnimationCatalog
 import com.example.engine.model.AmbientParticlePreset
 import com.example.engine.model.AspectRatioPreset
@@ -99,7 +100,7 @@ object DpyApiRegistry {
             op = "pose_bone",
             signature = "dpy.pose_bone(name='', bone='head', rx=0.0, ry=0.0, rz=0.0, frame=0)",
             category = CAT_CHARACTERS,
-            description = "Keyframes bone rotation in degrees (hips, spine, head, l_upper_arm, l_forearm, r_upper_arm, r_forearm, l_thigh, l_shin, r_thigh, r_shin)"
+            description = "Keyframes any skeleton bone rotation in degrees (supports exact name/id matching across Human, Quadruped, Bird, Snake, Dragon & Octopus rigs)"
         ),
         DpyCommandSpec(
             op = "set_expression",
@@ -557,7 +558,16 @@ object DpyApiRegistry {
         DpyCommandSpec("scatter_on_terrain", "dpy.scatter_on_terrain(terrain_name='', source_name='', count=60, min_height=0.05, max_height=0.65, max_slope_deg=28.0, min_scale=0.8, max_scale=1.35, seed=42)", CAT_STUDIO_PRO, "Deterministically scatters up to 300 GPU-instanced copies filtered by terrain elevation & slope"),
         DpyCommandSpec("set_weather_preset", "dpy.set_weather_preset(preset='SNOWY_ALPS', intensity=0.8)", CAT_STUDIO_PRO, "Applies 1-click dynamic weather (CLEAR_SUNNY, SNOWY_ALPS, MONSOON_STORM, MISTY_DAWN, GOLDEN_SUNSET, NIGHT_MOON)"),
         DpyCommandSpec("set_cull_distance", "dpy.set_cull_distance(layer_name='Scatter', max_distance=45.0)", CAT_STUDIO_PRO, "Sets smart camera draw-distance culling in meters for a layer (0 = always visible)"),
-        DpyCommandSpec("animate_terrain_follow", "dpy.animate_terrain_follow(object_name='', terrain_name='', start_x=-8.0, start_z=-8.0, end_x=8.0, end_z=8.0, start_frame=0, end_frame=90, align_slope=True)", CAT_STUDIO_PRO, "Generates terrain-hugging path keyframes with exact surface Y and optional slope pitch/roll alignment")
+        DpyCommandSpec("animate_terrain_follow", "dpy.animate_terrain_follow(object_name='', terrain_name='', start_x=-8.0, start_z=-8.0, end_x=8.0, end_z=8.0, start_frame=0, end_frame=90, align_slope=True)", CAT_STUDIO_PRO, "Generates terrain-hugging path keyframes with exact surface Y and optional slope pitch/roll alignment"),
+
+        // Phase 4A: Offline Auto-Rig (6 Species), AI Bone Control, Socket Attachment & Creature Motion (7 new; pose_bone upgraded)
+        DpyCommandSpec("auto_rig_mesh", "dpy.auto_rig_mesh(mesh_name='', template='HUMAN')", CAT_CHARACTERS, "Auto-fits a 6-species skeleton (HUMAN, QUADRUPED, BIRD, SNAKE, DRAGON, OCTOPUS) and binds Geodesic Voxel skinning with Dual Quaternion Skinning"),
+        DpyCommandSpec("list_bones", "dpy.list_bones(node_name='')", CAT_CHARACTERS, "Logs the complete bone hierarchy and rest offsets of any rigged node to the console"),
+        DpyCommandSpec("reset_pose", "dpy.reset_pose(node_name='', frame=0)", CAT_CHARACTERS, "Resets all bone rotations on a rigged node back to bind pose (0,0,0) at the given frame"),
+        DpyCommandSpec("attach_to_bone", "dpy.attach_to_bone(prop_name='', char_name='', bone_name='RightHand', ox=0.0, oy=0.0, oz=0.0)", CAT_CHARACTERS, "Attaches any prop/weapon/hat/saddle to a character's moving bone socket with local offset"),
+        DpyCommandSpec("animate_bone_wave", "dpy.animate_bone_wave(node_name='', bone_prefix='Spine', axis='Y', amplitude_deg=18.0, speed=1.5, phase_lag=0.6, start_frame=0, end_frame=90)", CAT_CHARACTERS, "Generates traveling sine-wave bone keyframes along a bone chain (snakes, tails, dragon necks, tentacles)"),
+        DpyCommandSpec("animate_wing_flap", "dpy.animate_wing_flap(node_name='', left_prefix='L_Wing', right_prefix='R_Wing', amplitude_deg=35.0, speed=2.0, start_frame=0, end_frame=90)", CAT_CHARACTERS, "Generates mirrored bird/dragon wing flapping keyframes with progressive outer-wing phase lag"),
+        DpyCommandSpec("animate_quadruped_walk", "dpy.animate_quadruped_walk(node_name='', speed=1.0, stride_deg=24.0, body_weight=0.5, start_frame=0, end_frame=90)", CAT_CHARACTERS, "Generates a 4-legged diagonal phase-offset walk cycle with body sway and head/tail counter-balance")
     )
 
     val allOps: Set<String> by lazy { allCommands.map { it.op }.toSet() }
@@ -600,6 +610,7 @@ object DpyApiRegistry {
         sb.appendLine("- Deform modes: ${DeformMode.entries.joinToString(", ") { it.name }} | Axes: ${ModifierAxis.entries.joinToString(", ") { it.name }}")
         sb.appendLine("- Weapon kinds: ${WeaponKind.entries.joinToString(", ") { it.name }} | Emotion icons: ${EmotionIconKind.entries.joinToString(", ") { it.name }}")
         sb.appendLine("- Aspect ratios: ${AspectRatioPreset.entries.joinToString(", ") { it.shortLabel }} | Light masks: ALL, SCENE, SKY_BACKDROP | Pivot modes: CENTER, BOTTOM_CENTER, CUSTOM")
+        sb.appendLine("- Auto-Rig species templates: ${AutoRigTemplate.entries.joinToString(", ") { it.name }} (use auto_rig_mesh, list_bones, pose_bone, reset_pose, attach_to_bone, animate_bone_wave, animate_wing_flap, animate_quadruped_walk)")
 
         val featuredIds = listOf(
             "fb_namaskar", "fb_gods_ashirwaad", "fb_walk", "fb_run",

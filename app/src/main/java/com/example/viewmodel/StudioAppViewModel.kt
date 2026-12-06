@@ -20,6 +20,9 @@ import com.example.data.StudioSettingsRepository
 import com.example.data.StudioSettingsState
 import com.example.engine.animation.AnimationEvaluator
 import com.example.engine.animation.AnimationPresetInfo
+import com.example.engine.animation.AutoRigEngine
+import com.example.engine.animation.AutoRigTemplate
+import com.example.engine.animation.CreatureMotionEngine
 import com.example.engine.animation.IkSolver
 import com.example.engine.audio.TimelineAudioManager
 import com.example.engine.gl.GizmoAxisHit
@@ -4002,6 +4005,226 @@ class StudioAppViewModel(application: Application) : AndroidViewModel(applicatio
             )
         }
         notify("Snapped ${sel.name} onto ${terrain.name}")
+    }
+
+    // --- Phase 4A: Offline Auto-Rig (6 Species), Async GVB Bind, DQS, Bone Sockets & Creature Motion ---
+
+    fun fitAutoRigSkeleton(template: AutoRigTemplate) {
+        val sel = selectedNode() ?: return
+        val mesh = sel.mesh
+        if (mesh == null || mesh.vertices.isEmpty()) {
+            notify("Select a 3D mesh to fit an Auto-Rig skeleton")
+            return
+        }
+        val fitted = AutoRigEngine.fitSkeletonToMesh(mesh, template)
+        mutateScene(recordUndo = true) { doc ->
+            doc.copy(
+                nodes = doc.nodes.map { n ->
+                    if (n.id == sel.id) {
+                        n.copy(
+                            skeleton = fitted,
+                            useDualQuaternionSkinning = true
+                        )
+                    } else n
+                }
+            )
+        }
+        _uiState.update { it.copy(selectedBoneId = fitted.bones.firstOrNull()?.id) }
+        notify("Fitted ${template.label} skeleton (${fitted.bones.size} bones) — tap Bind Skin (GVB)")
+    }
+
+    fun bindSelectedSkinGvb(voxelRes: Int = 44) {
+        val sel = selectedNode() ?: return
+        val mesh = sel.mesh
+        val skel = sel.skeleton
+        if (mesh == null || mesh.vertices.isEmpty()) {
+            notify("Select a 3D mesh to bind skin weights")
+            return
+        }
+        if (skel == null || skel.bones.isEmpty()) {
+            notify("Fit a skeleton template first before binding skin")
+            return
+        }
+        val targetId = sel.id
+        val targetName = sel.name
+        notify("Computing Geodesic Voxel skin weights for $targetName...")
+        viewModelScope.launch {
+            val boundMesh = withContext(Dispatchers.Default) {
+                AutoRigEngine.bindSkinGvb(mesh, skel, voxelRes = voxelRes)
+            }
+            mutateScene(recordUndo = true) { doc ->
+                doc.copy(
+                    nodes = doc.nodes.map { n ->
+                        if (n.id == targetId) {
+                            n.copy(
+                                mesh = boundMesh,
+                                useDualQuaternionSkinning = true
+                            )
+                        } else n
+                    }
+                )
+            }
+            notify("Bound $targetName with Geodesic Voxel Weights + Dual Quaternion Skin")
+        }
+    }
+
+    fun setSelectedDualQuaternionSkinning(enabled: Boolean) {
+        val selId = _uiState.value.selectedNodeId ?: return
+        mutateScene(recordUndo = true) { doc ->
+            doc.copy(
+                nodes = doc.nodes.map { n ->
+                    if (n.id == selId) n.copy(useDualQuaternionSkinning = enabled) else n
+                }
+            )
+        }
+        notify(if (enabled) "Dual Quaternion Skinning enabled" else "Linear Blend Skinning enabled")
+    }
+
+    fun attachSelectedToBone(
+        targetCharNodeId: String,
+        boneName: String,
+        offsetPos: Vec3 = Vec3.ZERO,
+        offsetRot: Vec3 = Vec3.ZERO,
+        recordUndo: Boolean = true
+    ) {
+        val sel = selectedNode() ?: return
+        if (sel.id == targetCharNodeId) {
+            notify("Cannot attach an object to itself")
+            return
+        }
+        val targetNode = _uiState.value.scene.nodes.firstOrNull { it.id == targetCharNodeId } ?: return
+        val resolvedBone = targetNode.skeleton?.findBone(boneName)?.name ?: boneName
+        mutateScene(recordUndo = recordUndo) { doc ->
+            doc.copy(
+                nodes = doc.nodes.map { n ->
+                    if (n.id == sel.id) {
+                        n.copy(
+                            attachedToNodeId = targetNode.id,
+                            attachedBoneName = resolvedBone,
+                            socketOffsetPos = offsetPos,
+                            socketOffsetRot = offsetRot
+                        )
+                    } else n
+                }
+            )
+        }
+        if (recordUndo) {
+            notify("Attached ${sel.name} to ${targetNode.name} -> $resolvedBone")
+        }
+    }
+
+    fun detachSelectedFromBone() {
+        val sel = selectedNode() ?: return
+        mutateScene(recordUndo = true) { doc ->
+            doc.copy(
+                nodes = doc.nodes.map { n ->
+                    if (n.id == sel.id) {
+                        n.copy(
+                            attachedToNodeId = null,
+                            attachedBoneName = null,
+                            socketOffsetPos = Vec3.ZERO,
+                            socketOffsetRot = Vec3.ZERO
+                        )
+                    } else n
+                }
+            )
+        }
+        notify("Detached ${sel.name} from bone socket")
+    }
+
+    fun applyCreatureBoneWave(
+        bonePrefix: String = "Spine",
+        axis: String = "Y",
+        amplitudeDeg: Float = 18f,
+        speed: Float = 1.5f,
+        phaseLag: Float = 0.6f
+    ) {
+        val sel = selectedNode() ?: return
+        val docNow = _uiState.value.scene
+        val endFrame = docNow.timeline.totalFrames.coerceAtLeast(90)
+        val generated = CreatureMotionEngine.animateBoneWave(
+            node = sel,
+            bonePrefix = bonePrefix,
+            axis = axis,
+            amplitudeDeg = amplitudeDeg,
+            speed = speed,
+            phaseLag = phaseLag,
+            startFrame = 0,
+            endFrame = endFrame,
+            fps = docNow.timeline.fps
+        )
+        if (generated.isEmpty()) {
+            notify("No bones matching '$bonePrefix' found on ${sel.name}")
+            return
+        }
+        mutateScene(recordUndo = true) { doc ->
+            doc.copy(
+                timeline = doc.timeline.copy(
+                    keyframes = CreatureMotionEngine.mergeBoneKeyframes(doc.timeline.keyframes, generated)
+                )
+            )
+        }
+        notify("Applied Bone Wave ($bonePrefix) across 0..$endFrame frames")
+    }
+
+    fun applyCreatureWingFlap(
+        amplitudeDeg: Float = 35f,
+        speed: Float = 2.0f
+    ) {
+        val sel = selectedNode() ?: return
+        val docNow = _uiState.value.scene
+        val endFrame = docNow.timeline.totalFrames.coerceAtLeast(90)
+        val generated = CreatureMotionEngine.animateWingFlap(
+            node = sel,
+            amplitudeDeg = amplitudeDeg,
+            speed = speed,
+            startFrame = 0,
+            endFrame = endFrame,
+            fps = docNow.timeline.fps
+        )
+        if (generated.isEmpty()) {
+            notify("Fit a Bird or Dragon skeleton first to animate wing flap")
+            return
+        }
+        mutateScene(recordUndo = true) { doc ->
+            doc.copy(
+                timeline = doc.timeline.copy(
+                    keyframes = CreatureMotionEngine.mergeBoneKeyframes(doc.timeline.keyframes, generated)
+                )
+            )
+        }
+        notify("Applied Wing Flap animation across 0..$endFrame frames")
+    }
+
+    fun applyCreatureQuadrupedWalk(
+        speed: Float = 1.0f,
+        strideDeg: Float = 24f,
+        bodyWeight: Float = 0.5f
+    ) {
+        val sel = selectedNode() ?: return
+        val docNow = _uiState.value.scene
+        val endFrame = docNow.timeline.totalFrames.coerceAtLeast(90)
+        val generated = CreatureMotionEngine.animateQuadrupedWalk(
+            node = sel,
+            speed = speed,
+            strideDeg = strideDeg,
+            bodyWeight = bodyWeight,
+            startFrame = 0,
+            endFrame = endFrame,
+            fps = docNow.timeline.fps
+        )
+        if (generated.isEmpty()) {
+            notify("Fit a Quadruped or Dragon skeleton first to animate 4-leg walk")
+            return
+        }
+        mutateScene(recordUndo = true) { doc ->
+            doc.copy(
+                timeline = doc.timeline.copy(
+                    keyframes = CreatureMotionEngine.mergeBoneKeyframes(doc.timeline.keyframes, generated)
+                )
+            )
+        }
+        notify("Applied Quadruped Walk cycle across 0..$endFrame frames")
     }
 
     // --- Helpers ---
