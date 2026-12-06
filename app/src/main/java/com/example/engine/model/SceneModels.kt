@@ -77,6 +77,65 @@ enum class ChromaKeyMode(val label: String) {
     GREEN("Green Screen")
 }
 
+object LightMasks {
+    const val SCENE = 0x1
+    const val SKY_BACKDROP = 0x2
+    const val ALL = 0x3
+
+    fun labelFor(mask: Int): String = when (mask and ALL) {
+        SCENE -> "Scene"
+        SKY_BACKDROP -> "Sky/Backdrop"
+        else -> "All"
+    }
+
+    fun fromModeString(mode: String): Int = when (mode.trim().uppercase()) {
+        "SCENE", "CHARACTERS", "WORLD" -> SCENE
+        "SKY", "BACKDROP", "SKY_BACKDROP", "BACKGROUND" -> SKY_BACKDROP
+        else -> ALL
+    }
+}
+
+enum class AspectRatioPreset(
+    val label: String,
+    val shortLabel: String,
+    val ratio: Float
+) {
+    RATIO_16_9("16:9 YouTube", "16:9", 16f / 9f),
+    RATIO_9_16("9:16 Reels / Shorts", "9:16", 9f / 16f),
+    RATIO_1_1("1:1 Square", "1:1", 1f);
+
+    fun resolveAlignedDimensions(baseResolution: ExportResolution): Pair<Int, Int> {
+        val shortEdgeBase = minOf(baseResolution.width, baseResolution.height).coerceAtLeast(360)
+        val rawW: Int
+        val rawH: Int
+        when (this) {
+            RATIO_16_9 -> {
+                rawH = shortEdgeBase
+                rawW = kotlin.math.round(shortEdgeBase * (16f / 9f)).toInt()
+            }
+            RATIO_9_16 -> {
+                rawW = shortEdgeBase
+                rawH = kotlin.math.round(shortEdgeBase * (16f / 9f)).toInt()
+            }
+            RATIO_1_1 -> {
+                rawW = shortEdgeBase
+                rawH = shortEdgeBase
+            }
+        }
+        val alignedW = (((rawW + 8) / 16) * 16).coerceAtLeast(16)
+        val alignedH = (((rawH + 8) / 16) * 16).coerceAtLeast(16)
+        return alignedW to alignedH
+    }
+
+    companion object {
+        fun fromString(raw: String): AspectRatioPreset = when (raw.trim().uppercase().replace(" ", "")) {
+            "9:16", "RATIO_9_16", "REELS", "SHORTS", "VERTICAL", "PORTRAIT" -> RATIO_9_16
+            "1:1", "RATIO_1_1", "SQUARE" -> RATIO_1_1
+            else -> RATIO_16_9
+        }
+    }
+}
+
 enum class PhysicsBodyType(val label: String) {
     STATIC("Static Floor"),
     DYNAMIC("Dynamic Body")
@@ -173,7 +232,17 @@ data class SkyEnvironmentConfig(
     val fogOpacity: Float = preset.fogOpacity,
     val bloomStrength: Float = if (preset == SkyEnvironmentPreset.STUDIO_DARK_GRID) 0.0f else 0.12f,
     val exposure: Float = 1.0f,
-    val greenScreenEnabled: Boolean = false
+    val greenScreenEnabled: Boolean = false,
+    val skyPanoramaPath: String? = null,
+    val skyPanoramaRotationDeg: Float = 0f,
+    val skyPanoramaExposure: Float = 1.0f,
+    val heightFogDensity: Float = 0f,
+    val heightFogHeight: Float = 4.0f,
+    val heightFogColor: Long = 0xFFB8C9DC,
+    val cloudDensity: Float = 0.35f,
+    val bloomIntensity: Float = 0f,
+    val activeWeatherPreset: String? = null,
+    val weatherIntensity: Float = 0.75f
 )
 
 data class Text3DData(
@@ -250,6 +319,167 @@ enum class InterpolationType(val label: String) {
     BOUNCE("Bounce"),
     ELASTIC("Spring"),
     STEP("Step")
+}
+
+enum class EasingCurve(val label: String) {
+    LINEAR("Linear"),
+    EASE_IN_OUT("Ease"),
+    BOUNCE("Bounce"),
+    ELASTIC("Elastic"),
+    OVERSHOOT("Overshoot");
+
+    fun evaluate(rawT: Float): Float {
+        val t = rawT.coerceIn(0f, 1f)
+        if (t <= 0f) return 0f
+        if (t >= 1f) return 1f
+        return when (this) {
+            LINEAR -> t
+            EASE_IN_OUT -> t * t * (3f - 2f * t)
+            BOUNCE -> {
+                val n1 = 7.5625f
+                val d1 = 2.75f
+                when {
+                    t < 1f / d1 -> n1 * t * t
+                    t < 2f / d1 -> {
+                        val u = t - 1.5f / d1
+                        n1 * u * u + 0.75f
+                    }
+                    t < 2.5f / d1 -> {
+                        val u = t - 2.25f / d1
+                        n1 * u * u + 0.9375f
+                    }
+                    else -> {
+                        val u = t - 2.625f / d1
+                        n1 * u * u + 0.984375f
+                    }
+                }
+            }
+            ELASTIC -> {
+                val p = 0.35f
+                (Math.pow(2.0, -10.0 * t).toFloat() *
+                    kotlin.math.sin(((t - p / 4f) * (2.0 * Math.PI) / p)).toFloat() + 1f)
+            }
+            OVERSHOOT -> {
+                // Smooth cubic back-out overshoot that lands cleanly at 1.0
+                val c1 = 1.70158f
+                val c3 = c1 + 1f
+                val inv = t - 1f
+                1f + c3 * inv * inv * inv + c1 * inv * inv
+            }
+        }
+    }
+
+    companion object {
+        fun fromString(raw: String): EasingCurve = when (raw.trim().uppercase().replace("-", "_").replace(" ", "_")) {
+            "EASE", "EASE_IN_OUT", "SMOOTH" -> EASE_IN_OUT
+            "BOUNCE" -> BOUNCE
+            "ELASTIC", "SPRING" -> ELASTIC
+            "OVERSHOOT", "BACK" -> OVERSHOOT
+            else -> LINEAR
+        }
+    }
+}
+
+enum class LandscapePreset(val label: String) {
+    ALPINE("Alpine"),
+    VOLCANO("Volcano"),
+    CANYON("Canyon"),
+    DUNES("Dunes"),
+    ISLAND("Island");
+
+    companion object {
+        fun fromString(raw: String): LandscapePreset = entries.firstOrNull {
+            it.name.equals(raw.trim(), ignoreCase = true)
+        } ?: ALPINE
+    }
+}
+
+enum class LandscapeNoiseType(val label: String) {
+    RIDGED("Ridged"),
+    ROCK("Rock"),
+    BILLOW("Billow");
+
+    companion object {
+        fun fromString(raw: String): LandscapeNoiseType = entries.firstOrNull {
+            it.name.equals(raw.trim(), ignoreCase = true)
+        } ?: RIDGED
+    }
+}
+
+data class LandscapeConfig(
+    val preset: LandscapePreset = LandscapePreset.ALPINE,
+    val noiseType: LandscapeNoiseType = LandscapeNoiseType.RIDGED,
+    val gridSize: Int = 40,
+    val size: Float = 24f,
+    val heightScale: Float = 6f,
+    val seed: Int = 42,
+    val seaLevel: Float = 0f,
+    val edgeFalloff: Float = 0.25f,
+    val erosion: Float = 0.35f,
+    val snowLine: Float = 0.72f,
+    val cliffSlope: Float = 0.68f,
+    val heightmapPath: String? = null,
+    val valleySmooth: Float = 0f,
+    val pathWidth: Float = 3.0f,
+    val pathDepth: Float = 0f,
+    val pathSeed: Int = 7
+)
+
+data class CloudClusterConfig(
+    val puffs: Int = 10,
+    val scale: Float = 4f,
+    val roughness: Float = 0.45f,
+    val storminess: Float = 0.4f,
+    val seed: Int = 7
+)
+
+data class LightBeamData(
+    val length: Float = 12f,
+    val radius: Float = 2.5f,
+    val color: Long = 0xFFFFE8B0,
+    val intensity: Float = 0.55f,
+    val softness: Float = 1.6f
+)
+
+enum class AmbientParticlePreset(val label: String, val defaultColorHex: Long) {
+    DUST("Dust", 0xFFFFF8DC),
+    RAIN("Rain", 0xFF93C5FD),
+    SNOW("Snow", 0xFFF8FAFC),
+    FIREFLIES("Fireflies", 0xFFFDE047),
+    BIRDS("Birds", 0xFF334155);
+
+    companion object {
+        fun fromString(raw: String): AmbientParticlePreset = entries.firstOrNull {
+            it.name.equals(raw.trim(), ignoreCase = true)
+        } ?: DUST
+    }
+}
+
+data class AmbientParticleData(
+    val preset: AmbientParticlePreset = AmbientParticlePreset.DUST,
+    val count: Int = 80,
+    val area: Float = 12f,
+    val speed: Float = 1.0f,
+    val seed: Int = 11,
+    val color: Long = preset.defaultColorHex
+)
+
+data class ProceduralMotionConfig(
+    val swayEnabled: Boolean = false,
+    val swayAxis: String = "Z",
+    val swayAmplitudeDeg: Float = 6f,
+    val swaySpeed: Float = 1.5f,
+    val swayPhase: Float = 0f,
+    val spinEnabled: Boolean = false,
+    val spinAxis: String = "Y",
+    val spinDegPerSec: Float = 45f,
+    val flickerEnabled: Boolean = false,
+    val flickerMinIntensity: Float = 0.6f,
+    val flickerMaxIntensity: Float = 1.2f,
+    val flickerSpeed: Float = 6f,
+    val flickerSeed: Int = 3
+) {
+    val isAnyEnabled: Boolean get() = swayEnabled || spinEnabled || flickerEnabled
 }
 
 enum class KeyframeProperty(val label: String) {
@@ -477,7 +707,8 @@ data class MaterialData(
     val pixelBlend: Boolean = true,
     val cullMode: CullMode = CullMode.AUTO,
     val unlit: Boolean = false,
-    val smoothnessAngle: Float = 30f
+    val smoothnessAngle: Float = 30f,
+    val wetness: Float = 0.0f
 )
 
 data class MeshData(
@@ -610,7 +841,8 @@ data class LightData(
     val range: Float = 16f,
     val castShadows: Boolean = true,
     val spotInnerDeg: Float = 22f,
-    val spotOuterDeg: Float = 38f
+    val spotOuterDeg: Float = 38f,
+    val lightMask: Int = LightMasks.ALL
 )
 
 enum class CameraShakePreset(val label: String) {
@@ -655,7 +887,17 @@ data class SceneNode(
     val physics: PhysicsBodyData? = null,
     val cloth: ClothSimConfig? = null,
     val categoryTag: String = CharacterCategory.CUSTOM.name,
-    val sourceFormat: String? = null
+    val sourceFormat: String? = null,
+    val layerName: String = "Default",
+    val sharedMeshId: String? = null,
+    val castShadow: Boolean = true,
+    val lightMask: Int = LightMasks.ALL,
+    val landscapeConfig: LandscapeConfig? = null,
+    val cloudConfig: CloudClusterConfig? = null,
+    val lightBeam: LightBeamData? = null,
+    val ambientParticles: AmbientParticleData? = null,
+    val proceduralMotion: ProceduralMotionConfig = ProceduralMotionConfig(),
+    val cullDistance: Float = 0f
 )
 
 data class Keyframe(
@@ -667,8 +909,16 @@ data class Keyframe(
     val vec3Value: Vec3 = Vec3.ZERO,
     val floatValue: Float = 45f,
     val boolValue: Boolean = true,
-    val interpolation: InterpolationType = InterpolationType.EASE_IN_OUT
-)
+    val interpolation: InterpolationType = InterpolationType.EASE_IN_OUT,
+    val easing: EasingCurve? = null
+) {
+    fun resolvedEasingCurve(): EasingCurve = easing ?: when (interpolation) {
+        InterpolationType.LINEAR -> EasingCurve.LINEAR
+        InterpolationType.BOUNCE -> EasingCurve.BOUNCE
+        InterpolationType.ELASTIC -> EasingCurve.ELASTIC
+        else -> EasingCurve.EASE_IN_OUT
+    }
+}
 
 data class AnimationClipTrack(
     val id: String = UUID.randomUUID().toString(),
@@ -726,7 +976,9 @@ data class SceneDocument(
     val audioTrack: AudioTrackData? = null,
     val ambientColor: Long = 0xFF1A2035,
     val ambientIntensity: Float = 0.35f,
-    val updatedAt: Long = System.currentTimeMillis()
+    val updatedAt: Long = System.currentTimeMillis(),
+    val hiddenLayers: Set<String> = emptySet(),
+    val aspectRatioPreset: AspectRatioPreset = AspectRatioPreset.RATIO_16_9
 )
 
 data class ImportInspectionReport(

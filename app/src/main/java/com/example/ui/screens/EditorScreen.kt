@@ -1,6 +1,9 @@
 package com.example.ui.screens
 
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.BorderStroke
@@ -47,6 +50,7 @@ import androidx.compose.material.icons.rounded.Bookmarks
 import androidx.compose.material.icons.rounded.Build
 import androidx.compose.material.icons.rounded.CenterFocusStrong
 import androidx.compose.material.icons.rounded.ChevronLeft
+import androidx.compose.material.icons.rounded.Cloud
 import androidx.compose.material.icons.rounded.Code
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.CropSquare
@@ -61,6 +65,7 @@ import androidx.compose.material.icons.rounded.Grain
 import androidx.compose.material.icons.rounded.GridOn
 import androidx.compose.material.icons.rounded.Groups
 import androidx.compose.material.icons.rounded.Home
+import androidx.compose.material.icons.rounded.Image
 import androidx.compose.material.icons.rounded.Landscape
 import androidx.compose.material.icons.rounded.Layers
 import androidx.compose.material.icons.rounded.Lightbulb
@@ -125,6 +130,7 @@ import com.example.engine.gl.GizmoAxisHit
 import com.example.engine.gl.GizmoScreenLabels
 import com.example.engine.gl.RenderConfig
 import com.example.engine.gl.ViewportSurface
+import com.example.engine.model.AspectRatioPreset
 import com.example.engine.model.CameraPreset
 import com.example.engine.model.EditSubMode
 import com.example.engine.model.EditorMode
@@ -186,6 +192,30 @@ fun EditorScreen(
     var skyBarOpen by remember { mutableStateOf(false) }
     var zenMode by remember { mutableStateOf(false) }
     var compactPortraitPanel by remember { mutableStateOf(false) }
+    val skyPanoramaPickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia()
+    ) { uri ->
+        if (uri != null) {
+            viewModel.importSkyPanoramaFromUri(uri)
+        }
+    }
+    val launchSkyPanoramaPicker: () -> Unit = {
+        skyPanoramaPickerLauncher.launch(
+            PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+        )
+    }
+    val heightmapPickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia()
+    ) { uri ->
+        if (uri != null) {
+            viewModel.importHeightmapFromUri(uri)
+        }
+    }
+    val launchHeightmapPicker: () -> Unit = {
+        heightmapPickerLauncher.launch(
+            PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+        )
+    }
     val settings = state.studioSettings
     val panelStyle = settings.panelStyle
     val gizmoLabelsState = remember { mutableStateOf(GizmoScreenLabels()) }
@@ -340,22 +370,73 @@ fun EditorScreen(
                 )
             }
 
-            // Optional Safe-Frame & Rule-of-Thirds Overlay
-            if (state.showSafeFrame) {
+            // Optional Safe-Frame Crop Guide & Rule-of-Thirds Overlay (16:9 / 9:16 / 1:1)
+            val aspectPreset = state.scene.aspectRatioPreset
+            if (state.showSafeFrame || aspectPreset != AspectRatioPreset.RATIO_16_9) {
                 Canvas(modifier = Modifier.fillMaxSize()) {
-                    val padX = size.width * 0.08f
-                    val padY = size.height * 0.08f
+                    val targetRatio = aspectPreset.ratio.coerceAtLeast(0.1f)
+                    val viewRatio = if (size.height > 1f) size.width / size.height else targetRatio
+                    val frameW: Float
+                    val frameH: Float
+                    if (viewRatio > targetRatio) {
+                        frameH = size.height
+                        frameW = frameH * targetRatio
+                    } else {
+                        frameW = size.width
+                        frameH = frameW / targetRatio
+                    }
+                    val left = (size.width - frameW) * 0.5f
+                    val top = (size.height - frameH) * 0.5f
+                    val right = left + frameW
+                    val bottom = top + frameH
+                    val dimColor = Color.Black.copy(alpha = 0.44f)
+
+                    // Subtle letterbox / pillarbox dim bars outside the active aspect crop
+                    if (left > 1f) {
+                        drawRect(color = dimColor, topLeft = Offset.Zero, size = Size(left, size.height))
+                        drawRect(color = dimColor, topLeft = Offset(right, 0f), size = Size(size.width - right, size.height))
+                    }
+                    if (top > 1f) {
+                        drawRect(color = dimColor, topLeft = Offset(left, 0f), size = Size(frameW, top))
+                        drawRect(color = dimColor, topLeft = Offset(left, bottom), size = Size(frameW, size.height - bottom))
+                    }
+
+                    // Active aspect-ratio frame border
                     drawRect(
-                        color = ElectricIndigo.copy(alpha = 0.45f),
-                        topLeft = Offset(padX, padY),
-                        size = Size(size.width - padX * 2f, size.height - padY * 2f),
-                        style = Stroke(width = 1.5f)
+                        color = StudioCyan.copy(alpha = 0.72f),
+                        topLeft = Offset(left, top),
+                        size = Size(frameW, frameH),
+                        style = Stroke(width = 1.6f)
                     )
-                    val thirdW = size.width / 3f
-                    val thirdH = size.height / 3f
-                    for (i in 1..2) {
-                        drawLine(Color.White.copy(alpha = 0.22f), Offset(thirdW * i, 0f), Offset(thirdW * i, size.height), strokeWidth = 1f)
-                        drawLine(Color.White.copy(alpha = 0.22f), Offset(0f, thirdH * i), Offset(size.width, thirdH * i), strokeWidth = 1f)
+
+                    // Corner L-brackets
+                    val cornerLen = minOf(frameW, frameH) * 0.06f
+                    val bracketColor = StudioCyan
+                    drawLine(bracketColor, Offset(left, top), Offset(left + cornerLen, top), strokeWidth = 3f)
+                    drawLine(bracketColor, Offset(left, top), Offset(left, top + cornerLen), strokeWidth = 3f)
+                    drawLine(bracketColor, Offset(right, top), Offset(right - cornerLen, top), strokeWidth = 3f)
+                    drawLine(bracketColor, Offset(right, top), Offset(right, top + cornerLen), strokeWidth = 3f)
+                    drawLine(bracketColor, Offset(left, bottom), Offset(left + cornerLen, bottom), strokeWidth = 3f)
+                    drawLine(bracketColor, Offset(left, bottom), Offset(left, bottom - cornerLen), strokeWidth = 3f)
+                    drawLine(bracketColor, Offset(right, bottom), Offset(right - cornerLen, bottom), strokeWidth = 3f)
+                    drawLine(bracketColor, Offset(right, bottom), Offset(right, bottom - cornerLen), strokeWidth = 3f)
+
+                    // Inner action-safe border & rule-of-thirds inside the crop frame
+                    if (state.showSafeFrame) {
+                        val padX = frameW * 0.06f
+                        val padY = frameH * 0.06f
+                        drawRect(
+                            color = ElectricIndigo.copy(alpha = 0.42f),
+                            topLeft = Offset(left + padX, top + padY),
+                            size = Size(frameW - padX * 2f, frameH - padY * 2f),
+                            style = Stroke(width = 1.2f)
+                        )
+                        val thirdW = frameW / 3f
+                        val thirdH = frameH / 3f
+                        for (i in 1..2) {
+                            drawLine(Color.White.copy(alpha = 0.22f), Offset(left + thirdW * i, top), Offset(left + thirdW * i, bottom), strokeWidth = 1f)
+                            drawLine(Color.White.copy(alpha = 0.22f), Offset(left, top + thirdH * i), Offset(right, top + thirdH * i), strokeWidth = 1f)
+                        }
                     }
                 }
             }
@@ -716,6 +797,51 @@ fun EditorScreen(
                                     addMenuExpanded = false
                                     viewModel.openInspector(InspectorTab.WORLD)
                                 }
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Backdrop Plane", color = TextPrimary) },
+                                leadingIcon = { Icon(Icons.Rounded.Image, null, tint = StudioCyan) },
+                                onClick = {
+                                    addMenuExpanded = false
+                                    viewModel.addBackdropPlane()
+                                },
+                                modifier = Modifier.testTag("menu_add_backdrop_plane")
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Parametric Landscape", color = TextPrimary) },
+                                leadingIcon = { Icon(Icons.Rounded.Landscape, null, tint = Color(0xFF10B981)) },
+                                onClick = {
+                                    addMenuExpanded = false
+                                    viewModel.addParametricLandscape()
+                                },
+                                modifier = Modifier.testTag("add_landscape_item")
+                            )
+                            DropdownMenuItem(
+                                text = { Text("3D Cloud Cluster", color = TextPrimary) },
+                                leadingIcon = { Icon(Icons.Rounded.Cloud, null, tint = Color(0xFF10B981)) },
+                                onClick = {
+                                    addMenuExpanded = false
+                                    viewModel.addCloudCluster()
+                                },
+                                modifier = Modifier.testTag("add_cloud_cluster_item")
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Volumetric Light Beam", color = TextPrimary) },
+                                leadingIcon = { Icon(Icons.Rounded.WbSunny, null, tint = KeyframeAmber) },
+                                onClick = {
+                                    addMenuExpanded = false
+                                    viewModel.addLightBeam()
+                                },
+                                modifier = Modifier.testTag("add_light_beam_item")
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Ambient Particles", color = TextPrimary) },
+                                leadingIcon = { Icon(Icons.Rounded.Grain, null, tint = Color(0xFFEC4899)) },
+                                onClick = {
+                                    addMenuExpanded = false
+                                    viewModel.addAmbientParticles()
+                                },
+                                modifier = Modifier.testTag("add_particles_item")
                             )
                             DropdownMenuItem(
                                 text = { Text("Lights & Cameras", color = TextPrimary) },
@@ -1094,6 +1220,9 @@ fun EditorScreen(
             onGroupSelected = { viewModel.openModal(EditorModalSheet.GROUP_PIVOT) },
             onBatchToggleVisibility = viewModel::toggleMultiSelectedVisibility,
             onBatchDeleteSelected = viewModel::deleteMultiSelectedNodes,
+            onToggleLayerVisibility = viewModel::toggleLayerVisibility,
+            onClearLayer = viewModel::clearLayer,
+            onDuplicateSelectedLinked = { viewModel.duplicateSelectedNodeLinked() },
             onClose = { viewModel.toggleOutliner(false) },
             panelStyle = panelStyle,
             isPortraitDocked = isPortraitDocked,
@@ -1171,6 +1300,36 @@ fun EditorScreen(
             onRemoveCameraCut = viewModel::removeCameraCut,
             onAddCinematicCamera = viewModel::addCinematicCameraNode,
             onBeginTransformUndo = viewModel::beginGestureUndoSnapshot,
+            onUpdateSkyConfig = viewModel::updateSkyEnvironmentConfig,
+            onPickSkyPanorama = launchSkyPanoramaPicker,
+            onClearSkyPanorama = viewModel::clearSkyPanorama,
+            onSetCastShadow = viewModel::setSelectedCastShadow,
+            onSetWetness = viewModel::setSelectedWetness,
+            onSetLightMask = viewModel::setSelectedLightMask,
+            onSetPivot = { mode -> viewModel.recenterSelectedPivot(mode) },
+            onDuplicateLinked = { viewModel.duplicateSelectedNodeLinked() },
+            onUpdateLandscape = { cfg -> viewModel.updateSelectedLandscape(cfg) },
+            onPaintTerrainBiomes = { snow, cliff, sea -> viewModel.paintSelectedTerrainBiomes(snow, cliff, sea) },
+            onUpdateCloudCluster = { cfg -> viewModel.updateSelectedCloudCluster(cfg) },
+            onUpdateLightBeam = { beam -> viewModel.updateSelectedLightBeam(beam) },
+            onUpdateAmbientParticles = { data -> viewModel.updateSelectedAmbientParticles(data) },
+            onUpdateProceduralMotion = { cfg -> viewModel.updateSelectedProceduralMotion(cfg) },
+            onApplyWeatherPreset = { preset -> viewModel.applyWeatherPreset(preset) },
+            onUpdateWeatherIntensity = { intensity -> viewModel.updateWeatherIntensity(intensity) },
+            onImportHeightmap = launchHeightmapPicker,
+            onCarveTerrainPath = { w, d, smooth, seed -> viewModel.carveSelectedTerrainPath(w, d, smooth, seed) },
+            onScatterOnTerrain = { srcId, cnt, minH, maxH, maxSlope, align ->
+                viewModel.scatterOnSelectedTerrain(
+                    sourceNodeId = srcId,
+                    count = cnt,
+                    minHeight = minH,
+                    maxHeight = maxH,
+                    maxSlopeDeg = maxSlope,
+                    alignToNormal = align
+                )
+            },
+            onSnapToTerrain = { viewModel.snapSelectedNodeToTerrain(alignSlope = false) },
+            onSetCullDistance = { dist -> viewModel.setSelectedNodeCullDistance(dist) },
             panelStyle = panelStyle,
             isPortraitDocked = isPortraitDocked,
             isCompactHeight = compactPortraitPanel,
@@ -1201,6 +1360,7 @@ fun EditorScreen(
             onDeleteKeyframe = viewModel::deleteSelectedKeyframe,
             onMoveSelectedKeyframe = viewModel::moveSelectedKeyframe,
             onUpdateKeyframeInterpolation = viewModel::updateSelectedKeyframeInterpolation,
+            onSetKeyframeEasing = viewModel::setSelectedKeyframeEasing,
             onOpenPoseLibrary = { viewModel.openModal(EditorModalSheet.POSE_LIBRARY) },
             onOpenControl = { viewModel.openModal(EditorModalSheet.ACTION_CONTROL) },
             onOpenAnimations = { viewModel.openModal(EditorModalSheet.ANIMATION_LIBRARY) },
@@ -1585,7 +1745,9 @@ fun EditorScreen(
                     SkyEnvironmentSheet(
                         config = state.scene.skyConfig,
                         onSelectPreset = viewModel::applySkyEnvironmentPreset,
-                        onUpdateConfig = viewModel::updateSkyEnvironmentConfig
+                        onUpdateConfig = viewModel::updateSkyEnvironmentConfig,
+                        onPickSkyPanorama = launchSkyPanoramaPicker,
+                        onClearSkyPanorama = viewModel::clearSkyPanorama
                     )
                 }
             }
@@ -1747,7 +1909,9 @@ fun EditorScreen(
                 onStartExport = viewModel::startExport,
                 onCancelExport = viewModel::cancelExport,
                 onDismiss = viewModel::closeModal,
-                panelStyle = panelStyle
+                panelStyle = panelStyle,
+                aspectRatioPreset = state.scene.aspectRatioPreset,
+                onSelectAspectRatio = viewModel::setAspectRatioPreset
             )
         }
         EditorModalSheet.BLENDER_GUIDE, EditorModalSheet.NONE -> Unit

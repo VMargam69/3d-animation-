@@ -233,7 +233,7 @@ internal class GlShadowPass {
         var focusCount = 0
 
         for (entry in opaqueDraws) {
-            if (entry.node.material.opacity < 0.35f) continue
+            if (!entry.node.castShadow || entry.node.material.opacity < 0.35f) continue
             val b = entry.mesh.computeLocalBounds()
             val span = maxOf(b.max.x - b.min.x, b.max.z - b.min.z)
             // Ignore huge distant environment floors (>12m) when tightening the shadow focus box
@@ -317,7 +317,7 @@ internal class GlShadowPass {
         ) {
             val shadowCandidates = ArrayList<InstancedDrawCandidate<MeshDrawEntry>>(opaqueDraws.size)
             for (entry in opaqueDraws) {
-                if (entry.node.material.opacity < 0.35f) continue
+                if (!entry.node.castShadow || entry.node.material.opacity < 0.35f) continue
                 shadowCandidates.add(
                     InstancedDrawCandidate(
                         payload = entry,
@@ -340,7 +340,7 @@ internal class GlShadowPass {
                     val rep = batch.items[0]
                     val instanceCount = callbacks.uploadInstanceMatrices(batch.worldMatrices)
                     if (instanceCount > 0) {
-                        val gpuMesh = callbacks.getOrUploadGpuMesh(rep.node.id, rep.mesh)
+                        val gpuMesh = callbacks.getOrUploadGpuMesh(rep.node.sharedMeshId ?: rep.node.id, rep.mesh)
                         callbacks.drawVaoInstanced(gpuMesh, instanceCount)
                     }
                 }
@@ -355,7 +355,7 @@ internal class GlShadowPass {
             GLES30.glUniformMatrix4fv(uShadowLightSpace, 1, false, shadowLightSpace, 0)
 
             for (entry in shadowSingles) {
-                if (entry.node.material.opacity < 0.35f) continue
+                if (!entry.node.castShadow || entry.node.material.opacity < 0.35f) continue
                 GLES30.glUniformMatrix4fv(uShadowModel, 1, false, entry.state.worldMatrix, 0)
                 val skel = entry.node.skeleton
                 val useSkinning = skel != null && skel.bones.isNotEmpty()
@@ -364,7 +364,7 @@ internal class GlShadowPass {
                     val palette = callbacks.getOrComputeSkinningPalette(entry.node.id, skel, entry.state.boneRotations)
                     GLES30.glUniformMatrix4fv(uShadowBoneMatrices, SkeletonData.MAX_BONES, false, palette, 0)
                 }
-                val gpuMesh = callbacks.getOrUploadGpuMesh(entry.node.id, entry.mesh)
+                val gpuMesh = callbacks.getOrUploadGpuMesh(entry.node.sharedMeshId ?: entry.node.id, entry.mesh)
                 GLES30.glBindVertexArray(gpuMesh.vaoId)
                 GLES30.glDrawElements(GLES30.GL_TRIANGLES, gpuMesh.indexCount, GLES30.GL_UNSIGNED_INT, 0)
             }

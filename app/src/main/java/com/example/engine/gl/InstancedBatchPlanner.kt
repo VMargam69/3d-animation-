@@ -29,7 +29,8 @@ data class MaterialRenderSignature(
     val shaderStyle: String,
     val pixelBlend: Boolean,
     val cullMode: CullMode,
-    val unlit: Boolean
+    val unlit: Boolean,
+    val wetnessBits: Int = 0
 ) {
     companion object {
         fun from(material: MaterialData): MaterialRenderSignature = MaterialRenderSignature(
@@ -51,7 +52,8 @@ data class MaterialRenderSignature(
             shaderStyle = material.shaderStyle.uppercase(),
             pixelBlend = material.pixelBlend,
             cullMode = material.cullMode,
-            unlit = material.unlit
+            unlit = material.unlit,
+            wetnessBits = material.wetness.toRawBits()
         )
     }
 }
@@ -69,7 +71,8 @@ class InstancedDrawCandidate<T>(
     val isSelected: Boolean,
     val isOpaque: Boolean,
     val isMediaPlane: Boolean,
-    val hasActiveFacialOverlay: Boolean
+    val hasActiveFacialOverlay: Boolean,
+    val lightMask: Int = 0x3
 )
 
 /**
@@ -96,7 +99,8 @@ class InstancedRenderPlan<T>(
 
 private data class SolidBatchKey(
     val meshCacheKey: String,
-    val materialSignature: MaterialRenderSignature
+    val materialSignature: MaterialRenderSignature,
+    val lightMask: Int
 )
 
 /**
@@ -164,7 +168,7 @@ object InstancedBatchPlanner {
                 singles.add(c.payload)
                 continue
             }
-            val key = SolidBatchKey(c.meshCacheKey, c.materialSignature)
+            val key = SolidBatchKey(c.meshCacheKey, c.materialSignature, c.lightMask)
             var list = groups[key]
             if (list == null) {
                 list = ArrayList(4)

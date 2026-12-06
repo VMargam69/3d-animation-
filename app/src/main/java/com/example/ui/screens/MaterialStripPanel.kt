@@ -48,8 +48,6 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Slider
-import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -80,6 +78,8 @@ import com.example.engine.model.CullMode
 import com.example.engine.model.MaterialData
 import com.example.engine.model.PbrChannelSlot
 import com.example.ui.components.StudioGlassSurface
+import com.example.ui.components.StudioProSlider
+import com.example.ui.components.StudioSliderAccents
 import com.example.ui.theme.DangerRed
 import com.example.ui.theme.ElectricIndigo
 import com.example.ui.theme.HairlineBorder
@@ -491,27 +491,28 @@ fun MaterialStripPanel(
                                 }
                             )
                         } else {
-                            Row(
+                            Column(
                                 modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(12.dp),
-                                verticalAlignment = Alignment.CenterVertically
+                                verticalArrangement = Arrangement.spacedBy(4.dp)
                             ) {
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text("Metallic ${(material.metallic * 100).toInt()}%", style = MaterialTheme.typography.labelSmall, color = TextSecondary)
-                                    Slider(
-                                        value = material.metallic,
-                                        onValueChange = { onUpdateMaterial(material.copy(metallic = it)) },
-                                        colors = SliderDefaults.colors(thumbColor = StudioCyan, activeTrackColor = ElectricIndigo)
-                                    )
-                                }
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text("Roughness ${(material.roughness * 100).toInt()}%", style = MaterialTheme.typography.labelSmall, color = TextSecondary)
-                                    Slider(
-                                        value = material.roughness,
-                                        onValueChange = { onUpdateMaterial(material.copy(roughness = it.coerceAtLeast(0.04f))) },
-                                        colors = SliderDefaults.colors(thumbColor = StudioCyan, activeTrackColor = ElectricIndigo)
-                                    )
-                                }
+                                StudioProSlider(
+                                    label = "Metallic",
+                                    value = material.metallic,
+                                    valueRange = 0f..1f,
+                                    onValueChange = { onUpdateMaterial(material.copy(metallic = it)) },
+                                    accentColor = StudioSliderAccents.MaterialVfx,
+                                    valueText = "${(material.metallic * 100).toInt()}%",
+                                    defaultValue = 0f
+                                )
+                                StudioProSlider(
+                                    label = "Roughness",
+                                    value = material.roughness,
+                                    valueRange = 0.04f..1f,
+                                    onValueChange = { onUpdateMaterial(material.copy(roughness = it.coerceAtLeast(0.04f))) },
+                                    accentColor = StudioSliderAccents.MaterialVfx,
+                                    valueText = "${(material.roughness * 100).toInt()}%",
+                                    defaultValue = 0.45f
+                                )
                             }
                         }
                     }
@@ -519,23 +520,15 @@ fun MaterialStripPanel(
 
                 MatPropTab.TRANSPARENCY -> {
                     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            Text(
-                                "Opacity ${(material.opacity * 100).toInt()}%",
-                                style = MaterialTheme.typography.labelSmall.copy(fontFamily = MonoFontFamily),
-                                color = StudioCyan
-                            )
-                            Slider(
-                                value = material.opacity,
-                                onValueChange = { onUpdateMaterial(material.copy(opacity = it)) },
-                                modifier = Modifier.weight(1f),
-                                colors = SliderDefaults.colors(thumbColor = StudioCyan, activeTrackColor = ElectricIndigo)
-                            )
-                        }
+                        StudioProSlider(
+                            label = "Opacity",
+                            value = material.opacity,
+                            valueRange = 0f..1f,
+                            onValueChange = { onUpdateMaterial(material.copy(opacity = it)) },
+                            accentColor = StudioSliderAccents.MaterialVfx,
+                            valueText = "${(material.opacity * 100).toInt()}%",
+                            defaultValue = 1f
+                        )
                         Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                             listOf(1f to "100%", 0.75f to "75%", 0.5f to "50%", 0.25f to "25%").forEach { (op, lbl) ->
                                 Surface(
@@ -592,20 +585,14 @@ fun MaterialStripPanel(
                             }
                         }
                         if (material.normalMapPath != null) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                Text("Normal Depth", style = MaterialTheme.typography.labelSmall, color = TextSecondary)
-                                Slider(
-                                    value = material.normalStrength,
-                                    onValueChange = { onUpdateMaterial(material.copy(normalStrength = it)) },
-                                    valueRange = 0f..2f,
-                                    modifier = Modifier.weight(1f),
-                                    colors = SliderDefaults.colors(thumbColor = StudioCyan, activeTrackColor = ElectricIndigo)
-                                )
-                            }
+                            StudioProSlider(
+                                label = "Normal",
+                                value = material.normalStrength,
+                                valueRange = 0f..2f,
+                                onValueChange = { onUpdateMaterial(material.copy(normalStrength = it)) },
+                                accentColor = StudioSliderAccents.MaterialVfx,
+                                defaultValue = 1f
+                            )
                         }
                     }
                 }

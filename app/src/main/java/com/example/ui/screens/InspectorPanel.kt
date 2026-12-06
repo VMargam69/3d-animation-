@@ -51,8 +51,6 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Slider
-import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
@@ -79,21 +77,33 @@ import com.example.engine.model.EditorMode
 import com.example.engine.model.Environment3DFactory
 import com.example.engine.model.IkLimb
 import com.example.engine.model.LightData
+import com.example.engine.model.LightMasks
 import com.example.engine.model.LightType
 import com.example.engine.model.MaterialData
 import com.example.engine.model.NodeType
 import com.example.engine.model.PbrChannelSlot
+import com.example.engine.model.PivotMode
 import com.example.engine.model.PrimitiveKind
 import com.example.engine.model.SceneDocument
 import com.example.engine.model.SceneNode
 import com.example.engine.model.SkinPreset
+import com.example.engine.model.AmbientParticleData
+import com.example.engine.model.CloudClusterConfig
+import com.example.engine.model.LandscapeConfig
+import com.example.engine.model.LightBeamData
+import com.example.engine.model.ProceduralMotionConfig
+import com.example.engine.model.SkyEnvironmentConfig
 import com.example.data.PanelStyle
 import com.example.engine.model.Transform3D
 import com.example.engine.model.Vec3
+import com.example.engine.model.WeatherPreset
 import com.example.ui.components.AxisSliderRow
 import com.example.ui.components.ColorSwatchGrid
+import com.example.ui.components.StudioControlCard
 import com.example.ui.components.StudioFilterChip
 import com.example.ui.components.StudioGlassSurface
+import com.example.ui.components.StudioProSlider
+import com.example.ui.components.StudioSliderAccents
 import com.example.ui.theme.CharcoalCanvas
 import com.example.ui.theme.DangerRed
 import com.example.ui.theme.ElectricIndigo
@@ -172,6 +182,34 @@ fun StudioInspectorPanel(
     onRemoveCameraCut: (cutId: String) -> Unit = {},
     onAddCinematicCamera: () -> Unit = onAddCamera,
     onBeginTransformUndo: () -> Unit = {},
+    onUpdateSkyConfig: (SkyEnvironmentConfig) -> Unit = {},
+    onPickSkyPanorama: () -> Unit = {},
+    onClearSkyPanorama: () -> Unit = {},
+    onSetCastShadow: (Boolean) -> Unit = {},
+    onSetWetness: (Float) -> Unit = {},
+    onSetLightMask: (Int) -> Unit = {},
+    onSetPivot: (PivotMode) -> Unit = {},
+    onDuplicateLinked: () -> Unit = {},
+    onUpdateLandscape: (LandscapeConfig) -> Unit = {},
+    onPaintTerrainBiomes: (Float, Float, Float) -> Unit = { _, _, _ -> },
+    onUpdateCloudCluster: (CloudClusterConfig) -> Unit = {},
+    onUpdateLightBeam: (LightBeamData) -> Unit = {},
+    onUpdateAmbientParticles: (AmbientParticleData) -> Unit = {},
+    onUpdateProceduralMotion: (ProceduralMotionConfig) -> Unit = {},
+    onApplyWeatherPreset: (WeatherPreset) -> Unit = {},
+    onUpdateWeatherIntensity: (Float) -> Unit = {},
+    onImportHeightmap: () -> Unit = {},
+    onCarveTerrainPath: (width: Float, depth: Float, valleySmooth: Float, seed: Int) -> Unit = { _, _, _, _ -> },
+    onScatterOnTerrain: (
+        sourceNodeId: String,
+        count: Int,
+        minHeight: Float,
+        maxHeight: Float,
+        maxSlopeDeg: Float,
+        alignToNormal: Boolean
+    ) -> Unit = { _, _, _, _, _, _ -> },
+    onSnapToTerrain: () -> Unit = {},
+    onSetCullDistance: (Float) -> Unit = {},
     panelStyle: PanelStyle = PanelStyle.SOLID,
     isPortraitDocked: Boolean = false,
     isCompactHeight: Boolean = false,
@@ -324,21 +362,39 @@ fun StudioInspectorPanel(
                     )
                     InspectorTab.WORLD -> World3DInspectorContent(
                         currentBackdrop = state.scene.backdropPreset,
+                        skyConfig = state.scene.skyConfig,
                         showOnionSkin = state.showOnionSkin,
                         showSafeFrame = state.showSafeFrame,
                         turntableMode = state.turntableMode,
                         onApplyBackdrop = onApplyBackdrop,
+                        onUpdateSkyConfig = onUpdateSkyConfig,
+                        onApplyWeatherPreset = onApplyWeatherPreset,
+                        onUpdateWeatherIntensity = onUpdateWeatherIntensity,
+                        onPickSkyPanorama = onPickSkyPanorama,
+                        onClearSkyPanorama = onClearSkyPanorama,
                         onToggleOnionSkin = onToggleOnionSkin,
                         onToggleSafeFrame = onToggleSafeFrame,
                         onToggleTurntable = onToggleTurntable
                     )
                     InspectorTab.TRANSFORM -> TransformInspectorContent(
                         node = selectedNode,
+                        allNodes = state.scene.nodes,
                         evaluatedTransform = evaluatedTransform,
                         onBeginTransformUndo = onBeginTransformUndo,
                         onUpdateTransform = onUpdateTransform,
                         onDuplicate = onDuplicateSelected,
-                        onDelete = onDeleteSelected
+                        onDelete = onDeleteSelected,
+                        onUpdateLandscape = onUpdateLandscape,
+                        onPaintTerrainBiomes = onPaintTerrainBiomes,
+                        onImportHeightmap = onImportHeightmap,
+                        onCarveTerrainPath = onCarveTerrainPath,
+                        onScatterOnTerrain = onScatterOnTerrain,
+                        onSnapToTerrain = onSnapToTerrain,
+                        onSetCullDistance = onSetCullDistance,
+                        onUpdateCloudCluster = onUpdateCloudCluster,
+                        onUpdateLightBeam = onUpdateLightBeam,
+                        onUpdateAmbientParticles = onUpdateAmbientParticles,
+                        onUpdateProceduralMotion = onUpdateProceduralMotion
                     )
                     InspectorTab.MODEL -> ModelingInspectorContent(
                         node = selectedNode,
@@ -353,7 +409,9 @@ fun StudioInspectorPanel(
                         onExtrudeFace = onExtrudeFace,
                         onInsetFace = onInsetFace,
                         onBevelMesh = onBevelMesh,
-                        onSubdivideMesh = onSubdivideMesh
+                        onSubdivideMesh = onSubdivideMesh,
+                        onSetPivot = onSetPivot,
+                        onDuplicateLinked = onDuplicateLinked
                     )
                     InspectorTab.MATERIAL -> MaterialInspectorContent(
                         node = selectedNode,
@@ -361,13 +419,17 @@ fun StudioInspectorPanel(
                         onApplySkinPreset = onApplySkinPreset,
                         onPickPbrTexture = onPickPbrTexture,
                         onClearPbrTexture = onClearPbrTexture,
-                        onOpenMaterialLibrary = onOpenMaterialLibrary
+                        onOpenMaterialLibrary = onOpenMaterialLibrary,
+                        onSetCastShadow = onSetCastShadow,
+                        onSetWetness = onSetWetness,
+                        onSetLightMask = onSetLightMask
                     )
                     InspectorTab.LIGHT_CAM -> LightCameraInspectorContent(
                         node = selectedNode,
                         scene = state.scene,
                         onAddLight = onAddLight,
                         onUpdateLight = onUpdateLight,
+                        onSetLightMask = onSetLightMask,
                         onAddCamera = onAddCamera,
                         onUpdateCamera = onUpdateCamera,
                         onUpdateCameraCinematic = onUpdateCameraCinematic,
@@ -409,15 +471,71 @@ fun StudioInspectorPanel(
 @Composable
 private fun World3DInspectorContent(
     currentBackdrop: BackdropPreset,
+    skyConfig: SkyEnvironmentConfig,
     showOnionSkin: Boolean,
     showSafeFrame: Boolean,
     turntableMode: Boolean,
     onApplyBackdrop: (BackdropPreset, Boolean) -> Unit,
+    onUpdateSkyConfig: (SkyEnvironmentConfig) -> Unit,
+    onApplyWeatherPreset: (WeatherPreset) -> Unit,
+    onUpdateWeatherIntensity: (Float) -> Unit,
+    onPickSkyPanorama: () -> Unit,
+    onClearSkyPanorama: () -> Unit,
     onToggleOnionSkin: () -> Unit,
     onToggleSafeFrame: () -> Unit,
     onToggleTurntable: () -> Unit
 ) {
     var include3DProps by remember { mutableStateOf(true) }
+
+    // 1-Click Dynamic Weather Controller
+    StudioControlCard(
+        title = "1-Click Dynamic Weather",
+        accentColor = StudioSliderAccents.WorldLandscape,
+        modifier = Modifier.testTag("world_dynamic_weather_card")
+    ) {
+        WeatherPreset.entries.chunked(3).forEach { row ->
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                row.forEach { preset ->
+                    val isActive = skyConfig.activeWeatherPreset.equals(preset.name, ignoreCase = true)
+                    Surface(
+                        onClick = { onApplyWeatherPreset(preset) },
+                        shape = RoundedCornerShape(8.dp),
+                        color = if (isActive) StudioSliderAccents.WorldLandscape.copy(alpha = 0.22f) else SurfaceCard,
+                        border = BorderStroke(
+                            if (isActive) 1.4.dp else 1.dp,
+                            if (isActive) StudioSliderAccents.WorldLandscape else HairlineBorder
+                        ),
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(36.dp)
+                            .testTag("world_weather_${preset.name}")
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Text(
+                                text = preset.label,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (isActive) TextPrimary else TextSecondary,
+                                maxLines = 1
+                            )
+                        }
+                    }
+                }
+            }
+        }
+        StudioProSlider(
+            label = "Intensity",
+            value = skyConfig.weatherIntensity,
+            valueRange = 0f..1f,
+            onValueChange = onUpdateWeatherIntensity,
+            defaultValue = 0.75f,
+            valueText = "${(skyConfig.weatherIntensity * 100).toInt()}%",
+            accentColor = StudioSliderAccents.WorldLandscape,
+            modifier = Modifier.testTag("world_weather_intensity_slider")
+        )
+    }
 
     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
         Icon(Icons.Rounded.Landscape, contentDescription = null, tint = StudioCyan, modifier = Modifier.size(18.dp))
@@ -468,6 +586,127 @@ private fun World3DInspectorContent(
             }
         }
     }
+
+    HorizontalDivider(color = HairlineBorder)
+    Text("World Atmosphere & 360° Sky", style = MaterialTheme.typography.titleSmall, color = StudioCyan)
+
+    // 360 Equirectangular Sky Image Picker (Zero Storage Permission Photo Picker)
+    Surface(
+        color = SurfaceCard,
+        shape = RoundedCornerShape(8.dp),
+        border = BorderStroke(1.dp, if (skyConfig.skyPanoramaPath != null) StudioCyan.copy(alpha = 0.6f) else HairlineBorder),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text("360° Sky Image", style = MaterialTheme.typography.labelMedium, color = TextPrimary)
+                Text(
+                    skyConfig.skyPanoramaPath?.substringAfterLast('/') ?: "Procedural Sky Dome",
+                    style = MaterialTheme.typography.labelSmall.copy(fontFamily = MonoFontFamily),
+                    color = if (skyConfig.skyPanoramaPath != null) StudioCyan else TextMuted,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            OutlinedButton(
+                onClick = onPickSkyPanorama,
+                border = BorderStroke(1.dp, ElectricIndigo),
+                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                modifier = Modifier.height(32.dp).testTag("world_pick_sky_panorama_button")
+            ) {
+                Icon(Icons.Rounded.Image, contentDescription = null, tint = StudioCyan, modifier = Modifier.size(14.dp))
+                Spacer(Modifier.width(4.dp))
+                Text("Load", style = MaterialTheme.typography.labelSmall, color = TextPrimary)
+            }
+            if (skyConfig.skyPanoramaPath != null) {
+                IconButton(
+                    onClick = onClearSkyPanorama,
+                    modifier = Modifier.size(30.dp).testTag("world_clear_sky_panorama_button")
+                ) {
+                    Icon(Icons.Rounded.Close, contentDescription = "Clear 360 Sky Image", tint = DangerRed, modifier = Modifier.size(16.dp))
+                }
+            }
+        }
+    }
+
+    if (skyConfig.skyPanoramaPath != null) {
+        AxisSliderRow(
+            axisLabel = "Rt",
+            value = skyConfig.skyPanoramaRotationDeg,
+            valueRange = 0f..360f,
+            onValueChange = { onUpdateSkyConfig(skyConfig.copy(skyPanoramaRotationDeg = it)) },
+            unit = "°",
+            axisColor = StudioCyan,
+            defaultValue = 0f
+        )
+        AxisSliderRow(
+            axisLabel = "Ex",
+            value = skyConfig.skyPanoramaExposure,
+            valueRange = 0.2f..2.5f,
+            onValueChange = { onUpdateSkyConfig(skyConfig.copy(skyPanoramaExposure = it)) },
+            axisColor = KeyframeAmber,
+            defaultValue = 1.0f
+        )
+    }
+
+    Text("Sun Direction (Azimuth / Elevation)", style = MaterialTheme.typography.labelMedium, color = TextSecondary)
+    AxisSliderRow(
+        axisLabel = "Az",
+        value = skyConfig.sunAzimuthDeg,
+        valueRange = -180f..180f,
+        onValueChange = { onUpdateSkyConfig(skyConfig.copy(sunAzimuthDeg = it)) },
+        unit = "°",
+        axisColor = KeyframeAmber,
+        defaultValue = skyConfig.preset.sunAzimuthDeg
+    )
+    AxisSliderRow(
+        axisLabel = "El",
+        value = skyConfig.sunElevationDeg,
+        valueRange = 4f..88f,
+        onValueChange = { onUpdateSkyConfig(skyConfig.copy(sunElevationDeg = it)) },
+        unit = "°",
+        axisColor = KeyframeAmber,
+        defaultValue = skyConfig.preset.sunElevationDeg
+    )
+
+    Text("Clouds, Height Fog & Soft Bloom", style = MaterialTheme.typography.labelMedium, color = TextSecondary)
+    AxisSliderRow(
+        axisLabel = "Cl",
+        value = skyConfig.cloudDensity,
+        valueRange = 0f..1f,
+        onValueChange = { onUpdateSkyConfig(skyConfig.copy(cloudDensity = it)) },
+        axisColor = StudioCyan,
+        defaultValue = 0.35f
+    )
+    AxisSliderRow(
+        axisLabel = "Fg",
+        value = skyConfig.heightFogDensity,
+        valueRange = 0f..1f,
+        onValueChange = { onUpdateSkyConfig(skyConfig.copy(heightFogDensity = it)) },
+        axisColor = ElectricIndigo,
+        defaultValue = 0f
+    )
+    AxisSliderRow(
+        axisLabel = "Fh",
+        value = skyConfig.heightFogHeight,
+        valueRange = 0.5f..25f,
+        onValueChange = { onUpdateSkyConfig(skyConfig.copy(heightFogHeight = it)) },
+        unit = "m",
+        axisColor = ElectricIndigo,
+        defaultValue = 4.0f
+    )
+    AxisSliderRow(
+        axisLabel = "Bl",
+        value = skyConfig.bloomIntensity,
+        valueRange = 0f..1f,
+        onValueChange = { onUpdateSkyConfig(skyConfig.copy(bloomIntensity = it)) },
+        axisColor = KeyframeAmber,
+        defaultValue = 0f
+    )
 
     HorizontalDivider(color = HairlineBorder)
     Text("Pro Viewport Tools", style = MaterialTheme.typography.titleSmall, color = KeyframeAmber)
@@ -574,11 +813,30 @@ private fun OutlinerInspectorContent(
 @Composable
 private fun TransformInspectorContent(
     node: SceneNode?,
+    allNodes: List<SceneNode> = emptyList(),
     evaluatedTransform: Transform3D?,
     onBeginTransformUndo: () -> Unit,
     onUpdateTransform: (Transform3D) -> Unit,
     onDuplicate: () -> Unit,
-    onDelete: () -> Unit
+    onDelete: () -> Unit,
+    onUpdateLandscape: (LandscapeConfig) -> Unit = {},
+    onPaintTerrainBiomes: (Float, Float, Float) -> Unit = { _, _, _ -> },
+    onImportHeightmap: () -> Unit = {},
+    onCarveTerrainPath: (width: Float, depth: Float, valleySmooth: Float, seed: Int) -> Unit = { _, _, _, _ -> },
+    onScatterOnTerrain: (
+        sourceNodeId: String,
+        count: Int,
+        minHeight: Float,
+        maxHeight: Float,
+        maxSlopeDeg: Float,
+        alignToNormal: Boolean
+    ) -> Unit = { _, _, _, _, _, _ -> },
+    onSnapToTerrain: () -> Unit = {},
+    onSetCullDistance: (Float) -> Unit = {},
+    onUpdateCloudCluster: (CloudClusterConfig) -> Unit = {},
+    onUpdateLightBeam: (LightBeamData) -> Unit = {},
+    onUpdateAmbientParticles: (AmbientParticleData) -> Unit = {},
+    onUpdateProceduralMotion: (ProceduralMotionConfig) -> Unit = {}
 ) {
     if (node == null) {
         Text("Tap any 3D object in the viewport to edit its X, Y, Z transform.", style = MaterialTheme.typography.bodySmall, color = TextSecondary)
@@ -647,6 +905,52 @@ private fun TransformInspectorContent(
             Icon(Icons.Rounded.DeleteOutline, "Delete", tint = DangerRed, modifier = Modifier.size(16.dp))
         }
     }
+
+    // Terrain Placement & Smart Draw-Distance Culling (60 FPS Guard)
+    StudioControlCard(
+        title = "Placement & Draw Distance",
+        accentColor = StudioSliderAccents.TransformCamera,
+        modifier = Modifier.testTag("transform_placement_cull_card")
+    ) {
+        if (node.landscapeConfig == null) {
+            OutlinedButton(
+                onClick = onSnapToTerrain,
+                border = BorderStroke(1.dp, StudioSliderAccents.WorldLandscape),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(38.dp)
+                    .testTag("transform_snap_to_terrain_button")
+            ) {
+                Text("Snap to Terrain Surface", style = MaterialTheme.typography.labelMedium, color = TextPrimary)
+            }
+        }
+        StudioProSlider(
+            label = "Cull Dist",
+            value = node.cullDistance,
+            valueRange = 0f..120f,
+            onValueChange = onSetCullDistance,
+            defaultValue = 0f,
+            valueText = if (node.cullDistance <= 0.5f) "Always On" else "${node.cullDistance.toInt()}m",
+            accentColor = StudioSliderAccents.TransformCamera,
+            modifier = Modifier.testTag("transform_cull_distance_slider")
+        )
+    }
+
+    Spacer(Modifier.height(4.dp))
+    Phase2NodeInspectorCards(
+        node = node,
+        allNodes = allNodes,
+        onBeginUndo = onBeginTransformUndo,
+        onUpdateLandscape = onUpdateLandscape,
+        onPaintTerrainBiomes = onPaintTerrainBiomes,
+        onImportHeightmap = onImportHeightmap,
+        onCarveTerrainPath = onCarveTerrainPath,
+        onScatterOnTerrain = onScatterOnTerrain,
+        onUpdateCloudCluster = onUpdateCloudCluster,
+        onUpdateLightBeam = onUpdateLightBeam,
+        onUpdateAmbientParticles = onUpdateAmbientParticles,
+        onUpdateProceduralMotion = onUpdateProceduralMotion
+    )
 }
 
 @Composable
@@ -663,7 +967,9 @@ private fun ModelingInspectorContent(
     onExtrudeFace: () -> Unit,
     onInsetFace: () -> Unit,
     onBevelMesh: () -> Unit,
-    onSubdivideMesh: () -> Unit
+    onSubdivideMesh: () -> Unit,
+    onSetPivot: (PivotMode) -> Unit = {},
+    onDuplicateLinked: () -> Unit = {}
 ) {
     Text("Add 3D Primitive", style = MaterialTheme.typography.titleSmall, color = TextPrimary)
     val prims = PrimitiveKind.entries.filter { it != PrimitiveKind.CUSTOM }
@@ -729,6 +1035,30 @@ private fun ModelingInspectorContent(
             OutlinedButton(onClick = onSubdivideMesh, modifier = Modifier.weight(1f), border = BorderStroke(1.dp, StudioCyan)) { Text("Subdivide", color = StudioCyan) }
         }
     }
+
+    HorizontalDivider(color = HairlineBorder)
+    Text("Origin / Pivot & Instancing", style = MaterialTheme.typography.titleSmall, color = KeyframeAmber)
+    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+        OutlinedButton(
+            onClick = { onSetPivot(PivotMode.CENTER) },
+            modifier = Modifier.weight(1f).testTag("model_pivot_center_button"),
+            border = BorderStroke(1.dp, StudioCyan)
+        ) { Text("Pivot Center", style = MaterialTheme.typography.labelSmall, color = TextPrimary) }
+        OutlinedButton(
+            onClick = { onSetPivot(PivotMode.BOTTOM) },
+            modifier = Modifier.weight(1f).testTag("model_pivot_bottom_button"),
+            border = BorderStroke(1.dp, StudioCyan)
+        ) { Text("Pivot Bottom", style = MaterialTheme.typography.labelSmall, color = TextPrimary) }
+    }
+    OutlinedButton(
+        onClick = onDuplicateLinked,
+        modifier = Modifier.fillMaxWidth().testTag("model_duplicate_linked_button"),
+        border = BorderStroke(1.dp, ElectricIndigo)
+    ) {
+        Icon(Icons.Rounded.ContentCopy, contentDescription = null, tint = StudioCyan, modifier = Modifier.size(15.dp))
+        Spacer(Modifier.width(6.dp))
+        Text("Duplicate Linked Instance (Shared Mesh)", style = MaterialTheme.typography.labelSmall, color = TextPrimary)
+    }
 }
 
 @Composable
@@ -738,7 +1068,10 @@ private fun MaterialInspectorContent(
     onApplySkinPreset: (SkinPreset) -> Unit,
     onPickPbrTexture: (PbrChannelSlot) -> Unit,
     onClearPbrTexture: (PbrChannelSlot) -> Unit,
-    onOpenMaterialLibrary: () -> Unit
+    onOpenMaterialLibrary: () -> Unit,
+    onSetCastShadow: (Boolean) -> Unit = {},
+    onSetWetness: (Float) -> Unit = {},
+    onSetLightMask: (Int) -> Unit = {}
 ) {
     Button(
         onClick = onOpenMaterialLibrary,
@@ -807,11 +1140,42 @@ private fun MaterialInspectorContent(
     AxisSliderRow("Mt", mat.metallic, 0f..1f, { onUpdateMaterial(mat.copy(metallic = it)) }, defaultValue = 0f)
     AxisSliderRow("Op", mat.opacity, 0.0f..1f, { onUpdateMaterial(mat.copy(opacity = it)) }, defaultValue = 1f)
     AxisSliderRow("Nm", mat.normalStrength, 0f..2.5f, { onUpdateMaterial(mat.copy(normalStrength = it)) }, axisColor = ElectricIndigo, defaultValue = 1f)
-    AxisSliderRow("Em", mat.emissionStrength, 0f..2.0f, {
+    AxisSliderRow("Em", mat.emissionStrength, 0f..3.0f, {
         val emCol = if (mat.emissionColor == 0xFF000000L && it > 0.01f) mat.baseColor else mat.emissionColor
         onUpdateMaterial(mat.copy(emissionStrength = it, emissionColor = emCol))
     }, defaultValue = 0f)
+    AxisSliderRow("Wt", mat.wetness, 0f..1f, { onSetWetness(it) }, axisColor = StudioCyan, defaultValue = 0f)
     AxisSliderRow("UV", mat.uvScale, 0.25f..6f, { onUpdateMaterial(mat.copy(uvScale = it)) }, defaultValue = 1f)
+
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween
+    ) {
+        Text("Cast Ground Shadow", style = MaterialTheme.typography.bodySmall, color = TextPrimary)
+        Switch(
+            checked = node.castShadow,
+            onCheckedChange = onSetCastShadow,
+            modifier = Modifier.testTag("material_cast_shadow_switch")
+        )
+    }
+
+    Text("Light Layer Mask", style = MaterialTheme.typography.labelMedium, color = TextSecondary)
+    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+        listOf(
+            "All" to LightMasks.ALL,
+            "Scene" to LightMasks.SCENE,
+            "Sky/Backdrop" to LightMasks.SKY_BACKDROP
+        ).forEach { (label, maskVal) ->
+            StudioFilterChip(
+                label = label,
+                selected = (node.lightMask and LightMasks.ALL) == maskVal,
+                onClick = { onSetLightMask(maskVal) },
+                accentColor = ElectricIndigo,
+                modifier = Modifier.weight(1f).testTag("material_light_mask_$maskVal")
+            )
+        }
+    }
 
     HorizontalDivider(color = HairlineBorder)
     Text("PBR Texture Maps (Albedo / Metal / Rough / Normal)", style = MaterialTheme.typography.titleSmall, color = StudioCyan)
@@ -881,6 +1245,7 @@ private fun LightCameraInspectorContent(
     scene: SceneDocument,
     onAddLight: (LightType) -> Unit,
     onUpdateLight: (LightData) -> Unit,
+    onSetLightMask: (Int) -> Unit = {},
     onAddCamera: () -> Unit,
     onUpdateCamera: (CameraData) -> Unit,
     onUpdateCameraCinematic: (
@@ -960,6 +1325,25 @@ private fun LightCameraInspectorContent(
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth()) {
             Text("Cast Shadows", style = MaterialTheme.typography.bodyMedium, color = TextPrimary)
             Switch(checked = l.castShadows, onCheckedChange = { onUpdateLight(l.copy(castShadows = it)) })
+        }
+        Text("Light Layer Mask", style = MaterialTheme.typography.labelMedium, color = TextSecondary)
+        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+            listOf(
+                "All" to LightMasks.ALL,
+                "Scene" to LightMasks.SCENE,
+                "Sky/Backdrop" to LightMasks.SKY_BACKDROP
+            ).forEach { (label, maskVal) ->
+                StudioFilterChip(
+                    label = label,
+                    selected = (l.lightMask and LightMasks.ALL) == maskVal,
+                    onClick = {
+                        onUpdateLight(l.copy(lightMask = maskVal))
+                        onSetLightMask(maskVal)
+                    },
+                    accentColor = KeyframeAmber,
+                    modifier = Modifier.weight(1f).testTag("light_mask_$maskVal")
+                )
+            }
         }
     } else if (node?.camera != null) {
         val c = node.camera
@@ -1049,18 +1433,16 @@ private fun LightCameraInspectorContent(
                     modifier = Modifier.testTag("cam_follow_switch")
                 )
             }
-            Text(
-                "Aim Height: ${String.format(java.util.Locale.US, "%.2f", c.lookAtHeightOffset)} m",
-                style = MaterialTheme.typography.labelSmall,
-                color = TextSecondary
-            )
-            Slider(
+            com.example.ui.components.StudioProSlider(
+                label = "Aim Height",
                 value = c.lookAtHeightOffset.coerceIn(0f, 2.5f),
+                valueRange = 0f..2.5f,
                 onValueChange = {
                     onUpdateCameraCinematic(node.id, null, false, it, null, null, null, null)
                 },
-                valueRange = 0f..2.5f,
-                colors = SliderDefaults.colors(thumbColor = StudioCyan, activeTrackColor = ElectricIndigo),
+                accentColor = com.example.ui.components.StudioSliderAccents.TransformCamera,
+                unit = "m",
+                defaultValue = 1.2f,
                 modifier = Modifier.testTag("cam_aim_height_slider")
             )
         }
@@ -1086,35 +1468,31 @@ private fun LightCameraInspectorContent(
             }
         }
         if (c.shakePreset != CameraShakePreset.NONE) {
-            Text(
-                "Shake Intensity: ${(c.shakeIntensity * 100).toInt()}%",
-                style = MaterialTheme.typography.labelSmall,
-                color = TextSecondary
-            )
-            Slider(
+            com.example.ui.components.StudioProSlider(
+                label = "Shake",
                 value = c.shakeIntensity.coerceIn(0f, 1f),
+                valueRange = 0f..1f,
                 onValueChange = {
                     onUpdateCameraCinematic(node.id, null, false, null, null, null, it, null)
                 },
-                valueRange = 0f..1f,
-                colors = SliderDefaults.colors(thumbColor = KeyframeAmber, activeTrackColor = ElectricIndigo),
+                accentColor = com.example.ui.components.StudioSliderAccents.LightingRig,
+                valueText = "${(c.shakeIntensity * 100).toInt()}%",
+                defaultValue = 0.35f,
                 modifier = Modifier.testTag("cam_shake_intensity_slider")
             )
         }
 
-        // Dutch Roll slider (-35° to +35°)
-        Text(
-            "Dutch Roll: ${String.format(java.util.Locale.US, "%+.0f°", c.dutchRollDeg)}",
-            style = MaterialTheme.typography.labelSmall,
-            color = TextSecondary
-        )
-        Slider(
+        // Dutch Roll slider (-35° to +35° — center-origin bipolar fill)
+        com.example.ui.components.StudioProSlider(
+            label = "Dutch Roll",
             value = c.dutchRollDeg.coerceIn(-35f, 35f),
+            valueRange = -35f..35f,
             onValueChange = {
                 onUpdateCameraCinematic(node.id, null, false, null, null, null, null, it)
             },
-            valueRange = -35f..35f,
-            colors = SliderDefaults.colors(thumbColor = StudioCyan, activeTrackColor = ElectricIndigo),
+            accentColor = com.example.ui.components.StudioSliderAccents.TransformCamera,
+            valueText = String.format(java.util.Locale.US, "%+.0f°", c.dutchRollDeg),
+            defaultValue = 0f,
             modifier = Modifier.testTag("cam_dutch_roll_slider")
         )
 

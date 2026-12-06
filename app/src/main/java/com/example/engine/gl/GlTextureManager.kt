@@ -131,6 +131,69 @@ internal class GlTextureManager {
         return uploadBitmapTexture(path, bmp)
     }
 
+    /**
+     * Loads a 360° equirectangular sky panorama texture with strict OOM-safe clamping
+     * to max `2048x1024` (using `inSampleSize` + downscale and immediate Bitmap recycling).
+     * Uses horizontal `GL_REPEAT` wrap and vertical `GL_CLAMP_TO_EDGE` wrap to prevent
+     * seam artifacts at the poles and azimuth wrap boundary.
+     */
+    fun getOrLoadSkyPanoramaTexture(path: String): Int {
+        val cacheKey = "sky_pano:$path"
+        textureCache[cacheKey]?.let { return it }
+        val file = File(path)
+        if (!file.exists()) return 0
+        val bmp = try {
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeFile(file.absolutePath, bounds)
+            val srcW = bounds.outWidth
+            val srcH = bounds.outHeight
+            if (srcW <= 0 || srcH <= 0) return 0
+            var sampleSize = 1
+            while ((srcW / sampleSize) > 2048 || (srcH / sampleSize) > 1024) {
+                sampleSize *= 2
+            }
+            val decodeOpts = BitmapFactory.Options().apply {
+                inSampleSize = sampleSize
+                inPreferredConfig = Bitmap.Config.ARGB_8888
+            }
+            val raw = BitmapFactory.decodeFile(file.absolutePath, decodeOpts) ?: return 0
+            if (raw.width > 2048 || raw.height > 1024) {
+                val scale = minOf(2048f / raw.width.toFloat(), 1024f / raw.height.toFloat())
+                val tw = (raw.width * scale).toInt().coerceAtLeast(16)
+                val th = (raw.height * scale).toInt().coerceAtLeast(16)
+                Bitmap.createScaledBitmap(raw, tw, th, true).also {
+                    if (it !== raw) raw.recycle()
+                }
+            } else {
+                raw
+            }
+        } catch (_: OutOfMemoryError) {
+            null
+        } catch (_: Throwable) {
+            null
+        } ?: return 0
+
+        while (textureCache.size >= MAX_CACHED_TEXTURES) {
+            val eldest = textureCache.entries.firstOrNull() ?: break
+            GLES30.glDeleteTextures(1, intArrayOf(eldest.value), 0)
+            textureCache.remove(eldest.key)
+        }
+        val ids = IntArray(1)
+        GLES30.glGenTextures(1, ids, 0)
+        val texId = ids[0]
+        if (texId != 0) {
+            GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, texId)
+            GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_MIN_FILTER, GLES30.GL_LINEAR)
+            GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_MAG_FILTER, GLES30.GL_LINEAR)
+            GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_WRAP_S, GLES30.GL_REPEAT)
+            GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_WRAP_T, GLES30.GL_CLAMP_TO_EDGE)
+            GLUtils.texImage2D(GLES30.GL_TEXTURE_2D, 0, bmp, 0)
+            textureCache[cacheKey] = texId
+        }
+        bmp.recycle()
+        return texId
+    }
+
     private fun uploadBitmapTexture(cacheKey: String, bmp: Bitmap): Int {
         // Evict least-recently-used GPU textures if cache exceeds 24 entries to prevent VRAM spikes
         while (textureCache.size >= MAX_CACHED_TEXTURES) {

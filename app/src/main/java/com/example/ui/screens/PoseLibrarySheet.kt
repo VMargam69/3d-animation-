@@ -33,8 +33,6 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Slider
-import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -50,6 +48,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.data.SavedPoseEntity
 import com.example.ui.components.StudioFilterChip
+import com.example.ui.components.StudioProSlider
+import com.example.ui.components.StudioSliderAccents
 import com.example.ui.theme.DangerRed
 import com.example.ui.theme.ElectricIndigo
 import com.example.ui.theme.HairlineBorder
@@ -185,22 +185,17 @@ fun PoseLibrarySheet(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            Text(
-                "Blend ${(poseBlendWeight * 100).roundToInt()}%",
-                style = MaterialTheme.typography.labelSmall.copy(fontFamily = MonoFontFamily),
-                color = StudioCyan,
-                modifier = Modifier.width(68.dp)
-            )
-            Slider(
+            StudioProSlider(
+                label = "Blend",
                 value = poseBlendWeight,
-                onValueChange = onChangeBlendWeight,
                 valueRange = 0.1f..1.0f,
-                modifier = Modifier.weight(1f),
-                colors = SliderDefaults.colors(
-                    thumbColor = StudioCyan,
-                    activeTrackColor = ElectricIndigo,
-                    inactiveTrackColor = HairlineBorder
-                )
+                onValueChange = onChangeBlendWeight,
+                accentColor = StudioSliderAccents.LightingRig,
+                valueText = "${(poseBlendWeight * 100).roundToInt()}%",
+                defaultValue = 1.0f,
+                labelWidth = 42.dp,
+                badgeWidth = 46.dp,
+                modifier = Modifier.weight(1f)
             )
             OutlinedButton(
                 onClick = onMirrorPose,

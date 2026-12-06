@@ -24,6 +24,7 @@ import com.example.engine.animation.AnimationEvaluator
 import com.example.engine.audio.TimelineAudioManager
 import com.example.engine.gl.GlSceneRenderer
 import com.example.engine.gl.RenderConfig
+import com.example.engine.model.AspectRatioPreset
 import com.example.engine.model.ExportResolution
 import com.example.engine.model.ImageSequenceCodec
 import com.example.engine.model.RenderAlgorithmMode
@@ -59,7 +60,8 @@ data class VideoExportRequest(
     val algorithmMode: RenderAlgorithmMode = RenderAlgorithmMode.CINEMA_PRO,
     val sharpness: Float = RenderAlgorithmMode.CINEMA_PRO.defaultSharpness,
     val detailClarity: Float = RenderAlgorithmMode.CINEMA_PRO.defaultDetailClarity,
-    val cinemaTone: Boolean = RenderAlgorithmMode.CINEMA_PRO.cinemaToneDefault
+    val cinemaTone: Boolean = RenderAlgorithmMode.CINEMA_PRO.cinemaToneDefault,
+    val aspectRatioPreset: AspectRatioPreset? = null
 )
 
 internal data class EncoderAttemptSpec(
@@ -153,13 +155,22 @@ object VideoExporter {
      * - Tier 4 (Emergency Guarantee): Explicit Software H.264 (`c2.android.avc.encoder` -> `OMX.google.h264.encoder`)
      *   clamped to 16-aligned 720p @ 30fps so budget MediaTek/Unisoc phones always finish exporting a valid MP4.
      */
+    /**
+     * Resolves target export pixel dimensions from the requested resolution and optional [AspectRatioPreset].
+     * When an explicit [AspectRatioPreset] is supplied, dimensions are 16-pixel aligned for hardware codec safety.
+     */
+    internal fun resolveTargetDimensions(request: VideoExportRequest): Pair<Int, Int> {
+        val (w, h) = request.aspectRatioPreset?.resolveAlignedDimensions(request.resolution)
+            ?: (request.resolution.width to request.resolution.height)
+        return w.coerceIn(256, 3840) to h.coerceIn(256, 3840)
+    }
+
     internal fun buildEncoderFallbackPlan(
         request: VideoExportRequest,
         fps: Int
     ): List<EncoderAttemptSpec> {
         val safeFps = fps.coerceIn(15, 60)
-        val reqW = request.resolution.width.coerceIn(256, 3840)
-        val reqH = request.resolution.height.coerceIn(256, 3840)
+        val (reqW, reqH) = resolveTargetDimensions(request)
         val isHighRes = reqW >= 2560 || reqH >= 2560
 
         val primaryMime = when (request.videoCodec) {
@@ -169,7 +180,11 @@ object VideoExporter {
         }
 
         val (aligned16W, aligned16H) = computeAspectPreservingDimensions(reqW, reqH, 16, 16)
-        val (emergMaxW, emergMaxH) = if (reqW >= reqH) 1280 to 720 else 720 to 1280
+        val (emergMaxW, emergMaxH) = when {
+            reqW == reqH -> 720 to 720
+            reqW > reqH -> 1280 to 720
+            else -> 720 to 1280
+        }
         val (emergW, emergH) = computeClampedAspectDimensions(reqW, reqH, emergMaxW, emergMaxH, 16, 16)
         val emergFps = safeFps.coerceAtMost(30)
 
@@ -434,8 +449,7 @@ object VideoExporter {
         onProgress: (Float) -> Unit
     ): Result<Pair<Uri, String>> = withContext(Dispatchers.Default) {
         runCatching {
-            val width = request.resolution.width.coerceIn(256, 3840)
-            val height = request.resolution.height.coerceIn(256, 3840)
+            val (width, height) = resolveTargetDimensions(request)
             val startF = request.startFrame.coerceAtLeast(0)
             val endF = request.endFrame.coerceAtLeast(startF)
             val totalFrames = (endF - startF + 1).coerceAtLeast(1)

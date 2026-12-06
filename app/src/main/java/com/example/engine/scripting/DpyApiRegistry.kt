@@ -1,9 +1,14 @@
 package com.example.engine.scripting
 
 import com.example.engine.animation.FullBodyAnimationCatalog
+import com.example.engine.model.AmbientParticlePreset
+import com.example.engine.model.AspectRatioPreset
 import com.example.engine.model.CameraShakePreset
 import com.example.engine.model.DeformMode
+import com.example.engine.model.EasingCurve
 import com.example.engine.model.EmotionIconKind
+import com.example.engine.model.LandscapeNoiseType
+import com.example.engine.model.LandscapePreset
 import com.example.engine.model.LathePreset
 import com.example.engine.model.LightType
 import com.example.engine.model.ModifierAxis
@@ -11,6 +16,7 @@ import com.example.engine.model.ParticlePreset
 import com.example.engine.model.SkyEnvironmentPreset
 import com.example.engine.model.TreeStyle
 import com.example.engine.model.WeaponKind
+import com.example.engine.model.WeatherPreset
 import com.example.engine.physics.ClothPreset
 
 data class DpyCommandSpec(
@@ -35,6 +41,7 @@ object DpyApiRegistry {
     const val CAT_PHYSICS = "Physics & Cloth"
     const val CAT_TRANSFORMS = "Transforms & Animation"
     const val CAT_STORY_PACKS = "Indian Story & Architecture Generators"
+    const val CAT_STUDIO_PRO = "Layers, Atmosphere & Export Pro"
 
     val allCommands: List<DpyCommandSpec> = listOf(
         // Stage & Timeline
@@ -292,9 +299,9 @@ object DpyApiRegistry {
         ),
         DpyCommandSpec(
             op = "snap_to_terrain",
-            signature = "dpy.snap_to_terrain(name='', terrain_name='')",
+            signature = "dpy.snap_to_terrain(name='', terrain_name='', align_slope=False)",
             category = CAT_PRIMITIVES,
-            description = "Snaps a node's Y position flush onto a terrain mesh surface"
+            description = "Snaps a node's Y position flush onto a terrain mesh surface with optional slope alignment"
         ),
         DpyCommandSpec(
             op = "auto_smooth",
@@ -514,7 +521,43 @@ object DpyApiRegistry {
         DpyCommandSpec("add_magic_aura", "dpy.add_magic_aura(name='Divine_Halo', radius=1.2, x=0.0, y=1.5, z=0.0, color='#FACC15', rotate=True)", CAT_STORY_PACKS, "Spawns a radiant Divine Halo / Chakra ring with optional 360-deg spin keyframes"),
         DpyCommandSpec("add_lightning", "dpy.add_lightning(name='Lightning_Bolt', height=5.0, x=0.0, y=0.0, z=0.0, seed=7, color='#38BDF8')", CAT_STORY_PACKS, "Spawns a jagged branched 3D lightning bolt"),
         DpyCommandSpec("add_dust_puff", "dpy.add_dust_puff(name='Dust_Puff', radius=1.0, x=0.0, y=0.4, z=0.0, seed=5, color='#D6D3D1')", CAT_STORY_PACKS, "Spawns a cartoon multi-lobe dust puff cloud"),
-        DpyCommandSpec("add_waterfall", "dpy.add_waterfall(name='Waterfall', width=2.2, height=4.5, x=0.0, y=0.0, z=0.0, color='#38BDF8')", CAT_STORY_PACKS, "Spawns a cascading 3D waterfall with frothy splash foam")
+        DpyCommandSpec("add_waterfall", "dpy.add_waterfall(name='Waterfall', width=2.2, height=4.5, x=0.0, y=0.0, z=0.0, color='#38BDF8')", CAT_STORY_PACKS, "Spawns a cascading 3D waterfall with frothy splash foam"),
+
+        // Layers, Atmosphere & Export Pro (15)
+        DpyCommandSpec("begin_layer", "dpy.begin_layer(name='Default')", CAT_STUDIO_PRO, "Sets active scene layer/collection so subsequent spawned objects inherit this layer"),
+        DpyCommandSpec("set_layer_visible", "dpy.set_layer_visible(name='Default', visible=True)", CAT_STUDIO_PRO, "Shows or hides every object assigned to a scene layer"),
+        DpyCommandSpec("clear_layer", "dpy.clear_layer(name='Default')", CAT_STUDIO_PRO, "Deletes all objects in the named scene layer while preserving other layers"),
+        DpyCommandSpec("duplicate_linked", "dpy.duplicate_linked(source_name='', new_name='', x=0.0, y=0.0, z=0.0)", CAT_STUDIO_PRO, "Creates a zero-extra-RAM linked mesh instance sharing GPU geometry with source_name"),
+        DpyCommandSpec("set_cast_shadow", "dpy.set_cast_shadow(name='', enabled=True)", CAT_STUDIO_PRO, "Enables or disables shadow map casting for a specific object"),
+        DpyCommandSpec("set_emission", "dpy.set_emission(name='', strength=1.0, color_hex='#FFFFFF')", CAT_STUDIO_PRO, "Sets self-illuminated PBR emission glow strength (0..3) and color"),
+        DpyCommandSpec("set_wetness", "dpy.set_wetness(name='', wetness=0.5)", CAT_STUDIO_PRO, "Sets PBR rain/surface wetness (0..1) darkening albedo and tightening specular highlights"),
+        DpyCommandSpec("set_pivot", "dpy.set_pivot(name='', mode='BOTTOM_CENTER', x=0.0, y=0.0, z=0.0)", CAT_STUDIO_PRO, "Repositions object origin (CENTER, BOTTOM_CENTER, CUSTOM) while preserving world vertex positions"),
+        DpyCommandSpec("set_sun_angles", "dpy.set_sun_angles(azimuth_deg=35.0, elevation_deg=42.0)", CAT_STUDIO_PRO, "Sets real-time 3D directional sun azimuth (-180..180) and elevation (4..88) angles"),
+        DpyCommandSpec("set_sky_panorama", "dpy.set_sky_panorama(image_path='', rotation_deg=0.0, exposure=1.0)", CAT_STUDIO_PRO, "Applies or clears a 360-deg equirectangular sky panorama image with rotation and exposure"),
+        DpyCommandSpec("add_backdrop_plane", "dpy.add_backdrop_plane(name='Backdrop', image_path='', width=16.0, height=9.0, emission=1.0)", CAT_STUDIO_PRO, "Spawns a shadowless self-lit backdrop image plane on the Backdrop layer"),
+        DpyCommandSpec("set_height_fog", "dpy.set_height_fog(density=0.25, height=4.0, color_hex='#B8C9DC')", CAT_STUDIO_PRO, "Configures vertical ground mist height fog density (0..1), height (0.5..25m), and color"),
+        DpyCommandSpec("set_bloom", "dpy.set_bloom(intensity=0.35)", CAT_STUDIO_PRO, "Sets subtle post-process soft bloom halo intensity (0..1, 0 = zero overhead)"),
+        DpyCommandSpec("set_light_mask", "dpy.set_light_mask(light_name='', mask_mode='ALL')", CAT_STUDIO_PRO, "Sets light-linking mask (ALL, SCENE, SKY_BACKDROP) on a light or object"),
+        DpyCommandSpec("set_aspect_ratio", "dpy.set_aspect_ratio(preset='16:9')", CAT_STUDIO_PRO, "Sets viewport safe-frame and MP4 export aspect ratio (16:9, 9:16, 1:1)"),
+
+        // Phase 2: Parametric Landscapes, 3D Clouds, God Rays, Ambient Particles & Pro Motion (9)
+        DpyCommandSpec("add_landscape", "dpy.add_landscape(name='Mountain', preset='ALPINE', noise='RIDGED', size=24.0, height=6.0, seed=42, sea_level=0.0, erosion=0.35)", CAT_STUDIO_PRO, "Spawns a parametric mountain/terrain landscape with auto-painted biome vertex colors"),
+        DpyCommandSpec("paint_terrain_biomes", "dpy.paint_terrain_biomes(name='', snow_line=0.72, cliff_slope=0.68, sea_level=0.05)", CAT_STUDIO_PRO, "Auto-paints Snow, Cliff Rock, Valley Grass & Coastal Sand vertex colors onto a terrain mesh"),
+        DpyCommandSpec("add_cloud_cluster", "dpy.add_cloud_cluster(name='Cloud_Cluster', puffs=10, scale=4.0, roughness=0.45, storminess=0.4, seed=7)", CAT_STUDIO_PRO, "Spawns a sculpted 3D cloud cluster (5..18 puffs) with sunlit crest & storm underside shading"),
+        DpyCommandSpec("add_light_beam", "dpy.add_light_beam(name='Light_Beam', length=12.0, radius=2.5, color_hex='#FFE8B0', intensity=0.55, softness=1.6)", CAT_STUDIO_PRO, "Spawns a Fresnel-faded additive volumetric god-ray light beam cone"),
+        DpyCommandSpec("add_particles", "dpy.add_particles(name='Particles', preset='DUST', count=80, area=12.0, speed=1.0, seed=11)", CAT_STUDIO_PRO, "Spawns a deterministic GPU-instanced ambient particle emitter (DUST, RAIN, SNOW, FIREFLIES, BIRDS; max 250)"),
+        DpyCommandSpec("set_keyframe_easing", "dpy.set_keyframe_easing(name='', frame=0, easing='EASE_IN_OUT')", CAT_STUDIO_PRO, "Sets keyframe easing curve (LINEAR, EASE_IN_OUT, BOUNCE, ELASTIC, OVERSHOOT) on an object's keyframe"),
+        DpyCommandSpec("animate_sway", "dpy.animate_sway(name='', axis='Z', amplitude_deg=6.0, speed=1.5, phase=0.0)", CAT_STUDIO_PRO, "Attaches a deterministic looping wind/sway oscillation modifier along X, Y, or Z"),
+        DpyCommandSpec("animate_spin", "dpy.animate_spin(name='', axis='Y', deg_per_sec=45.0)", CAT_STUDIO_PRO, "Attaches a deterministic continuous spin rotation modifier in degrees per second"),
+        DpyCommandSpec("animate_flicker", "dpy.animate_flicker(light_name='', min_intensity=0.6, max_intensity=1.2, speed=6.0, seed=3)", CAT_STUDIO_PRO, "Attaches deterministic fire/lantern intensity flicker to a light or volumetric light beam"),
+
+        // Phase 3: Open-World PCG Biome Scatter, Dynamic Weather, Heightmap + Carve, Cull Distance & Terrain-Follow (6 new)
+        DpyCommandSpec("import_heightmap_terrain", "dpy.import_heightmap_terrain(name='Heightmap_Terrain', image_path='', size=30.0, height=8.0)", CAT_STUDIO_PRO, "Creates a 3D terrain mesh from a local grayscale heightmap image (grid <= 64x64) with auto-biomes"),
+        DpyCommandSpec("carve_terrain_path", "dpy.carve_terrain_path(terrain_name='', width=3.0, depth=1.2, valley_smooth=0.45, seed=7)", CAT_STUDIO_PRO, "Flattens low valleys and carves a meandering river/road channel across a terrain mesh"),
+        DpyCommandSpec("scatter_on_terrain", "dpy.scatter_on_terrain(terrain_name='', source_name='', count=60, min_height=0.05, max_height=0.65, max_slope_deg=28.0, min_scale=0.8, max_scale=1.35, seed=42)", CAT_STUDIO_PRO, "Deterministically scatters up to 300 GPU-instanced copies filtered by terrain elevation & slope"),
+        DpyCommandSpec("set_weather_preset", "dpy.set_weather_preset(preset='SNOWY_ALPS', intensity=0.8)", CAT_STUDIO_PRO, "Applies 1-click dynamic weather (CLEAR_SUNNY, SNOWY_ALPS, MONSOON_STORM, MISTY_DAWN, GOLDEN_SUNSET, NIGHT_MOON)"),
+        DpyCommandSpec("set_cull_distance", "dpy.set_cull_distance(layer_name='Scatter', max_distance=45.0)", CAT_STUDIO_PRO, "Sets smart camera draw-distance culling in meters for a layer (0 = always visible)"),
+        DpyCommandSpec("animate_terrain_follow", "dpy.animate_terrain_follow(object_name='', terrain_name='', start_x=-8.0, start_z=-8.0, end_x=8.0, end_z=8.0, start_frame=0, end_frame=90, align_slope=True)", CAT_STUDIO_PRO, "Generates terrain-hugging path keyframes with exact surface Y and optional slope pitch/roll alignment")
     )
 
     val allOps: Set<String> by lazy { allCommands.map { it.op }.toSet() }
@@ -547,12 +590,16 @@ object DpyApiRegistry {
         sb.appendLine("- Sky presets: ${SkyEnvironmentPreset.entries.joinToString(", ") { it.name }}")
         sb.appendLine("- Light kinds: ${LightType.entries.joinToString(", ") { it.name }}")
         sb.appendLine("- Cloth presets: ${ClothPreset.entries.joinToString(", ") { it.name }}")
-        sb.appendLine("- Particle presets: ${ParticlePreset.entries.joinToString(", ") { it.name }}")
+        sb.appendLine("- Particle presets: ${ParticlePreset.entries.joinToString(", ") { it.name }} | Ambient particles: ${AmbientParticlePreset.entries.joinToString(", ") { it.name }}")
+        sb.appendLine("- Landscape presets: ${LandscapePreset.entries.joinToString(", ") { it.name }} | Noise types: ${LandscapeNoiseType.entries.joinToString(", ") { it.name }}")
+        sb.appendLine("- Weather presets: ${WeatherPreset.entries.joinToString(", ") { it.name }}")
+        sb.appendLine("- Easing curves: ${EasingCurve.entries.joinToString(", ") { it.name }}")
         sb.appendLine("- Camera shake: ${CameraShakePreset.entries.joinToString(", ") { it.name }}")
         sb.appendLine("- Tree styles: ${TreeStyle.entries.joinToString(", ") { it.name }}")
         sb.appendLine("- Lathe presets: ${LathePreset.entries.joinToString(", ") { it.name }}")
         sb.appendLine("- Deform modes: ${DeformMode.entries.joinToString(", ") { it.name }} | Axes: ${ModifierAxis.entries.joinToString(", ") { it.name }}")
         sb.appendLine("- Weapon kinds: ${WeaponKind.entries.joinToString(", ") { it.name }} | Emotion icons: ${EmotionIconKind.entries.joinToString(", ") { it.name }}")
+        sb.appendLine("- Aspect ratios: ${AspectRatioPreset.entries.joinToString(", ") { it.shortLabel }} | Light masks: ALL, SCENE, SKY_BACKDROP | Pivot modes: CENTER, BOTTOM_CENTER, CUSTOM")
 
         val featuredIds = listOf(
             "fb_namaskar", "fb_gods_ashirwaad", "fb_walk", "fb_run",

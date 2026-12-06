@@ -25,7 +25,15 @@ data class EvaluatedSkyLighting(
     val bloomStrength: Float,
     val exposure: Float,
     val showHorizonHills: Boolean,
-    val showStudioGrid: Boolean
+    val showStudioGrid: Boolean,
+    val skyPanoramaPath: String? = null,
+    val skyPanoramaRotationDeg: Float = 0f,
+    val skyPanoramaExposure: Float = 1.0f,
+    val heightFogDensity: Float = 0f,
+    val heightFogHeight: Float = 4.0f,
+    val heightFogColorLinear: FloatArray = floatArrayOf(0.48f, 0.58f, 0.72f),
+    val cloudDensity: Float = 0.35f,
+    val bloomIntensity: Float = 0f
 )
 
 /**
@@ -50,7 +58,11 @@ object SkyEnvironmentManager {
             skyConfig.sunElevationDeg == defaultStudio.sunElevationDeg &&
             skyConfig.sunAzimuthDeg == defaultStudio.sunAzimuthDeg &&
             skyConfig.sunIntensity == defaultStudio.sunIntensity &&
-            skyConfig.iblIntensity == defaultStudio.iblIntensity
+            skyConfig.iblIntensity == defaultStudio.iblIntensity &&
+            skyConfig.skyPanoramaPath == null &&
+            skyConfig.heightFogDensity == 0f &&
+            skyConfig.bloomIntensity == 0f &&
+            skyConfig.cloudDensity == defaultStudio.cloudDensity
         if (!isUntouchedStudioDefault || backdrop == BackdropPreset.STUDIO_DARK) {
             return skyConfig
         }
@@ -134,6 +146,11 @@ object SkyEnvironmentManager {
             clearRgba
         }
         val effectiveFogEnabled = !config.greenScreenEnabled && config.fogEnabled && config.fogOpacity > 0.01f
+        val effectiveHeightFogDensity = if (config.greenScreenEnabled) 0f else config.heightFogDensity.coerceIn(0f, 1f)
+        val effectiveBloomIntensity = if (config.greenScreenEnabled) 0f else config.bloomIntensity.coerceIn(0f, 1f)
+        val effectiveBloomStrength = if (config.greenScreenEnabled) 0f else config.bloomStrength.coerceIn(0f, 0.45f)
+        val effectivePanoramaPath = if (config.greenScreenEnabled) null else config.skyPanoramaPath?.takeIf { it.isNotBlank() }
+        val heightFogLin = hexToLinearRgb(config.heightFogColor)
 
         return EvaluatedSkyLighting(
             preset = preset,
@@ -145,12 +162,20 @@ object SkyEnvironmentManager {
             skyClearColorLinear = effectiveClearRgba,
             fogEnabled = effectiveFogEnabled,
             fogDistance = config.fogDistance.coerceIn(16f, 120f),
-            fogOpacity = config.fogOpacity.coerceIn(0f, 0.65f),
+            fogOpacity = if (config.greenScreenEnabled) 0f else config.fogOpacity.coerceIn(0f, 0.65f),
             fogColorLinear = fogLin,
-            bloomStrength = config.bloomStrength.coerceIn(0f, 0.45f),
+            bloomStrength = effectiveBloomStrength,
             exposure = config.exposure.coerceIn(0.4f, 2.5f),
             showHorizonHills = !config.greenScreenEnabled && preset.showHorizonHills,
-            showStudioGrid = !config.greenScreenEnabled && preset.showStudioGrid
+            showStudioGrid = !config.greenScreenEnabled && preset.showStudioGrid,
+            skyPanoramaPath = effectivePanoramaPath,
+            skyPanoramaRotationDeg = config.skyPanoramaRotationDeg,
+            skyPanoramaExposure = config.skyPanoramaExposure.coerceIn(0.1f, 4.0f),
+            heightFogDensity = effectiveHeightFogDensity,
+            heightFogHeight = config.heightFogHeight.coerceIn(0.5f, 30f),
+            heightFogColorLinear = heightFogLin,
+            cloudDensity = if (config.greenScreenEnabled) 0f else config.cloudDensity.coerceIn(0f, 1f),
+            bloomIntensity = effectiveBloomIntensity
         )
     }
 

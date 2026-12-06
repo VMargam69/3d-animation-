@@ -39,6 +39,30 @@ object MeshEditingOps {
     }
 
     /**
+     * Shifts all local mesh vertex positions by `-localOffset`, moving the mesh's
+     * local origin (0,0,0) to `localOffset`. Normals, UVs, indices, vertex colors,
+     * and skinning weights remain preserved.
+     */
+    fun shiftMeshOrigin(mesh: MeshData, localOffset: Vec3): MeshData {
+        if (mesh.vertexCount == 0) return mesh
+        if (kotlin.math.abs(localOffset.x) < 1e-6f &&
+            kotlin.math.abs(localOffset.y) < 1e-6f &&
+            kotlin.math.abs(localOffset.z) < 1e-6f
+        ) {
+            return mesh
+        }
+        val shifted = FloatArray(mesh.vertices.size)
+        val vc = mesh.vertexCount
+        for (i in 0 until vc) {
+            val base = i * 3
+            shifted[base] = mesh.vertices[base] - localOffset.x
+            shifted[base + 1] = mesh.vertices[base + 1] - localOffset.y
+            shifted[base + 2] = mesh.vertices[base + 2] - localOffset.z
+        }
+        return mesh.copy(vertices = shifted).bumpVersion()
+    }
+
+    /**
      * Translates a single vertex, edge pair, or triangle face along delta (Edit Mode).
      */
     fun translateSubElement(

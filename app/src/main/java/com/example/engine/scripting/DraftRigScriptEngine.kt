@@ -8,6 +8,7 @@ import com.example.engine.animation.ModularPresetCatalog
 import com.example.engine.animation.SpeakingMode
 import com.example.engine.gl.SkyEnvironmentManager
 import com.example.engine.model.AnimationClipTrack
+import com.example.engine.model.AspectRatioPreset
 import com.example.engine.model.AudioTrackData
 import com.example.engine.model.CameraCutMarker
 import com.example.engine.model.CameraData
@@ -25,9 +26,13 @@ import com.example.engine.model.Keyframe
 import com.example.engine.model.KeyframeProperty
 import com.example.engine.model.LathePreset
 import com.example.engine.model.LightData
+import com.example.engine.model.LightMasks
 import com.example.engine.model.LightType
 import com.example.engine.model.MaterialData
+import com.example.engine.model.Math3D
+import com.example.engine.io.MediaPlaneManager
 import com.example.engine.model.MeshData
+import com.example.engine.model.MeshEditingOps
 import com.example.engine.model.MeshModifiersAdvanced
 import com.example.engine.model.MeshModifiersEngine
 import com.example.engine.model.ModifierAxis
@@ -36,9 +41,24 @@ import com.example.engine.model.OrganicKind
 import com.example.engine.model.ParticlePreset
 import com.example.engine.model.PhysicsBodyData
 import com.example.engine.model.PhysicsBodyType
+import com.example.engine.model.PivotMode
 import com.example.engine.model.PrimitiveKind
 import com.example.engine.model.PrimitiveMeshFactory
+import com.example.engine.model.AmbientParticleData
+import com.example.engine.model.AmbientParticlePreset
+import com.example.engine.model.AmbientParticleSystem
+import com.example.engine.model.CloudClusterConfig
+import com.example.engine.model.EasingCurve
+import com.example.engine.model.LandscapeConfig
+import com.example.engine.model.LandscapeNoiseType
+import com.example.engine.model.LandscapePreset
+import com.example.engine.model.LightBeamData
+import com.example.engine.model.TerrainScatterEngine
+import com.example.engine.model.WeatherController
+import com.example.engine.model.WeatherPreset
 import com.example.engine.model.ProceduralGeometryNodes
+import com.example.engine.model.ProceduralLandscapeEngine
+import com.example.engine.model.ProceduralMotionConfig
 import com.example.engine.model.SceneDocument
 import com.example.engine.model.SceneNode
 import com.example.engine.model.SkeletonData
@@ -333,7 +353,18 @@ object DraftRigScriptEngine {
         "add_bullock_cart", "add_auto_rickshaw", "add_tractor", "add_bicycle", "add_jeep",
         "add_cow", "add_dog", "add_bird", "add_elephant",
         "add_weapon", "add_throne", "add_emotion_icon", "add_magic_aura",
-        "add_lightning", "add_dust_puff", "add_waterfall"
+        "add_lightning", "add_dust_puff", "add_waterfall",
+        // Universal Studio, Layers, World Atmosphere & Export Pro (15)
+        "begin_layer", "set_layer_visible", "clear_layer", "duplicate_linked",
+        "set_cast_shadow", "set_emission", "set_wetness", "set_pivot",
+        "set_sun_angles", "set_sky_panorama", "add_backdrop_plane",
+        "set_height_fog", "set_bloom", "set_light_mask", "set_aspect_ratio",
+        // Phase 2: Parametric Landscapes, 3D Clouds, God Rays, Ambient Particles & Pro Motion (9)
+        "add_landscape", "paint_terrain_biomes", "add_cloud_cluster", "add_light_beam",
+        "add_particles", "set_keyframe_easing", "animate_sway", "animate_spin", "animate_flicker",
+        // Phase 3: Heightmap Terrain, Valley Carve, PCG Biome Scatter, Dynamic Weather, Cull Distance & Terrain-Follow (6 new; snap_to_terrain upgraded)
+        "import_heightmap_terrain", "carve_terrain_path", "scatter_on_terrain",
+        "set_weather_preset", "set_cull_distance", "animate_terrain_follow"
     )
 
     fun runScript(
@@ -392,6 +423,9 @@ object DraftRigScriptEngine {
         var backdropPreset = scene.backdropPreset
         var skyConfig = scene.skyConfig
         var audioTrack = scene.audioTrack
+        val hiddenLayers = scene.hiddenLayers.toMutableSet()
+        var aspectRatioPreset = scene.aspectRatioPreset
+        var activeLayer = "Default"
         var createdNodes = 0
 
         fun findNodeIndex(nameOrId: String): Int {
@@ -473,6 +507,7 @@ object DraftRigScriptEngine {
         return try {
             for (cmd in commands) {
                 val j = cmd.json
+                val prevNodeCount = nodes.size
                 when (cmd.op) {
                     "add_primitive" -> {
                         val kind = parsePrimitiveKind(j.optString("kind", "cube"))
@@ -1769,15 +1804,19 @@ object DraftRigScriptEngine {
                     }
 
                     "snap_to_terrain" -> {
-                        val idx = findNodeIndex(j.optString("name", ""))
+                        val objName = j.optString("name", "").ifBlank { j.optString("object_name", "") }
+                        val idx = findNodeIndex(objName)
                         if (idx >= 0) {
                             val tName = j.optString("terrain_name", "").trim()
+                            val alignSlope = j.optBoolean("align_slope", false)
                             val tIdx = if (tName.isNotEmpty()) {
                                 findNodeIndex(tName)
                             } else {
                                 nodes.indexOfFirst { cand ->
                                     cand.id != nodes[idx].id && cand.mesh != null &&
-                                        (cand.name.contains("terrain", ignoreCase = true) ||
+                                        (cand.landscapeConfig != null ||
+                                            cand.name.contains("terrain", ignoreCase = true) ||
+                                            cand.name.contains("landscape", ignoreCase = true) ||
                                             cand.name.contains("ground", ignoreCase = true) ||
                                             cand.name.contains("floor", ignoreCase = true))
                                 }.takeIf { it >= 0 } ?: nodes.indexOfFirst { cand ->
@@ -1785,7 +1824,11 @@ object DraftRigScriptEngine {
                                 }
                             }
                             if (tIdx >= 0 && tIdx != idx) {
-                                nodes[idx] = MeshModifiersAdvanced.snapNodeToTerrain(nodes[idx], nodes[tIdx])
+                                nodes[idx] = TerrainScatterEngine.snapNodeToTerrain(
+                                    node = nodes[idx],
+                                    terrainNode = nodes[tIdx],
+                                    alignSlope = alignSlope
+                                )
                             }
                         }
                     }
@@ -2371,8 +2414,649 @@ object DraftRigScriptEngine {
                         createdNodes++
                     }
 
+                    // --- Phase 1: Universal Studio, Layers, PBR, World Atmosphere & Export Pro ---
+
+                    "begin_layer" -> {
+                        activeLayer = j.optString("name", "Default").trim().ifBlank { "Default" }
+                    }
+
+                    "set_layer_visible" -> {
+                        val layer = j.optString("name", "Default").trim().ifBlank { "Default" }
+                        val visible = j.optBoolean("visible", true)
+                        if (visible) hiddenLayers.remove(layer) else hiddenLayers.add(layer)
+                    }
+
+                    "clear_layer" -> {
+                        val layer = j.optString("name", "Default").trim().ifBlank { "Default" }
+                        val removedIds = nodes.filter { it.layerName == layer }.map { it.id }.toSet()
+                        if (removedIds.isNotEmpty()) {
+                            nodes.removeAll { it.id in removedIds }
+                            keyframes.removeAll { it.targetNodeId in removedIds }
+                            clips.removeAll { it.targetNodeId in removedIds }
+                            cameraCuts.removeAll { it.cameraNodeId in removedIds }
+                            for (k in nodes.indices) {
+                                if (nodes[k].parentId in removedIds) {
+                                    nodes[k] = nodes[k].copy(parentId = null, parentBoneId = null)
+                                }
+                            }
+                        }
+                        hiddenLayers.remove(layer)
+                    }
+
+                    "duplicate_linked" -> {
+                        val srcIdx = findNodeIndex(j.optString("source_name", ""))
+                        if (srcIdx >= 0) {
+                            val src = nodes[srcIdx]
+                            val sharedKey = src.sharedMeshId ?: "shared_${src.id}"
+                            if (src.sharedMeshId == null) {
+                                nodes[srcIdx] = src.copy(sharedMeshId = sharedKey)
+                            }
+                            val rawNew = j.optString("new_name", "").trim()
+                            val newName = if (rawNew.isNotEmpty()) rawNew else uniqueName("${src.name}_Inst")
+                            val clone = src.copy(
+                                id = UUID.randomUUID().toString(),
+                                name = newName,
+                                sharedMeshId = sharedKey,
+                                mesh = src.mesh, // Shared MeshData reference (0 extra vertex RAM)
+                                layerName = if (activeLayer != "Default") activeLayer else src.layerName,
+                                transform = src.transform.copy(
+                                    position = Vec3(
+                                        j.optFloat("x", src.transform.position.x),
+                                        j.optFloat("y", src.transform.position.y),
+                                        j.optFloat("z", src.transform.position.z)
+                                    )
+                                )
+                            )
+                            nodes.add(clone)
+                            createdNodes++
+                        }
+                    }
+
+                    "set_cast_shadow" -> {
+                        val idx = findNodeIndex(j.optString("name", ""))
+                        if (idx >= 0) {
+                            nodes[idx] = nodes[idx].copy(castShadow = j.optBoolean("enabled", true))
+                        }
+                    }
+
+                    "set_emission" -> {
+                        val idx = findNodeIndex(j.optString("name", ""))
+                        if (idx >= 0) {
+                            val n = nodes[idx]
+                            val strength = j.optFloat("strength", 1f).coerceIn(0f, 3f)
+                            val colorHex = parseColorHex(j.optString("color_hex", "#FFFFFF"))
+                            nodes[idx] = n.copy(
+                                material = n.material.copy(
+                                    emissionStrength = strength,
+                                    emissionColor = colorHex
+                                )
+                            )
+                        }
+                    }
+
+                    "set_wetness" -> {
+                        val idx = findNodeIndex(j.optString("name", ""))
+                        if (idx >= 0) {
+                            val n = nodes[idx]
+                            val wetness = j.optFloat("wetness", 0.5f).coerceIn(0f, 1f)
+                            nodes[idx] = n.copy(material = n.material.copy(wetness = wetness))
+                        }
+                    }
+
+                    "set_pivot" -> {
+                        val idx = findNodeIndex(j.optString("name", ""))
+                        if (idx >= 0) {
+                            val target = nodes[idx]
+                            val modeRaw = j.optString("mode", "BOTTOM_CENTER").trim().uppercase()
+                            val mode = when (modeRaw) {
+                                "CENTER" -> PivotMode.CENTER
+                                "CUSTOM" -> PivotMode.CUSTOM
+                                else -> PivotMode.BOTTOM // BOTTOM_CENTER or BOTTOM
+                            }
+                            val customOffset = Vec3(j.optFloat("x", 0f), j.optFloat("y", 0f), j.optFloat("z", 0f))
+                            val mesh = target.mesh
+                            if (mesh == null) {
+                                nodes[idx] = target.copy(
+                                    pivotOffset = if (mode == PivotMode.CUSTOM) customOffset else Vec3.ZERO
+                                )
+                            } else {
+                                val bounds = mesh.computeLocalBounds()
+                                val delta = when (mode) {
+                                    PivotMode.CENTER -> Vec3(
+                                        (bounds.min.x + bounds.max.x) * 0.5f,
+                                        (bounds.min.y + bounds.max.y) * 0.5f,
+                                        (bounds.min.z + bounds.max.z) * 0.5f
+                                    )
+                                    PivotMode.BOTTOM -> Vec3(
+                                        (bounds.min.x + bounds.max.x) * 0.5f,
+                                        bounds.min.y,
+                                        (bounds.min.z + bounds.max.z) * 0.5f
+                                    )
+                                    PivotMode.CUSTOM -> customOffset
+                                }
+                                val shiftedMesh = MeshEditingOps.shiftMeshOrigin(mesh, delta)
+                                val rotScale = Math3D.createTrsMatrix(Vec3.ZERO, target.transform.rotation, target.transform.scale)
+                                val worldDelta = Math3D.transformPoint(rotScale, delta)
+                                nodes[idx] = target.copy(
+                                    mesh = shiftedMesh,
+                                    sharedMeshId = null,
+                                    pivotOffset = Vec3.ZERO,
+                                    transform = target.transform.copy(position = target.transform.position + worldDelta)
+                                )
+                            }
+                        }
+                    }
+
+                    "set_sun_angles" -> {
+                        val az = j.optFloat("azimuth_deg", skyConfig.sunAzimuthDeg).coerceIn(-180f, 180f)
+                        val el = j.optFloat("elevation_deg", skyConfig.sunElevationDeg).coerceIn(4f, 88f)
+                        skyConfig = skyConfig.copy(sunAzimuthDeg = az, sunElevationDeg = el)
+                    }
+
+                    "set_sky_panorama" -> {
+                        val rawPath = j.optString("image_path", "").trim()
+                        val rot = j.optFloat("rotation_deg", skyConfig.skyPanoramaRotationDeg).coerceIn(0f, 360f)
+                        val exp = j.optFloat("exposure", skyConfig.skyPanoramaExposure).coerceIn(0.2f, 2.5f)
+                        skyConfig = skyConfig.copy(
+                            skyPanoramaPath = rawPath.ifEmpty { null },
+                            skyPanoramaRotationDeg = rot,
+                            skyPanoramaExposure = exp
+                        )
+                    }
+
+                    "add_backdrop_plane" -> {
+                        val name = j.optString("name", "Backdrop").trim().ifBlank { uniqueName("Backdrop") }
+                        val rawPath = j.optString("image_path", "").trim().ifEmpty { null }
+                        val width = j.optFloat("width", 16f).coerceIn(0.5f, 80f)
+                        val height = j.optFloat("height", 9f).coerceIn(0.5f, 80f)
+                        val emission = j.optFloat("emission", 1.0f).coerceIn(0f, 3f)
+                        val aspect = (width / height).coerceIn(0.25f, 4.0f)
+                        val mesh = MediaPlaneManager.createMediaPlaneMesh(aspectRatio = aspect, height = height)
+                        val targetLayer = if (activeLayer != "Default") activeLayer else "Backdrop"
+                        nodes.add(
+                            SceneNode(
+                                name = name,
+                                nodeType = NodeType.MESH,
+                                primitiveKind = PrimitiveKind.PLANE,
+                                transform = Transform3D(position = Vec3(0f, height * 0.5f, -6.5f)),
+                                mesh = mesh,
+                                material = MaterialData(
+                                    name = "$name Mat",
+                                    baseColor = if (rawPath != null) 0xFFFFFFFF else 0xFF334155,
+                                    roughness = 0.85f,
+                                    metallic = 0.0f,
+                                    emissionColor = if (rawPath != null) 0xFFFFFFFF else 0xFF475569,
+                                    emissionStrength = emission,
+                                    texturePath = rawPath,
+                                    cullMode = CullMode.NONE,
+                                    unlit = emission >= 0.85f
+                                ),
+                                layerName = targetLayer,
+                                castShadow = false,
+                                lightMask = LightMasks.SKY_BACKDROP
+                            )
+                        )
+                        createdNodes++
+                    }
+
+                    "set_height_fog" -> {
+                        val density = j.optFloat("density", 0.25f).coerceIn(0f, 1f)
+                        val height = j.optFloat("height", 4.0f).coerceIn(0.5f, 25f)
+                        val colorHex = parseColorHex(j.optString("color_hex", "#B8C9DC"))
+                        skyConfig = skyConfig.copy(
+                            heightFogDensity = density,
+                            heightFogHeight = height,
+                            heightFogColor = colorHex
+                        )
+                    }
+
+                    "set_bloom" -> {
+                        val intensity = j.optFloat("intensity", 0.35f).coerceIn(0f, 1f)
+                        skyConfig = skyConfig.copy(bloomIntensity = intensity)
+                    }
+
+                    "set_light_mask" -> {
+                        val idx = findNodeIndex(j.optString("light_name", ""))
+                        if (idx >= 0) {
+                            val mask = LightMasks.fromModeString(j.optString("mask_mode", "ALL"))
+                            val n = nodes[idx]
+                            nodes[idx] = if (n.nodeType == NodeType.LIGHT && n.light != null) {
+                                n.copy(lightMask = mask, light = n.light.copy(lightMask = mask))
+                            } else {
+                                n.copy(lightMask = mask)
+                            }
+                        }
+                    }
+
+                    "set_aspect_ratio" -> {
+                        aspectRatioPreset = AspectRatioPreset.fromString(j.optString("preset", "16:9"))
+                    }
+
+                    // --- Phase 2: Parametric Landscapes, 3D Clouds, God Rays, Ambient Particles & Pro Motion (9) ---
+
+                    "add_landscape" -> {
+                        val name = j.optString("name", "Mountain").trim().ifBlank { uniqueName("Mountain") }
+                        val preset = LandscapePreset.fromString(j.optString("preset", "ALPINE"))
+                        val noise = LandscapeNoiseType.fromString(j.optString("noise", "RIDGED"))
+                        val cfg = LandscapeConfig(
+                            preset = preset,
+                            noiseType = noise,
+                            gridSize = 40,
+                            size = j.optFloat("size", 24f).coerceIn(6f, 80f),
+                            heightScale = j.optFloat("height", 6f).coerceIn(0.5f, 30f),
+                            seed = j.optInt("seed", 42),
+                            seaLevel = j.optFloat("sea_level", 0f),
+                            erosion = j.optFloat("erosion", 0.35f).coerceIn(0f, 1f)
+                        )
+                        val mesh = ProceduralLandscapeEngine.generateLandscapeMesh(cfg)
+                        nodes.add(
+                            SceneNode(
+                                name = name,
+                                nodeType = NodeType.MESH,
+                                primitiveKind = PrimitiveKind.CUSTOM,
+                                transform = Transform3D(position = Vec3(0f, 0f, -4f)),
+                                mesh = mesh,
+                                material = MaterialData(
+                                    name = "$name Terrain",
+                                    baseColor = 0xFFFFFFFF,
+                                    roughness = 0.86f,
+                                    metallic = 0.02f
+                                ),
+                                landscapeConfig = cfg
+                            )
+                        )
+                        createdNodes++
+                    }
+
+                    "paint_terrain_biomes" -> {
+                        val idx = findNodeIndex(j.optString("name", ""))
+                        if (idx >= 0) {
+                            val n = nodes[idx]
+                            val m = n.mesh
+                            if (m != null) {
+                                val snowLine = j.optFloat("snow_line", 0.72f).coerceIn(0.20f, 0.98f)
+                                val cliffSlope = j.optFloat("cliff_slope", 0.68f).coerceIn(0.25f, 0.96f)
+                                val seaLevel = j.optFloat("sea_level", 0.05f)
+                                val cfg = (n.landscapeConfig ?: LandscapeConfig()).copy(
+                                    snowLine = snowLine,
+                                    cliffSlope = cliffSlope,
+                                    seaLevel = seaLevel
+                                )
+                                val painted = ProceduralLandscapeEngine.paintTerrainBiomes(
+                                    mesh = m,
+                                    snowLine = snowLine,
+                                    cliffSlope = cliffSlope,
+                                    seaLevel = seaLevel,
+                                    preset = cfg.preset
+                                )
+                                nodes[idx] = n.copy(mesh = painted, landscapeConfig = cfg, sharedMeshId = null)
+                            }
+                        }
+                    }
+
+                    "add_cloud_cluster" -> {
+                        val name = j.optString("name", "Cloud_Cluster").trim().ifBlank { uniqueName("Cloud_Cluster") }
+                        val cfg = CloudClusterConfig(
+                            puffs = j.optInt("puffs", 10).coerceIn(5, 18),
+                            scale = j.optFloat("scale", 4f).coerceIn(1f, 20f),
+                            roughness = j.optFloat("roughness", 0.45f).coerceIn(0f, 1f),
+                            storminess = j.optFloat("storminess", 0.4f).coerceIn(0f, 1f),
+                            seed = j.optInt("seed", 7)
+                        )
+                        val mesh = ProceduralLandscapeEngine.generateCloudClusterMesh(cfg)
+                        nodes.add(
+                            SceneNode(
+                                name = name,
+                                nodeType = NodeType.MESH,
+                                primitiveKind = PrimitiveKind.CUSTOM,
+                                transform = Transform3D(position = Vec3(0f, 5.5f, -4f)),
+                                mesh = mesh,
+                                material = MaterialData(
+                                    name = "$name Cloud",
+                                    baseColor = 0xFFFFFFFF,
+                                    roughness = 0.92f,
+                                    metallic = 0.0f
+                                ),
+                                castShadow = false,
+                                cloudConfig = cfg
+                            )
+                        )
+                        createdNodes++
+                    }
+
+                    "add_light_beam" -> {
+                        val name = j.optString("name", "Light_Beam").trim().ifBlank { uniqueName("Light_Beam") }
+                        val colorHex = parseColorHex(j.optString("color_hex", "#FFE8B0"))
+                        val beam = LightBeamData(
+                            length = j.optFloat("length", 12f).coerceIn(1f, 60f),
+                            radius = j.optFloat("radius", 2.5f).coerceIn(0.3f, 20f),
+                            color = colorHex,
+                            intensity = j.optFloat("intensity", 0.55f).coerceIn(0f, 2f),
+                            softness = j.optFloat("softness", 1.6f).coerceIn(0.4f, 4f)
+                        )
+                        val mesh = ProceduralLandscapeEngine.generateLightBeamMesh(beam)
+                        nodes.add(
+                            SceneNode(
+                                name = name,
+                                nodeType = NodeType.MESH,
+                                primitiveKind = PrimitiveKind.CUSTOM,
+                                transform = Transform3D(
+                                    position = Vec3(0f, 8.5f, 0f),
+                                    rotation = Vec3(0f, 0f, -18f)
+                                ),
+                                mesh = mesh,
+                                material = MaterialData(
+                                    name = "$name GodRay",
+                                    baseColor = colorHex,
+                                    roughness = 1.0f,
+                                    metallic = 0.0f,
+                                    unlit = true,
+                                    cullMode = CullMode.NONE
+                                ),
+                                castShadow = false,
+                                lightBeam = beam
+                            )
+                        )
+                        createdNodes++
+                    }
+
+                    "add_particles" -> {
+                        val name = j.optString("name", "Particles").trim().ifBlank { uniqueName("Particles") }
+                        val preset = AmbientParticlePreset.fromString(j.optString("preset", "DUST"))
+                        val data = AmbientParticleData(
+                            preset = preset,
+                            count = j.optInt("count", 80).coerceIn(1, AmbientParticleSystem.MAX_AMBIENT_PARTICLES),
+                            area = j.optFloat("area", 12f).coerceIn(2f, 50f),
+                            speed = j.optFloat("speed", 1.0f).coerceIn(0.1f, 5f),
+                            seed = j.optInt("seed", 11),
+                            color = preset.defaultColorHex
+                        )
+                        nodes.add(
+                            SceneNode(
+                                name = name,
+                                nodeType = NodeType.MESH,
+                                primitiveKind = PrimitiveKind.CUSTOM,
+                                transform = Transform3D(position = Vec3(0f, 0f, 0f)),
+                                material = MaterialData(
+                                    name = "$name Particles",
+                                    baseColor = data.color,
+                                    roughness = 0.65f,
+                                    metallic = 0f,
+                                    emissionColor = data.color,
+                                    emissionStrength = if (preset == AmbientParticlePreset.FIREFLIES) 1.6f else 0.15f
+                                ),
+                                castShadow = false,
+                                ambientParticles = data
+                            )
+                        )
+                        createdNodes++
+                    }
+
+                    "set_keyframe_easing" -> {
+                        val idx = findNodeIndex(j.optString("name", ""))
+                        if (idx >= 0) {
+                            val nodeId = nodes[idx].id
+                            val frame = j.optInt("frame", 0).coerceIn(0, 6000)
+                            val curve = EasingCurve.fromString(j.optString("easing", "EASE_IN_OUT"))
+                            val legacyInterp = when (curve) {
+                                EasingCurve.LINEAR -> InterpolationType.LINEAR
+                                EasingCurve.BOUNCE -> InterpolationType.BOUNCE
+                                EasingCurve.ELASTIC -> InterpolationType.ELASTIC
+                                else -> InterpolationType.EASE_IN_OUT
+                            }
+                            for (k in keyframes.indices) {
+                                val kf = keyframes[k]
+                                if (kf.targetNodeId == nodeId && kf.frame == frame) {
+                                    keyframes[k] = kf.copy(easing = curve, interpolation = legacyInterp)
+                                }
+                            }
+                        }
+                    }
+
+                    "animate_sway" -> {
+                        val idx = findNodeIndex(j.optString("name", ""))
+                        if (idx >= 0) {
+                            val n = nodes[idx]
+                            val axis = j.optString("axis", "Z").trim().uppercase().let {
+                                if (it == "X" || it == "Y" || it == "Z") it else "Z"
+                            }
+                            val amp = j.optFloat("amplitude_deg", 6f).coerceIn(0f, 60f)
+                            val spd = j.optFloat("speed", 1.5f).coerceIn(0.1f, 12f)
+                            val ph = j.optFloat("phase", 0f)
+                            nodes[idx] = n.copy(
+                                proceduralMotion = n.proceduralMotion.copy(
+                                    swayEnabled = amp > 0f,
+                                    swayAxis = axis,
+                                    swayAmplitudeDeg = amp,
+                                    swaySpeed = spd,
+                                    swayPhase = ph
+                                )
+                            )
+                        }
+                    }
+
+                    "animate_spin" -> {
+                        val idx = findNodeIndex(j.optString("name", ""))
+                        if (idx >= 0) {
+                            val n = nodes[idx]
+                            val axis = j.optString("axis", "Y").trim().uppercase().let {
+                                if (it == "X" || it == "Y" || it == "Z") it else "Y"
+                            }
+                            val dps = j.optFloat("deg_per_sec", 45f).coerceIn(-720f, 720f)
+                            nodes[idx] = n.copy(
+                                proceduralMotion = n.proceduralMotion.copy(
+                                    spinEnabled = dps != 0f,
+                                    spinAxis = axis,
+                                    spinDegPerSec = dps
+                                )
+                            )
+                        }
+                    }
+
+                    "animate_flicker" -> {
+                        val idx = findNodeIndex(j.optString("light_name", ""))
+                        if (idx >= 0) {
+                            val n = nodes[idx]
+                            val minI = j.optFloat("min_intensity", 0.6f).coerceIn(0.05f, 3f)
+                            val maxI = j.optFloat("max_intensity", 1.2f).coerceIn(0.05f, 3f)
+                            val spd = j.optFloat("speed", 6f).coerceIn(0.5f, 24f)
+                            val seed = j.optInt("seed", 3)
+                            nodes[idx] = n.copy(
+                                proceduralMotion = n.proceduralMotion.copy(
+                                    flickerEnabled = true,
+                                    flickerMinIntensity = minI,
+                                    flickerMaxIntensity = maxI,
+                                    flickerSpeed = spd,
+                                    flickerSeed = seed
+                                )
+                            )
+                        }
+                    }
+
+                    // --- Phase 3: Open-World PCG Biome Scatter, Dynamic Weather, Heightmap + Carve, Cull Distance & Terrain-Follow ---
+                    "import_heightmap_terrain" -> {
+                        val name = j.optString("name", "Heightmap_Terrain").trim().ifBlank { uniqueName("Heightmap_Terrain") }
+                        val imagePath = j.optString("image_path", "").trim()
+                        val size = j.optFloat("size", 30f).coerceIn(6f, 80f)
+                        val height = j.optFloat("height", 8f).coerceIn(0.5f, 30f)
+                        val loadedMesh = if (imagePath.isNotEmpty()) {
+                            ProceduralLandscapeEngine.generateFromHeightmapFile(
+                                imagePath = imagePath,
+                                size = size,
+                                heightScale = height,
+                                gridSize = 48
+                            )
+                        } else null
+                        val cfg = LandscapeConfig(
+                            preset = LandscapePreset.ALPINE,
+                            gridSize = 48,
+                            size = size,
+                            heightScale = height,
+                            heightmapPath = imagePath.ifEmpty { null }
+                        )
+                        val mesh = loadedMesh ?: ProceduralLandscapeEngine.generateLandscapeMesh(cfg)
+                        nodes.add(
+                            SceneNode(
+                                name = name,
+                                nodeType = NodeType.MESH,
+                                primitiveKind = PrimitiveKind.CUSTOM,
+                                mesh = mesh,
+                                material = MaterialData(
+                                    name = "$name Terrain",
+                                    baseColor = 0xFFFFFFFF,
+                                    roughness = 0.88f,
+                                    metallic = 0.02f
+                                ),
+                                landscapeConfig = cfg
+                            )
+                        )
+                        createdNodes++
+                    }
+
+                    "carve_terrain_path" -> {
+                        val tIdx = findNodeIndex(j.optString("terrain_name", ""))
+                        if (tIdx >= 0) {
+                            val n = nodes[tIdx]
+                            n.mesh?.let { m ->
+                                val width = j.optFloat("width", 3.0f).coerceIn(0.4f, 20f)
+                                val depth = j.optFloat("depth", 1.2f).coerceIn(0f, 12f)
+                                val valleySmooth = j.optFloat("valley_smooth", 0.45f).coerceIn(0f, 1f)
+                                val seed = j.optInt("seed", 7)
+                                val cfg = (n.landscapeConfig ?: LandscapeConfig()).copy(
+                                    pathWidth = width,
+                                    pathDepth = depth,
+                                    valleySmooth = valleySmooth,
+                                    pathSeed = seed
+                                )
+                                val carved = ProceduralLandscapeEngine.carveTerrainPath(
+                                    mesh = m,
+                                    width = width,
+                                    depth = depth,
+                                    valleySmooth = valleySmooth,
+                                    seed = seed,
+                                    snowLine = cfg.snowLine,
+                                    cliffSlope = cfg.cliffSlope,
+                                    seaLevel = cfg.seaLevel,
+                                    preset = cfg.preset
+                                )
+                                nodes[tIdx] = n.copy(mesh = carved, landscapeConfig = cfg, sharedMeshId = null)
+                            }
+                        }
+                    }
+
+                    "scatter_on_terrain" -> {
+                        val tIdx = findNodeIndex(j.optString("terrain_name", ""))
+                        val sIdx = findNodeIndex(j.optString("source_name", ""))
+                        if (tIdx >= 0 && sIdx >= 0 && tIdx != sIdx) {
+                            val terrainNode = nodes[tIdx]
+                            val sourceNode = nodes[sIdx]
+                            val layerName = j.optString("layer_name", "Scatter").trim().ifEmpty {
+                                if (activeLayer != "Default") activeLayer else "Scatter"
+                            }
+                            val result = TerrainScatterEngine.scatterOnTerrain(
+                                terrainNode = terrainNode,
+                                sourceNode = sourceNode,
+                                config = TerrainScatterEngine.ScatterConfig(
+                                    count = j.optInt("count", 60).coerceIn(1, TerrainScatterEngine.MAX_SCATTER_COUNT),
+                                    minHeight = j.optFloat("min_height", 0.05f),
+                                    maxHeight = j.optFloat("max_height", 0.65f),
+                                    maxSlopeDeg = j.optFloat("max_slope_deg", 28f),
+                                    minScale = j.optFloat("min_scale", 0.8f),
+                                    maxScale = j.optFloat("max_scale", 1.35f),
+                                    alignToNormal = j.optBoolean("align_to_normal", false),
+                                    seed = j.optInt("seed", 42),
+                                    layerName = layerName
+                                )
+                            )
+                            nodes[sIdx] = result.updatedSourceNode
+                            nodes.addAll(result.scatteredNodes)
+                            createdNodes += result.scatteredNodes.size
+                        }
+                    }
+
+                    "set_weather_preset" -> {
+                        val preset = WeatherPreset.fromString(j.optString("preset", "SNOWY_ALPS"))
+                        val intensity = j.optFloat("intensity", 0.8f).coerceIn(0f, 1f)
+                        val tempDoc = scene.copy(
+                            nodes = nodes.toList(),
+                            backdropPreset = backdropPreset,
+                            skyConfig = skyConfig,
+                            hiddenLayers = hiddenLayers.toSet()
+                        )
+                        val applied = WeatherController.applyWeatherPreset(tempDoc, preset, intensity)
+                        nodes.clear()
+                        nodes.addAll(applied.nodes)
+                        backdropPreset = applied.backdropPreset
+                        skyConfig = applied.skyConfig
+                        hiddenLayers.clear()
+                        hiddenLayers.addAll(applied.hiddenLayers)
+                    }
+
+                    "set_cull_distance" -> {
+                        val layer = j.optString("layer_name", "").trim()
+                        val maxDist = j.optFloat("max_distance", 45f).coerceIn(0f, 200f)
+                        if (layer.isNotEmpty()) {
+                            for (k in nodes.indices) {
+                                if (nodes[k].layerName.equals(layer, ignoreCase = true) ||
+                                    nodes[k].name.equals(layer, ignoreCase = true)
+                                ) {
+                                    nodes[k] = nodes[k].copy(cullDistance = maxDist)
+                                }
+                            }
+                        }
+                    }
+
+                    "animate_terrain_follow" -> {
+                        val objIdx = findNodeIndex(j.optString("object_name", ""))
+                        val tIdx = findNodeIndex(j.optString("terrain_name", ""))
+                        if (objIdx >= 0 && tIdx >= 0 && objIdx != tIdx) {
+                            val node = nodes[objIdx]
+                            val terrain = nodes[tIdx]
+                            val sf = j.optInt("start_frame", 0).coerceIn(0, 6000)
+                            val ef = j.optInt("end_frame", 90).coerceIn(sf + 1, 6000)
+                            if (ef > totalFrames) totalFrames = ef
+                            val generated = TerrainScatterEngine.buildTerrainFollowKeyframes(
+                                node = node,
+                                terrainNode = terrain,
+                                startX = j.optFloat("start_x", -8f),
+                                startZ = j.optFloat("start_z", -8f),
+                                endX = j.optFloat("end_x", 8f),
+                                endZ = j.optFloat("end_z", 8f),
+                                startFrame = sf,
+                                endFrame = ef,
+                                alignSlope = j.optBoolean("align_slope", true)
+                            )
+                            val framesReplaced = generated.map { it.frame }.toSet()
+                            keyframes.removeAll { kf ->
+                                kf.targetNodeId == node.id &&
+                                    kf.targetBoneId == null &&
+                                    kf.frame in framesReplaced &&
+                                    (kf.property == KeyframeProperty.POSITION || kf.property == KeyframeProperty.ROTATION)
+                            }
+                            keyframes.addAll(generated)
+                            // Also place node at start sample so frame 0 preview matches immediately
+                            generated.firstOrNull { it.property == KeyframeProperty.POSITION }?.let { pKf ->
+                                val rKf = generated.firstOrNull { it.property == KeyframeProperty.ROTATION && it.frame == pKf.frame }
+                                nodes[objIdx] = node.copy(
+                                    transform = node.transform.copy(
+                                        position = pKf.vec3Value,
+                                        rotation = rKf?.vec3Value ?: node.transform.rotation
+                                    )
+                                )
+                            }
+                        }
+                    }
+
                     else -> {
                         throw IllegalArgumentException("Unsupported dpy command: '${cmd.op}'")
+                    }
+                }
+                // Stamp activeLayer onto newly spawned nodes when `dpy.begin_layer(...)` is active
+                if (activeLayer != "Default" && cmd.op != "clear_scene" && nodes.size > prevNodeCount) {
+                    for (k in prevNodeCount until nodes.size) {
+                        if (nodes[k].layerName == "Default") {
+                            nodes[k] = nodes[k].copy(layerName = activeLayer)
+                        }
                     }
                 }
             }
@@ -2389,6 +3073,8 @@ object DraftRigScriptEngine {
                 backdropPreset = backdropPreset,
                 skyConfig = skyConfig,
                 audioTrack = audioTrack,
+                hiddenLayers = hiddenLayers.toSet(),
+                aspectRatioPreset = aspectRatioPreset,
                 updatedAt = System.currentTimeMillis()
             )
             ScriptApplyResult(

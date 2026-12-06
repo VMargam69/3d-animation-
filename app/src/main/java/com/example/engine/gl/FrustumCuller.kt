@@ -62,6 +62,32 @@ class FrustumCuller {
     }
 
     /**
+     * Zero-allocation draw-distance culling check.
+     * - Returns `true` whenever [cullDistance] `<= 0f` (distance culling disabled / always visible).
+     * - Returns `false` when the bounding sphere's nearest point lies beyond [cullDistance] from
+     *   camera position `(camX, camY, camZ)`.
+     */
+    fun isWithinDistance(
+        cx: Float,
+        cy: Float,
+        cz: Float,
+        radius: Float,
+        camX: Float,
+        camY: Float,
+        camZ: Float,
+        cullDistance: Float
+    ): Boolean {
+        if (cullDistance <= 0f || !cullDistance.isFinite()) return true
+        if (!cx.isFinite() || !cy.isFinite() || !cz.isFinite()) return true
+        val r = if (radius.isFinite() && radius > 0f) radius else 0f
+        val dx = cx - camX
+        val dy = cy - camY
+        val dz = cz - camZ
+        val maxDist = cullDistance + r
+        return (dx * dx + dy * dy + dz * dz) <= (maxDist * maxDist)
+    }
+
+    /**
      * Copies normalized plane `planeIndex` (`0..5`) into `out4` without allocating.
      */
     fun copyPlane(planeIndex: Int, out4: FloatArray) {

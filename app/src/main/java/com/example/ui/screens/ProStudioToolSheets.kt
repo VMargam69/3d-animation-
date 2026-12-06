@@ -30,11 +30,13 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.material.icons.automirrored.rounded.MergeType
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Build
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Cloud
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Grain
 import androidx.compose.material.icons.rounded.GraphicEq
+import androidx.compose.material.icons.rounded.Image
 import androidx.compose.material.icons.rounded.MovieFilter
 import androidx.compose.material.icons.rounded.Park
 import androidx.compose.material.icons.rounded.PlayArrow
@@ -50,8 +52,6 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Slider
-import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
@@ -99,6 +99,8 @@ import com.example.engine.model.Text3DData
 import com.example.engine.model.TreeStyle
 import com.example.engine.model.UvProjectionMode
 import com.example.engine.physics.ClothPreset
+import com.example.ui.components.StudioProSlider
+import com.example.ui.components.StudioSliderAccents
 import com.example.ui.theme.CharcoalCanvas
 import com.example.ui.theme.DangerRed
 import com.example.ui.theme.ElectricIndigo
@@ -116,7 +118,9 @@ import com.example.viewmodel.MeshModifierAction
 fun SkyEnvironmentSheet(
     config: SkyEnvironmentConfig,
     onSelectPreset: (SkyEnvironmentPreset) -> Unit,
-    onUpdateConfig: (SkyEnvironmentConfig) -> Unit
+    onUpdateConfig: (SkyEnvironmentConfig) -> Unit,
+    onPickSkyPanorama: () -> Unit = {},
+    onClearSkyPanorama: () -> Unit = {}
 ) {
     Column(
         modifier = Modifier
@@ -128,7 +132,7 @@ fun SkyEnvironmentSheet(
     ) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Icon(Icons.Rounded.WbSunny, null, tint = KeyframeAmber)
-            Text("Sky, Sun & Atmospheric IBL", style = MaterialTheme.typography.titleMedium, color = TextPrimary)
+            Text("Sky, Sun & World Atmosphere", style = MaterialTheme.typography.titleMedium, color = TextPrimary)
         }
         SkyEnvironmentPreset.entries.chunked(2).forEach { row ->
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
@@ -158,26 +162,108 @@ fun SkyEnvironmentSheet(
             }
         }
         HorizontalDivider(color = HairlineBorder)
-        Text("Sun Elevation: ${config.sunElevationDeg.toInt()}°", style = MaterialTheme.typography.labelSmall, color = TextSecondary)
-        Slider(
+
+        // 360 Sky Image Panorama Loader
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            OutlinedButton(
+                onClick = onPickSkyPanorama,
+                border = BorderStroke(1.dp, StudioCyan),
+                modifier = Modifier.weight(1f).height(44.dp).testTag("sky_sheet_pick_panorama_button")
+            ) {
+                Icon(Icons.Rounded.Image, contentDescription = null, tint = StudioCyan, modifier = Modifier.size(16.dp))
+                Spacer(Modifier.width(6.dp))
+                Text(
+                    if (config.skyPanoramaPath != null) "Change 360° Sky Image" else "Load 360° Sky Image",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = TextPrimary
+                )
+            }
+            if (config.skyPanoramaPath != null) {
+                IconButton(
+                    onClick = onClearSkyPanorama,
+                    modifier = Modifier.size(44.dp).testTag("sky_sheet_clear_panorama_button")
+                ) {
+                    Icon(Icons.Rounded.Close, contentDescription = "Clear 360 Sky", tint = DangerRed)
+                }
+            }
+        }
+        if (config.skyPanoramaPath != null) {
+            StudioProSlider(
+                label = "Sky Rot",
+                value = config.skyPanoramaRotationDeg,
+                valueRange = 0f..360f,
+                onValueChange = { onUpdateConfig(config.copy(skyPanoramaRotationDeg = it)) },
+                accentColor = StudioSliderAccents.WorldLandscape,
+                unit = "°",
+                defaultValue = 0f
+            )
+            StudioProSlider(
+                label = "Sky Exp",
+                value = config.skyPanoramaExposure,
+                valueRange = 0.2f..2.5f,
+                onValueChange = { onUpdateConfig(config.copy(skyPanoramaExposure = it)) },
+                accentColor = StudioSliderAccents.LightingRig,
+                defaultValue = 1.0f
+            )
+        }
+
+        StudioProSlider(
+            label = "Sun Elev",
             value = config.sunElevationDeg,
+            valueRange = 4f..88f,
             onValueChange = { onUpdateConfig(config.copy(sunElevationDeg = it)) },
-            valueRange = 6f..85f,
-            colors = SliderDefaults.colors(thumbColor = KeyframeAmber, activeTrackColor = ElectricIndigo)
+            accentColor = StudioSliderAccents.LightingRig,
+            unit = "°",
+            defaultValue = 38f
         )
-        Text("Sun Azimuth: ${config.sunAzimuthDeg.toInt()}°", style = MaterialTheme.typography.labelSmall, color = TextSecondary)
-        Slider(
+        StudioProSlider(
+            label = "Sun Azim",
             value = config.sunAzimuthDeg,
-            onValueChange = { onUpdateConfig(config.copy(sunAzimuthDeg = it)) },
             valueRange = -180f..180f,
-            colors = SliderDefaults.colors(thumbColor = KeyframeAmber, activeTrackColor = ElectricIndigo)
+            onValueChange = { onUpdateConfig(config.copy(sunAzimuthDeg = it)) },
+            accentColor = StudioSliderAccents.LightingRig,
+            unit = "°",
+            defaultValue = 45f
         )
-        Text("Sun Bloom: ${(config.bloomStrength * 100).toInt()}%", style = MaterialTheme.typography.labelSmall, color = TextSecondary)
-        Slider(
-            value = config.bloomStrength,
-            onValueChange = { onUpdateConfig(config.copy(bloomStrength = it)) },
-            valueRange = 0f..0.5f,
-            colors = SliderDefaults.colors(thumbColor = StudioCyan, activeTrackColor = ElectricIndigo)
+        StudioProSlider(
+            label = "Clouds",
+            value = config.cloudDensity,
+            valueRange = 0f..1f,
+            onValueChange = { onUpdateConfig(config.copy(cloudDensity = it)) },
+            accentColor = StudioSliderAccents.WorldLandscape,
+            valueText = "${(config.cloudDensity * 100).toInt()}%",
+            defaultValue = 0.35f
+        )
+        StudioProSlider(
+            label = "Fog Dens",
+            value = config.heightFogDensity,
+            valueRange = 0f..1f,
+            onValueChange = { onUpdateConfig(config.copy(heightFogDensity = it)) },
+            accentColor = StudioSliderAccents.WorldLandscape,
+            valueText = "${(config.heightFogDensity * 100).toInt()}%",
+            defaultValue = 0f
+        )
+        StudioProSlider(
+            label = "Fog Ceil",
+            value = config.heightFogHeight,
+            valueRange = 0.5f..25f,
+            onValueChange = { onUpdateConfig(config.copy(heightFogHeight = it)) },
+            accentColor = StudioSliderAccents.WorldLandscape,
+            unit = "m",
+            defaultValue = 6f
+        )
+        StudioProSlider(
+            label = "Bloom",
+            value = config.bloomIntensity,
+            valueRange = 0f..1f,
+            onValueChange = { onUpdateConfig(config.copy(bloomIntensity = it)) },
+            accentColor = StudioSliderAccents.LightingRig,
+            valueText = "${(config.bloomIntensity * 100).toInt()}%",
+            defaultValue = 0.25f
         )
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -236,10 +322,22 @@ fun Text3DToolSheet(
                 ) {}
             }
         }
-        Text("Extrusion Depth: ${"%.2f".format(depth)}", style = MaterialTheme.typography.labelSmall, color = TextSecondary)
-        Slider(value = depth, onValueChange = { depth = it }, valueRange = 0.06f..0.8f)
-        Text("Font Size: ${"%.2f".format(fontSize)}", style = MaterialTheme.typography.labelSmall, color = TextSecondary)
-        Slider(value = fontSize, onValueChange = { fontSize = it }, valueRange = 0.3f..1.4f)
+        StudioProSlider(
+            label = "Extrude",
+            value = depth,
+            valueRange = 0.06f..0.8f,
+            onValueChange = { depth = it },
+            accentColor = StudioSliderAccents.TransformCamera,
+            defaultValue = 0.24f
+        )
+        StudioProSlider(
+            label = "Font Size",
+            value = fontSize,
+            valueRange = 0.3f..1.4f,
+            onValueChange = { fontSize = it },
+            accentColor = StudioSliderAccents.TransformCamera,
+            defaultValue = 0.65f
+        )
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
@@ -342,11 +440,14 @@ fun MediaVfxSheet(
                     onCheckedChange = { onUpdateMediaPlane(activeMedia.copy(billboard = it)) }
                 )
             }
-            Text("Emissive Glow Boost: ${"%.1f".format(activeMedia.emissiveBoost)}x", style = MaterialTheme.typography.labelSmall, color = TextSecondary)
-            Slider(
+            StudioProSlider(
+                label = "Glow",
                 value = activeMedia.emissiveBoost,
+                valueRange = 0.5f..2.5f,
                 onValueChange = { onUpdateMediaPlane(activeMedia.copy(emissiveBoost = it)) },
-                valueRange = 0.5f..2.5f
+                accentColor = StudioSliderAccents.MaterialVfx,
+                unit = "x",
+                defaultValue = 1.0f
             )
         }
         Spacer(Modifier.height(10.dp))
@@ -461,10 +562,14 @@ fun AudioTrackSheet(
                             }
                         }
                     }
-                    Text("Volume: ${(audioTrack.volume * 100).toInt()}%", style = MaterialTheme.typography.labelSmall, color = TextSecondary)
-                    Slider(
+                    StudioProSlider(
+                        label = "Volume",
                         value = audioTrack.volume,
+                        valueRange = 0f..1f,
                         onValueChange = { onUpdateAudio(it, null, null) },
+                        accentColor = StudioSliderAccents.MaterialVfx,
+                        valueText = "${(audioTrack.volume * 100).toInt()}%",
+                        defaultValue = 1.0f,
                         modifier = Modifier.testTag("audio_volume_slider")
                     )
                     Row(
@@ -535,37 +640,25 @@ fun AudioTrackSheet(
                             }
                         }
 
-                        // Sensitivity slider (0.4x - 1.8x)
-                        Text(
-                            "Sensitivity: ${(audioTrack.lipSyncSensitivity * 100).toInt()}%",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = TextSecondary
-                        )
-                        Slider(
+                        StudioProSlider(
+                            label = "Sensitivity",
                             value = audioTrack.lipSyncSensitivity.coerceIn(0.4f, 1.8f),
-                            onValueChange = { onUpdateLipSync(it, null, null, false, null) },
                             valueRange = 0.4f..1.8f,
-                            colors = SliderDefaults.colors(
-                                thumbColor = StudioCyan,
-                                activeTrackColor = ElectricIndigo
-                            ),
+                            onValueChange = { onUpdateLipSync(it, null, null, false, null) },
+                            accentColor = StudioSliderAccents.MaterialVfx,
+                            valueText = "${(audioTrack.lipSyncSensitivity * 100).toInt()}%",
+                            defaultValue = 1.0f,
                             modifier = Modifier.testTag("lipsync_sensitivity_slider")
                         )
 
-                        // Noise Gate slider (0.00 - 0.30)
-                        Text(
-                            "Noise Gate: ${(audioTrack.lipSyncNoiseGate * 100).toInt()}%",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = TextSecondary
-                        )
-                        Slider(
+                        StudioProSlider(
+                            label = "Noise Gate",
                             value = audioTrack.lipSyncNoiseGate.coerceIn(0f, 0.30f),
-                            onValueChange = { onUpdateLipSync(null, it, null, false, null) },
                             valueRange = 0f..0.30f,
-                            colors = SliderDefaults.colors(
-                                thumbColor = StudioCyan,
-                                activeTrackColor = ElectricIndigo
-                            ),
+                            onValueChange = { onUpdateLipSync(null, it, null, false, null) },
+                            accentColor = StudioSliderAccents.MaterialVfx,
+                            valueText = "${(audioTrack.lipSyncNoiseGate * 100).toInt()}%",
+                            defaultValue = 0.08f,
                             modifier = Modifier.testTag("lipsync_noise_gate_slider")
                         )
 
@@ -715,12 +808,33 @@ fun PhysicsToolSheet(
                 }
             }
         }
-        Text("Mass: ${"%.1f".format(cur.mass)} kg", style = MaterialTheme.typography.labelSmall, color = TextSecondary)
-        Slider(value = cur.mass, onValueChange = { onUpdatePhysics(cur.copy(mass = it)) }, valueRange = 0.2f..20f)
-        Text("Bounciness: ${(cur.bounciness * 100).toInt()}%", style = MaterialTheme.typography.labelSmall, color = TextSecondary)
-        Slider(value = cur.bounciness, onValueChange = { onUpdatePhysics(cur.copy(bounciness = it)) }, valueRange = 0f..0.95f)
-        Text("Gravity Scale: ${"%.1f".format(cur.gravityScale)}x", style = MaterialTheme.typography.labelSmall, color = TextSecondary)
-        Slider(value = cur.gravityScale, onValueChange = { onUpdatePhysics(cur.copy(gravityScale = it)) }, valueRange = 0f..3f)
+        StudioProSlider(
+            label = "Mass",
+            value = cur.mass,
+            valueRange = 0.2f..20f,
+            onValueChange = { onUpdatePhysics(cur.copy(mass = it)) },
+            accentColor = StudioSliderAccents.WorldLandscape,
+            unit = "kg",
+            defaultValue = 1.0f
+        )
+        StudioProSlider(
+            label = "Bounce",
+            value = cur.bounciness,
+            valueRange = 0f..0.95f,
+            onValueChange = { onUpdatePhysics(cur.copy(bounciness = it)) },
+            accentColor = StudioSliderAccents.WorldLandscape,
+            valueText = "${(cur.bounciness * 100).toInt()}%",
+            defaultValue = 0.25f
+        )
+        StudioProSlider(
+            label = "Gravity",
+            value = cur.gravityScale,
+            valueRange = 0f..3f,
+            onValueChange = { onUpdatePhysics(cur.copy(gravityScale = it)) },
+            accentColor = StudioSliderAccents.WorldLandscape,
+            unit = "x",
+            defaultValue = 1.0f
+        )
 
         Button(
             onClick = onBakePhysics,
@@ -781,16 +895,14 @@ fun PhysicsToolSheet(
         }
 
         if (selectedCloth != null) {
-            Text(
-                "Wind Strength (${selectedCloth.preset.label}): ${"%.1f".format(selectedCloth.windStrength)} m/s",
-                style = MaterialTheme.typography.labelSmall,
-                color = StudioCyan
-            )
-            Slider(
+            StudioProSlider(
+                label = "Wind",
                 value = selectedCloth.windStrength,
-                onValueChange = onUpdateClothWind,
                 valueRange = 0f..15f,
-                colors = SliderDefaults.colors(thumbColor = StudioCyan, activeTrackColor = ElectricIndigo),
+                onValueChange = onUpdateClothWind,
+                accentColor = StudioSliderAccents.WorldLandscape,
+                unit = "m/s",
+                defaultValue = 4.0f,
                 modifier = Modifier.testTag("cloth_wind_slider")
             )
         }

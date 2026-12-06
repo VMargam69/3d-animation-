@@ -114,7 +114,8 @@ class ExportController(
                     algorithmMode = cfg.algorithmMode,
                     sharpness = cfg.sharpness,
                     detailClarity = cfg.detailClarity,
-                    cinemaTone = cfg.cinemaTone
+                    cinemaTone = cfg.cinemaTone,
+                    aspectRatioPreset = doc.aspectRatioPreset
                 )
                 when (cfg.format) {
                     ExportFormat.MP4 -> VideoExporter.exportToMp4(

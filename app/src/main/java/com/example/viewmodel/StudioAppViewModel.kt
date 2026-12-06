@@ -1,9 +1,13 @@
 package com.example.viewmodel
 
 import android.app.Application
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import java.io.File
+import java.io.FileOutputStream
 import kotlin.math.roundToInt
 import com.example.data.DraftRigProjectPackager
 import com.example.data.LibraryAssetEntity
@@ -25,6 +29,7 @@ import com.example.engine.gl.ViewportCameraMath
 import com.example.engine.io.MediaPlaneManager
 import com.example.engine.io.ModelImporter
 import com.example.engine.model.AnimationClipTrack
+import com.example.engine.model.AspectRatioPreset
 import com.example.engine.model.AssetCategory
 import com.example.engine.model.BackdropPreset
 import com.example.engine.model.BoneNode
@@ -50,8 +55,12 @@ import com.example.engine.model.Keyframe
 import com.example.engine.model.KeyframeProperty
 import com.example.engine.model.LathePreset
 import com.example.engine.model.LightData
+import com.example.engine.model.LightMasks
 import com.example.engine.model.LightType
 import com.example.engine.model.MaterialData
+import com.example.engine.model.TerrainScatterEngine
+import com.example.engine.model.WeatherController
+import com.example.engine.model.WeatherPreset
 import com.example.engine.model.Math3D
 import com.example.engine.model.MediaPlaneData
 import com.example.engine.model.MeshEditingOps
@@ -66,6 +75,16 @@ import com.example.engine.model.PivotMode
 import com.example.engine.model.PrimitiveKind
 import com.example.engine.model.PrimitiveMeshFactory
 import com.example.engine.model.ProceduralGeometryNodes
+import com.example.engine.model.AmbientParticleData
+import com.example.engine.model.AmbientParticlePreset
+import com.example.engine.model.CloudClusterConfig
+import com.example.engine.model.EasingCurve
+import com.example.engine.model.LandscapeConfig
+import com.example.engine.model.LandscapeNoiseType
+import com.example.engine.model.LandscapePreset
+import com.example.engine.model.LightBeamData
+import com.example.engine.model.ProceduralLandscapeEngine
+import com.example.engine.model.ProceduralMotionConfig
 import com.example.engine.model.RenderAlgorithmMode
 import com.example.engine.model.RenderQuality
 import com.example.engine.model.SceneDocument
@@ -103,7 +122,6 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import java.io.File
 import java.util.UUID
 
 class StudioAppViewModel(application: Application) : AndroidViewModel(application) {
@@ -714,11 +732,199 @@ class StudioAppViewModel(application: Application) : AndroidViewModel(applicatio
         val copy = sel.copy(
             id = UUID.randomUUID().toString(),
             name = "${sel.name} Copy",
+            sharedMeshId = null,
             transform = sel.transform.copy(position = sel.transform.position + Vec3(0.75f, 0f, 0f))
         )
         mutateScene { it.copy(nodes = it.nodes + copy) }
         selectNode(copy.id)
         notify("Duplicated ${sel.name}")
+    }
+
+    fun duplicateSelectedNodeLinked(offset: Vec3 = Vec3(0.95f, 0f, 0f)) {
+        val sel = selectedNode() ?: return
+        duplicateNodeLinked(sel.id, newName = "${sel.name} Instance", offset = offset)
+    }
+
+    fun duplicateNodeLinked(
+        sourceId: String,
+        newName: String? = null,
+        offset: Vec3 = Vec3(0.95f, 0f, 0f)
+    ): String? {
+        val source = _uiState.value.scene.nodes.firstOrNull { it.id == sourceId } ?: return null
+        val sharedKey = source.sharedMeshId ?: "shared_${source.id}"
+        val cloneId = UUID.randomUUID().toString()
+        val resolvedName = newName?.trim()?.takeIf { it.isNotEmpty() } ?: "${source.name} Instance"
+        mutateScene { doc ->
+            val updatedNodes = doc.nodes.map { n ->
+                if (n.id == source.id && n.sharedMeshId == null) n.copy(sharedMeshId = sharedKey) else n
+            }
+            val linkedClone = source.copy(
+                id = cloneId,
+                name = resolvedName,
+                sharedMeshId = sharedKey,
+                mesh = source.mesh, // Exact shared MeshData reference (0 extra vertex RAM)
+                transform = source.transform.copy(position = source.transform.position + offset)
+            )
+            doc.copy(nodes = updatedNodes + linkedClone)
+        }
+        selectNode(cloneId)
+        notify("Linked instance \"$resolvedName\" created")
+        return cloneId
+    }
+
+    // --- Scene Layers / Collections ---
+
+    fun createOrAssignLayer(nodeId: String, layerName: String) {
+        val clean = layerName.trim().ifEmpty { "Default" }
+        mutateScene { doc ->
+            doc.copy(nodes = doc.nodes.map { n ->
+                if (n.id == nodeId) n.copy(layerName = clean) else n
+            })
+        }
+        notify("Assigned to layer \"$clean\"")
+    }
+
+    fun toggleLayerVisibility(layerName: String) {
+        val clean = layerName.trim().ifEmpty { "Default" }
+        var nowHidden = false
+        mutateScene { doc ->
+            val next = if (clean in doc.hiddenLayers) {
+                nowHidden = false
+                doc.hiddenLayers - clean
+            } else {
+                nowHidden = true
+                doc.hiddenLayers + clean
+            }
+            doc.copy(hiddenLayers = next)
+        }
+        notify(if (nowHidden) "Layer \"$clean\" hidden" else "Layer \"$clean\" shown")
+    }
+
+    fun setLayerVisible(layerName: String, visible: Boolean) {
+        val clean = layerName.trim().ifEmpty { "Default" }
+        mutateScene { doc ->
+            val next = if (visible) doc.hiddenLayers - clean else doc.hiddenLayers + clean
+            doc.copy(hiddenLayers = next)
+        }
+    }
+
+    fun clearLayer(layerName: String) {
+        val clean = layerName.trim().ifEmpty { "Default" }
+        val removedIds = _uiState.value.scene.nodes.filter { it.layerName == clean }.map { it.id }.toSet()
+        if (removedIds.isEmpty()) {
+            notify("Layer \"$clean\" is already empty")
+            return
+        }
+        mutateScene { doc ->
+            doc.copy(
+                nodes = doc.nodes.filterNot { it.id in removedIds }.map { n ->
+                    if (n.parentId in removedIds) n.copy(parentId = null, parentBoneId = null) else n
+                },
+                hiddenLayers = doc.hiddenLayers - clean,
+                timeline = doc.timeline.copy(
+                    keyframes = doc.timeline.keyframes.filterNot { it.targetNodeId in removedIds },
+                    clips = doc.timeline.clips.filterNot { it.targetNodeId in removedIds },
+                    hiddenTrackNodeIds = doc.timeline.hiddenTrackNodeIds - removedIds,
+                    lockedTrackNodeIds = doc.timeline.lockedTrackNodeIds - removedIds
+                )
+            )
+        }
+        _uiState.update { state ->
+            val nextSel = if (state.selectedNodeId in removedIds) state.scene.nodes.firstOrNull()?.id else state.selectedNodeId
+            state.copy(
+                selectedNodeId = nextSel,
+                multiSelectedNodeIds = state.multiSelectedNodeIds - removedIds
+            )
+        }
+        notify("Cleared ${removedIds.size} object(s) in layer \"$clean\"")
+    }
+
+    // --- Per-Object Render Controls (Cast Shadow, Light Mask, Wetness) ---
+
+    fun setSelectedCastShadow(enabled: Boolean) {
+        val selId = _uiState.value.selectedNodeId ?: return
+        mutateScene { doc ->
+            doc.copy(nodes = doc.nodes.map { if (it.id == selId) it.copy(castShadow = enabled) else it })
+        }
+    }
+
+    fun setSelectedLightMask(mask: Int) {
+        val selId = _uiState.value.selectedNodeId ?: return
+        val safeMask = (mask and LightMasks.ALL).let { if (it == 0) LightMasks.ALL else it }
+        mutateScene { doc ->
+            doc.copy(nodes = doc.nodes.map { n ->
+                if (n.id == selId) {
+                    if (n.nodeType == NodeType.LIGHT && n.light != null) {
+                        n.copy(lightMask = safeMask, light = n.light.copy(lightMask = safeMask))
+                    } else {
+                        n.copy(lightMask = safeMask)
+                    }
+                } else n
+            })
+        }
+    }
+
+    fun setSelectedWetness(wetness: Float) {
+        val selId = _uiState.value.selectedNodeId ?: return
+        val clamped = wetness.coerceIn(0f, 1f)
+        mutateScene(recordUndo = false) { doc ->
+            doc.copy(nodes = doc.nodes.map { n ->
+                if (n.id == selId) n.copy(material = n.material.copy(wetness = clamped)) else n
+            })
+        }
+    }
+
+    // --- Export Aspect Ratio Preset & Backdrop Image Plane ---
+
+    fun setAspectRatioPreset(preset: AspectRatioPreset) {
+        mutateScene(recordUndo = false) { doc ->
+            doc.copy(aspectRatioPreset = preset)
+        }
+        _uiState.update { state ->
+            state.copy(showSafeFrame = preset != AspectRatioPreset.RATIO_16_9)
+        }
+        notify("Frame aspect: ${preset.label}")
+    }
+
+    fun addBackdropPlane(
+        name: String = "Backdrop Plane",
+        imagePath: String? = null,
+        width: Float = 16f,
+        height: Float = 9f,
+        emission: Float = 1.0f
+    ): String {
+        val safeW = width.coerceIn(0.5f, 80f)
+        val safeH = height.coerceIn(0.5f, 80f)
+        val aspect = (safeW / safeH).coerceIn(0.25f, 4.0f)
+        val mesh = MediaPlaneManager.createMediaPlaneMesh(aspectRatio = aspect, height = safeH)
+        val count = _uiState.value.scene.nodes.count { it.name.startsWith("Backdrop") } + 1
+        val finalName = if (name == "Backdrop Plane" && count > 1) "Backdrop Plane $count" else name
+        val node = SceneNode(
+            name = finalName,
+            nodeType = NodeType.MESH,
+            primitiveKind = PrimitiveKind.PLANE,
+            transform = Transform3D(position = Vec3(0f, safeH * 0.5f, -6.5f)),
+            mesh = mesh,
+            material = MaterialData(
+                name = "$finalName Mat",
+                baseColor = if (imagePath != null) 0xFFFFFFFF else 0xFF334155,
+                roughness = 0.85f,
+                metallic = 0.0f,
+                emissionColor = if (imagePath != null) 0xFFFFFFFF else 0xFF475569,
+                emissionStrength = emission.coerceIn(0f, 3f),
+                texturePath = imagePath,
+                cullMode = CullMode.NONE,
+                unlit = emission >= 0.85f
+            ),
+            layerName = "Backdrop",
+            castShadow = false,
+            lightMask = LightMasks.SKY_BACKDROP
+        )
+        mutateScene { doc -> doc.copy(nodes = doc.nodes + node) }
+        selectNode(node.id)
+        closeModal()
+        notify("Added $finalName")
+        return node.id
     }
 
     fun deleteSelectedNode() {
@@ -2398,6 +2604,57 @@ class StudioAppViewModel(application: Application) : AndroidViewModel(applicatio
         }
     }
 
+    fun importSkyPanoramaFromUri(uri: Uri) {
+        safeLaunch("Could not load 360° sky image") {
+            val savedPath = withContext(Dispatchers.IO) {
+                val ctx = getApplication<Application>()
+                val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                ctx.contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, bounds) }
+                val srcW = bounds.outWidth.coerceAtLeast(1)
+                val srcH = bounds.outHeight.coerceAtLeast(1)
+                var sample = 1
+                while ((srcW / sample) > 2048 || (srcH / sample) > 1024) {
+                    sample *= 2
+                }
+                val decodeOpts = BitmapFactory.Options().apply { inSampleSize = sample }
+                val raw = ctx.contentResolver.openInputStream(uri)?.use {
+                    BitmapFactory.decodeStream(it, null, decodeOpts)
+                } ?: error("Unsupported image format")
+                val scale = minOf(2048f / raw.width.coerceAtLeast(1), 1024f / raw.height.coerceAtLeast(1), 1f)
+                val finalBmp = if (scale < 0.999f) {
+                    val tw = (raw.width * scale).roundToInt().coerceAtLeast(16)
+                    val th = (raw.height * scale).roundToInt().coerceAtLeast(16)
+                    Bitmap.createScaledBitmap(raw, tw, th, true).also {
+                        if (it !== raw) raw.recycle()
+                    }
+                } else raw
+                val dir = File(ctx.filesDir, "sky_panoramas").apply { mkdirs() }
+                val outFile = File(dir, "sky_${System.currentTimeMillis()}.jpg")
+                FileOutputStream(outFile).use { fos ->
+                    finalBmp.compress(Bitmap.CompressFormat.JPEG, 92, fos)
+                }
+                finalBmp.recycle()
+                outFile.absolutePath
+            }
+            mutateScene { doc ->
+                doc.copy(
+                    skyConfig = doc.skyConfig.copy(
+                        skyPanoramaPath = savedPath,
+                        greenScreenEnabled = false
+                    )
+                )
+            }
+            notify("Loaded 360° Sky Panorama")
+        }
+    }
+
+    fun clearSkyPanorama() {
+        mutateScene { doc ->
+            doc.copy(skyConfig = doc.skyConfig.copy(skyPanoramaPath = null))
+        }
+        notify("Cleared 360° Sky Panorama")
+    }
+
     fun applyMeshSmoothnessToSelected(angleDeg: Float) {
         val selId = _uiState.value.selectedNodeId ?: return
         val clamped = angleDeg.coerceIn(0f, 100f)
@@ -2666,28 +2923,59 @@ class StudioAppViewModel(application: Application) : AndroidViewModel(applicatio
 
     fun recenterSelectedPivot(mode: PivotMode, customOffset: Vec3 = Vec3.ZERO) {
         val sel = selectedNode() ?: return
-        val bounds = sel.mesh?.computeLocalBounds()
-        val newPivot = when (mode) {
-            PivotMode.CENTER -> if (bounds != null) {
-                Vec3(
-                    (bounds.min.x + bounds.max.x) * 0.5f,
-                    (bounds.min.y + bounds.max.y) * 0.5f,
-                    (bounds.min.z + bounds.max.z) * 0.5f
-                )
-            } else Vec3.ZERO
-            PivotMode.BOTTOM -> if (bounds != null) {
-                Vec3(
-                    (bounds.min.x + bounds.max.x) * 0.5f,
-                    bounds.min.y,
-                    (bounds.min.z + bounds.max.z) * 0.5f
-                )
-            } else Vec3.ZERO
+        setNodePivot(sel.id, mode, customOffset)
+    }
+
+    /**
+     * Universal Pivot / Origin Tool:
+     * Shifts local mesh vertices by `-delta` and adds the node's rotated+scaled `delta`
+     * to `transform.position` so all vertices stay at the EXACT same world-space position
+     * while the object's local origin moves to Center, Bottom-Center, or Custom.
+     * Supports full Undo/Redo and detaches `sharedMeshId` to protect other linked instances.
+     */
+    fun setNodePivot(nodeId: String, mode: PivotMode, customOffset: Vec3 = Vec3.ZERO): Boolean {
+        val target = _uiState.value.scene.nodes.firstOrNull { it.id == nodeId } ?: return false
+        val mesh = target.mesh
+        if (mesh == null) {
+            mutateScene { doc ->
+                doc.copy(nodes = doc.nodes.map {
+                    if (it.id == target.id) it.copy(pivotOffset = if (mode == PivotMode.CUSTOM) customOffset else Vec3.ZERO) else it
+                })
+            }
+            notify("Pivot set to ${mode.label}")
+            return true
+        }
+        val bounds = mesh.computeLocalBounds()
+        val delta = when (mode) {
+            PivotMode.CENTER -> Vec3(
+                (bounds.min.x + bounds.max.x) * 0.5f,
+                (bounds.min.y + bounds.max.y) * 0.5f,
+                (bounds.min.z + bounds.max.z) * 0.5f
+            )
+            PivotMode.BOTTOM -> Vec3(
+                (bounds.min.x + bounds.max.x) * 0.5f,
+                bounds.min.y,
+                (bounds.min.z + bounds.max.z) * 0.5f
+            )
             PivotMode.CUSTOM -> customOffset
         }
+        val shiftedMesh = MeshEditingOps.shiftMeshOrigin(mesh, delta)
+        val rotScaleMatrix = Math3D.createTrsMatrix(Vec3.ZERO, target.transform.rotation, target.transform.scale)
+        val worldDelta = Math3D.transformPoint(rotScaleMatrix, delta)
         mutateScene { doc ->
-            doc.copy(nodes = doc.nodes.map { if (it.id == sel.id) it.copy(pivotOffset = newPivot) else it })
+            doc.copy(nodes = doc.nodes.map { n ->
+                if (n.id == target.id) {
+                    n.copy(
+                        mesh = shiftedMesh,
+                        sharedMeshId = null, // Detach linked mesh before mutating local origin
+                        pivotOffset = Vec3.ZERO,
+                        transform = n.transform.copy(position = n.transform.position + worldDelta)
+                    )
+                } else n
+            })
         }
-        notify("Pivot set to ${mode.label}")
+        notify("Origin set to ${mode.label}")
+        return true
     }
 
     fun updateSelectedPhysics(data: PhysicsBodyData) {
@@ -3137,6 +3425,583 @@ class StudioAppViewModel(application: Application) : AndroidViewModel(applicatio
             _uiState.update { it.copy(selectedNodeId = first.id) }
         }
         notify("Baked ${bake.nodes.size} GPU-instanced ${preset.label} particles")
+    }
+
+    // --- Phase 2: Parametric Landscapes, 3D Clouds, God Rays, Ambient Particles & Pro Motion ---
+
+    fun addParametricLandscape(
+        preset: LandscapePreset = LandscapePreset.ALPINE,
+        noiseType: LandscapeNoiseType = LandscapeNoiseType.RIDGED,
+        size: Float = 24f,
+        heightScale: Float = 6f,
+        seed: Int = 42,
+        seaLevel: Float = 0f,
+        erosion: Float = 0.35f
+    ) {
+        val cfg = LandscapeConfig(
+            preset = preset,
+            noiseType = noiseType,
+            gridSize = 40,
+            size = size.coerceIn(6f, 80f),
+            heightScale = heightScale.coerceIn(0.5f, 30f),
+            seed = seed,
+            seaLevel = seaLevel,
+            erosion = erosion.coerceIn(0f, 1f)
+        )
+        val mesh = ProceduralLandscapeEngine.generateLandscapeMesh(cfg)
+        val node = SceneNode(
+            name = "${preset.label} Landscape",
+            nodeType = NodeType.MESH,
+            primitiveKind = PrimitiveKind.CUSTOM,
+            transform = Transform3D(position = Vec3(0f, 0f, -4f)),
+            mesh = mesh,
+            material = MaterialData(
+                name = "${preset.label} Terrain",
+                baseColor = 0xFFFFFFFF,
+                roughness = 0.86f,
+                metallic = 0.02f
+            ),
+            landscapeConfig = cfg
+        )
+        mutateScene(recordUndo = true) { doc -> doc.copy(nodes = doc.nodes + node) }
+        _uiState.update { it.copy(selectedNodeId = node.id) }
+        notify("Added ${preset.label} Landscape (${mesh.triangleCount} tris)")
+    }
+
+    fun updateSelectedLandscape(config: LandscapeConfig, recordUndo: Boolean = false) {
+        val targetId = _uiState.value.selectedNodeId ?: return
+        val clamped = config.copy(
+            gridSize = config.gridSize.coerceIn(ProceduralLandscapeEngine.MIN_GRID_SIZE, ProceduralLandscapeEngine.MAX_GRID_SIZE),
+            size = config.size.coerceIn(6f, 80f),
+            heightScale = config.heightScale.coerceIn(0.5f, 30f),
+            edgeFalloff = config.edgeFalloff.coerceIn(0f, 1f),
+            erosion = config.erosion.coerceIn(0f, 1f),
+            snowLine = config.snowLine.coerceIn(0.20f, 0.98f),
+            cliffSlope = config.cliffSlope.coerceIn(0.25f, 0.96f)
+        )
+        val rebuiltMesh = ProceduralLandscapeEngine.generateLandscapeMesh(clamped)
+        mutateScene(recordUndo = recordUndo) { doc ->
+            doc.copy(
+                nodes = doc.nodes.map { n ->
+                    if (n.id == targetId) {
+                        n.copy(mesh = rebuiltMesh, landscapeConfig = clamped, sharedMeshId = null)
+                    } else n
+                }
+            )
+        }
+    }
+
+    fun paintSelectedTerrainBiomes(snowLine: Float, cliffSlope: Float, seaLevel: Float) {
+        val target = selectedNode() ?: return
+        val mesh = target.mesh ?: return
+        val cfg = (target.landscapeConfig ?: LandscapeConfig()).copy(
+            snowLine = snowLine.coerceIn(0.20f, 0.98f),
+            cliffSlope = cliffSlope.coerceIn(0.25f, 0.96f),
+            seaLevel = seaLevel
+        )
+        val painted = ProceduralLandscapeEngine.paintTerrainBiomes(
+            mesh = mesh,
+            snowLine = cfg.snowLine,
+            cliffSlope = cfg.cliffSlope,
+            seaLevel = cfg.seaLevel,
+            preset = cfg.preset
+        )
+        mutateScene(recordUndo = true) { doc ->
+            doc.copy(
+                nodes = doc.nodes.map { n ->
+                    if (n.id == target.id) {
+                        n.copy(mesh = painted, landscapeConfig = cfg, sharedMeshId = null)
+                    } else n
+                }
+            )
+        }
+        notify("Auto-painted terrain biomes (Snow ${(cfg.snowLine * 100).roundToInt()}%)")
+    }
+
+    fun addCloudCluster(
+        puffs: Int = 10,
+        scale: Float = 4f,
+        roughness: Float = 0.45f,
+        storminess: Float = 0.4f,
+        seed: Int = 7
+    ) {
+        val cfg = CloudClusterConfig(
+            puffs = puffs.coerceIn(5, 18),
+            scale = scale.coerceIn(1f, 20f),
+            roughness = roughness.coerceIn(0f, 1f),
+            storminess = storminess.coerceIn(0f, 1f),
+            seed = seed
+        )
+        val mesh = ProceduralLandscapeEngine.generateCloudClusterMesh(cfg)
+        val node = SceneNode(
+            name = "3D Cloud Cluster",
+            nodeType = NodeType.MESH,
+            primitiveKind = PrimitiveKind.CUSTOM,
+            transform = Transform3D(position = Vec3(0f, 5.5f, -4f)),
+            mesh = mesh,
+            material = MaterialData(
+                name = "Cloud Puff",
+                baseColor = 0xFFFFFFFF,
+                roughness = 0.92f,
+                metallic = 0.0f
+            ),
+            castShadow = false,
+            cloudConfig = cfg
+        )
+        mutateScene(recordUndo = true) { doc -> doc.copy(nodes = doc.nodes + node) }
+        _uiState.update { it.copy(selectedNodeId = node.id) }
+        notify("Added 3D Cloud Cluster (${cfg.puffs} puffs)")
+    }
+
+    fun updateSelectedCloudCluster(config: CloudClusterConfig, recordUndo: Boolean = false) {
+        val targetId = _uiState.value.selectedNodeId ?: return
+        val clamped = config.copy(
+            puffs = config.puffs.coerceIn(5, 18),
+            scale = config.scale.coerceIn(1f, 20f),
+            roughness = config.roughness.coerceIn(0f, 1f),
+            storminess = config.storminess.coerceIn(0f, 1f)
+        )
+        val rebuilt = ProceduralLandscapeEngine.generateCloudClusterMesh(clamped)
+        mutateScene(recordUndo = recordUndo) { doc ->
+            doc.copy(
+                nodes = doc.nodes.map { n ->
+                    if (n.id == targetId) {
+                        n.copy(mesh = rebuilt, cloudConfig = clamped, sharedMeshId = null)
+                    } else n
+                }
+            )
+        }
+    }
+
+    fun addLightBeam(
+        length: Float = 12f,
+        radius: Float = 2.5f,
+        colorHex: Long = 0xFFFFE8B0,
+        intensity: Float = 0.55f,
+        softness: Float = 1.6f
+    ) {
+        val beam = LightBeamData(
+            length = length.coerceIn(1f, 60f),
+            radius = radius.coerceIn(0.3f, 20f),
+            color = colorHex,
+            intensity = intensity.coerceIn(0f, 2f),
+            softness = softness.coerceIn(0.4f, 4f)
+        )
+        val mesh = ProceduralLandscapeEngine.generateLightBeamMesh(beam)
+        val node = SceneNode(
+            name = "Volumetric Light Beam",
+            nodeType = NodeType.MESH,
+            primitiveKind = PrimitiveKind.CUSTOM,
+            transform = Transform3D(
+                position = Vec3(0f, 8.5f, 0f),
+                rotation = Vec3(0f, 0f, -18f)
+            ),
+            mesh = mesh,
+            material = MaterialData(
+                name = "God Ray",
+                baseColor = colorHex,
+                roughness = 1f,
+                metallic = 0f,
+                unlit = true,
+                cullMode = CullMode.NONE
+            ),
+            castShadow = false,
+            lightBeam = beam
+        )
+        mutateScene(recordUndo = true) { doc -> doc.copy(nodes = doc.nodes + node) }
+        _uiState.update { it.copy(selectedNodeId = node.id) }
+        notify("Added Volumetric Light Beam")
+    }
+
+    fun updateSelectedLightBeam(data: LightBeamData, recordUndo: Boolean = false) {
+        val targetId = _uiState.value.selectedNodeId ?: return
+        val clamped = data.copy(
+            length = data.length.coerceIn(1f, 60f),
+            radius = data.radius.coerceIn(0.3f, 20f),
+            intensity = data.intensity.coerceIn(0f, 2f),
+            softness = data.softness.coerceIn(0.4f, 4f)
+        )
+        val rebuilt = ProceduralLandscapeEngine.generateLightBeamMesh(clamped)
+        mutateScene(recordUndo = recordUndo) { doc ->
+            doc.copy(
+                nodes = doc.nodes.map { n ->
+                    if (n.id == targetId) {
+                        n.copy(
+                            mesh = rebuilt,
+                            lightBeam = clamped,
+                            material = n.material.copy(baseColor = clamped.color),
+                            sharedMeshId = null
+                        )
+                    } else n
+                }
+            )
+        }
+    }
+
+    fun addAmbientParticles(
+        preset: AmbientParticlePreset = AmbientParticlePreset.DUST,
+        count: Int = 80,
+        area: Float = 12f,
+        speed: Float = 1.0f,
+        seed: Int = 11
+    ) {
+        val data = AmbientParticleData(
+            preset = preset,
+            count = count.coerceIn(1, com.example.engine.model.AmbientParticleSystem.MAX_AMBIENT_PARTICLES),
+            area = area.coerceIn(2f, 50f),
+            speed = speed.coerceIn(0.1f, 5f),
+            seed = seed,
+            color = preset.defaultColorHex
+        )
+        val node = SceneNode(
+            name = "${preset.label} Particles",
+            nodeType = NodeType.MESH,
+            primitiveKind = PrimitiveKind.CUSTOM,
+            transform = Transform3D(position = Vec3(0f, 0f, 0f)),
+            material = MaterialData(
+                name = "${preset.label} Particle Mat",
+                baseColor = data.color,
+                roughness = 0.65f,
+                metallic = 0f,
+                emissionColor = data.color,
+                emissionStrength = if (preset == AmbientParticlePreset.FIREFLIES) 1.6f else 0.15f
+            ),
+            castShadow = false,
+            ambientParticles = data
+        )
+        mutateScene(recordUndo = true) { doc -> doc.copy(nodes = doc.nodes + node) }
+        _uiState.update { it.copy(selectedNodeId = node.id) }
+        notify("Added ${data.count} GPU-instanced ${preset.label} particles")
+    }
+
+    fun updateSelectedAmbientParticles(data: AmbientParticleData, recordUndo: Boolean = false) {
+        val targetId = _uiState.value.selectedNodeId ?: return
+        val clamped = data.copy(
+            count = data.count.coerceIn(1, com.example.engine.model.AmbientParticleSystem.MAX_AMBIENT_PARTICLES),
+            area = data.area.coerceIn(2f, 50f),
+            speed = data.speed.coerceIn(0.1f, 5f)
+        )
+        mutateScene(recordUndo = recordUndo) { doc ->
+            doc.copy(
+                nodes = doc.nodes.map { n ->
+                    if (n.id == targetId) {
+                        n.copy(
+                            ambientParticles = clamped,
+                            material = n.material.copy(
+                                baseColor = clamped.color,
+                                emissionColor = clamped.color,
+                                emissionStrength = if (clamped.preset == AmbientParticlePreset.FIREFLIES) 1.6f else 0.15f
+                            )
+                        )
+                    } else n
+                }
+            )
+        }
+    }
+
+    fun updateSelectedProceduralMotion(config: ProceduralMotionConfig, recordUndo: Boolean = false) {
+        val targetId = _uiState.value.selectedNodeId ?: return
+        val clamped = config.copy(
+            swayAmplitudeDeg = config.swayAmplitudeDeg.coerceIn(0f, 60f),
+            swaySpeed = config.swaySpeed.coerceIn(0.1f, 12f),
+            spinDegPerSec = config.spinDegPerSec.coerceIn(-720f, 720f),
+            flickerMinIntensity = config.flickerMinIntensity.coerceIn(0.05f, 3f),
+            flickerMaxIntensity = config.flickerMaxIntensity.coerceIn(0.05f, 3f),
+            flickerSpeed = config.flickerSpeed.coerceIn(0.5f, 24f)
+        )
+        mutateScene(recordUndo = recordUndo) { doc ->
+            doc.copy(
+                nodes = doc.nodes.map { n ->
+                    if (n.id == targetId) n.copy(proceduralMotion = clamped) else n
+                }
+            )
+        }
+    }
+
+    fun setSelectedKeyframeEasing(curve: EasingCurve) {
+        val targetId = _uiState.value.selectedNodeId ?: return
+        val selectedKfId = _uiState.value.selectedKeyframeId
+        val curFrame = _uiState.value.scene.timeline.currentFrame.roundToInt()
+        val legacyInterp = when (curve) {
+            EasingCurve.LINEAR -> InterpolationType.LINEAR
+            EasingCurve.BOUNCE -> InterpolationType.BOUNCE
+            EasingCurve.ELASTIC -> InterpolationType.ELASTIC
+            else -> InterpolationType.EASE_IN_OUT
+        }
+        var updatedCount = 0
+        mutateScene(recordUndo = true) { doc ->
+            val nodeKfs = doc.timeline.keyframes.filter { it.targetNodeId == targetId }
+            val exactFrameHasKf = nodeKfs.any { it.frame == curFrame }
+            val fallbackFrame = if (!exactFrameHasKf && selectedKfId == null) {
+                nodeKfs.minByOrNull { kotlin.math.abs(it.frame - curFrame) }?.frame
+            } else null
+
+            val nextKeyframes = doc.timeline.keyframes.map { kf ->
+                val matchesSelected = selectedKfId != null && kf.id == selectedKfId
+                val matchesFrame = selectedKfId == null && kf.targetNodeId == targetId &&
+                    (kf.frame == curFrame || (fallbackFrame != null && kf.frame == fallbackFrame))
+                if (matchesSelected || matchesFrame) {
+                    updatedCount++
+                    kf.copy(easing = curve, interpolation = legacyInterp)
+                } else kf
+            }
+            doc.copy(timeline = doc.timeline.copy(keyframes = nextKeyframes))
+        }
+        if (updatedCount > 0) {
+            notify("Applied ${curve.label} easing to $updatedCount keyframe(s)")
+        } else {
+            notify("Insert a keyframe first to set ${curve.label} easing")
+        }
+    }
+
+    // --- Phase 3: Dynamic Weather, Heightmap Terrain, Carve Path, PCG Scatter, Cull Distance & Snap-to-Terrain ---
+
+    fun applyWeatherPreset(
+        preset: WeatherPreset,
+        intensity: Float = _uiState.value.scene.skyConfig.weatherIntensity
+    ) {
+        val clamped = intensity.coerceIn(0f, 1f)
+        mutateScene(recordUndo = true) { doc ->
+            WeatherController.applyWeatherPreset(doc, preset, clamped)
+        }
+        notify("Applied ${preset.label} weather (${(clamped * 100).roundToInt()}%)")
+    }
+
+    fun updateWeatherIntensity(intensity: Float) {
+        val clamped = intensity.coerceIn(0f, 1f)
+        val activeName = _uiState.value.scene.skyConfig.activeWeatherPreset
+        if (activeName != null) {
+            val preset = WeatherPreset.fromString(activeName)
+            mutateScene(recordUndo = false) { doc ->
+                WeatherController.applyWeatherPreset(doc, preset, clamped)
+            }
+        } else {
+            mutateScene(recordUndo = false) { doc ->
+                doc.copy(skyConfig = doc.skyConfig.copy(weatherIntensity = clamped))
+            }
+        }
+    }
+
+    fun importHeightmapFromUri(uri: Uri) {
+        viewModelScope.launch {
+            val ctx = getApplication<Application>()
+            val result = withContext(Dispatchers.IO) {
+                runCatching {
+                    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                    ctx.contentResolver.openInputStream(uri)?.use {
+                        BitmapFactory.decodeStream(it, null, bounds)
+                    }
+                    val srcW = bounds.outWidth.coerceAtLeast(1)
+                    val srcH = bounds.outHeight.coerceAtLeast(1)
+                    var sample = 1
+                    while (maxOf(srcW, srcH) / (sample * 2) >= 256) {
+                        sample *= 2
+                    }
+                    val decodeOpts = BitmapFactory.Options().apply {
+                        inSampleSize = sample
+                        inPreferredConfig = Bitmap.Config.ARGB_8888
+                    }
+                    val raw = ctx.contentResolver.openInputStream(uri)?.use {
+                        BitmapFactory.decodeStream(it, null, decodeOpts)
+                    } ?: error("Unsupported heightmap image")
+
+                    val dir = File(ctx.filesDir, "heightmaps").apply { mkdirs() }
+                    val outFile = File(dir, "hm_${System.currentTimeMillis()}.png")
+                    FileOutputStream(outFile).use { fos ->
+                        raw.compress(Bitmap.CompressFormat.PNG, 100, fos)
+                    }
+                    val mesh = try {
+                        ProceduralLandscapeEngine.generateFromHeightmapBitmap(
+                            bitmap = raw,
+                            size = 30f,
+                            heightScale = 8f,
+                            gridSize = 48
+                        )
+                    } finally {
+                        raw.recycle()
+                    }
+                    outFile.absolutePath to mesh
+                }
+            }
+            result.onFailure {
+                notify("Heightmap load failed: ${it.message ?: "invalid image"}")
+            }.onSuccess { (savedPath, mesh) ->
+                val sel = selectedNode()
+                if (sel != null && sel.landscapeConfig != null) {
+                    val cfg = sel.landscapeConfig.copy(
+                        gridSize = 48,
+                        size = 30f,
+                        heightScale = 8f,
+                        heightmapPath = savedPath
+                    )
+                    mutateScene(recordUndo = true) { doc ->
+                        doc.copy(
+                            nodes = doc.nodes.map { n ->
+                                if (n.id == sel.id) n.copy(mesh = mesh, landscapeConfig = cfg, sharedMeshId = null) else n
+                            }
+                        )
+                    }
+                    notify("Applied Heightmap image to ${sel.name}")
+                } else {
+                    val cfg = LandscapeConfig(
+                        preset = LandscapePreset.ALPINE,
+                        gridSize = 48,
+                        size = 30f,
+                        heightScale = 8f,
+                        heightmapPath = savedPath
+                    )
+                    val node = SceneNode(
+                        name = "Heightmap Terrain",
+                        nodeType = NodeType.MESH,
+                        primitiveKind = PrimitiveKind.CUSTOM,
+                        mesh = mesh,
+                        material = MaterialData(
+                            name = "Terrain Material",
+                            baseColor = 0xFFFFFFFF,
+                            roughness = 0.88f,
+                            metallic = 0.02f
+                        ),
+                        landscapeConfig = cfg
+                    )
+                    mutateScene(recordUndo = true) { doc -> doc.copy(nodes = doc.nodes + node) }
+                    _uiState.update { it.copy(selectedNodeId = node.id) }
+                    notify("Created 3D Terrain from Heightmap image")
+                }
+            }
+        }
+    }
+
+    fun carveSelectedTerrainPath(
+        width: Float,
+        depth: Float,
+        valleySmooth: Float,
+        seed: Int
+    ) {
+        val sel = selectedNode() ?: return
+        val mesh = sel.mesh ?: return
+        val cfg = (sel.landscapeConfig ?: LandscapeConfig()).copy(
+            pathWidth = width.coerceIn(0.4f, 20f),
+            pathDepth = depth.coerceIn(0f, 12f),
+            valleySmooth = valleySmooth.coerceIn(0f, 1f),
+            pathSeed = seed
+        )
+        val carved = ProceduralLandscapeEngine.carveTerrainPath(
+            mesh = mesh,
+            width = cfg.pathWidth,
+            depth = cfg.pathDepth,
+            valleySmooth = cfg.valleySmooth,
+            seed = cfg.pathSeed,
+            snowLine = cfg.snowLine,
+            cliffSlope = cfg.cliffSlope,
+            seaLevel = cfg.seaLevel,
+            preset = cfg.preset
+        )
+        mutateScene(recordUndo = true) { doc ->
+            doc.copy(
+                nodes = doc.nodes.map { n ->
+                    if (n.id == sel.id) n.copy(mesh = carved, landscapeConfig = cfg, sharedMeshId = null) else n
+                }
+            )
+        }
+        notify("Carved valley/path on ${sel.name}")
+    }
+
+    fun scatterOnSelectedTerrain(
+        sourceNodeId: String,
+        count: Int,
+        minHeight: Float,
+        maxHeight: Float,
+        maxSlopeDeg: Float,
+        minScale: Float = 0.8f,
+        maxScale: Float = 1.35f,
+        alignToNormal: Boolean = false,
+        seed: Int = 42,
+        layerName: String = "Scatter"
+    ) {
+        val terrain = selectedNode() ?: return
+        val docNow = _uiState.value.scene
+        val source = docNow.nodes.firstOrNull { it.id == sourceNodeId && it.id != terrain.id }
+        if (source == null) {
+            notify("Select a source 3D object to scatter")
+            return
+        }
+        val result = TerrainScatterEngine.scatterOnTerrain(
+            terrainNode = terrain,
+            sourceNode = source,
+            config = TerrainScatterEngine.ScatterConfig(
+                count = count.coerceIn(1, TerrainScatterEngine.MAX_SCATTER_COUNT),
+                minHeight = minHeight,
+                maxHeight = maxHeight,
+                maxSlopeDeg = maxSlopeDeg,
+                minScale = minScale,
+                maxScale = maxScale,
+                alignToNormal = alignToNormal,
+                seed = seed,
+                layerName = layerName.ifBlank { "Scatter_${source.name}" }
+            )
+        )
+        if (result.scatteredNodes.isEmpty()) {
+            notify("No terrain spots matched height/slope rules — widen range")
+            return
+        }
+        mutateScene(recordUndo = true) { doc ->
+            val updated = doc.nodes.map { n ->
+                if (n.id == source.id) result.updatedSourceNode else n
+            }
+            doc.copy(nodes = updated + result.scatteredNodes)
+        }
+        notify("Scattered ${result.scatteredNodes.size} instanced ${source.name} onto ${terrain.name}")
+    }
+
+    fun setSelectedNodeCullDistance(cullDistance: Float, recordUndo: Boolean = false) {
+        val targetId = _uiState.value.selectedNodeId ?: return
+        val clamped = cullDistance.coerceIn(0f, 200f)
+        mutateScene(recordUndo = recordUndo) { doc ->
+            doc.copy(
+                nodes = doc.nodes.map { n ->
+                    if (n.id == targetId) n.copy(cullDistance = clamped) else n
+                }
+            )
+        }
+    }
+
+    fun setLayerCullDistance(layerName: String, maxDistance: Float) {
+        val clean = layerName.trim()
+        if (clean.isEmpty()) return
+        val clamped = maxDistance.coerceIn(0f, 200f)
+        var count = 0
+        mutateScene(recordUndo = true) { doc ->
+            doc.copy(
+                nodes = doc.nodes.map { n ->
+                    if (n.layerName.equals(clean, ignoreCase = true)) {
+                        count++
+                        n.copy(cullDistance = clamped)
+                    } else n
+                }
+            )
+        }
+        notify("Set cull distance ${clamped.roundToInt()}m on $count object(s) in '$clean'")
+    }
+
+    fun snapSelectedNodeToTerrain(alignSlope: Boolean = false) {
+        val sel = selectedNode() ?: return
+        val docNow = _uiState.value.scene
+        val terrain = docNow.nodes.firstOrNull {
+            it.id != sel.id && (it.landscapeConfig != null || it.name.contains("terrain", ignoreCase = true) || it.name.contains("landscape", ignoreCase = true))
+        }
+        if (terrain == null) {
+            notify("Add a Landscape terrain first to snap onto")
+            return
+        }
+        val snapped = TerrainScatterEngine.snapNodeToTerrain(sel, terrain, alignSlope = alignSlope)
+        mutateScene(recordUndo = true) { doc ->
+            doc.copy(
+                nodes = doc.nodes.map { n ->
+                    if (n.id == sel.id) snapped else n
+                }
+            )
+        }
+        notify("Snapped ${sel.name} onto ${terrain.name}")
     }
 
     // --- Helpers ---

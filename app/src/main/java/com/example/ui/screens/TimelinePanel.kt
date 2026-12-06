@@ -83,6 +83,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.data.PanelStyle
 import com.example.engine.model.AnimationClipTrack
+import com.example.engine.model.EasingCurve
 import com.example.engine.model.InterpolationType
 import com.example.engine.model.Keyframe
 import com.example.engine.model.SceneDocument
@@ -123,6 +124,7 @@ fun BottomTimelinePanel(
     onDeleteKeyframe: () -> Unit,
     onMoveSelectedKeyframe: (Int) -> Unit,
     onUpdateKeyframeInterpolation: (InterpolationType) -> Unit,
+    onSetKeyframeEasing: (EasingCurve) -> Unit = {},
     onOpenPoseLibrary: () -> Unit,
     onOpenControl: () -> Unit = {},
     onOpenAnimations: () -> Unit = {},
@@ -762,6 +764,7 @@ fun BottomTimelinePanel(
                         }
                     }
                     if (selKf != null) {
+                        val activeEasing = selKf.resolvedEasingCurve()
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -769,20 +772,21 @@ fun BottomTimelinePanel(
                             horizontalArrangement = Arrangement.spacedBy(4.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Text("Curve:", style = MaterialTheme.typography.labelSmall, color = TextMuted)
-                            InterpolationType.entries.forEach { curve ->
-                                val active = selKf.interpolation == curve
+                            Text("Easing:", style = MaterialTheme.typography.labelSmall, color = TextMuted)
+                            EasingCurve.entries.forEach { curve ->
+                                val active = activeEasing == curve
                                 Surface(
-                                    onClick = { onUpdateKeyframeInterpolation(curve) },
+                                    onClick = { onSetKeyframeEasing(curve) },
                                     shape = RoundedCornerShape(6.dp),
                                     color = if (active) ElectricIndigo else SurfaceCard,
-                                    border = BorderStroke(1.dp, if (active) StudioCyan else HairlineBorder)
+                                    border = BorderStroke(1.dp, if (active) StudioCyan else HairlineBorder),
+                                    modifier = Modifier.testTag("timeline_easing_${curve.name.lowercase()}")
                                 ) {
                                     Text(
                                         curve.label,
                                         style = MaterialTheme.typography.labelSmall,
                                         color = if (active) TextPrimary else TextSecondary,
-                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp)
                                     )
                                 }
                             }

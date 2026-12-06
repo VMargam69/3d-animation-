@@ -45,8 +45,6 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.RadioButtonDefaults
-import androidx.compose.material3.Slider
-import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -79,6 +77,8 @@ import com.example.engine.animation.ModularPresetCategory
 import com.example.engine.animation.SpeakingMode
 import com.example.ui.components.SilhouettePalette
 import com.example.ui.components.SilhouettePathPool
+import com.example.ui.components.StudioProSlider
+import com.example.ui.components.StudioSliderAccents
 import com.example.ui.components.drawSculptedExpressionHead
 import com.example.ui.components.drawSculptedHandPart
 import com.example.ui.components.drawSculptedLegPart
@@ -861,38 +861,16 @@ private fun FineTuneSliderRow(
     onValueChange: (Float) -> Unit,
     tag: String
 ) {
-    Column(modifier = Modifier.fillMaxWidth()) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Text(
-                text = label,
-                style = MaterialTheme.typography.labelMedium,
-                color = ControlTextSecondary
-            )
-            Spacer(Modifier.weight(1f))
-            Text(
-                text = valueText,
-                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                color = ControlTextPrimary
-            )
-        }
-        Slider(
-            value = value,
-            onValueChange = onValueChange,
-            valueRange = valueRange,
-            colors = SliderDefaults.colors(
-                thumbColor = Color.White,
-                activeTrackColor = ControlAccent,
-                inactiveTrackColor = ControlBorder
-            ),
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(34.dp)
-                .testTag(tag)
-        )
-    }
+    StudioProSlider(
+        label = label,
+        value = value,
+        valueRange = valueRange,
+        onValueChange = onValueChange,
+        accentColor = StudioSliderAccents.MaterialVfx,
+        valueText = valueText,
+        labelWidth = 92.dp,
+        modifier = Modifier.testTag(tag)
+    )
 }
 
 @Composable

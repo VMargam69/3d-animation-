@@ -3,6 +3,7 @@ package com.example.ui.screens
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -15,15 +16,18 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AccessibilityNew
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.FolderOpen
+import androidx.compose.material.icons.rounded.Layers
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.KeyboardArrowUp
 import androidx.compose.material.icons.rounded.Lightbulb
@@ -103,6 +107,9 @@ fun SceneOutlinerPanel(
     onGroupSelected: () -> Unit,
     onBatchToggleVisibility: () -> Unit = {},
     onBatchDeleteSelected: () -> Unit = {},
+    onToggleLayerVisibility: (String) -> Unit = {},
+    onClearLayer: (String) -> Unit = {},
+    onDuplicateSelectedLinked: () -> Unit = {},
     onClose: () -> Unit,
     panelStyle: PanelStyle = PanelStyle.SOLID,
     isPortraitDocked: Boolean = false,
@@ -110,11 +117,23 @@ fun SceneOutlinerPanel(
     onToggleCompactHeight: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
-    val visibleNodes = remember(scene.nodes) {
+    val allVisibleNodes = remember(scene.nodes) {
         scene.nodes.filter { it.categoryTag != Environment3DFactory.ENV_NODE_TAG }
     }
-    val characters = remember(visibleNodes) {
-        visibleNodes.filter { it.skeleton != null && it.skeleton.bones.isNotEmpty() }
+    val layerNames = remember(allVisibleNodes) {
+        allVisibleNodes.map { it.layerName.ifBlank { "Default" } }.distinct()
+    }
+    var activeLayerFilter by remember { mutableStateOf<String?>(null) }
+    val effectiveLayerFilter = activeLayerFilter?.takeIf { it in layerNames }
+    val visibleNodes = remember(allVisibleNodes, effectiveLayerFilter) {
+        if (effectiveLayerFilter == null) allVisibleNodes
+        else allVisibleNodes.filter { it.layerName.ifBlank { "Default" } == effectiveLayerFilter }
+    }
+    val selectedNode = remember(allVisibleNodes, selectedNodeId) {
+        allVisibleNodes.firstOrNull { it.id == selectedNodeId }
+    }
+    val characters = remember(allVisibleNodes) {
+        allVisibleNodes.filter { it.skeleton != null && it.skeleton.bones.isNotEmpty() }
     }
     val childrenByParent = remember(visibleNodes) {
         visibleNodes.groupBy { it.parentId }
@@ -263,6 +282,137 @@ fun SceneOutlinerPanel(
                     ) {
                         Box(modifier = Modifier.padding(horizontal = 8.dp), contentAlignment = Alignment.Center) {
                             Icon(Icons.Rounded.DeleteOutline, contentDescription = "Delete selected", tint = DangerRed, modifier = Modifier.size(15.dp))
+                        }
+                    }
+                }
+            }
+
+            HorizontalDivider(color = HairlineBorder)
+
+            // Scene Layers Bar (Filter + Visibility Eye + Clear Layer)
+            if (layerNames.isNotEmpty()) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState())
+                        .padding(horizontal = 8.dp, vertical = 5.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Layers,
+                        contentDescription = null,
+                        tint = StudioCyan,
+                        modifier = Modifier.size(14.dp)
+                    )
+                    Surface(
+                        onClick = { activeLayerFilter = null },
+                        shape = RoundedCornerShape(8.dp),
+                        color = if (effectiveLayerFilter == null) ElectricIndigo.copy(alpha = 0.28f) else SurfaceCard,
+                        border = BorderStroke(1.dp, if (effectiveLayerFilter == null) ElectricIndigo else HairlineBorder),
+                        modifier = Modifier.height(28.dp).testTag("outliner_layer_all")
+                    ) {
+                        Box(modifier = Modifier.padding(horizontal = 8.dp), contentAlignment = Alignment.Center) {
+                            Text("All", style = MaterialTheme.typography.labelSmall, color = TextPrimary)
+                        }
+                    }
+                    layerNames.forEach { layer ->
+                        val isHidden = layer in scene.hiddenLayers
+                        val isActive = effectiveLayerFilter == layer
+                        Surface(
+                            shape = RoundedCornerShape(8.dp),
+                            color = when {
+                                isHidden -> SurfaceCard.copy(alpha = 0.45f)
+                                isActive -> StudioCyan.copy(alpha = 0.22f)
+                                else -> SurfaceCard
+                            },
+                            border = BorderStroke(
+                                1.dp,
+                                when {
+                                    isActive -> StudioCyan
+                                    isHidden -> HairlineBorder.copy(alpha = 0.5f)
+                                    else -> HairlineBorder
+                                }
+                            ),
+                            modifier = Modifier.height(28.dp).testTag("outliner_layer_${layer.lowercase().replace(' ', '_')}")
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(start = 8.dp, end = 2.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(2.dp)
+                            ) {
+                                Text(
+                                    text = layer,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = if (isHidden) TextMuted else TextPrimary,
+                                    maxLines = 1,
+                                    modifier = Modifier.clickable {
+                                        activeLayerFilter = if (isActive) null else layer
+                                    }
+                                )
+                                IconButton(
+                                    onClick = { onToggleLayerVisibility(layer) },
+                                    modifier = Modifier.size(24.dp).testTag("outliner_layer_vis_${layer.lowercase().replace(' ', '_')}")
+                                ) {
+                                    Icon(
+                                        imageVector = if (isHidden) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
+                                        contentDescription = if (isHidden) "Show layer $layer" else "Hide layer $layer",
+                                        tint = if (isHidden) TextMuted else StudioCyan,
+                                        modifier = Modifier.size(13.dp)
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    if (effectiveLayerFilter != null) {
+                        Surface(
+                            onClick = {
+                                onClearLayer(effectiveLayerFilter)
+                                activeLayerFilter = null
+                            },
+                            shape = RoundedCornerShape(8.dp),
+                            color = DangerRed.copy(alpha = 0.16f),
+                            border = BorderStroke(1.dp, DangerRed.copy(alpha = 0.55f)),
+                            modifier = Modifier.height(28.dp).testTag("outliner_clear_layer_button")
+                        ) {
+                            Box(modifier = Modifier.padding(horizontal = 8.dp), contentAlignment = Alignment.Center) {
+                                Text("Clear Layer", style = MaterialTheme.typography.labelSmall, color = DangerRed)
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Quick Duplicate Linked action for selected mesh node
+            if (selectedNode?.mesh != null) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 8.dp, vertical = 3.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Surface(
+                        onClick = onDuplicateSelectedLinked,
+                        shape = RoundedCornerShape(8.dp),
+                        color = StudioCyan.copy(alpha = 0.14f),
+                        border = BorderStroke(1.dp, StudioCyan.copy(alpha = 0.45f)),
+                        modifier = Modifier.fillMaxWidth().height(30.dp).testTag("outliner_duplicate_linked_button")
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.Center
+                        ) {
+                            Icon(Icons.Rounded.ContentCopy, contentDescription = null, tint = StudioCyan, modifier = Modifier.size(13.dp))
+                            Spacer(Modifier.width(5.dp))
+                            Text(
+                                text = "Duplicate Linked (${selectedNode.name})",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = TextPrimary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
                         }
                     }
                 }

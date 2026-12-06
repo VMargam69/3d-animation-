@@ -1485,11 +1485,14 @@ static bool dpy_squash_stretch(int /*argc*/, py_StackRef argv) {
 
 static bool dpy_snap_to_terrain(int /*argc*/, py_StackRef argv) {
     std::string name, terrainName;
+    bool alignSlope = false;
     if (!readStringArg(py_arg(0), &name)) return false;
     if (!readStringArg(py_arg(1), &terrainName)) return false;
+    if (!readBoolArg(py_arg(2), &alignSlope)) return false;
     std::ostringstream oss;
     oss << "{\"op\":\"snap_to_terrain\",\"name\":" << jsonQuoted(name)
-        << ",\"terrain_name\":" << jsonQuoted(terrainName) << "}";
+        << ",\"terrain_name\":" << jsonQuoted(terrainName)
+        << ",\"align_slope\":" << (alignSlope ? "true" : "false") << "}";
     if (!checkGuardsAndPush(activeCtx(), oss.str())) return false;
     py_newnone(py_retval());
     return true;
@@ -2193,6 +2196,510 @@ static bool dpy_add_waterfall(int /*argc*/, py_StackRef argv) {
     return true;
 }
 
+// ---------- Phase 1: Universal Studio, Layers, PBR, World Atmosphere & Export Pro (15 ops) ----------
+
+static bool dpy_begin_layer(int /*argc*/, py_StackRef argv) {
+    std::string name;
+    if (!readStringArg(py_arg(0), &name)) return false;
+    std::ostringstream oss;
+    oss << "{\"op\":\"begin_layer\",\"name\":" << jsonQuoted(name) << "}";
+    if (!checkGuardsAndPush(activeCtx(), oss.str())) return false;
+    py_newstr(py_retval(), name.c_str());
+    return true;
+}
+
+static bool dpy_set_layer_visible(int /*argc*/, py_StackRef argv) {
+    std::string name;
+    bool visible = true;
+    if (!readStringArg(py_arg(0), &name)) return false;
+    if (!readBoolArg(py_arg(1), &visible)) return false;
+    std::ostringstream oss;
+    oss << "{\"op\":\"set_layer_visible\",\"name\":" << jsonQuoted(name)
+        << ",\"visible\":" << (visible ? "true" : "false") << "}";
+    if (!checkGuardsAndPush(activeCtx(), oss.str())) return false;
+    py_newnone(py_retval());
+    return true;
+}
+
+static bool dpy_clear_layer(int /*argc*/, py_StackRef argv) {
+    std::string name;
+    if (!readStringArg(py_arg(0), &name)) return false;
+    std::ostringstream oss;
+    oss << "{\"op\":\"clear_layer\",\"name\":" << jsonQuoted(name) << "}";
+    if (!checkGuardsAndPush(activeCtx(), oss.str())) return false;
+    py_newnone(py_retval());
+    return true;
+}
+
+static bool dpy_duplicate_linked(int /*argc*/, py_StackRef argv) {
+    std::string sourceName, newName;
+    double x, y, z;
+    if (!readStringArg(py_arg(0), &sourceName)) return false;
+    if (!readStringArg(py_arg(1), &newName)) return false;
+    if (!readFloatArg(py_arg(2), &x)) return false;
+    if (!readFloatArg(py_arg(3), &y)) return false;
+    if (!readFloatArg(py_arg(4), &z)) return false;
+    std::ostringstream oss;
+    oss << "{\"op\":\"duplicate_linked\",\"source_name\":" << jsonQuoted(sourceName)
+        << ",\"new_name\":" << jsonQuoted(newName)
+        << ",\"x\":" << jsonNum(x) << ",\"y\":" << jsonNum(y) << ",\"z\":" << jsonNum(z) << "}";
+    if (!checkGuardsAndPush(activeCtx(), oss.str())) return false;
+    py_newstr(py_retval(), newName.empty() ? sourceName.c_str() : newName.c_str());
+    return true;
+}
+
+static bool dpy_set_cast_shadow(int /*argc*/, py_StackRef argv) {
+    std::string name;
+    bool enabled = true;
+    if (!readStringArg(py_arg(0), &name)) return false;
+    if (!readBoolArg(py_arg(1), &enabled)) return false;
+    std::ostringstream oss;
+    oss << "{\"op\":\"set_cast_shadow\",\"name\":" << jsonQuoted(name)
+        << ",\"enabled\":" << (enabled ? "true" : "false") << "}";
+    if (!checkGuardsAndPush(activeCtx(), oss.str())) return false;
+    py_newnone(py_retval());
+    return true;
+}
+
+static bool dpy_set_emission(int /*argc*/, py_StackRef argv) {
+    std::string name, colorHex;
+    double strength;
+    if (!readStringArg(py_arg(0), &name)) return false;
+    if (!readFloatArg(py_arg(1), &strength)) return false;
+    if (!readStringArg(py_arg(2), &colorHex)) return false;
+    std::ostringstream oss;
+    oss << "{\"op\":\"set_emission\",\"name\":" << jsonQuoted(name)
+        << ",\"strength\":" << jsonNum(strength)
+        << ",\"color_hex\":" << jsonQuoted(colorHex) << "}";
+    if (!checkGuardsAndPush(activeCtx(), oss.str())) return false;
+    py_newnone(py_retval());
+    return true;
+}
+
+static bool dpy_set_wetness(int /*argc*/, py_StackRef argv) {
+    std::string name;
+    double wetness;
+    if (!readStringArg(py_arg(0), &name)) return false;
+    if (!readFloatArg(py_arg(1), &wetness)) return false;
+    std::ostringstream oss;
+    oss << "{\"op\":\"set_wetness\",\"name\":" << jsonQuoted(name)
+        << ",\"wetness\":" << jsonNum(wetness) << "}";
+    if (!checkGuardsAndPush(activeCtx(), oss.str())) return false;
+    py_newnone(py_retval());
+    return true;
+}
+
+static bool dpy_set_pivot(int /*argc*/, py_StackRef argv) {
+    std::string name, mode;
+    double x, y, z;
+    if (!readStringArg(py_arg(0), &name)) return false;
+    if (!readStringArg(py_arg(1), &mode)) return false;
+    if (!readFloatArg(py_arg(2), &x)) return false;
+    if (!readFloatArg(py_arg(3), &y)) return false;
+    if (!readFloatArg(py_arg(4), &z)) return false;
+    std::ostringstream oss;
+    oss << "{\"op\":\"set_pivot\",\"name\":" << jsonQuoted(name)
+        << ",\"mode\":" << jsonQuoted(mode)
+        << ",\"x\":" << jsonNum(x) << ",\"y\":" << jsonNum(y) << ",\"z\":" << jsonNum(z) << "}";
+    if (!checkGuardsAndPush(activeCtx(), oss.str())) return false;
+    py_newnone(py_retval());
+    return true;
+}
+
+static bool dpy_set_sun_angles(int /*argc*/, py_StackRef argv) {
+    double azimuthDeg, elevationDeg;
+    if (!readFloatArg(py_arg(0), &azimuthDeg)) return false;
+    if (!readFloatArg(py_arg(1), &elevationDeg)) return false;
+    std::ostringstream oss;
+    oss << "{\"op\":\"set_sun_angles\",\"azimuth_deg\":" << jsonNum(azimuthDeg)
+        << ",\"elevation_deg\":" << jsonNum(elevationDeg) << "}";
+    if (!checkGuardsAndPush(activeCtx(), oss.str())) return false;
+    py_newnone(py_retval());
+    return true;
+}
+
+static bool dpy_set_sky_panorama(int /*argc*/, py_StackRef argv) {
+    std::string imagePath;
+    double rotationDeg, exposure;
+    if (!readStringArg(py_arg(0), &imagePath)) return false;
+    if (!readFloatArg(py_arg(1), &rotationDeg)) return false;
+    if (!readFloatArg(py_arg(2), &exposure)) return false;
+    std::ostringstream oss;
+    oss << "{\"op\":\"set_sky_panorama\",\"image_path\":" << jsonQuoted(imagePath)
+        << ",\"rotation_deg\":" << jsonNum(rotationDeg)
+        << ",\"exposure\":" << jsonNum(exposure) << "}";
+    if (!checkGuardsAndPush(activeCtx(), oss.str())) return false;
+    py_newnone(py_retval());
+    return true;
+}
+
+static bool dpy_add_backdrop_plane(int /*argc*/, py_StackRef argv) {
+    std::string name, imagePath;
+    double width, height, emission;
+    if (!readStringArg(py_arg(0), &name)) return false;
+    if (!readStringArg(py_arg(1), &imagePath)) return false;
+    if (!readFloatArg(py_arg(2), &width)) return false;
+    if (!readFloatArg(py_arg(3), &height)) return false;
+    if (!readFloatArg(py_arg(4), &emission)) return false;
+    std::ostringstream oss;
+    oss << "{\"op\":\"add_backdrop_plane\",\"name\":" << jsonQuoted(name)
+        << ",\"image_path\":" << jsonQuoted(imagePath)
+        << ",\"width\":" << jsonNum(width)
+        << ",\"height\":" << jsonNum(height)
+        << ",\"emission\":" << jsonNum(emission) << "}";
+    if (!checkGuardsAndPush(activeCtx(), oss.str())) return false;
+    py_newstr(py_retval(), name.c_str());
+    return true;
+}
+
+static bool dpy_set_height_fog(int /*argc*/, py_StackRef argv) {
+    double density, height;
+    std::string colorHex;
+    if (!readFloatArg(py_arg(0), &density)) return false;
+    if (!readFloatArg(py_arg(1), &height)) return false;
+    if (!readStringArg(py_arg(2), &colorHex)) return false;
+    std::ostringstream oss;
+    oss << "{\"op\":\"set_height_fog\",\"density\":" << jsonNum(density)
+        << ",\"height\":" << jsonNum(height)
+        << ",\"color_hex\":" << jsonQuoted(colorHex) << "}";
+    if (!checkGuardsAndPush(activeCtx(), oss.str())) return false;
+    py_newnone(py_retval());
+    return true;
+}
+
+static bool dpy_set_bloom(int /*argc*/, py_StackRef argv) {
+    double intensity;
+    if (!readFloatArg(py_arg(0), &intensity)) return false;
+    std::ostringstream oss;
+    oss << "{\"op\":\"set_bloom\",\"intensity\":" << jsonNum(intensity) << "}";
+    if (!checkGuardsAndPush(activeCtx(), oss.str())) return false;
+    py_newnone(py_retval());
+    return true;
+}
+
+static bool dpy_set_light_mask(int /*argc*/, py_StackRef argv) {
+    std::string lightName, maskMode;
+    if (!readStringArg(py_arg(0), &lightName)) return false;
+    if (!readStringArg(py_arg(1), &maskMode)) return false;
+    std::ostringstream oss;
+    oss << "{\"op\":\"set_light_mask\",\"light_name\":" << jsonQuoted(lightName)
+        << ",\"mask_mode\":" << jsonQuoted(maskMode) << "}";
+    if (!checkGuardsAndPush(activeCtx(), oss.str())) return false;
+    py_newnone(py_retval());
+    return true;
+}
+
+static bool dpy_set_aspect_ratio(int /*argc*/, py_StackRef argv) {
+    std::string preset;
+    if (!readStringArg(py_arg(0), &preset)) return false;
+    std::ostringstream oss;
+    oss << "{\"op\":\"set_aspect_ratio\",\"preset\":" << jsonQuoted(preset) << "}";
+    if (!checkGuardsAndPush(activeCtx(), oss.str())) return false;
+    py_newnone(py_retval());
+    return true;
+}
+
+// ---------- Phase 2: Parametric Landscapes, 3D Clouds, God Rays, Ambient Particles & Pro Motion (9 ops) ----------
+
+static bool dpy_add_landscape(int /*argc*/, py_StackRef argv) {
+    std::string name, preset, noise;
+    double size, height, seaLevel, erosion;
+    int64_t seed;
+    if (!readStringArg(py_arg(0), &name)) return false;
+    if (!readStringArg(py_arg(1), &preset)) return false;
+    if (!readStringArg(py_arg(2), &noise)) return false;
+    if (!readFloatArg(py_arg(3), &size)) return false;
+    if (!readFloatArg(py_arg(4), &height)) return false;
+    if (!readIntArg(py_arg(5), &seed)) return false;
+    if (!readFloatArg(py_arg(6), &seaLevel)) return false;
+    if (!readFloatArg(py_arg(7), &erosion)) return false;
+    std::ostringstream oss;
+    oss << "{\"op\":\"add_landscape\",\"name\":" << jsonQuoted(name)
+        << ",\"preset\":" << jsonQuoted(preset)
+        << ",\"noise\":" << jsonQuoted(noise)
+        << ",\"size\":" << jsonNum(size)
+        << ",\"height\":" << jsonNum(height)
+        << ",\"seed\":" << seed
+        << ",\"sea_level\":" << jsonNum(seaLevel)
+        << ",\"erosion\":" << jsonNum(erosion) << "}";
+    if (!checkGuardsAndPush(activeCtx(), oss.str())) return false;
+    py_newstr(py_retval(), name.c_str());
+    return true;
+}
+
+static bool dpy_paint_terrain_biomes(int /*argc*/, py_StackRef argv) {
+    std::string name;
+    double snowLine, cliffSlope, seaLevel;
+    if (!readStringArg(py_arg(0), &name)) return false;
+    if (!readFloatArg(py_arg(1), &snowLine)) return false;
+    if (!readFloatArg(py_arg(2), &cliffSlope)) return false;
+    if (!readFloatArg(py_arg(3), &seaLevel)) return false;
+    std::ostringstream oss;
+    oss << "{\"op\":\"paint_terrain_biomes\",\"name\":" << jsonQuoted(name)
+        << ",\"snow_line\":" << jsonNum(snowLine)
+        << ",\"cliff_slope\":" << jsonNum(cliffSlope)
+        << ",\"sea_level\":" << jsonNum(seaLevel) << "}";
+    if (!checkGuardsAndPush(activeCtx(), oss.str())) return false;
+    py_newnone(py_retval());
+    return true;
+}
+
+static bool dpy_add_cloud_cluster(int /*argc*/, py_StackRef argv) {
+    std::string name;
+    int64_t puffs, seed;
+    double scale, roughness, storminess;
+    if (!readStringArg(py_arg(0), &name)) return false;
+    if (!readIntArg(py_arg(1), &puffs)) return false;
+    if (!readFloatArg(py_arg(2), &scale)) return false;
+    if (!readFloatArg(py_arg(3), &roughness)) return false;
+    if (!readFloatArg(py_arg(4), &storminess)) return false;
+    if (!readIntArg(py_arg(5), &seed)) return false;
+    std::ostringstream oss;
+    oss << "{\"op\":\"add_cloud_cluster\",\"name\":" << jsonQuoted(name)
+        << ",\"puffs\":" << puffs
+        << ",\"scale\":" << jsonNum(scale)
+        << ",\"roughness\":" << jsonNum(roughness)
+        << ",\"storminess\":" << jsonNum(storminess)
+        << ",\"seed\":" << seed << "}";
+    if (!checkGuardsAndPush(activeCtx(), oss.str())) return false;
+    py_newstr(py_retval(), name.c_str());
+    return true;
+}
+
+static bool dpy_add_light_beam(int /*argc*/, py_StackRef argv) {
+    std::string name, colorHex;
+    double length, radius, intensity, softness;
+    if (!readStringArg(py_arg(0), &name)) return false;
+    if (!readFloatArg(py_arg(1), &length)) return false;
+    if (!readFloatArg(py_arg(2), &radius)) return false;
+    if (!readStringArg(py_arg(3), &colorHex)) return false;
+    if (!readFloatArg(py_arg(4), &intensity)) return false;
+    if (!readFloatArg(py_arg(5), &softness)) return false;
+    std::ostringstream oss;
+    oss << "{\"op\":\"add_light_beam\",\"name\":" << jsonQuoted(name)
+        << ",\"length\":" << jsonNum(length)
+        << ",\"radius\":" << jsonNum(radius)
+        << ",\"color_hex\":" << jsonQuoted(colorHex)
+        << ",\"intensity\":" << jsonNum(intensity)
+        << ",\"softness\":" << jsonNum(softness) << "}";
+    if (!checkGuardsAndPush(activeCtx(), oss.str())) return false;
+    py_newstr(py_retval(), name.c_str());
+    return true;
+}
+
+static bool dpy_add_particles(int /*argc*/, py_StackRef argv) {
+    std::string name, preset;
+    int64_t count, seed;
+    double area, speed;
+    if (!readStringArg(py_arg(0), &name)) return false;
+    if (!readStringArg(py_arg(1), &preset)) return false;
+    if (!readIntArg(py_arg(2), &count)) return false;
+    if (!readFloatArg(py_arg(3), &area)) return false;
+    if (!readFloatArg(py_arg(4), &speed)) return false;
+    if (!readIntArg(py_arg(5), &seed)) return false;
+    std::ostringstream oss;
+    oss << "{\"op\":\"add_particles\",\"name\":" << jsonQuoted(name)
+        << ",\"preset\":" << jsonQuoted(preset)
+        << ",\"count\":" << count
+        << ",\"area\":" << jsonNum(area)
+        << ",\"speed\":" << jsonNum(speed)
+        << ",\"seed\":" << seed << "}";
+    if (!checkGuardsAndPush(activeCtx(), oss.str())) return false;
+    py_newstr(py_retval(), name.c_str());
+    return true;
+}
+
+static bool dpy_set_keyframe_easing(int /*argc*/, py_StackRef argv) {
+    std::string name, easing;
+    int64_t frame;
+    if (!readStringArg(py_arg(0), &name)) return false;
+    if (!readIntArg(py_arg(1), &frame)) return false;
+    if (!readStringArg(py_arg(2), &easing)) return false;
+    std::ostringstream oss;
+    oss << "{\"op\":\"set_keyframe_easing\",\"name\":" << jsonQuoted(name)
+        << ",\"frame\":" << frame
+        << ",\"easing\":" << jsonQuoted(easing) << "}";
+    if (!checkGuardsAndPush(activeCtx(), oss.str())) return false;
+    py_newnone(py_retval());
+    return true;
+}
+
+static bool dpy_animate_sway(int /*argc*/, py_StackRef argv) {
+    std::string name, axis;
+    double amplitudeDeg, speed, phase;
+    if (!readStringArg(py_arg(0), &name)) return false;
+    if (!readStringArg(py_arg(1), &axis)) return false;
+    if (!readFloatArg(py_arg(2), &amplitudeDeg)) return false;
+    if (!readFloatArg(py_arg(3), &speed)) return false;
+    if (!readFloatArg(py_arg(4), &phase)) return false;
+    std::ostringstream oss;
+    oss << "{\"op\":\"animate_sway\",\"name\":" << jsonQuoted(name)
+        << ",\"axis\":" << jsonQuoted(axis)
+        << ",\"amplitude_deg\":" << jsonNum(amplitudeDeg)
+        << ",\"speed\":" << jsonNum(speed)
+        << ",\"phase\":" << jsonNum(phase) << "}";
+    if (!checkGuardsAndPush(activeCtx(), oss.str())) return false;
+    py_newnone(py_retval());
+    return true;
+}
+
+static bool dpy_animate_spin(int /*argc*/, py_StackRef argv) {
+    std::string name, axis;
+    double degPerSec;
+    if (!readStringArg(py_arg(0), &name)) return false;
+    if (!readStringArg(py_arg(1), &axis)) return false;
+    if (!readFloatArg(py_arg(2), &degPerSec)) return false;
+    std::ostringstream oss;
+    oss << "{\"op\":\"animate_spin\",\"name\":" << jsonQuoted(name)
+        << ",\"axis\":" << jsonQuoted(axis)
+        << ",\"deg_per_sec\":" << jsonNum(degPerSec) << "}";
+    if (!checkGuardsAndPush(activeCtx(), oss.str())) return false;
+    py_newnone(py_retval());
+    return true;
+}
+
+static bool dpy_animate_flicker(int /*argc*/, py_StackRef argv) {
+    std::string lightName;
+    double minIntensity, maxIntensity, speed;
+    int64_t seed;
+    if (!readStringArg(py_arg(0), &lightName)) return false;
+    if (!readFloatArg(py_arg(1), &minIntensity)) return false;
+    if (!readFloatArg(py_arg(2), &maxIntensity)) return false;
+    if (!readFloatArg(py_arg(3), &speed)) return false;
+    if (!readIntArg(py_arg(4), &seed)) return false;
+    std::ostringstream oss;
+    oss << "{\"op\":\"animate_flicker\",\"light_name\":" << jsonQuoted(lightName)
+        << ",\"min_intensity\":" << jsonNum(minIntensity)
+        << ",\"max_intensity\":" << jsonNum(maxIntensity)
+        << ",\"speed\":" << jsonNum(speed)
+        << ",\"seed\":" << seed << "}";
+    if (!checkGuardsAndPush(activeCtx(), oss.str())) return false;
+    py_newnone(py_retval());
+    return true;
+}
+
+// ---------- Phase 3: Heightmap Terrain, Valley Carve, PCG Scatter, Weather, Cull Distance & Terrain-Follow (6 new ops) ----------
+
+static bool dpy_import_heightmap_terrain(int /*argc*/, py_StackRef argv) {
+    std::string name, imagePath;
+    double size, height;
+    if (!readStringArg(py_arg(0), &name)) return false;
+    if (!readStringArg(py_arg(1), &imagePath)) return false;
+    if (!readFloatArg(py_arg(2), &size)) return false;
+    if (!readFloatArg(py_arg(3), &height)) return false;
+    std::ostringstream oss;
+    oss << "{\"op\":\"import_heightmap_terrain\",\"name\":" << jsonQuoted(name)
+        << ",\"image_path\":" << jsonQuoted(imagePath)
+        << ",\"size\":" << jsonNum(size)
+        << ",\"height\":" << jsonNum(height) << "}";
+    if (!checkGuardsAndPush(activeCtx(), oss.str())) return false;
+    py_newstr(py_retval(), name.c_str());
+    return true;
+}
+
+static bool dpy_carve_terrain_path(int /*argc*/, py_StackRef argv) {
+    std::string terrainName;
+    double width, depth, valleySmooth;
+    int64_t seed;
+    if (!readStringArg(py_arg(0), &terrainName)) return false;
+    if (!readFloatArg(py_arg(1), &width)) return false;
+    if (!readFloatArg(py_arg(2), &depth)) return false;
+    if (!readFloatArg(py_arg(3), &valleySmooth)) return false;
+    if (!readIntArg(py_arg(4), &seed)) return false;
+    std::ostringstream oss;
+    oss << "{\"op\":\"carve_terrain_path\",\"terrain_name\":" << jsonQuoted(terrainName)
+        << ",\"width\":" << jsonNum(width)
+        << ",\"depth\":" << jsonNum(depth)
+        << ",\"valley_smooth\":" << jsonNum(valleySmooth)
+        << ",\"seed\":" << seed << "}";
+    if (!checkGuardsAndPush(activeCtx(), oss.str())) return false;
+    py_newnone(py_retval());
+    return true;
+}
+
+static bool dpy_scatter_on_terrain(int /*argc*/, py_StackRef argv) {
+    std::string terrainName, sourceName;
+    int64_t count, seed;
+    double minHeight, maxHeight, maxSlopeDeg, minScale, maxScale;
+    if (!readStringArg(py_arg(0), &terrainName)) return false;
+    if (!readStringArg(py_arg(1), &sourceName)) return false;
+    if (!readIntArg(py_arg(2), &count)) return false;
+    if (!readFloatArg(py_arg(3), &minHeight)) return false;
+    if (!readFloatArg(py_arg(4), &maxHeight)) return false;
+    if (!readFloatArg(py_arg(5), &maxSlopeDeg)) return false;
+    if (!readFloatArg(py_arg(6), &minScale)) return false;
+    if (!readFloatArg(py_arg(7), &maxScale)) return false;
+    if (!readIntArg(py_arg(8), &seed)) return false;
+    std::ostringstream oss;
+    oss << "{\"op\":\"scatter_on_terrain\",\"terrain_name\":" << jsonQuoted(terrainName)
+        << ",\"source_name\":" << jsonQuoted(sourceName)
+        << ",\"count\":" << count
+        << ",\"min_height\":" << jsonNum(minHeight)
+        << ",\"max_height\":" << jsonNum(maxHeight)
+        << ",\"max_slope_deg\":" << jsonNum(maxSlopeDeg)
+        << ",\"min_scale\":" << jsonNum(minScale)
+        << ",\"max_scale\":" << jsonNum(maxScale)
+        << ",\"seed\":" << seed << "}";
+    if (!checkGuardsAndPush(activeCtx(), oss.str())) return false;
+    py_newnone(py_retval());
+    return true;
+}
+
+static bool dpy_set_weather_preset(int /*argc*/, py_StackRef argv) {
+    std::string preset;
+    double intensity;
+    if (!readStringArg(py_arg(0), &preset)) return false;
+    if (!readFloatArg(py_arg(1), &intensity)) return false;
+    std::ostringstream oss;
+    oss << "{\"op\":\"set_weather_preset\",\"preset\":" << jsonQuoted(preset)
+        << ",\"intensity\":" << jsonNum(intensity) << "}";
+    if (!checkGuardsAndPush(activeCtx(), oss.str())) return false;
+    py_newnone(py_retval());
+    return true;
+}
+
+static bool dpy_set_cull_distance(int /*argc*/, py_StackRef argv) {
+    std::string layerName;
+    double maxDistance;
+    if (!readStringArg(py_arg(0), &layerName)) return false;
+    if (!readFloatArg(py_arg(1), &maxDistance)) return false;
+    std::ostringstream oss;
+    oss << "{\"op\":\"set_cull_distance\",\"layer_name\":" << jsonQuoted(layerName)
+        << ",\"max_distance\":" << jsonNum(maxDistance) << "}";
+    if (!checkGuardsAndPush(activeCtx(), oss.str())) return false;
+    py_newnone(py_retval());
+    return true;
+}
+
+static bool dpy_animate_terrain_follow(int /*argc*/, py_StackRef argv) {
+    std::string objectName, terrainName;
+    double startX, startZ, endX, endZ;
+    int64_t startFrame, endFrame;
+    bool alignSlope = true;
+    if (!readStringArg(py_arg(0), &objectName)) return false;
+    if (!readStringArg(py_arg(1), &terrainName)) return false;
+    if (!readFloatArg(py_arg(2), &startX)) return false;
+    if (!readFloatArg(py_arg(3), &startZ)) return false;
+    if (!readFloatArg(py_arg(4), &endX)) return false;
+    if (!readFloatArg(py_arg(5), &endZ)) return false;
+    if (!readIntArg(py_arg(6), &startFrame)) return false;
+    if (!readIntArg(py_arg(7), &endFrame)) return false;
+    if (!readBoolArg(py_arg(8), &alignSlope)) return false;
+    std::ostringstream oss;
+    oss << "{\"op\":\"animate_terrain_follow\",\"object_name\":" << jsonQuoted(objectName)
+        << ",\"terrain_name\":" << jsonQuoted(terrainName)
+        << ",\"start_x\":" << jsonNum(startX)
+        << ",\"start_z\":" << jsonNum(startZ)
+        << ",\"end_x\":" << jsonNum(endX)
+        << ",\"end_z\":" << jsonNum(endZ)
+        << ",\"start_frame\":" << startFrame
+        << ",\"end_frame\":" << endFrame
+        << ",\"align_slope\":" << (alignSlope ? "true" : "false") << "}";
+    if (!checkGuardsAndPush(activeCtx(), oss.str())) return false;
+    py_newnone(py_retval());
+    return true;
+}
+
 void hardenSandboxAndRegisterDpy() {
     py_Callbacks* cb = py_callbacks();
     cb->importfile = sandboxImportFile;
@@ -2298,7 +2805,7 @@ void hardenSandboxAndRegisterDpy() {
     py_bind(dpy, "ground_snap(name='')", dpy_ground_snap);
     py_bind(dpy, "explode_pieces(name='', pieces=8, spread=1.2)", dpy_explode_pieces);
     py_bind(dpy, "squash_stretch(name='', amount=0.35, axis='Y')", dpy_squash_stretch);
-    py_bind(dpy, "snap_to_terrain(name='', terrain_name='')", dpy_snap_to_terrain);
+    py_bind(dpy, "snap_to_terrain(name='', terrain_name='', align_slope=False)", dpy_snap_to_terrain);
     py_bind(dpy, "auto_smooth(name='', angle_deg=35.0)", dpy_auto_smooth);
     py_bind(dpy, "clean_mesh(name='', merge_dist=0.001)", dpy_clean_mesh);
     py_bind(dpy, "screw_helix(name='', turns=2.0, height=2.5, steps=24)", dpy_screw_helix);
@@ -2347,6 +2854,42 @@ void hardenSandboxAndRegisterDpy() {
     py_bind(dpy, "add_lightning(name='Lightning_Bolt', height=5.0, x=0.0, y=0.0, z=0.0, seed=7, color='#38BDF8')", dpy_add_lightning);
     py_bind(dpy, "add_dust_puff(name='Dust_Puff', radius=1.0, x=0.0, y=0.4, z=0.0, seed=5, color='#D6D3D1')", dpy_add_dust_puff);
     py_bind(dpy, "add_waterfall(name='Waterfall', width=2.2, height=4.5, x=0.0, y=0.0, z=0.0, color='#38BDF8')", dpy_add_waterfall);
+
+    // Phase 1: Universal Studio, Layers, PBR, World Atmosphere & Export Pro (15)
+    py_bind(dpy, "begin_layer(name='Default')", dpy_begin_layer);
+    py_bind(dpy, "set_layer_visible(name='Default', visible=True)", dpy_set_layer_visible);
+    py_bind(dpy, "clear_layer(name='Default')", dpy_clear_layer);
+    py_bind(dpy, "duplicate_linked(source_name='', new_name='', x=0.0, y=0.0, z=0.0)", dpy_duplicate_linked);
+    py_bind(dpy, "set_cast_shadow(name='', enabled=True)", dpy_set_cast_shadow);
+    py_bind(dpy, "set_emission(name='', strength=1.0, color_hex='#FFFFFF')", dpy_set_emission);
+    py_bind(dpy, "set_wetness(name='', wetness=0.5)", dpy_set_wetness);
+    py_bind(dpy, "set_pivot(name='', mode='BOTTOM_CENTER', x=0.0, y=0.0, z=0.0)", dpy_set_pivot);
+    py_bind(dpy, "set_sun_angles(azimuth_deg=35.0, elevation_deg=42.0)", dpy_set_sun_angles);
+    py_bind(dpy, "set_sky_panorama(image_path='', rotation_deg=0.0, exposure=1.0)", dpy_set_sky_panorama);
+    py_bind(dpy, "add_backdrop_plane(name='Backdrop', image_path='', width=16.0, height=9.0, emission=1.0)", dpy_add_backdrop_plane);
+    py_bind(dpy, "set_height_fog(density=0.25, height=4.0, color_hex='#B8C9DC')", dpy_set_height_fog);
+    py_bind(dpy, "set_bloom(intensity=0.35)", dpy_set_bloom);
+    py_bind(dpy, "set_light_mask(light_name='', mask_mode='ALL')", dpy_set_light_mask);
+    py_bind(dpy, "set_aspect_ratio(preset='16:9')", dpy_set_aspect_ratio);
+
+    // Phase 2: Parametric Landscapes, 3D Clouds, God Rays, Ambient Particles & Pro Motion (9)
+    py_bind(dpy, "add_landscape(name='Mountain', preset='ALPINE', noise='RIDGED', size=24.0, height=6.0, seed=42, sea_level=0.0, erosion=0.35)", dpy_add_landscape);
+    py_bind(dpy, "paint_terrain_biomes(name='', snow_line=0.72, cliff_slope=0.68, sea_level=0.05)", dpy_paint_terrain_biomes);
+    py_bind(dpy, "add_cloud_cluster(name='Cloud_Cluster', puffs=10, scale=4.0, roughness=0.45, storminess=0.4, seed=7)", dpy_add_cloud_cluster);
+    py_bind(dpy, "add_light_beam(name='Light_Beam', length=12.0, radius=2.5, color_hex='#FFE8B0', intensity=0.55, softness=1.6)", dpy_add_light_beam);
+    py_bind(dpy, "add_particles(name='Particles', preset='DUST', count=80, area=12.0, speed=1.0, seed=11)", dpy_add_particles);
+    py_bind(dpy, "set_keyframe_easing(name='', frame=0, easing='EASE_IN_OUT')", dpy_set_keyframe_easing);
+    py_bind(dpy, "animate_sway(name='', axis='Z', amplitude_deg=6.0, speed=1.5, phase=0.0)", dpy_animate_sway);
+    py_bind(dpy, "animate_spin(name='', axis='Y', deg_per_sec=45.0)", dpy_animate_spin);
+    py_bind(dpy, "animate_flicker(light_name='', min_intensity=0.6, max_intensity=1.2, speed=6.0, seed=3)", dpy_animate_flicker);
+
+    // Phase 3: Open-World PCG Biome Scatter, Dynamic Weather, Heightmap + Carve, Cull Distance & Terrain-Follow (6 new)
+    py_bind(dpy, "import_heightmap_terrain(name='Heightmap_Terrain', image_path='', size=30.0, height=8.0)", dpy_import_heightmap_terrain);
+    py_bind(dpy, "carve_terrain_path(terrain_name='', width=3.0, depth=1.2, valley_smooth=0.45, seed=7)", dpy_carve_terrain_path);
+    py_bind(dpy, "scatter_on_terrain(terrain_name='', source_name='', count=60, min_height=0.05, max_height=0.65, max_slope_deg=28.0, min_scale=0.8, max_scale=1.35, seed=42)", dpy_scatter_on_terrain);
+    py_bind(dpy, "set_weather_preset(preset='SNOWY_ALPS', intensity=0.8)", dpy_set_weather_preset);
+    py_bind(dpy, "set_cull_distance(layer_name='Scatter', max_distance=45.0)", dpy_set_cull_distance);
+    py_bind(dpy, "animate_terrain_follow(object_name='', terrain_name='', start_x=-8.0, start_z=-8.0, end_x=8.0, end_z=8.0, start_frame=0, end_frame=90, align_slope=True)", dpy_animate_terrain_follow);
 
     // Expose `dpy` directly in __main__ globals as well as via `import dpy`
     py_setglobal(py_name("dpy"), dpy);

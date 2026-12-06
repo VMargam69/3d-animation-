@@ -1,10 +1,12 @@
 package com.example.engine.animation
 
 import com.example.engine.model.AnimationClipTrack
+import com.example.engine.model.EasingCurve
 import com.example.engine.model.InterpolationType
 import com.example.engine.model.Keyframe
 import com.example.engine.model.KeyframeProperty
 import com.example.engine.model.Math3D
+import com.example.engine.model.ProceduralMotionConfig
 import com.example.engine.model.SceneDocument
 import com.example.engine.model.SceneNode
 import com.example.engine.model.Transform3D
@@ -17,7 +19,8 @@ data class EvaluatedNodeState(
     val worldMatrix: FloatArray,
     val boneRotations: Map<String, Vec3>,
     val cameraFov: Float,
-    val facialState: FacialAnimationState = FacialAnimationState.NEUTRAL
+    val facialState: FacialAnimationState = FacialAnimationState.NEUTRAL,
+    val lightIntensityMultiplier: Float = 1.0f
 )
 
 data class EvaluatedScene(
@@ -41,6 +44,7 @@ object AnimationEvaluator {
         val bonePoseMaps = HashMap<String, Map<String, Vec3>>(32)
         val fovs = HashMap<String, Float>(32)
         val facialStates = HashMap<String, FacialAnimationState>(32)
+        val lightMultipliers = HashMap<String, Float>(16)
         val keyframesByNode = HashMap<String, ArrayList<Keyframe>>(32)
         val clipsByNode = HashMap<String, ArrayList<AnimationClipTrack>>(16)
         val worldCache = HashMap<String, FloatArray>(32)
@@ -57,6 +61,7 @@ object AnimationEvaluator {
             bonePoseMaps.clear()
             fovs.clear()
             facialStates.clear()
+            lightMultipliers.clear()
             keyframesByNode.clear()
             clipsByNode.clear()
             worldCache.clear()
@@ -104,6 +109,7 @@ object AnimationEvaluator {
         val bonePoseMaps = scratch.bonePoseMaps
         val fovs = scratch.fovs
         val facialStates = scratch.facialStates
+        val lightMultipliers = scratch.lightMultipliers
 
         val keyframesByNode = scratch.keyframesByNode
         for (kf in timeline.keyframes) {
@@ -118,7 +124,8 @@ object AnimationEvaluator {
         val timeSec = frame / timeline.fps.coerceAtLeast(1).toFloat()
 
         for (node in scene.nodes) {
-            val layerHidden = timeline.hiddenTrackNodeIds.contains(node.id)
+            val layerHidden = timeline.hiddenTrackNodeIds.contains(node.id) ||
+                scene.hiddenLayers.contains(node.layerName)
             val nodeKfs = keyframesByNode[node.id] ?: emptyList()
 
             var pos = interpolateVec3(nodeKfs, KeyframeProperty.POSITION, null, frame, node.transform.position)
@@ -447,11 +454,43 @@ object AnimationEvaluator {
                 }
             }
 
+            // Deterministic Procedural Motion Modifiers (Sway, Spin, Flicker — 0 per-frame allocations)
+            val pm = node.proceduralMotion
+            var lightMult = 1.0f
+            if (pm.isAnyEnabled) {
+                var rx = rot.x
+                var ry = rot.y
+                var rz = rot.z
+                if (pm.swayEnabled) {
+                    val deltaDeg = kotlin.math.sin(timeSec * pm.swaySpeed + pm.swayPhase) * pm.swayAmplitudeDeg
+                    when (pm.swayAxis.uppercase()) {
+                        "X" -> rx += deltaDeg
+                        "Y" -> ry += deltaDeg
+                        else -> rz += deltaDeg
+                    }
+                }
+                if (pm.spinEnabled) {
+                    val deltaDeg = timeSec * pm.spinDegPerSec
+                    when (pm.spinAxis.uppercase()) {
+                        "X" -> rx += deltaDeg
+                        "Z" -> rz += deltaDeg
+                        else -> ry += deltaDeg
+                    }
+                }
+                if (pm.swayEnabled || pm.spinEnabled) {
+                    rot = Vec3(rx, ry, rz)
+                }
+                if (pm.flickerEnabled) {
+                    lightMult = evaluateDeterministicFlicker(pm, timeSec)
+                }
+            }
+
             localTransforms[node.id] = Transform3D(pos, rot, scl)
             visibilities[node.id] = !layerHidden && kfVisible
             bonePoseMaps[node.id] = boneRotations
             fovs[node.id] = fov
             facialStates[node.id] = nodeFacialState
+            lightMultipliers[node.id] = lightMult
         }
 
         // Compute world matrices respecting parent-child hierarchy, pivotOffset, and parentBoneId attachments (with cycle guard)
@@ -519,10 +558,28 @@ object AnimationEvaluator {
                 worldMatrix = worldMatrixOf(node),
                 boneRotations = bonePoseMaps[node.id].orEmpty(),
                 cameraFov = fovs[node.id] ?: 45f,
-                facialState = facialStates[node.id] ?: FacialAnimationState.NEUTRAL
+                facialState = facialStates[node.id] ?: FacialAnimationState.NEUTRAL,
+                lightIntensityMultiplier = lightMultipliers[node.id] ?: 1.0f
             )
         }
         return EvaluatedScene(frame, result)
+    }
+
+    /**
+     * Deterministic organic fire/torch/neon light flicker multiplier using layered incommensurate waves.
+     * Guaranteed identical output for identical `(config, timeSeconds)` during live scrub and MP4 export.
+     */
+    fun evaluateDeterministicFlicker(config: ProceduralMotionConfig, timeSeconds: Float): Float {
+        if (!config.flickerEnabled) return 1.0f
+        val lo = minOf(config.flickerMinIntensity, config.flickerMaxIntensity).coerceAtLeast(0f)
+        val hi = maxOf(config.flickerMinIntensity, config.flickerMaxIntensity).coerceAtLeast(lo)
+        val seedPhase = config.flickerSeed * 1.73205f
+        val t = timeSeconds * config.flickerSpeed.coerceAtLeast(0.1f)
+        val w1 = kotlin.math.sin(t + seedPhase) * 0.50f
+        val w2 = kotlin.math.sin(t * 2.31f + seedPhase * 1.9f) * 0.30f
+        val w3 = kotlin.math.cos(t * 4.17f + seedPhase * 0.7f) * 0.20f
+        val n = ((w1 + w2 + w3) * 0.5f + 0.5f).coerceIn(0f, 1f)
+        return lo + (hi - lo) * n
     }
 
     /**
@@ -591,9 +648,11 @@ object AnimationEvaluator {
             if (frame >= a.frame && frame <= b.frame) {
                 val span = (b.frame - a.frame).coerceAtLeast(1).toFloat()
                 val rawT = ((frame - a.frame) / span).coerceIn(0f, 1f)
-                val eased = ease(rawT, a.interpolation)
+                val eased = easeKeyframe(rawT, a)
+                val isSmoothCurve = (a.easing == EasingCurve.EASE_IN_OUT) ||
+                    (a.easing == null && a.interpolation == InterpolationType.EASE_IN_OUT)
                 // Smooth 3D Catmull-Rom curve for multi-keyframe position paths (smooth bends in 3D space)
-                if (prop == KeyframeProperty.POSITION && boneId == null && list.size >= 3 && a.interpolation == InterpolationType.EASE_IN_OUT) {
+                if (prop == KeyframeProperty.POSITION && boneId == null && list.size >= 3 && isSmoothCurve) {
                     val p0 = list[(i - 1).coerceAtLeast(0)].vec3Value
                     val p1 = a.vec3Value
                     val p2 = b.vec3Value
@@ -615,12 +674,15 @@ object AnimationEvaluator {
             val a = list[i]; val b = list[i + 1]
             if (frame >= a.frame && frame <= b.frame) {
                 val rawT = ((frame - a.frame) / (b.frame - a.frame).coerceAtLeast(1).toFloat()).coerceIn(0f, 1f)
-                val eased = ease(rawT, a.interpolation)
+                val eased = easeKeyframe(rawT, a)
                 return a.floatValue + (b.floatValue - a.floatValue) * eased
             }
         }
         return defaultVal
     }
+
+    private fun easeKeyframe(t: Float, kf: Keyframe): Float =
+        kf.easing?.evaluate(t) ?: ease(t, kf.interpolation)
 
     private fun interpolateBool(kfs: List<Keyframe>, frame: Float, defaultVal: Boolean): Boolean {
         val list = kfs.filter { it.property == KeyframeProperty.VISIBILITY }.sortedBy { it.frame }

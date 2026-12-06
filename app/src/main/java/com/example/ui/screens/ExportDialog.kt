@@ -28,8 +28,6 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.Slider
-import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -42,6 +40,7 @@ import androidx.compose.ui.unit.dp
 import com.example.data.PanelStyle
 import com.example.engine.gl.GlSceneRenderer
 import com.example.engine.io.VideoExporter
+import com.example.engine.model.AspectRatioPreset
 import com.example.engine.model.ExportFormat
 import com.example.engine.model.ExportResolution
 import com.example.engine.model.ImageSequenceCodec
@@ -49,6 +48,8 @@ import com.example.engine.model.RenderAlgorithmMode
 import com.example.engine.model.RenderQuality
 import com.example.engine.model.VideoCodec
 import com.example.ui.components.StudioFilterChip
+import com.example.ui.components.StudioProSlider
+import com.example.ui.components.StudioSliderAccents
 import com.example.ui.components.studioSurfaceFillColor
 import com.example.ui.theme.CharcoalCanvas
 import com.example.ui.theme.DangerRed
@@ -76,7 +77,9 @@ fun ExportStudioDialog(
     onStartExport: () -> Unit,
     onCancelExport: () -> Unit,
     onDismiss: () -> Unit,
-    panelStyle: PanelStyle = PanelStyle.SOLID
+    panelStyle: PanelStyle = PanelStyle.SOLID,
+    aspectRatioPreset: AspectRatioPreset = AspectRatioPreset.RATIO_16_9,
+    onSelectAspectRatio: (AspectRatioPreset) -> Unit = {}
 ) {
     val context = LocalContext.current
     val isRenderFormat = state.format == ExportFormat.MP4 || state.format == ExportFormat.IMAGE_SEQUENCE
@@ -157,8 +160,22 @@ fun ExportStudioDialog(
                 HorizontalDivider(color = HairlineBorder)
 
                 if (isRenderFormat) {
+                    // Aspect Ratio Preset (16:9 YouTube / 9:16 Reels & Shorts / 1:1 Square)
+                    Text("Frame Aspect Ratio", style = MaterialTheme.typography.labelLarge, color = TextPrimary)
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+                        AspectRatioPreset.entries.forEach { ratio ->
+                            StudioFilterChip(
+                                label = ratio.label,
+                                selected = aspectRatioPreset == ratio,
+                                onClick = { if (!state.isExporting) onSelectAspectRatio(ratio) },
+                                accentColor = if (ratio == AspectRatioPreset.RATIO_9_16) KeyframeAmber else ElectricIndigo,
+                                modifier = Modifier.weight(1f).testTag("export_aspect_${ratio.name}")
+                            )
+                        }
+                    }
+
                     // Resolution Presets: Row 1 = 720p / 1080p / 2K / 4K UHD, Row 2 = 480p / 9:16 Reel / 1:1 Square
-                    Text("Resolution & Aspect Ratio", style = MaterialTheme.typography.labelLarge, color = TextPrimary)
+                    Text("Base Resolution Tier", style = MaterialTheme.typography.labelLarge, color = TextPrimary)
                     val primaryResRow = listOf(
                         ExportResolution.HD_720,
                         ExportResolution.FHD_1080,
@@ -291,59 +308,31 @@ fun ExportStudioDialog(
                                 }
                             }
 
-                            // CAS Sharpness fine-tune slider
-                            Column(verticalArrangement = Arrangement.spacedBy(0.dp)) {
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.SpaceBetween
-                                ) {
-                                    Text("CAS Sharpness (Optical Edge)", style = MaterialTheme.typography.labelSmall, color = TextSecondary)
-                                    Text(
-                                        "${(state.sharpness * 100).roundToInt()}%",
-                                        style = MaterialTheme.typography.labelSmall.copy(fontFamily = MonoFontFamily),
-                                        color = StudioCyan
-                                    )
-                                }
-                                Slider(
-                                    value = state.sharpness,
-                                    onValueChange = { updatePro(sharpness = it) },
-                                    valueRange = 0f..1f,
-                                    enabled = !state.isExporting,
-                                    colors = SliderDefaults.colors(
-                                        thumbColor = StudioCyan,
-                                        activeTrackColor = StudioCyan,
-                                        inactiveTrackColor = HairlineBorder
-                                    ),
-                                    modifier = Modifier.height(28.dp).testTag("export_sharpness_slider")
-                                )
-                            }
+                            StudioProSlider(
+                                label = "CAS Sharp",
+                                value = state.sharpness,
+                                valueRange = 0f..1f,
+                                onValueChange = { updatePro(sharpness = it) },
+                                accentColor = StudioSliderAccents.TransformCamera,
+                                valueText = "${(state.sharpness * 100).roundToInt()}%",
+                                defaultValue = 0.35f,
+                                enabled = !state.isExporting,
+                                labelWidth = 76.dp,
+                                modifier = Modifier.testTag("export_sharpness_slider")
+                            )
 
-                            // Micro-Detail Clarity slider
-                            Column(verticalArrangement = Arrangement.spacedBy(0.dp)) {
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.SpaceBetween
-                                ) {
-                                    Text("Detail Clarity (Micro-Contrast)", style = MaterialTheme.typography.labelSmall, color = TextSecondary)
-                                    Text(
-                                        "${(state.detailClarity * 100).roundToInt()}%",
-                                        style = MaterialTheme.typography.labelSmall.copy(fontFamily = MonoFontFamily),
-                                        color = ElectricIndigo
-                                    )
-                                }
-                                Slider(
-                                    value = state.detailClarity,
-                                    onValueChange = { updatePro(detailClarity = it) },
-                                    valueRange = 0f..1f,
-                                    enabled = !state.isExporting,
-                                    colors = SliderDefaults.colors(
-                                        thumbColor = ElectricIndigo,
-                                        activeTrackColor = ElectricIndigo,
-                                        inactiveTrackColor = HairlineBorder
-                                    ),
-                                    modifier = Modifier.height(28.dp).testTag("export_clarity_slider")
-                                )
-                            }
+                            StudioProSlider(
+                                label = "Clarity",
+                                value = state.detailClarity,
+                                valueRange = 0f..1f,
+                                onValueChange = { updatePro(detailClarity = it) },
+                                accentColor = StudioSliderAccents.MaterialVfx,
+                                valueText = "${(state.detailClarity * 100).roundToInt()}%",
+                                defaultValue = 0.25f,
+                                enabled = !state.isExporting,
+                                labelWidth = 76.dp,
+                                modifier = Modifier.testTag("export_clarity_slider")
+                            )
 
                             // Cinema Contrast & Highlight Glow toggle
                             Row(
@@ -440,22 +429,23 @@ fun ExportStudioDialog(
                                 border = BorderStroke(0.5.dp, HairlineBorder),
                                 modifier = Modifier.fillMaxWidth()
                             ) {
+                                val (targetW, targetH) = aspectRatioPreset.resolveAlignedDimensions(state.resolution)
                                 val ssScale = VideoExporter.resolveExportSupersampleScale(state.quality, state.algorithmMode)
                                 val (intW, intH) = GlSceneRenderer.computeExportInternalResolution(
-                                    state.resolution.width,
-                                    state.resolution.height,
+                                    targetW,
+                                    targetH,
                                     ssScale
                                 )
                                 val isHevcTarget = state.videoCodec == VideoCodec.HEVC_H265 ||
-                                    (state.videoCodec == VideoCodec.AUTO && (state.resolution.width >= 2560 || state.resolution.height >= 2560))
+                                    (state.videoCodec == VideoCodec.AUTO && (targetW >= 2560 || targetH >= 2560))
                                 val estMbps = (VideoExporter.computeTargetExportBitrate(
-                                    width = state.resolution.width,
-                                    height = state.resolution.height,
+                                    width = targetW,
+                                    height = targetH,
                                     fps = state.fps,
                                     quality = state.quality,
                                     isHevc = isHevcTarget
                                 ) / 1_000_000.0).roundToInt()
-                                val internalTag = if (intW > state.resolution.width) {
+                                val internalTag = if (intW > targetW) {
                                     "← ${intW}×${intH} SSAA"
                                 } else {
                                     "Native ${intW}×${intH}"
@@ -463,9 +453,9 @@ fun ExportStudioDialog(
                                 val shadowTag = if (state.algorithmMode.shadowMapTarget >= 4096) "4K 16-Tap Shadows" else "2K 16-Tap Shadows"
                                 val codecTag = if (isHevcTarget) "H.265 HEVC VBR" else "H.264 High VBR"
                                 val specLine = if (state.format == ExportFormat.MP4) {
-                                    "${state.resolution.width}×${state.resolution.height} ($internalTag) • $codecTag ${estMbps}Mbps • 4× MSAA + Lanczos-2 + CAS • $shadowTag"
+                                    "${targetW}×${targetH} (${aspectRatioPreset.shortLabel} $internalTag) • $codecTag ${estMbps}Mbps • 4× MSAA + Lanczos-2 + CAS • $shadowTag"
                                 } else {
-                                    "${state.resolution.width}×${state.resolution.height} ($internalTag) • ${state.imageCodec.label} ZIP • 4× MSAA + Lanczos-2 + CAS • $shadowTag"
+                                    "${targetW}×${targetH} (${aspectRatioPreset.shortLabel} $internalTag) • ${state.imageCodec.label} ZIP • 4× MSAA + Lanczos-2 + CAS • $shadowTag"
                                 }
                                 Text(
                                     text = specLine,

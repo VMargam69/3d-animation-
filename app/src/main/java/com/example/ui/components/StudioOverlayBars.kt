@@ -54,8 +54,6 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Slider
-import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -515,25 +513,17 @@ fun InlineSmoothnessSliderBar(
                 }
             }
 
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                Text("0°", style = MaterialTheme.typography.labelSmall.copy(fontFamily = MonoFontFamily), color = TextMuted)
-                Slider(
-                    value = smoothnessAngle.coerceIn(0f, 100f),
-                    onValueChange = onChangeSmoothness,
-                    valueRange = 0f..100f,
-                    modifier = Modifier.weight(1f).testTag("inline_smoothness_slider"),
-                    colors = SliderDefaults.colors(
-                        thumbColor = StudioCyan,
-                        activeTrackColor = ElectricIndigo,
-                        inactiveTrackColor = SurfaceElevated
-                    )
-                )
-                Text("100°", style = MaterialTheme.typography.labelSmall.copy(fontFamily = MonoFontFamily), color = TextMuted)
-            }
+            StudioProSlider(
+                label = "Angle",
+                value = smoothnessAngle.coerceIn(0f, 100f),
+                valueRange = 0f..100f,
+                onValueChange = onChangeSmoothness,
+                accentColor = StudioSliderAccents.MaterialVfx,
+                unit = "°",
+                defaultValue = 30f,
+                labelWidth = 48.dp,
+                modifier = Modifier.testTag("inline_smoothness_slider")
+            )
 
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -661,38 +651,30 @@ fun InlineSkyQuickBar(
 
             when (activeSubControl) {
                 "TIME" -> {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        Text("0h", style = MaterialTheme.typography.labelSmall.copy(fontFamily = MonoFontFamily), color = TextMuted)
-                        Slider(
-                            value = currentHour.coerceIn(0f, 24f),
-                            onValueChange = onUpdateTimeOfDay,
-                            valueRange = 0f..24f,
-                            modifier = Modifier.weight(1f).testTag("inline_sky_time_slider"),
-                            colors = SliderDefaults.colors(thumbColor = KeyframeAmber, activeTrackColor = KeyframeAmber)
-                        )
-                        Text("24h", style = MaterialTheme.typography.labelSmall.copy(fontFamily = MonoFontFamily), color = TextMuted)
-                    }
+                    StudioProSlider(
+                        label = "Time",
+                        value = currentHour.coerceIn(0f, 24f),
+                        valueRange = 0f..24f,
+                        onValueChange = onUpdateTimeOfDay,
+                        accentColor = StudioSliderAccents.LightingRig,
+                        valueText = String.format(Locale.US, "%02d:00", currentHour.roundToInt() % 24),
+                        defaultValue = 11f,
+                        labelWidth = 46.dp,
+                        modifier = Modifier.testTag("inline_sky_time_slider")
+                    )
                 }
                 "ANGLE" -> {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        Text("0°", style = MaterialTheme.typography.labelSmall.copy(fontFamily = MonoFontFamily), color = TextMuted)
-                        Slider(
-                            value = ((config.sunAzimuthDeg % 360f) + 360f) % 360f,
-                            onValueChange = { onUpdateConfig(config.copy(sunAzimuthDeg = it)) },
-                            valueRange = 0f..360f,
-                            modifier = Modifier.weight(1f).testTag("inline_sky_angle_slider"),
-                            colors = SliderDefaults.colors(thumbColor = StudioCyan, activeTrackColor = ElectricIndigo)
-                        )
-                        Text("360°", style = MaterialTheme.typography.labelSmall.copy(fontFamily = MonoFontFamily), color = TextMuted)
-                    }
+                    StudioProSlider(
+                        label = "Azimuth",
+                        value = ((config.sunAzimuthDeg % 360f) + 360f) % 360f,
+                        valueRange = 0f..360f,
+                        onValueChange = { onUpdateConfig(config.copy(sunAzimuthDeg = it)) },
+                        accentColor = StudioSliderAccents.WorldLandscape,
+                        unit = "°",
+                        defaultValue = 45f,
+                        labelWidth = 54.dp,
+                        modifier = Modifier.testTag("inline_sky_angle_slider")
+                    )
                 }
                 else -> {
                     Row(

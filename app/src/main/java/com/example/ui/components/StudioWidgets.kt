@@ -23,7 +23,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Info
-import androidx.compose.material.icons.rounded.RestartAlt
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Warning
 import androidx.compose.material3.AlertDialog
@@ -32,8 +31,6 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Slider
-import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -74,7 +71,6 @@ import com.example.ui.theme.SurfaceElevated
 import com.example.ui.theme.TextMuted
 import com.example.ui.theme.TextPrimary
 import com.example.ui.theme.TextSecondary
-import java.util.Locale
 
 @Composable
 fun StudioSearchBar(
@@ -204,72 +200,39 @@ fun AxisSliderRow(
         "X" -> AxisRed
         "Y" -> AxisGreen
         "Z" -> AxisBlue
-        else -> ElectricIndigo
+        else -> StudioSliderAccents.TransformCamera
     },
     unit: String = "",
     defaultValue: Float? = null,
     onValueChangeFinished: (() -> Unit)? = null
 ) {
-    val isModified = defaultValue != null && kotlin.math.abs(value - defaultValue) > 0.015f
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(vertical = 2.dp),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        Box(
-            modifier = Modifier
-                .size(24.dp)
-                .clip(RoundedCornerShape(6.dp))
-                .background(axisColor.copy(alpha = 0.18f))
-                .border(1.dp, axisColor.copy(alpha = 0.65f), RoundedCornerShape(6.dp)),
-            contentAlignment = Alignment.Center
-        ) {
-            Text(
-                text = axisLabel,
-                style = MaterialTheme.typography.labelSmall,
-                color = axisColor,
-                fontWeight = FontWeight.Bold
-            )
-        }
-        Spacer(Modifier.width(8.dp))
-        Slider(
-            value = value.coerceIn(valueRange.start, valueRange.endInclusive),
-            onValueChange = onValueChange,
-            onValueChangeFinished = onValueChangeFinished,
-            valueRange = valueRange,
-            modifier = Modifier.weight(1f),
-            colors = SliderDefaults.colors(
-                thumbColor = axisColor,
-                activeTrackColor = axisColor,
-                inactiveTrackColor = HairlineBorder
-            )
-        )
-        Spacer(Modifier.width(6.dp))
-        Text(
-            text = String.format(Locale.US, "%.2f%s", value, unit),
-            style = MaterialTheme.typography.labelSmall.copy(fontFamily = MonoFontFamily),
-            color = TextPrimary,
-            modifier = Modifier.width(48.dp)
-        )
-        if (defaultValue != null) {
-            IconButton(
-                onClick = {
-                    onValueChange(defaultValue)
-                    onValueChangeFinished?.invoke()
-                },
-                enabled = isModified,
-                modifier = Modifier.size(32.dp)
+    StudioProSlider(
+        label = axisLabel,
+        value = value,
+        valueRange = valueRange,
+        onValueChange = onValueChange,
+        accentColor = axisColor,
+        unit = unit,
+        defaultValue = defaultValue,
+        onValueChangeFinished = onValueChangeFinished,
+        leadingContent = {
+            Box(
+                modifier = Modifier
+                    .size(24.dp)
+                    .clip(RoundedCornerShape(6.dp))
+                    .background(axisColor.copy(alpha = 0.18f))
+                    .border(1.dp, axisColor.copy(alpha = 0.65f), RoundedCornerShape(6.dp)),
+                contentAlignment = Alignment.Center
             ) {
-                Icon(
-                    imageVector = Icons.Rounded.RestartAlt,
-                    contentDescription = "Reset $axisLabel",
-                    tint = if (isModified) TextPrimary else TextMuted.copy(alpha = 0.35f),
-                    modifier = Modifier.size(16.dp)
+                Text(
+                    text = axisLabel,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = axisColor,
+                    fontWeight = FontWeight.Bold
                 )
             }
         }
-    }
+    )
 }
 
 val StudioColorSwatches = listOf(

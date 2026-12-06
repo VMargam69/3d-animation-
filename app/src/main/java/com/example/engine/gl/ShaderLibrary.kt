@@ -37,6 +37,15 @@ uniform float uSunElevShift;
 uniform float uSunStrength;
 uniform float uAspect;
 uniform int uSkyMode; // 0 = Studio Dark, 1 = Village Sunset, 2 = Bright Daylight, 3 = Night Moon, 4 = Ocean Horizon
+uniform int uHasPanorama;
+uniform sampler2D uPanoramaTex;
+uniform float uPanoramaRotRad;
+uniform float uPanoramaExposure;
+uniform float uCloudDensity;
+uniform vec3 uCamRight;
+uniform vec3 uCamUp;
+uniform vec3 uCamForward;
+uniform float uTanHalfFov;
 
 out vec4 fragColor;
 
@@ -64,7 +73,29 @@ float skyCloudFbm(vec2 p) {
     return n1 * 0.65 + n2 * 0.35;
 }
 
+vec3 skyAces(vec3 x) {
+    return clamp((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14), 0.0, 1.0);
+}
+
 void main() {
+    if (uHasPanorama == 1) {
+        vec2 ndc = vUv * 2.0 - 1.0;
+        vec3 rayDir = normalize(
+            uCamForward +
+            uCamRight * (ndc.x * max(uAspect, 0.35) * max(uTanHalfFov, 0.12)) +
+            uCamUp * (ndc.y * max(uTanHalfFov, 0.12))
+        );
+        float phi = atan(rayDir.z, rayDir.x) + uPanoramaRotRad;
+        float theta = acos(clamp(rayDir.y, -1.0, 1.0));
+        vec2 eqUv = vec2(fract(phi / 6.2831853 + 0.5), clamp(theta / 3.14159265, 0.001, 0.999));
+        vec3 panoSrgb = texture(uPanoramaTex, eqUv).rgb;
+        vec3 panoLin = pow(max(panoSrgb, vec3(0.0)), vec3(2.2)) * clamp(uPanoramaExposure, 0.1, 4.0);
+        vec3 panoOut = pow(skyAces(panoLin), vec3(1.0 / 2.2));
+        float ignPano = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))));
+        fragColor = vec4(clamp(panoOut + vec3((ignPano - 0.5) * (0.75 / 255.0)), 0.0, 1.0), 1.0);
+        return;
+    }
+
     float h = clamp(vUv.y + uHorizonShift, 0.0, 1.0);
     float horizonLine = 0.44;
     vec3 col;
@@ -127,12 +158,14 @@ void main() {
 
         // Soft Layered Procedural Sky Clouds (2-octave fBm projected onto upper dome)
         float skyElev = h - horizonLine;
-        if (skyElev > 0.015) {
+        float cloudDens = clamp(uCloudDensity, 0.0, 1.0);
+        if (skyElev > 0.015 && cloudDens > 0.005) {
             vec2 domeUv = vec2((vUv.x - 0.5) * max(uAspect, 0.55), 0.72) / (skyElev + 0.18);
             float cLayerA = skyCloudFbm(domeUv * vec2(0.85, 1.35) + vec2(1.7, 3.2));
             float cLayerB = skyCloudFbm(domeUv * vec2(1.55, 2.20) + vec2(-4.1, 8.6));
             float cloudRaw = cLayerA * 0.68 + cLayerB * 0.32;
-            float cloudMask = smoothstep(0.47, 0.76, cloudRaw);
+            float coverageBias = mix(0.62, 0.34, cloudDens);
+            float cloudMask = smoothstep(coverageBias, coverageBias + 0.28, cloudRaw);
             float horizonSoft = smoothstep(0.015, 0.14, skyElev);
             float zenithSoft = 1.0 - smoothstep(0.38, 0.56, skyElev) * 0.35;
             float cloudAlpha = cloudMask * horizonSoft * zenithSoft;
@@ -145,21 +178,22 @@ void main() {
                 // VILLAGE_SUNSET: warm golden/peach backlit clouds over rosy-violet undersides
                 cloudDark = vec3(0.54, 0.32, 0.42);
                 cloudLit  = vec3(1.00, 0.74, 0.44);
-                maxOpacity = 0.62;
+                maxOpacity = 0.68;
             } else if (uSkyMode == 3) {
                 // NIGHT_MOON: soft cool silver wisps
                 cloudDark = vec3(0.08, 0.13, 0.24);
                 cloudLit  = vec3(0.34, 0.44, 0.62);
-                maxOpacity = 0.40;
+                maxOpacity = 0.46;
             } else {
                 // BRIGHT_DAYLIGHT / OCEAN_HORIZON: crisp sunlit white cumulus wisps
                 cloudDark = vec3(0.76, 0.84, 0.94);
                 cloudLit  = vec3(0.99, 0.99, 1.00);
-                maxOpacity = 0.56;
+                maxOpacity = 0.64;
             }
             float litFactor = clamp(smoothstep(0.45, 0.78, cLayerA) * 0.65 + sunBacklight * 0.65, 0.0, 1.0);
             vec3 cloudCol = mix(cloudDark, cloudLit, litFactor) + uSunColor * sunBacklight * 0.28;
-            col = mix(col, clamp(cloudCol, 0.0, 1.0), cloudAlpha * maxOpacity * sunAmt);
+            float densityOpacity = clamp(cloudDens * 1.65, 0.0, 1.0);
+            col = mix(col, clamp(cloudCol, 0.0, 1.0), cloudAlpha * maxOpacity * densityOpacity * sunAmt);
         }
     } else {
         // Silky pro studio cyclorama soft radial spotlight lift + subtle outer vignette
@@ -224,6 +258,9 @@ uniform int uFogEnabled;
 uniform vec3 uFogColor;        // Linear RGB horizon fog color
 uniform vec3 uSunColor;        // Linear RGB sun/moon light color
 uniform vec3 uShadowLightDir;  // Direction toward primary light
+uniform float uHeightFogDensity;
+uniform float uHeightFogHeight;
+uniform vec3 uHeightFogColor;  // Linear RGB ground height fog color
 
 out vec4 fragColor;
 
@@ -356,11 +393,16 @@ void main() {
         // Apply overall grounded cast-shadow contrast floor (~0.55 shadow darkening) so silhouettes pop cleanly after ACES
         linearGround *= mix(vec3(1.0), shadowHue * 0.56, floorShadow * 0.55);
 
-        // Smooth atmospheric horizon fog blending distant ground (>18m) seamlessly into sky horizon
+        // Smooth atmospheric horizon fog + ground-hugging height mist
         if (uFogEnabled != 0) {
             float fogT = smoothstep(18.0, maxGroundDist * 0.88, horizDist);
             float fogFactor = clamp(fogT * fogT * 0.92, 0.0, 0.96);
             linearGround = mix(linearGround, uFogColor, fogFactor);
+        }
+        if (uHeightFogDensity > 0.005) {
+            float hfDist = 1.0 - exp(-max(horizDist - 1.5, 0.0) * 0.055);
+            float hfFactor = clamp(hfDist * uHeightFogDensity * 0.85, 0.0, 0.88);
+            linearGround = mix(linearGround, uHeightFogColor, hfFactor);
         }
 
         vec3 mapped = acesGroundToneMap(linearGround);
@@ -766,6 +808,12 @@ uniform vec3 uSkyZenithLinear;
 uniform vec3 uSkyGroundLinear;
 uniform vec3 uRimWarmColor;      // Linear RGB
 uniform float uRimWarmStrength;
+uniform float uWetness;          // 0..1 surface wetness / rain puddles
+uniform int uObjectLightMask;    // Bitmask: 1=Scene, 2=Sky/Backdrop, 3=All
+uniform float uHeightFogDensity; // 0..1 vertical height mist density
+uniform float uHeightFogHeight;  // Vertical mist falloff height in meters
+uniform vec3 uHeightFogColor;    // Linear RGB height mist tint
+uniform float uBloomIntensity;   // 0..1 soft highlight & emissive bloom boost (0 = zero overhead)
 
 uniform int uLightCount;
 uniform vec3 uLightPos[4];
@@ -775,6 +823,7 @@ uniform float uLightIntensity[4];
 uniform float uLightRange[4];
 uniform vec2 uLightSpotCos[4];   // x = cos(innerAngle), y = cos(outerAngle)
 uniform int uLightType[4];       // 0 = Point, 1 = Directional, 2 = Spot
+uniform int uLightMask[4];       // Bitmask matching uObjectLightMask
 
 out vec4 fragColor;
 
@@ -799,12 +848,28 @@ vec3 acesToneMap(vec3 x) {
 }
 
 vec3 applyAtmosphericFog(vec3 linearColor) {
-    if (uFogEnabled == 0 || uFogOpacity <= 0.005) return linearColor;
+    vec3 col = linearColor;
     float dist = length(uCameraPos - vWorldPos);
-    float fogStart = uFogDistance * 0.20;
-    float d = max(dist - fogStart, 0.0) / max(uFogDistance, 4.0);
-    float fogFactor = clamp((1.0 - exp(-d * d * 2.15)) * clamp(uFogOpacity, 0.0, 0.78), 0.0, 0.82);
-    return mix(linearColor, uFogColor, fogFactor);
+    if (uFogEnabled != 0 && uFogOpacity > 0.005) {
+        float fogStart = uFogDistance * 0.20;
+        float d = max(dist - fogStart, 0.0) / max(uFogDistance, 4.0);
+        float fogFactor = clamp((1.0 - exp(-d * d * 2.15)) * clamp(uFogOpacity, 0.0, 0.78), 0.0, 0.82);
+        col = mix(col, uFogColor, fogFactor);
+    }
+    if (uHeightFogDensity > 0.005) {
+        float altFactor = exp(-max(vWorldPos.y, 0.0) / max(uHeightFogHeight, 0.35));
+        float distFactor = 1.0 - exp(-max(dist - 1.5, 0.0) * 0.065);
+        float hf = clamp(altFactor * distFactor * uHeightFogDensity * 0.92, 0.0, 0.88);
+        col = mix(col, uHeightFogColor, hf);
+    }
+    return col;
+}
+
+vec3 applySoftBloomLift(vec3 linearColor, vec3 emissionLin) {
+    if (uBloomIntensity <= 0.005) return linearColor;
+    float lum = dot(linearColor, vec3(0.2126, 0.7152, 0.0722));
+    float knee = smoothstep(0.72, 2.20, lum);
+    return linearColor + linearColor * (knee * uBloomIntensity * 0.55) + emissionLin * (uBloomIntensity * 0.45);
 }
 
 // Fast pure-ALU world-space 3D micro-grain noise (breaks glossy plastic look on procedural meshes)
@@ -1022,7 +1087,7 @@ void main() {
             float rimBoost = (uIsSelected == 2) ? (0.14 + pow(1.0 - NdotV, 2.0) * 1.45) : (0.06 + fresnelRim * 0.55);
             unlitLinear += selectionOrange * rimBoost;
         }
-        unlitLinear = applyAtmosphericFog(unlitLinear);
+        unlitLinear = applyAtmosphericFog(applySoftBloomLift(unlitLinear, emissionLinear));
         fragColor = vec4(linearToSrgb(acesToneMap(unlitLinear * exposure)), alpha);
         return;
     }
@@ -1112,6 +1177,15 @@ void main() {
         metal = clamp(mSample * max(metal, 0.25), 0.0, 1.0);
     }
     float sss = clamp(uSubsurface, 0.0, 1.0);
+    // Surface Wetness PBR (darkens wet porous albedo and lowers roughness to mirror-slick puddles)
+    if (uWetness > 0.005) {
+        float puddleNoise = valueNoise3D(vec3(vWorldPos.x * 1.45, vWorldPos.y * 0.35, vWorldPos.z * 1.45));
+        float puddleBand = smoothstep(0.30, 0.72, puddleNoise + (uWetness - 0.5) * 0.65);
+        float upFacing = smoothstep(-0.15, 0.55, N.y);
+        float wetMask = clamp(uWetness * mix(0.48, 1.0, puddleBand * upFacing), 0.0, 1.0);
+        albedo *= mix(1.0, 0.72, wetMask);
+        rough = mix(rough, 0.08, wetMask);
+    }
 
     // 3. Pro Toon / Cel Shading Mode (uShadingMode == 3)
     if (uShadingMode == 3) {
@@ -1126,6 +1200,7 @@ void main() {
             celAccum += (albedo * band + vec3(toonSpec)) * 1.15;
         } else {
             for (int i = 0; i < count; i++) {
+                if ((uLightMask[i] & uObjectLightMask) == 0) continue;
                 vec3 L;
                 float atten = 1.0;
                 if (uLightType[i] == 1) {
@@ -1159,7 +1234,7 @@ void main() {
             float rimBoost = (uIsSelected == 2) ? (0.12 + pow(1.0 - NdotV, 2.0) * 1.50) : (0.05 + fresnelRim * 0.55);
             celCol += selectionOrange * rimBoost;
         }
-        celCol = applyAtmosphericFog(celCol);
+        celCol = applyAtmosphericFog(applySoftBloomLift(celCol, emissionLinear));
         fragColor = vec4(linearToSrgb(acesToneMap(celCol * exposure)), alpha);
         return;
     }
@@ -1216,6 +1291,7 @@ void main() {
         }
     } else {
         for (int i = 0; i < count; i++) {
+            if ((uLightMask[i] & uObjectLightMask) == 0) continue;
             vec3 L;
             float atten = 1.0;
             if (uLightType[i] == 1) {
@@ -1279,8 +1355,8 @@ void main() {
         lit += selectionOrange * rimBoost;
     }
 
-    // Atmospheric distance horizon fog -> Exposure -> ACES Filmic tone mapping -> sRGB gamma + IGN dither
-    lit = applyAtmosphericFog(lit);
+    // Soft Bloom lift -> Atmospheric distance & height fog -> Exposure -> ACES Filmic -> sRGB + IGN dither
+    lit = applyAtmosphericFog(applySoftBloomLift(lit, emissionLinear));
     vec3 mapped = acesToneMap(lit * exposure);
     vec3 srgbOut = linearToSrgb(mapped);
     if (uHighQualityExport == 0) {
@@ -1366,6 +1442,7 @@ uniform float uSharpness;    // 0.0..1.0 CAS sharpening strength
 uniform float uDetailClarity;// 0.0..1.0 local micro-contrast detail punch
 uniform int uCinemaTone;     // 1 = ACES Filmic tone grade + subtle highlight glow + cinema edge vignette
 uniform int uGreenScreen;    // 1 = Pure #00FF00 chroma-key mode (bypass fog/vignette/ACES tint on green bg)
+uniform float uBloomIntensity; // 0..1 controllable multi-tap soft bloom glow (0 = zero overhead)
 
 out vec4 fragColor;
 
@@ -1495,7 +1572,24 @@ void main() {
         return;
     }
 
-    // Stage 4: Optional Pro Cinema Polish (ACES Filmic grade + highlight glow + subtle 12% cinema vignette)
+    // Stage 4a: Controllable Multi-Tap Soft Bloom (zero cost at uBloomIntensity == 0, bypassed in Green Screen)
+    float userBloom = clamp(uBloomIntensity, 0.0, 1.0);
+    if (userBloom > 0.005) {
+        vec2 bStep = outStep * 2.5;
+        vec3 s0 = max(c - vec3(0.72), vec3(0.0));
+        vec3 s1 = max(texture(uSceneTex, vUv + vec2( bStep.x, 0.0)).rgb - vec3(0.72), vec3(0.0));
+        vec3 s2 = max(texture(uSceneTex, vUv - vec2( bStep.x, 0.0)).rgb - vec3(0.72), vec3(0.0));
+        vec3 s3 = max(texture(uSceneTex, vUv + vec2(0.0,  bStep.y)).rgb - vec3(0.72), vec3(0.0));
+        vec3 s4 = max(texture(uSceneTex, vUv - vec2(0.0,  bStep.y)).rgb - vec3(0.72), vec3(0.0));
+        vec3 s5 = max(texture(uSceneTex, vUv + bStep * 1.5).rgb - vec3(0.72), vec3(0.0));
+        vec3 s6 = max(texture(uSceneTex, vUv - bStep * 1.5).rgb - vec3(0.72), vec3(0.0));
+        vec3 s7 = max(texture(uSceneTex, vUv + vec2( bStep.x, -bStep.y) * 1.5).rgb - vec3(0.72), vec3(0.0));
+        vec3 s8 = max(texture(uSceneTex, vUv + vec2(-bStep.x,  bStep.y) * 1.5).rgb - vec3(0.72), vec3(0.0));
+        vec3 softHalo = (s0 * 2.0 + s1 + s2 + s3 + s4 + (s5 + s6 + s7 + s8) * 0.75) * (0.14 * userBloom);
+        outCol = clamp(outCol + softHalo, 0.0, 1.0);
+    }
+
+    // Stage 4b: Optional Pro Cinema Polish (ACES Filmic grade + highlight glow + subtle 12% cinema vignette)
     if (uCinemaTone == 1) {
         // Soft highlight sheen from bright specular taps without washing out shadows
         vec3 b0 = max(c  - vec3(0.80), vec3(0.0));
@@ -1535,6 +1629,78 @@ void main() {
     float dither = (r1 + r2 - 1.0) * (0.65 / 255.0);
 
     fragColor = vec4(clamp(outCol + vec3(dither), 0.0, 1.0), outAlpha);
+}
+"""
+
+    /**
+     * 60 FPS Fresnel-faded Volumetric God-Ray Light Beam shader.
+     * Rendered in a dedicated additive pass (GL_SRC_ALPHA, GL_ONE, depth-write off) and bypassed
+     * automatically when Green Screen mode is enabled to preserve #00FF00 purity.
+     */
+    const val LIGHT_BEAM_VERTEX_SHADER = """#version 300 es
+precision highp float;
+
+layout(location = 0) in vec3 aPosition;
+layout(location = 1) in vec3 aNormal;
+layout(location = 2) in vec2 aTexCoord;
+
+uniform mat4 uModel;
+uniform mat3 uNormalMatrix;
+uniform mat4 uView;
+uniform mat4 uProjection;
+
+out vec3 vWorldPos;
+out vec3 vWorldNormal;
+out vec2 vUv;
+
+void main() {
+    vec4 worldPos = uModel * vec4(aPosition, 1.0);
+    vWorldPos = worldPos.xyz;
+    vec3 n = uNormalMatrix * aNormal;
+    float nLen = length(n);
+    vWorldNormal = (nLen > 0.0001) ? (n / nLen) : vec3(0.0, 1.0, 0.0);
+    vUv = aTexCoord;
+    gl_Position = uProjection * uView * worldPos;
+}
+"""
+
+    const val LIGHT_BEAM_FRAGMENT_SHADER = """#version 300 es
+precision highp float;
+
+in vec3 vWorldPos;
+in vec3 vWorldNormal;
+in vec2 vUv;
+
+uniform vec3 uCameraPos;
+uniform vec3 uBeamColor;
+uniform float uBeamIntensity;
+uniform float uBeamSoftness;
+uniform float uTime;
+
+out vec4 fragColor;
+
+void main() {
+    vec3 N = normalize(vWorldNormal);
+    vec3 V = normalize(uCameraPos - vWorldPos);
+    float ndotv = abs(dot(N, V));
+    float softness = clamp(uBeamSoftness, 0.35, 5.0);
+    // Edge Fresnel falloff: brightest through the core of the cone, fading softly to 0 at silhouettes
+    float edgeFade = pow(clamp(ndotv, 0.0, 1.0), softness);
+
+    // Smooth vertical tip-to-base fade along UV.y (0 = radiant source, 1 = wide far end)
+    float tipFade = smoothstep(0.0, 0.14, vUv.y);
+    float baseFade = 1.0 - smoothstep(0.32, 1.0, vUv.y);
+    float verticalFade = tipFade * baseFade * baseFade;
+
+    // Subtle deterministic atmospheric dust-shaft shimmer
+    float rays = 0.86 + 0.14 * sin(vUv.x * 18.8495559 + uTime * 0.45) * cos(vUv.y * 6.2831853 - uTime * 0.32);
+
+    float alpha = clamp(edgeFade * verticalFade * clamp(uBeamIntensity, 0.0, 2.5) * rays * 0.72, 0.0, 0.92);
+    if (alpha <= 0.002) {
+        discard;
+    }
+    vec3 col = max(uBeamColor, vec3(0.0)) * (0.85 + 0.35 * (1.0 - vUv.y));
+    fragColor = vec4(col, alpha);
 }
 """
 

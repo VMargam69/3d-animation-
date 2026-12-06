@@ -1172,9 +1172,12 @@ object NativePythonBridge {
                     .put("axis", strArg(2, "axis", "Y"))
             }
             "snap_to_terrain" -> {
+                val objRaw = kw["name"] ?: kw["object_name"] ?: pos.getOrNull(0)
                 val tRaw = kw["terrain_name"] ?: kw["terrainName"] ?: kw["terrain"] ?: pos.getOrNull(1)
-                cmd.put("name", strArg(0, "name", ""))
+                val alignRaw = kw["align_slope"] ?: kw["alignSlope"] ?: pos.getOrNull(2)
+                cmd.put("name", if (objRaw != null) formatPythonValue(objRaw) else "")
                     .put("terrain_name", if (tRaw != null) formatPythonValue(tRaw) else "")
+                    .put("align_slope", if (alignRaw != null) toBool(alignRaw) else false)
             }
             "auto_smooth" -> {
                 val angRaw = kw["angle_deg"] ?: kw["angleDeg"] ?: kw["angle"] ?: pos.getOrNull(1)
@@ -1441,6 +1444,248 @@ object NativePythonBridge {
                     .put("x", numArg(3, "x", 0.0)).put("y", numArg(4, "y", 0.0)).put("z", numArg(5, "z", 0.0))
                     .put("color", strArg(6, "color", "#38BDF8"))
                 retVal = name
+            }
+            "begin_layer" -> {
+                val name = strArg(0, "name", "Default")
+                cmd.put("name", name)
+                retVal = name
+            }
+            "set_layer_visible" -> {
+                cmd.put("name", strArg(0, "name", "Default"))
+                    .put("visible", boolArg(1, "visible", true))
+            }
+            "clear_layer" -> {
+                cmd.put("name", strArg(0, "name", "Default"))
+            }
+            "duplicate_linked" -> {
+                val sourceName = strArg(0, "source_name", "")
+                val newName = strArg(1, "new_name", "")
+                cmd.put("source_name", sourceName)
+                    .put("new_name", newName)
+                    .put("x", numArg(2, "x", 0.0))
+                    .put("y", numArg(3, "y", 0.0))
+                    .put("z", numArg(4, "z", 0.0))
+                retVal = newName.ifEmpty { sourceName }
+            }
+            "set_cast_shadow" -> {
+                cmd.put("name", strArg(0, "name", ""))
+                    .put("enabled", boolArg(1, "enabled", true))
+            }
+            "set_emission" -> {
+                val colorHex = kw["color_hex"]?.let { formatPythonValue(it) }
+                    ?: kw["color"]?.let { formatPythonValue(it) }
+                    ?: strArg(2, "color_hex", "#FFFFFF")
+                cmd.put("name", strArg(0, "name", ""))
+                    .put("strength", numArg(1, "strength", 1.0))
+                    .put("color_hex", colorHex)
+            }
+            "set_wetness" -> {
+                cmd.put("name", strArg(0, "name", ""))
+                    .put("wetness", numArg(1, "wetness", 0.5))
+            }
+            "set_pivot" -> {
+                cmd.put("name", strArg(0, "name", ""))
+                    .put("mode", strArg(1, "mode", "BOTTOM_CENTER"))
+                    .put("x", numArg(2, "x", 0.0))
+                    .put("y", numArg(3, "y", 0.0))
+                    .put("z", numArg(4, "z", 0.0))
+            }
+            "set_sun_angles" -> {
+                val az = kw["azimuth_deg"] ?: kw["azimuth"] ?: pos.getOrNull(0)
+                val el = kw["elevation_deg"] ?: kw["elevation"] ?: pos.getOrNull(1)
+                cmd.put("azimuth_deg", if (az != null) toDouble(az, lineNo) else 35.0)
+                    .put("elevation_deg", if (el != null) toDouble(el, lineNo) else 42.0)
+            }
+            "set_sky_panorama" -> {
+                val pathVal = kw["image_path"] ?: kw["path"] ?: pos.getOrNull(0)
+                val rotVal = kw["rotation_deg"] ?: kw["rotation"] ?: pos.getOrNull(1)
+                cmd.put("image_path", if (pathVal != null) formatPythonValue(pathVal) else "")
+                    .put("rotation_deg", if (rotVal != null) toDouble(rotVal, lineNo) else 0.0)
+                    .put("exposure", numArg(2, "exposure", 1.0))
+            }
+            "add_backdrop_plane" -> {
+                val name = strArg(0, "name", "Backdrop")
+                val pathVal = kw["image_path"] ?: kw["path"] ?: pos.getOrNull(1)
+                cmd.put("name", name)
+                    .put("image_path", if (pathVal != null) formatPythonValue(pathVal) else "")
+                    .put("width", numArg(2, "width", 16.0))
+                    .put("height", numArg(3, "height", 9.0))
+                    .put("emission", numArg(4, "emission", 1.0))
+                retVal = name
+            }
+            "set_height_fog" -> {
+                val colorHex = kw["color_hex"]?.let { formatPythonValue(it) }
+                    ?: kw["color"]?.let { formatPythonValue(it) }
+                    ?: strArg(2, "color_hex", "#B8C9DC")
+                cmd.put("density", numArg(0, "density", 0.25))
+                    .put("height", numArg(1, "height", 4.0))
+                    .put("color_hex", colorHex)
+            }
+            "set_bloom" -> {
+                cmd.put("intensity", numArg(0, "intensity", 0.35))
+            }
+            "set_light_mask" -> {
+                val lightName = kw["light_name"] ?: kw["name"] ?: pos.getOrNull(0)
+                val maskMode = kw["mask_mode"] ?: kw["mode"] ?: pos.getOrNull(1)
+                cmd.put("light_name", if (lightName != null) formatPythonValue(lightName) else "")
+                    .put("mask_mode", if (maskMode != null) formatPythonValue(maskMode) else "ALL")
+            }
+            "set_aspect_ratio" -> {
+                cmd.put("preset", strArg(0, "preset", "16:9"))
+            }
+            // Phase 2: Parametric Landscapes, 3D Clouds, God Rays, Ambient Particles & Pro Motion (9)
+            "add_landscape" -> {
+                val name = strArg(0, "name", "Mountain")
+                val seaVal = kw["sea_level"] ?: kw["seaLevel"] ?: pos.getOrNull(6)
+                cmd.put("name", name)
+                    .put("preset", strArg(1, "preset", "ALPINE"))
+                    .put("noise", strArg(2, "noise", "RIDGED"))
+                    .put("size", numArg(3, "size", 24.0))
+                    .put("height", numArg(4, "height", 6.0))
+                    .put("seed", intArg(5, "seed", 42L))
+                    .put("sea_level", if (seaVal != null) toDouble(seaVal, lineNo) else 0.0)
+                    .put("erosion", numArg(7, "erosion", 0.35))
+                retVal = name
+            }
+            "paint_terrain_biomes" -> {
+                val snowVal = kw["snow_line"] ?: kw["snowLine"] ?: pos.getOrNull(1)
+                val cliffVal = kw["cliff_slope"] ?: kw["cliffSlope"] ?: pos.getOrNull(2)
+                val seaVal = kw["sea_level"] ?: kw["seaLevel"] ?: pos.getOrNull(3)
+                cmd.put("name", strArg(0, "name", ""))
+                    .put("snow_line", if (snowVal != null) toDouble(snowVal, lineNo) else 0.72)
+                    .put("cliff_slope", if (cliffVal != null) toDouble(cliffVal, lineNo) else 0.68)
+                    .put("sea_level", if (seaVal != null) toDouble(seaVal, lineNo) else 0.05)
+            }
+            "add_cloud_cluster" -> {
+                val name = strArg(0, "name", "Cloud_Cluster")
+                cmd.put("name", name)
+                    .put("puffs", intArg(1, "puffs", 10L))
+                    .put("scale", numArg(2, "scale", 4.0))
+                    .put("roughness", numArg(3, "roughness", 0.45))
+                    .put("storminess", numArg(4, "storminess", 0.4))
+                    .put("seed", intArg(5, "seed", 7L))
+                retVal = name
+            }
+            "add_light_beam" -> {
+                val name = strArg(0, "name", "Light_Beam")
+                val colorHex = kw["color_hex"]?.let { formatPythonValue(it) }
+                    ?: kw["color"]?.let { formatPythonValue(it) }
+                    ?: strArg(3, "color_hex", "#FFE8B0")
+                cmd.put("name", name)
+                    .put("length", numArg(1, "length", 12.0))
+                    .put("radius", numArg(2, "radius", 2.5))
+                    .put("color_hex", colorHex)
+                    .put("intensity", numArg(4, "intensity", 0.55))
+                    .put("softness", numArg(5, "softness", 1.6))
+                retVal = name
+            }
+            "add_particles" -> {
+                val name = strArg(0, "name", "Particles")
+                cmd.put("name", name)
+                    .put("preset", strArg(1, "preset", "DUST"))
+                    .put("count", intArg(2, "count", 80L))
+                    .put("area", numArg(3, "area", 12.0))
+                    .put("speed", numArg(4, "speed", 1.0))
+                    .put("seed", intArg(5, "seed", 11L))
+                retVal = name
+            }
+            "set_keyframe_easing" -> {
+                cmd.put("name", strArg(0, "name", ""))
+                    .put("frame", intArg(1, "frame", 0L))
+                    .put("easing", strArg(2, "easing", "EASE_IN_OUT"))
+            }
+            "animate_sway" -> {
+                val ampVal = kw["amplitude_deg"] ?: kw["amplitude"] ?: pos.getOrNull(2)
+                cmd.put("name", strArg(0, "name", ""))
+                    .put("axis", strArg(1, "axis", "Z"))
+                    .put("amplitude_deg", if (ampVal != null) toDouble(ampVal, lineNo) else 6.0)
+                    .put("speed", numArg(3, "speed", 1.5))
+                    .put("phase", numArg(4, "phase", 0.0))
+            }
+            "animate_spin" -> {
+                val dpsVal = kw["deg_per_sec"] ?: kw["speed"] ?: pos.getOrNull(2)
+                cmd.put("name", strArg(0, "name", ""))
+                    .put("axis", strArg(1, "axis", "Y"))
+                    .put("deg_per_sec", if (dpsVal != null) toDouble(dpsVal, lineNo) else 45.0)
+            }
+            "animate_flicker" -> {
+                val lightVal = kw["light_name"] ?: kw["name"] ?: pos.getOrNull(0)
+                val minVal = kw["min_intensity"] ?: kw["min"] ?: pos.getOrNull(1)
+                val maxVal = kw["max_intensity"] ?: kw["max"] ?: pos.getOrNull(2)
+                cmd.put("light_name", if (lightVal != null) formatPythonValue(lightVal) else "")
+                    .put("min_intensity", if (minVal != null) toDouble(minVal, lineNo) else 0.6)
+                    .put("max_intensity", if (maxVal != null) toDouble(maxVal, lineNo) else 1.2)
+                    .put("speed", numArg(3, "speed", 6.0))
+                    .put("seed", intArg(4, "seed", 3L))
+            }
+            // Phase 3: Heightmap Terrain, Valley Carve, PCG Biome Scatter, Dynamic Weather, Cull Distance & Terrain-Follow (6 new)
+            "import_heightmap_terrain" -> {
+                val name = strArg(0, "name", "Heightmap_Terrain")
+                val pathVal = kw["image_path"] ?: kw["path"] ?: pos.getOrNull(1)
+                cmd.put("name", name)
+                    .put("image_path", if (pathVal != null) formatPythonValue(pathVal) else "")
+                    .put("size", numArg(2, "size", 30.0))
+                    .put("height", numArg(3, "height", 8.0))
+                retVal = name
+            }
+            "carve_terrain_path" -> {
+                val tVal = kw["terrain_name"] ?: kw["name"] ?: pos.getOrNull(0)
+                val vsVal = kw["valley_smooth"] ?: kw["valleySmooth"] ?: pos.getOrNull(3)
+                cmd.put("terrain_name", if (tVal != null) formatPythonValue(tVal) else "")
+                    .put("width", numArg(1, "width", 3.0))
+                    .put("depth", numArg(2, "depth", 1.2))
+                    .put("valley_smooth", if (vsVal != null) toDouble(vsVal, lineNo) else 0.45)
+                    .put("seed", intArg(4, "seed", 7L))
+            }
+            "scatter_on_terrain" -> {
+                val tVal = kw["terrain_name"] ?: kw["terrain"] ?: pos.getOrNull(0)
+                val sVal = kw["source_name"] ?: kw["source"] ?: pos.getOrNull(1)
+                val minH = kw["min_height"] ?: kw["minHeight"] ?: pos.getOrNull(3)
+                val maxH = kw["max_height"] ?: kw["maxHeight"] ?: pos.getOrNull(4)
+                val maxSlope = kw["max_slope_deg"] ?: kw["maxSlopeDeg"] ?: pos.getOrNull(5)
+                val minS = kw["min_scale"] ?: kw["minScale"] ?: pos.getOrNull(6)
+                val maxS = kw["max_scale"] ?: kw["maxScale"] ?: pos.getOrNull(7)
+                val layerVal = kw["layer_name"] ?: kw["layer"]
+                cmd.put("terrain_name", if (tVal != null) formatPythonValue(tVal) else "")
+                    .put("source_name", if (sVal != null) formatPythonValue(sVal) else "")
+                    .put("count", intArg(2, "count", 60L))
+                    .put("min_height", if (minH != null) toDouble(minH, lineNo) else 0.05)
+                    .put("max_height", if (maxH != null) toDouble(maxH, lineNo) else 0.65)
+                    .put("max_slope_deg", if (maxSlope != null) toDouble(maxSlope, lineNo) else 28.0)
+                    .put("min_scale", if (minS != null) toDouble(minS, lineNo) else 0.8)
+                    .put("max_scale", if (maxS != null) toDouble(maxS, lineNo) else 1.35)
+                    .put("seed", intArg(8, "seed", 42L))
+                    .put("layer_name", if (layerVal != null) formatPythonValue(layerVal) else "Scatter")
+            }
+            "set_weather_preset" -> {
+                cmd.put("preset", strArg(0, "preset", "SNOWY_ALPS"))
+                    .put("intensity", numArg(1, "intensity", 0.8))
+            }
+            "set_cull_distance" -> {
+                val layerVal = kw["layer_name"] ?: kw["name"] ?: pos.getOrNull(0)
+                val distVal = kw["max_distance"] ?: kw["distance"] ?: pos.getOrNull(1)
+                cmd.put("layer_name", if (layerVal != null) formatPythonValue(layerVal) else "Scatter")
+                    .put("max_distance", if (distVal != null) toDouble(distVal, lineNo) else 45.0)
+            }
+            "animate_terrain_follow" -> {
+                val objVal = kw["object_name"] ?: kw["name"] ?: pos.getOrNull(0)
+                val tVal = kw["terrain_name"] ?: kw["terrain"] ?: pos.getOrNull(1)
+                val sx = kw["start_x"] ?: pos.getOrNull(2)
+                val sz = kw["start_z"] ?: pos.getOrNull(3)
+                val ex = kw["end_x"] ?: pos.getOrNull(4)
+                val ez = kw["end_z"] ?: pos.getOrNull(5)
+                val sf = kw["start_frame"] ?: pos.getOrNull(6)
+                val ef = kw["end_frame"] ?: pos.getOrNull(7)
+                val al = kw["align_slope"] ?: pos.getOrNull(8)
+                cmd.put("object_name", if (objVal != null) formatPythonValue(objVal) else "")
+                    .put("terrain_name", if (tVal != null) formatPythonValue(tVal) else "")
+                    .put("start_x", if (sx != null) toDouble(sx, lineNo) else -8.0)
+                    .put("start_z", if (sz != null) toDouble(sz, lineNo) else -8.0)
+                    .put("end_x", if (ex != null) toDouble(ex, lineNo) else 8.0)
+                    .put("end_z", if (ez != null) toDouble(ez, lineNo) else 8.0)
+                    .put("start_frame", if (sf != null) toLong(sf, lineNo) else 0L)
+                    .put("end_frame", if (ef != null) toLong(ef, lineNo) else 90L)
+                    .put("align_slope", if (al != null) toBool(al) else true)
             }
             else -> throw ScriptAbortException("AttributeError at line $lineNo: module 'dpy' has no function '$op'")
         }

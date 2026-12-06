@@ -2,7 +2,10 @@ package com.example.data
 
 import com.example.engine.audio.LipSyncFrame
 import com.example.engine.audio.LipSyncViseme
+import com.example.engine.model.AmbientParticleData
+import com.example.engine.model.AmbientParticlePreset
 import com.example.engine.model.AnimationClipTrack
+import com.example.engine.model.AspectRatioPreset
 import com.example.engine.model.AudioTrackData
 import com.example.engine.model.BackdropPreset
 import com.example.engine.model.BoneNode
@@ -11,11 +14,18 @@ import com.example.engine.model.CameraData
 import com.example.engine.model.CameraPreset
 import com.example.engine.model.CameraShakePreset
 import com.example.engine.model.ChromaKeyMode
+import com.example.engine.model.CloudClusterConfig
 import com.example.engine.model.CullMode
+import com.example.engine.model.EasingCurve
 import com.example.engine.model.InterpolationType
 import com.example.engine.model.Keyframe
 import com.example.engine.model.KeyframeProperty
+import com.example.engine.model.LandscapeConfig
+import com.example.engine.model.LandscapeNoiseType
+import com.example.engine.model.LandscapePreset
+import com.example.engine.model.LightBeamData
 import com.example.engine.model.LightData
+import com.example.engine.model.LightMasks
 import com.example.engine.model.LightType
 import com.example.engine.model.MaterialData
 import com.example.engine.model.MediaPlaneData
@@ -26,6 +36,7 @@ import com.example.engine.model.PhysicsBodyType
 import com.example.engine.physics.ClothPreset
 import com.example.engine.physics.ClothSimConfig
 import com.example.engine.model.PrimitiveKind
+import com.example.engine.model.ProceduralMotionConfig
 import com.example.engine.model.SceneDocument
 import com.example.engine.model.SceneNode
 import com.example.engine.model.SkeletonData
@@ -60,6 +71,16 @@ object SceneSerializer {
                 put("bloomStrength", safeDouble(doc.skyConfig.bloomStrength, 0.14))
                 put("exposure", safeDouble(doc.skyConfig.exposure, 1.0))
                 put("greenScreenEnabled", doc.skyConfig.greenScreenEnabled)
+                if (doc.skyConfig.skyPanoramaPath != null) put("skyPanoramaPath", doc.skyConfig.skyPanoramaPath)
+                put("skyPanoramaRotationDeg", safeDouble(doc.skyConfig.skyPanoramaRotationDeg, 0.0))
+                put("skyPanoramaExposure", safeDouble(doc.skyConfig.skyPanoramaExposure, 1.0))
+                put("heightFogDensity", safeDouble(doc.skyConfig.heightFogDensity, 0.0))
+                put("heightFogHeight", safeDouble(doc.skyConfig.heightFogHeight, 4.0))
+                put("heightFogColor", doc.skyConfig.heightFogColor)
+                put("cloudDensity", safeDouble(doc.skyConfig.cloudDensity, 0.35))
+                put("bloomIntensity", safeDouble(doc.skyConfig.bloomIntensity, 0.0))
+                if (doc.skyConfig.activeWeatherPreset != null) put("activeWeatherPreset", doc.skyConfig.activeWeatherPreset)
+                put("weatherIntensity", safeDouble(doc.skyConfig.weatherIntensity, 0.75))
             })
             doc.audioTrack?.let { audio ->
                 put("audioTrack", JSONObject().apply {
@@ -94,6 +115,10 @@ object SceneSerializer {
             put("ambientColor", doc.ambientColor)
             put("ambientIntensity", safeDouble(doc.ambientIntensity, 0.35))
             put("updatedAt", doc.updatedAt)
+            if (doc.hiddenLayers.isNotEmpty()) {
+                put("hiddenLayers", JSONArray(doc.hiddenLayers.toList()))
+            }
+            put("aspectRatioPreset", doc.aspectRatioPreset.name)
             put("viewportCamera", JSONObject().apply {
                 put("target", vec3ToJson(doc.viewportCamera.target))
                 put("yawDeg", safeDouble(doc.viewportCamera.yawDeg, 32.0))
@@ -126,6 +151,7 @@ object SceneSerializer {
                             put("floatValue", safeDouble(kf.floatValue, 45.0))
                             put("boolValue", kf.boolValue)
                             put("interpolation", kf.interpolation.name)
+                            if (kf.easing != null) put("easing", kf.easing.name)
                         })
                     }
                 })
@@ -176,10 +202,23 @@ object SceneSerializer {
         } else ViewportCameraState()
 
         val nodes = mutableListOf<SceneNode>()
+        val sharedMeshes = LinkedHashMap<String, MeshData>()
         val nodesArr = root.optJSONArray("nodes")
         if (nodesArr != null) {
             for (i in 0 until nodesArr.length()) {
-                nodes += deserializeNode(nodesArr.getJSONObject(i))
+                val parsed = deserializeNode(nodesArr.getJSONObject(i))
+                val sid = parsed.sharedMeshId
+                if (sid != null) {
+                    val canonical = sharedMeshes[sid]
+                    if (canonical != null) {
+                        nodes += parsed.copy(mesh = canonical)
+                    } else {
+                        parsed.mesh?.let { sharedMeshes[sid] = it }
+                        nodes += parsed
+                    }
+                } else {
+                    nodes += parsed
+                }
             }
         }
 
@@ -206,7 +245,10 @@ object SceneSerializer {
                         vec3Value = jsonToVec3(o.optJSONArray("vec3Value"), Vec3.ZERO),
                         floatValue = o.optDouble("floatValue", 45.0).toFloat(),
                         boolValue = o.optBoolean("boolValue", true),
-                        interpolation = runCatching { InterpolationType.valueOf(o.optString("interpolation")) }.getOrDefault(InterpolationType.EASE_IN_OUT)
+                        interpolation = runCatching { InterpolationType.valueOf(o.optString("interpolation")) }.getOrDefault(InterpolationType.EASE_IN_OUT),
+                        easing = optNullableString(o, "easing")?.let { raw ->
+                            runCatching { EasingCurve.valueOf(raw) }.getOrNull()
+                        }
                     )
                 }
             }
@@ -280,7 +322,17 @@ object SceneSerializer {
                 fogOpacity = skyObj.optDouble("fogOpacity", preset.fogOpacity.toDouble()).toFloat(),
                 bloomStrength = skyObj.optDouble("bloomStrength", 0.14).toFloat(),
                 exposure = skyObj.optDouble("exposure", 1.0).toFloat(),
-                greenScreenEnabled = skyObj.optBoolean("greenScreenEnabled", false)
+                greenScreenEnabled = skyObj.optBoolean("greenScreenEnabled", false),
+                skyPanoramaPath = optNullableString(skyObj, "skyPanoramaPath"),
+                skyPanoramaRotationDeg = skyObj.optDouble("skyPanoramaRotationDeg", 0.0).toFloat(),
+                skyPanoramaExposure = skyObj.optDouble("skyPanoramaExposure", 1.0).toFloat().coerceIn(0.1f, 4.0f),
+                heightFogDensity = skyObj.optDouble("heightFogDensity", 0.0).toFloat().coerceIn(0f, 1f),
+                heightFogHeight = skyObj.optDouble("heightFogHeight", 4.0).toFloat().coerceIn(0.5f, 30f),
+                heightFogColor = skyObj.optLong("heightFogColor", 0xFFB8C9DC),
+                cloudDensity = skyObj.optDouble("cloudDensity", 0.35).toFloat().coerceIn(0f, 1f),
+                bloomIntensity = skyObj.optDouble("bloomIntensity", 0.0).toFloat().coerceIn(0f, 1f),
+                activeWeatherPreset = optNullableString(skyObj, "activeWeatherPreset"),
+                weatherIntensity = skyObj.optDouble("weatherIntensity", 0.75).toFloat().coerceIn(0f, 1f)
             )
         } else SkyEnvironmentConfig()
 
@@ -327,6 +379,17 @@ object SceneSerializer {
             )
         } else null
 
+        val hiddenLayers = mutableSetOf<String>()
+        root.optJSONArray("hiddenLayers")?.let { arr ->
+            for (i in 0 until arr.length()) {
+                val l = arr.optString(i)
+                if (l.isNotEmpty()) hiddenLayers.add(l)
+            }
+        }
+        val aspectRatioPreset = runCatching {
+            AspectRatioPreset.valueOf(root.optString("aspectRatioPreset", AspectRatioPreset.RATIO_16_9.name))
+        }.getOrDefault(AspectRatioPreset.RATIO_16_9)
+
         return SceneDocument(
             projectId = root.optString("projectId"),
             projectName = root.optString("projectName", "Untitled Scene"),
@@ -338,7 +401,9 @@ object SceneSerializer {
             audioTrack = audioTrack,
             ambientColor = root.optLong("ambientColor", 0xFF1A2035),
             ambientIntensity = root.optDouble("ambientIntensity", 0.35).toFloat(),
-            updatedAt = root.optLong("updatedAt", System.currentTimeMillis())
+            updatedAt = root.optLong("updatedAt", System.currentTimeMillis()),
+            hiddenLayers = hiddenLayers,
+            aspectRatioPreset = aspectRatioPreset
         )
     }
 
@@ -353,6 +418,10 @@ object SceneSerializer {
         put("locked", node.locked)
         put("categoryTag", node.categoryTag)
         if (node.sourceFormat != null) put("sourceFormat", node.sourceFormat)
+        if (node.layerName != "Default") put("layerName", node.layerName)
+        if (node.sharedMeshId != null) put("sharedMeshId", node.sharedMeshId)
+        put("castShadow", node.castShadow)
+        put("lightMask", node.lightMask)
         if (node.pivotOffset != Vec3.ZERO) put("pivotOffset", vec3ToJson(node.pivotOffset))
         put("transform", JSONObject().apply {
             put("position", vec3ToJson(node.transform.position))
@@ -381,6 +450,7 @@ object SceneSerializer {
             put("cullMode", node.material.cullMode.name)
             put("unlit", node.material.unlit)
             put("smoothnessAngle", safeDouble(node.material.smoothnessAngle, 50.0))
+            put("wetness", safeDouble(node.material.wetness, 0.0))
         })
         node.mesh?.let { m ->
             put("mesh", JSONObject().apply {
@@ -419,6 +489,7 @@ object SceneSerializer {
                 put("castShadows", l.castShadows)
                 put("spotInnerDeg", safeDouble(l.spotInnerDeg, 22.0))
                 put("spotOuterDeg", safeDouble(l.spotOuterDeg, 38.0))
+                put("lightMask", l.lightMask)
             })
         }
         node.camera?.let { c ->
@@ -481,6 +552,75 @@ object SceneSerializer {
                 put("rows", cl.rows)
             })
         }
+        node.landscapeConfig?.let { lc ->
+            put("landscapeConfig", JSONObject().apply {
+                put("preset", lc.preset.name)
+                put("noiseType", lc.noiseType.name)
+                put("gridSize", lc.gridSize)
+                put("size", safeDouble(lc.size, 24.0))
+                put("heightScale", safeDouble(lc.heightScale, 6.0))
+                put("seed", lc.seed)
+                put("seaLevel", safeDouble(lc.seaLevel, 0.0))
+                put("edgeFalloff", safeDouble(lc.edgeFalloff, 0.25))
+                put("erosion", safeDouble(lc.erosion, 0.35))
+                put("snowLine", safeDouble(lc.snowLine, 0.72))
+                put("cliffSlope", safeDouble(lc.cliffSlope, 0.68))
+                if (lc.heightmapPath != null) put("heightmapPath", lc.heightmapPath)
+                put("valleySmooth", safeDouble(lc.valleySmooth, 0.0))
+                put("pathWidth", safeDouble(lc.pathWidth, 3.0))
+                put("pathDepth", safeDouble(lc.pathDepth, 0.0))
+                put("pathSeed", lc.pathSeed)
+            })
+        }
+        node.cloudConfig?.let { cc ->
+            put("cloudConfig", JSONObject().apply {
+                put("puffs", cc.puffs)
+                put("scale", safeDouble(cc.scale, 4.0))
+                put("roughness", safeDouble(cc.roughness, 0.45))
+                put("storminess", safeDouble(cc.storminess, 0.4))
+                put("seed", cc.seed)
+            })
+        }
+        node.lightBeam?.let { lb ->
+            put("lightBeam", JSONObject().apply {
+                put("length", safeDouble(lb.length, 12.0))
+                put("radius", safeDouble(lb.radius, 2.5))
+                put("color", lb.color)
+                put("intensity", safeDouble(lb.intensity, 0.55))
+                put("softness", safeDouble(lb.softness, 1.6))
+            })
+        }
+        node.ambientParticles?.let { ap ->
+            put("ambientParticles", JSONObject().apply {
+                put("preset", ap.preset.name)
+                put("count", ap.count)
+                put("area", safeDouble(ap.area, 12.0))
+                put("speed", safeDouble(ap.speed, 1.0))
+                put("seed", ap.seed)
+                put("color", ap.color)
+            })
+        }
+        if (node.proceduralMotion.isAnyEnabled) {
+            val pm = node.proceduralMotion
+            put("proceduralMotion", JSONObject().apply {
+                put("swayEnabled", pm.swayEnabled)
+                put("swayAxis", pm.swayAxis)
+                put("swayAmplitudeDeg", safeDouble(pm.swayAmplitudeDeg, 6.0))
+                put("swaySpeed", safeDouble(pm.swaySpeed, 1.5))
+                put("swayPhase", safeDouble(pm.swayPhase, 0.0))
+                put("spinEnabled", pm.spinEnabled)
+                put("spinAxis", pm.spinAxis)
+                put("spinDegPerSec", safeDouble(pm.spinDegPerSec, 45.0))
+                put("flickerEnabled", pm.flickerEnabled)
+                put("flickerMinIntensity", safeDouble(pm.flickerMinIntensity, 0.6))
+                put("flickerMaxIntensity", safeDouble(pm.flickerMaxIntensity, 1.2))
+                put("flickerSpeed", safeDouble(pm.flickerSpeed, 6.0))
+                put("flickerSeed", pm.flickerSeed)
+            })
+        }
+        if (node.cullDistance > 0f) {
+            put("cullDistance", safeDouble(node.cullDistance, 0.0))
+        }
     }
 
     fun deserializeNode(o: JSONObject): SceneNode {
@@ -516,7 +656,8 @@ object SceneSerializer {
                 pixelBlend = matObj.optBoolean("pixelBlend", true),
                 cullMode = runCatching { CullMode.valueOf(matObj.optString("cullMode", "AUTO")) }.getOrDefault(CullMode.AUTO),
                 unlit = matObj.optBoolean("unlit", false),
-                smoothnessAngle = matObj.optDouble("smoothnessAngle", 50.0).toFloat()
+                smoothnessAngle = matObj.optDouble("smoothnessAngle", 50.0).toFloat(),
+                wetness = matObj.optDouble("wetness", 0.0).toFloat().coerceIn(0f, 1f)
             )
         } else MaterialData()
 
@@ -563,7 +704,8 @@ object SceneSerializer {
                 range = lightObj.optDouble("range", 16.0).toFloat(),
                 castShadows = lightObj.optBoolean("castShadows", true),
                 spotInnerDeg = lightObj.optDouble("spotInnerDeg", 22.0).toFloat(),
-                spotOuterDeg = lightObj.optDouble("spotOuterDeg", 38.0).toFloat()
+                spotOuterDeg = lightObj.optDouble("spotOuterDeg", 38.0).toFloat(),
+                lightMask = lightObj.optInt("lightMask", LightMasks.ALL)
             )
         } else null
 
@@ -639,6 +781,84 @@ object SceneSerializer {
             )
         } else null
 
+        val landObj = o.optJSONObject("landscapeConfig")
+        val landscapeConfig = if (landObj != null) {
+            LandscapeConfig(
+                preset = runCatching { LandscapePreset.valueOf(landObj.optString("preset", "ALPINE")) }.getOrDefault(LandscapePreset.ALPINE),
+                noiseType = runCatching { LandscapeNoiseType.valueOf(landObj.optString("noiseType", "RIDGED")) }.getOrDefault(LandscapeNoiseType.RIDGED),
+                gridSize = landObj.optInt("gridSize", 40).coerceIn(16, 64),
+                size = landObj.optDouble("size", 24.0).toFloat().coerceIn(6f, 80f),
+                heightScale = landObj.optDouble("heightScale", 6.0).toFloat().coerceIn(0.5f, 30f),
+                seed = landObj.optInt("seed", 42),
+                seaLevel = landObj.optDouble("seaLevel", 0.0).toFloat(),
+                edgeFalloff = landObj.optDouble("edgeFalloff", 0.25).toFloat().coerceIn(0f, 1f),
+                erosion = landObj.optDouble("erosion", 0.35).toFloat().coerceIn(0f, 1f),
+                snowLine = landObj.optDouble("snowLine", 0.72).toFloat().coerceIn(0.2f, 0.98f),
+                cliffSlope = landObj.optDouble("cliffSlope", 0.68).toFloat().coerceIn(0.25f, 0.96f),
+                heightmapPath = optNullableString(landObj, "heightmapPath"),
+                valleySmooth = landObj.optDouble("valleySmooth", 0.0).toFloat().coerceIn(0f, 1f),
+                pathWidth = landObj.optDouble("pathWidth", 3.0).toFloat().coerceIn(0.4f, 20f),
+                pathDepth = landObj.optDouble("pathDepth", 0.0).toFloat().coerceIn(0f, 12f),
+                pathSeed = landObj.optInt("pathSeed", 7)
+            )
+        } else null
+
+        val cloudObj = o.optJSONObject("cloudConfig")
+        val cloudConfig = if (cloudObj != null) {
+            CloudClusterConfig(
+                puffs = cloudObj.optInt("puffs", 10).coerceIn(5, 18),
+                scale = cloudObj.optDouble("scale", 4.0).toFloat().coerceIn(1f, 20f),
+                roughness = cloudObj.optDouble("roughness", 0.45).toFloat().coerceIn(0f, 1f),
+                storminess = cloudObj.optDouble("storminess", 0.4).toFloat().coerceIn(0f, 1f),
+                seed = cloudObj.optInt("seed", 7)
+            )
+        } else null
+
+        val beamObj = o.optJSONObject("lightBeam")
+        val lightBeam = if (beamObj != null) {
+            LightBeamData(
+                length = beamObj.optDouble("length", 12.0).toFloat().coerceIn(1f, 60f),
+                radius = beamObj.optDouble("radius", 2.5).toFloat().coerceIn(0.3f, 20f),
+                color = beamObj.optLong("color", 0xFFFFE8B0),
+                intensity = beamObj.optDouble("intensity", 0.55).toFloat().coerceIn(0f, 2.5f),
+                softness = beamObj.optDouble("softness", 1.6).toFloat().coerceIn(0.35f, 5f)
+            )
+        } else null
+
+        val partObj = o.optJSONObject("ambientParticles")
+        val ambientParticles = if (partObj != null) {
+            val preset = runCatching {
+                AmbientParticlePreset.valueOf(partObj.optString("preset", "DUST"))
+            }.getOrDefault(AmbientParticlePreset.DUST)
+            AmbientParticleData(
+                preset = preset,
+                count = partObj.optInt("count", 80).coerceIn(1, 250),
+                area = partObj.optDouble("area", 12.0).toFloat().coerceIn(2f, 60f),
+                speed = partObj.optDouble("speed", 1.0).toFloat().coerceIn(0.05f, 5f),
+                seed = partObj.optInt("seed", 11),
+                color = partObj.optLong("color", preset.defaultColorHex)
+            )
+        } else null
+
+        val pmObj = o.optJSONObject("proceduralMotion")
+        val proceduralMotion = if (pmObj != null) {
+            ProceduralMotionConfig(
+                swayEnabled = pmObj.optBoolean("swayEnabled", false),
+                swayAxis = pmObj.optString("swayAxis", "Z"),
+                swayAmplitudeDeg = pmObj.optDouble("swayAmplitudeDeg", 6.0).toFloat(),
+                swaySpeed = pmObj.optDouble("swaySpeed", 1.5).toFloat(),
+                swayPhase = pmObj.optDouble("swayPhase", 0.0).toFloat(),
+                spinEnabled = pmObj.optBoolean("spinEnabled", false),
+                spinAxis = pmObj.optString("spinAxis", "Y"),
+                spinDegPerSec = pmObj.optDouble("spinDegPerSec", 45.0).toFloat(),
+                flickerEnabled = pmObj.optBoolean("flickerEnabled", false),
+                flickerMinIntensity = pmObj.optDouble("flickerMinIntensity", 0.6).toFloat(),
+                flickerMaxIntensity = pmObj.optDouble("flickerMaxIntensity", 1.2).toFloat(),
+                flickerSpeed = pmObj.optDouble("flickerSpeed", 6.0).toFloat(),
+                flickerSeed = pmObj.optInt("flickerSeed", 3)
+            )
+        } else ProceduralMotionConfig()
+
         return SceneNode(
             id = o.optString("id"),
             parentId = optNullableString(o, "parentId"),
@@ -660,7 +880,17 @@ object SceneSerializer {
             physics = physics,
             cloth = cloth,
             categoryTag = o.optString("categoryTag", "CUSTOM"),
-            sourceFormat = optNullableString(o, "sourceFormat")
+            sourceFormat = optNullableString(o, "sourceFormat"),
+            layerName = o.optString("layerName", "Default").ifBlank { "Default" },
+            sharedMeshId = optNullableString(o, "sharedMeshId"),
+            castShadow = o.optBoolean("castShadow", true),
+            lightMask = o.optInt("lightMask", LightMasks.ALL),
+            landscapeConfig = landscapeConfig,
+            cloudConfig = cloudConfig,
+            lightBeam = lightBeam,
+            ambientParticles = ambientParticles,
+            proceduralMotion = proceduralMotion,
+            cullDistance = o.optDouble("cullDistance", 0.0).toFloat().coerceAtLeast(0f)
         )
     }
 
