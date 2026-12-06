@@ -123,7 +123,7 @@ fun AssetBrowserScreen(
                 modifier = Modifier.size(42.dp)
             ) {
                 Box(contentAlignment = Alignment.Center) {
-                    Icon(Icons.AutoMirrored.Rounded.HelpOutline, contentDescription = "Blender Guide", tint = StudioCyan, modifier = Modifier.size(18.dp))
+                    Icon(Icons.AutoMirrored.Rounded.HelpOutline, contentDescription = "3D Import Guide", tint = StudioCyan, modifier = Modifier.size(18.dp))
                 }
             }
         }

@@ -21,6 +21,7 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.displayCutoutPadding
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -68,6 +69,9 @@ import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import androidx.core.content.FileProvider
 import androidx.core.content.IntentCompat
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
@@ -206,6 +210,17 @@ class MainActivity : ComponentActivity() {
                     OrientationPreference.AUTO -> ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
                     OrientationPreference.LANDSCAPE -> ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
                     OrientationPreference.PORTRAIT -> ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+                }
+            }
+
+            LaunchedEffect(settings.hideStatusBar) {
+                val controller = WindowCompat.getInsetsController(window, window.decorView)
+                if (settings.hideStatusBar) {
+                    controller.systemBarsBehavior =
+                        WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+                    controller.hide(WindowInsetsCompat.Type.statusBars())
+                } else {
+                    controller.show(WindowInsetsCompat.Type.statusBars())
                 }
             }
 
@@ -367,6 +382,7 @@ private fun DraftRigStudioRoot(
             AppDestination.HUB -> {
                 StudioHubShell(
                     selectedTab = state.hubTab,
+                    hideStatusBar = state.studioSettings.hideStatusBar,
                     onSelectTab = viewModel::selectHubTab,
                     onOpenSettings = { viewModel.setStudioSettingsOpen(true) },
                     snackbarHostState = snackbarHostState
@@ -429,12 +445,16 @@ private fun DraftRigStudioRoot(
                         onPickMediaVfx = launchMediaVfxPicker,
                         onImportAudioTrack = launchAudioPicker
                     )
+                    val snackbarTopMod = if (state.studioSettings.hideStatusBar) {
+                        Modifier.padding(top = 54.dp)
+                    } else {
+                        Modifier.statusBarsPadding().padding(top = 86.dp)
+                    }
                     SnackbarHost(
                         hostState = snackbarHostState,
                         modifier = Modifier
                             .align(Alignment.TopCenter)
-                            .statusBarsPadding()
-                            .padding(top = 86.dp)
+                            .then(snackbarTopMod)
                     )
                 }
             }
@@ -464,6 +484,7 @@ private fun DraftRigStudioRoot(
 @Composable
 private fun StudioHubShell(
     selectedTab: HubTab,
+    hideStatusBar: Boolean,
     onSelectTab: (HubTab) -> Unit,
     onOpenSettings: () -> Unit,
     snackbarHostState: SnackbarHostState,
@@ -483,10 +504,15 @@ private fun StudioHubShell(
             containerColor = CharcoalCanvas,
             snackbarHost = { SnackbarHost(snackbarHostState) },
             topBar = {
+                val topInsetMod = if (hideStatusBar) {
+                    Modifier.displayCutoutPadding()
+                } else {
+                    Modifier.statusBarsPadding()
+                }
                 Surface(
                     color = PanelNearBlack,
                     border = BorderStroke(0.5.dp, HairlineBorder),
-                    modifier = Modifier.fillMaxWidth().statusBarsPadding()
+                    modifier = Modifier.fillMaxWidth().then(topInsetMod)
                 ) {
                     Row(
                         modifier = Modifier

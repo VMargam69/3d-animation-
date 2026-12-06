@@ -414,18 +414,18 @@ fun BlenderWorkflowGuideDialog(onDismiss: () -> Unit) {
         titleContentColor = TextPrimary,
         textContentColor = TextSecondary,
         icon = { Icon(Icons.Rounded.Info, contentDescription = null, tint = StudioCyan) },
-        title = { Text("Blender & Multi-Format 3D Pipeline", style = MaterialTheme.typography.titleMedium) },
+        title = { Text("3D Import & Multi-Format Pipeline", style = MaterialTheme.typography.titleMedium) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(
-                    "DraftRig 3D natively imports and exports all major Blender & 3D studio formats 100% offline with automatic mobile LOD optimization:",
+                    "DraftRig 3D natively imports and exports all major desktop & 3D studio formats 100% offline with automatic mobile LOD optimization:",
                     style = MaterialTheme.typography.bodySmall,
                     color = TextSecondary
                 )
                 val steps = listOf(
                     "• Direct Import: .glb, .gltf, .obj (+ .mtl), .fbx (ASCII & Binary), .stl, .ply, .dae (Collada).",
                     "• ZIP Skin Bundles (.fbm.zip / .zip): Auto-extracts mesh + skin textures and binds them to your character.",
-                    "• Native .blend Inspector: Reads Blender DNA headers & mesh blocks; for full rigs/textures, export .glb or .fbx from Blender.",
+                    "• Native .blend Inspector: Reads mesh block headers directly; for full rigs & textures, export .glb or .fbx from your desktop 3D tool.",
                     "• Direct Export: Render MP4 video or export posed 3D scenes to .glb, .obj, .fbx, .stl, .ply, or .dae."
                 )
                 Surface(

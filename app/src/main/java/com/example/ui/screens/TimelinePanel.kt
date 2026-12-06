@@ -235,12 +235,8 @@ fun BottomTimelinePanel(
                             )
                         }
                         Spacer(Modifier.weight(1f))
-                        Text(
-                            text = if (isCompactWidth) ultraCompactFrameBadge else compactFrameBadge,
-                            style = MaterialTheme.typography.labelSmall.copy(fontFamily = MonoFontFamily),
-                            color = StudioCyan,
-                            maxLines = 1,
-                            softWrap = false
+                        TimelineCompactClockBadge(
+                            text = if (isCompactWidth) ultraCompactFrameBadge else compactFrameBadge
                         )
                         // Compact Auto-Key indicator toggle
                         Row(
@@ -545,7 +541,7 @@ fun BottomTimelinePanel(
         } else {
             // EXPANDED STATE: Full multi-track keyframe editor
             Column(modifier = Modifier.fillMaxWidth()) {
-                // 1. Playback & Keyframe Control Strip
+                // 1. Playback & Keyframe Control Strip (horizontally scrollable controls + pinned trailing Collapse button)
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -554,156 +550,152 @@ fun BottomTimelinePanel(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
-                    IconButton(
-                        onClick = { onScrubFrame(0f) },
-                        modifier = Modifier.size(38.dp).testTag("timeline_jump_start")
+                    Row(
+                        modifier = Modifier
+                            .weight(1f)
+                            .horizontalScroll(rememberScrollState())
+                            .testTag("timeline_expanded_controls_scroll_row"),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
-                        Icon(Icons.Rounded.SkipPrevious, contentDescription = "Jump to start", tint = TextSecondary, modifier = Modifier.size(18.dp))
-                    }
-                    if (!hidePlayButton) {
-                        Surface(
-                            onClick = onTogglePlay,
-                            shape = RoundedCornerShape(9.dp),
-                            color = ElectricIndigo,
-                            modifier = Modifier.size(40.dp).testTag("timeline_play_pause_button")
+                        IconButton(
+                            onClick = { onScrubFrame(0f) },
+                            modifier = Modifier.size(38.dp).testTag("timeline_jump_start")
                         ) {
-                            Box(contentAlignment = Alignment.Center) {
-                                Icon(
-                                    imageVector = if (tl.isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-                                    contentDescription = "Play or pause",
-                                    tint = TextPrimary,
-                                    modifier = Modifier.size(20.dp)
-                                )
+                            Icon(Icons.Rounded.SkipPrevious, contentDescription = "Jump to start", tint = TextSecondary, modifier = Modifier.size(18.dp))
+                        }
+                        if (!hidePlayButton) {
+                            Surface(
+                                onClick = onTogglePlay,
+                                shape = RoundedCornerShape(9.dp),
+                                color = ElectricIndigo,
+                                modifier = Modifier.size(40.dp).testTag("timeline_play_pause_button")
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Icon(
+                                        imageVector = if (tl.isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                                        contentDescription = "Play or pause",
+                                        tint = TextPrimary,
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                }
                             }
                         }
-                    }
-                    IconButton(onClick = { onStepFrame(-1) }, modifier = Modifier.size(34.dp)) {
-                        Icon(Icons.Rounded.ChevronLeft, contentDescription = "Previous frame", tint = TextSecondary, modifier = Modifier.size(18.dp))
-                    }
-                    IconButton(onClick = { onStepFrame(1) }, modifier = Modifier.size(34.dp)) {
-                        Icon(Icons.Rounded.ChevronRight, contentDescription = "Next frame", tint = TextSecondary, modifier = Modifier.size(18.dp))
-                    }
-                    IconButton(
-                        onClick = onToggleLoop,
-                        modifier = Modifier.size(36.dp).testTag("timeline_loop_toggle")
-                    ) {
-                        Icon(
-                            Icons.Rounded.Repeat,
-                            contentDescription = "Toggle loop",
-                            tint = if (tl.isLooping) ElectricIndigo else TextMuted,
-                            modifier = Modifier.size(18.dp)
-                        )
-                    }
-
-                    // Tabular Timecode pill
-                    Surface(
-                        color = SurfaceElevated,
-                        shape = RoundedCornerShape(7.dp),
-                        border = BorderStroke(1.dp, HairlineBorder)
-                    ) {
-                        Text(
-                            text = timecode,
-                            style = MaterialTheme.typography.labelSmall.copy(fontFamily = MonoFontFamily),
-                            color = TextPrimary,
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp)
-                        )
-                    }
-
-                    Spacer(Modifier.weight(1f))
-
-                    // Auto-Key record button
-                    IconButton(
-                        onClick = onToggleAutoKey,
-                        modifier = Modifier.size(36.dp).testTag("timeline_autokey_toggle")
-                    ) {
-                        Icon(
-                            Icons.Rounded.FiberManualRecord,
-                            contentDescription = "Toggle auto keyframe",
-                            tint = if (tl.autoKey) DangerRed else TextMuted,
-                            modifier = Modifier.size(17.dp)
-                        )
-                    }
-
-                    // 100+ Full-Body 3D Animations quick trigger
-                    Surface(
-                        onClick = onOpenAnimations,
-                        shape = RoundedCornerShape(8.dp),
-                        color = StudioCyan.copy(alpha = 0.16f),
-                        border = BorderStroke(1.dp, StudioCyan.copy(alpha = 0.72f)),
-                        modifier = Modifier.height(34.dp).testTag("timeline_expanded_animations_button")
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 8.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(3.dp)
+                        IconButton(onClick = { onStepFrame(-1) }, modifier = Modifier.size(34.dp)) {
+                            Icon(Icons.Rounded.ChevronLeft, contentDescription = "Previous frame", tint = TextSecondary, modifier = Modifier.size(18.dp))
+                        }
+                        IconButton(onClick = { onStepFrame(1) }, modifier = Modifier.size(34.dp)) {
+                            Icon(Icons.Rounded.ChevronRight, contentDescription = "Next frame", tint = TextSecondary, modifier = Modifier.size(18.dp))
+                        }
+                        IconButton(
+                            onClick = onToggleLoop,
+                            modifier = Modifier.size(36.dp).testTag("timeline_loop_toggle")
                         ) {
-                            Icon(Icons.Rounded.Animation, contentDescription = "Full-Body Animations", tint = StudioCyan, modifier = Modifier.size(15.dp))
-                            Text("Animations", style = MaterialTheme.typography.labelSmall, color = TextPrimary, maxLines = 1, softWrap = false)
+                            Icon(
+                                Icons.Rounded.Repeat,
+                                contentDescription = "Toggle loop",
+                                tint = if (tl.isLooping) ElectricIndigo else TextMuted,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+
+                        // Isolated Tabular Timecode pill
+                        TimelineTimecodePill(timecode = timecode)
+
+                        // Auto-Key record button
+                        IconButton(
+                            onClick = onToggleAutoKey,
+                            modifier = Modifier.size(36.dp).testTag("timeline_autokey_toggle")
+                        ) {
+                            Icon(
+                                Icons.Rounded.FiberManualRecord,
+                                contentDescription = "Toggle auto keyframe",
+                                tint = if (tl.autoKey) DangerRed else TextMuted,
+                                modifier = Modifier.size(17.dp)
+                            )
+                        }
+
+                        // 100+ Full-Body 3D Animations quick trigger
+                        Surface(
+                            onClick = onOpenAnimations,
+                            shape = RoundedCornerShape(8.dp),
+                            color = StudioCyan.copy(alpha = 0.16f),
+                            border = BorderStroke(1.dp, StudioCyan.copy(alpha = 0.72f)),
+                            modifier = Modifier.height(34.dp).testTag("timeline_expanded_animations_button")
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(3.dp)
+                            ) {
+                                Icon(Icons.Rounded.Animation, contentDescription = "Full-Body Animations", tint = StudioCyan, modifier = Modifier.size(15.dp))
+                                Text("Animations", style = MaterialTheme.typography.labelSmall, color = TextPrimary, maxLines = 1, softWrap = false)
+                            }
+                        }
+
+                        // Modular Action Control quick trigger
+                        Surface(
+                            onClick = onOpenControl,
+                            shape = RoundedCornerShape(8.dp),
+                            color = ElectricIndigo.copy(alpha = 0.25f),
+                            border = BorderStroke(1.dp, StudioCyan.copy(alpha = 0.65f)),
+                            modifier = Modifier.height(34.dp).testTag("timeline_expanded_control_button")
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(3.dp)
+                            ) {
+                                Icon(Icons.Rounded.FaceRetouchingNatural, contentDescription = "Character Control", tint = StudioCyan, modifier = Modifier.size(15.dp))
+                                Text("Control", style = MaterialTheme.typography.labelSmall, color = TextPrimary, maxLines = 1, softWrap = false)
+                            }
+                        }
+
+                        // Pose Library quick trigger
+                        Surface(
+                            onClick = onOpenPoseLibrary,
+                            shape = RoundedCornerShape(8.dp),
+                            color = ElectricIndigo.copy(alpha = 0.2f),
+                            border = BorderStroke(1.dp, ElectricIndigo.copy(alpha = 0.6f)),
+                            modifier = Modifier.height(34.dp).testTag("timeline_pose_library_button")
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(3.dp)
+                            ) {
+                                Icon(Icons.Rounded.AccessibilityNew, contentDescription = "Pose Library", tint = StudioCyan, modifier = Modifier.size(15.dp))
+                                Text("Poses", style = MaterialTheme.typography.labelSmall, color = TextPrimary, maxLines = 1, softWrap = false)
+                            }
+                        }
+
+                        // Insert Keyframe button
+                        Surface(
+                            onClick = onInsertKeyframe,
+                            shape = RoundedCornerShape(8.dp),
+                            color = KeyframeAmber.copy(alpha = 0.18f),
+                            border = BorderStroke(1.dp, KeyframeAmber),
+                            modifier = Modifier.height(34.dp).testTag("timeline_add_keyframe_button")
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(2.dp)
+                            ) {
+                                Icon(Icons.Rounded.Add, contentDescription = "Add Keyframe", tint = KeyframeAmber, modifier = Modifier.size(15.dp))
+                                Text("Key", style = MaterialTheme.typography.labelSmall, color = KeyframeAmber, maxLines = 1, softWrap = false)
+                            }
+                        }
+
+                        IconButton(onClick = { onZoomTimeline(0.8f) }, modifier = Modifier.size(32.dp)) {
+                            Icon(Icons.Rounded.ZoomOut, contentDescription = "Zoom out timeline", tint = TextSecondary, modifier = Modifier.size(17.dp))
+                        }
+                        IconButton(onClick = { onZoomTimeline(1.25f) }, modifier = Modifier.size(32.dp)) {
+                            Icon(Icons.Rounded.ZoomIn, contentDescription = "Zoom in timeline", tint = TextSecondary, modifier = Modifier.size(17.dp))
                         }
                     }
 
-                    // Modular Action Control quick trigger
-                    Surface(
-                        onClick = onOpenControl,
-                        shape = RoundedCornerShape(8.dp),
-                        color = ElectricIndigo.copy(alpha = 0.25f),
-                        border = BorderStroke(1.dp, StudioCyan.copy(alpha = 0.65f)),
-                        modifier = Modifier.height(34.dp).testTag("timeline_expanded_control_button")
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 8.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(3.dp)
-                        ) {
-                            Icon(Icons.Rounded.FaceRetouchingNatural, contentDescription = "Character Control", tint = StudioCyan, modifier = Modifier.size(15.dp))
-                            Text("Control", style = MaterialTheme.typography.labelSmall, color = TextPrimary, maxLines = 1, softWrap = false)
-                        }
-                    }
-
-                    // Pose Library quick trigger
-                    Surface(
-                        onClick = onOpenPoseLibrary,
-                        shape = RoundedCornerShape(8.dp),
-                        color = ElectricIndigo.copy(alpha = 0.2f),
-                        border = BorderStroke(1.dp, ElectricIndigo.copy(alpha = 0.6f)),
-                        modifier = Modifier.height(34.dp).testTag("timeline_pose_library_button")
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 8.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(3.dp)
-                        ) {
-                            Icon(Icons.Rounded.AccessibilityNew, contentDescription = "Pose Library", tint = StudioCyan, modifier = Modifier.size(15.dp))
-                            Text("Poses", style = MaterialTheme.typography.labelSmall, color = TextPrimary)
-                        }
-                    }
-
-                    // Insert Keyframe button
-                    Surface(
-                        onClick = onInsertKeyframe,
-                        shape = RoundedCornerShape(8.dp),
-                        color = KeyframeAmber.copy(alpha = 0.18f),
-                        border = BorderStroke(1.dp, KeyframeAmber),
-                        modifier = Modifier.height(34.dp).testTag("timeline_add_keyframe_button")
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 8.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(2.dp)
-                        ) {
-                            Icon(Icons.Rounded.Add, contentDescription = "Add Keyframe", tint = KeyframeAmber, modifier = Modifier.size(15.dp))
-                            Text("Key", style = MaterialTheme.typography.labelSmall, color = KeyframeAmber)
-                        }
-                    }
-
-                    IconButton(onClick = { onZoomTimeline(0.8f) }, modifier = Modifier.size(32.dp)) {
-                        Icon(Icons.Rounded.ZoomOut, contentDescription = "Zoom out timeline", tint = TextSecondary, modifier = Modifier.size(17.dp))
-                    }
-                    IconButton(onClick = { onZoomTimeline(1.25f) }, modifier = Modifier.size(32.dp)) {
-                        Icon(Icons.Rounded.ZoomIn, contentDescription = "Zoom in timeline", tint = TextSecondary, modifier = Modifier.size(17.dp))
-                    }
-
-                    // Collapse button
+                    // Pinned trailing Collapse button — always reachable in Portrait & Landscape
                     Surface(
                         onClick = { isExpanded = false },
                         shape = RoundedCornerShape(8.dp),
@@ -1192,3 +1184,33 @@ private fun TimelineTrackRow(
         }
     }
 }
+
+@Composable
+private fun TimelineCompactClockBadge(text: String) {
+    Text(
+        text = text,
+        style = MaterialTheme.typography.labelSmall.copy(fontFamily = MonoFontFamily),
+        color = StudioCyan,
+        maxLines = 1,
+        softWrap = false
+    )
+}
+
+@Composable
+private fun TimelineTimecodePill(timecode: String) {
+    Surface(
+        color = SurfaceElevated,
+        shape = RoundedCornerShape(7.dp),
+        border = BorderStroke(1.dp, HairlineBorder)
+    ) {
+        Text(
+            text = timecode,
+            style = MaterialTheme.typography.labelSmall.copy(fontFamily = MonoFontFamily),
+            color = TextPrimary,
+            maxLines = 1,
+            softWrap = false,
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp)
+        )
+    }
+}
+

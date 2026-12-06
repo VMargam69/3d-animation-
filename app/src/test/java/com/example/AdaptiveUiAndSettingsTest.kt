@@ -24,6 +24,17 @@ import java.io.File
 class AdaptiveUiAndSettingsTest {
 
     @Test
+    fun studioSettingsDefaultStateMatchesProStudioPerformanceAndImmersiveDefaults() {
+        val defaults = StudioSettingsState()
+        assertEquals(UiScalePreset.NORMAL, defaults.uiScale)
+        assertEquals(0.86f, UiScalePreset.COMPACT.scale, 0.0001f)
+        assertEquals(OrientationPreference.AUTO, defaults.orientation)
+        assertEquals(RailStyle.ICONS_AND_LABELS, defaults.railStyle)
+        assertEquals(PanelStyle.SOLID, defaults.panelStyle)
+        assertTrue("Immersive fullscreen status bar hiding must default to true", defaults.hideStatusBar)
+    }
+
+    @Test
     fun studioSettingsRepositoryPersistsAndReloadsAllPreferences() {
         val app = ApplicationProvider.getApplicationContext<Application>()
         val repo = StudioSettingsRepository(app)
@@ -32,16 +43,18 @@ class AdaptiveUiAndSettingsTest {
             uiScale = UiScalePreset.COMPACT,
             orientation = OrientationPreference.LANDSCAPE,
             railStyle = RailStyle.BLENDER_SLIM,
-            panelStyle = PanelStyle.SOLID
+            panelStyle = PanelStyle.SOLID,
+            hideStatusBar = false
         )
         repo.save(custom)
 
         val reloaded = StudioSettingsRepository(app).load()
         assertEquals(UiScalePreset.COMPACT, reloaded.uiScale)
-        assertEquals(0.88f, reloaded.uiScale.scale, 0.0001f)
+        assertEquals(0.86f, reloaded.uiScale.scale, 0.0001f)
         assertEquals(OrientationPreference.LANDSCAPE, reloaded.orientation)
         assertEquals(RailStyle.BLENDER_SLIM, reloaded.railStyle)
         assertEquals(PanelStyle.SOLID, reloaded.panelStyle)
+        assertFalse(reloaded.hideStatusBar)
 
         // Verify ViewModel loads persisted settings immediately on initialization and persists updates
         val vm = StudioAppViewModel(app)
@@ -52,7 +65,8 @@ class AdaptiveUiAndSettingsTest {
                 uiScale = UiScalePreset.LARGE,
                 orientation = OrientationPreference.PORTRAIT,
                 railStyle = RailStyle.ICONS_AND_LABELS,
-                panelStyle = PanelStyle.GLASS
+                panelStyle = PanelStyle.GLASS,
+                hideStatusBar = true
             )
         }
         val reloadedAfterVm = StudioSettingsRepository(app).load()
@@ -61,6 +75,43 @@ class AdaptiveUiAndSettingsTest {
         assertEquals(OrientationPreference.PORTRAIT, reloadedAfterVm.orientation)
         assertEquals(RailStyle.ICONS_AND_LABELS, reloadedAfterVm.railStyle)
         assertEquals(PanelStyle.GLASS, reloadedAfterVm.panelStyle)
+        assertTrue(reloadedAfterVm.hideStatusBar)
+    }
+
+    @Test
+    fun userFacingSettingsLabelsContainZeroThirdPartyBrandNames() {
+        val forbiddenBrands = listOf("blender", "prisma3d", "pixar")
+        val allLabels = buildList {
+            UiScalePreset.entries.forEach { add(it.label); add(it.detail) }
+            OrientationPreference.entries.forEach { add(it.label); add(it.detail) }
+            RailStyle.entries.forEach { add(it.label); add(it.detail) }
+            PanelStyle.entries.forEach { add(it.label); add(it.detail) }
+        }
+        for (text in allLabels) {
+            val lower = text.lowercase()
+            for (brand in forbiddenBrands) {
+                assertFalse(
+                    "User-facing setting label '$text' must not contain third-party brand '$brand'",
+                    lower.contains(brand)
+                )
+            }
+        }
+
+        val sheetCandidates = listOf(
+            File("src/main/java/com/example/ui/screens/StudioSettingsSheet.kt"),
+            File("app/src/main/java/com/example/ui/screens/StudioSettingsSheet.kt")
+        )
+        val sheetFile = sheetCandidates.firstOrNull { it.exists() }
+        assertTrue("StudioSettingsSheet.kt must exist for trademark hygiene check", sheetFile != null)
+        val sheetLower = sheetFile!!.readText().lowercase()
+        for (brand in forbiddenBrands) {
+            // Allow only internal enum constant name RailStyle.BLENDER_SLIM; forbid any brand mention in UI text
+            val scrubbed = sheetLower.replace("railstyle.blender_slim", "")
+            assertFalse(
+                "StudioSettingsSheet.kt must not contain user-facing brand '$brand'",
+                scrubbed.contains(brand)
+            )
+        }
     }
 
     @Test
@@ -93,7 +144,7 @@ class AdaptiveUiAndSettingsTest {
         assertEquals(48, portraitCompact.railWidthDp)
         assertFalse(portraitCompact.showRailLabels)
 
-        // Landscape Blender Pro horizontal split
+        // Landscape Studio Pro horizontal split
         val landscapeSplit = AdaptiveViewportLayoutSpec.compute(
             widthDp = 915f,
             heightDp = 412f,

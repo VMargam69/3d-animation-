@@ -131,7 +131,7 @@ fun CharacterLibraryScreen(
             StudioSearchBar(
                 query = search,
                 onQueryChange = { search = it },
-                placeholder = "Search 3D characters, rigs, Blender models...",
+                placeholder = "Search 3D characters, rigs, imported models...",
                 modifier = Modifier.weight(1f),
                 testTag = "character_search_input"
             )

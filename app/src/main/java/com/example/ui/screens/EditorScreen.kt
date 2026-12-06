@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.displayCutoutPadding
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -22,6 +23,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.wrapContentWidth
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -283,10 +286,15 @@ fun EditorScreen(
     val remSecNow = (secNow - minsNow * 60f).toInt().coerceAtLeast(0)
     val shortClock = String.format(Locale.US, "%02d:%02d", minsNow, remSecNow)
 
+    val hideStatusBar = settings.hideStatusBar
+
     val viewportPane: @Composable (Modifier) -> Unit = { paneModifier ->
         // Full-Bleed Unobstructed 3D Viewport with minimal floating top/bottom HUD
         BoxWithConstraints(modifier = paneModifier) {
             val isNarrow = maxWidth < 340.dp
+            val isWideViewport = maxWidth >= 460.dp
+            val compactRightStack = maxHeight < 280.dp
+            val topInsetModifier = if (hideStatusBar) Modifier else Modifier.statusBarsPadding()
 
             // Native OpenGL ES 3.0 PBR Viewport
             ViewportSurface(
@@ -348,7 +356,7 @@ fun EditorScreen(
                     onClick = { zenMode = false },
                     modifier = Modifier
                         .align(Alignment.TopEnd)
-                        .statusBarsPadding()
+                        .then(topInsetModifier)
                         .padding(top = 8.dp, end = 10.dp)
                         .height(48.dp)
                         .testTag("editor_exit_zen_button")
@@ -378,21 +386,39 @@ fun EditorScreen(
                     modifier = Modifier
                         .align(Alignment.TopCenter)
                         .fillMaxWidth()
-                        .statusBarsPadding()
+                        .then(topInsetModifier)
                         .padding(horizontal = if (isNarrow) 6.dp else 8.dp, vertical = 6.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(if (isNarrow) 4.dp else 6.dp)
                 ) {
-                    // Top-Left Compact Back & Project Pill (never squeezed on compact phones!)
+                    // Top-Left Compact Back & Project Pill (compact on Landscape/wide screens, flexible on narrow Portrait)
                     StudioGlassSurface(
                         panelStyle = panelStyle,
                         shape = RoundedCornerShape(12.dp),
-                        modifier = Modifier.height(38.dp).weight(1f)
+                        modifier = if (isWideViewport) {
+                            Modifier
+                                .height(38.dp)
+                                .wrapContentWidth()
+                                .widthIn(min = 128.dp, max = 215.dp)
+                                .testTag("editor_scene_title_pill")
+                        } else {
+                            Modifier
+                                .height(38.dp)
+                                .weight(1f)
+                                .testTag("editor_scene_title_pill")
+                        }
                     ) {
                         Row(
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .padding(end = 6.dp),
+                            modifier = if (isWideViewport) {
+                                Modifier
+                                    .wrapContentWidth()
+                                    .fillMaxHeight()
+                                    .padding(end = 8.dp)
+                            } else {
+                                Modifier
+                                    .fillMaxSize()
+                                    .padding(end = 6.dp)
+                            },
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(2.dp)
                         ) {
@@ -417,7 +443,11 @@ fun EditorScreen(
                                 color = TextPrimary,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.weight(1f)
+                                modifier = if (isWideViewport) {
+                                    Modifier.widthIn(max = 110.dp)
+                                } else {
+                                    Modifier.weight(1f)
+                                }
                             )
                             if (state.isDirty) {
                                 Spacer(Modifier.width(3.dp))
@@ -433,6 +463,10 @@ fun EditorScreen(
                                 ViewportFpsBadge(fpsProvider = { viewportFpsState.intValue })
                             }
                         }
+                    }
+
+                    if (isWideViewport) {
+                        Spacer(Modifier.weight(1f))
                     }
 
                     // Shading Mode Quick Pill
@@ -511,10 +545,15 @@ fun EditorScreen(
                 Column(
                     modifier = Modifier
                         .align(Alignment.TopEnd)
-                        .statusBarsPadding()
-                        .padding(top = 52.dp, end = 8.dp),
+                        .then(topInsetModifier)
+                        .padding(
+                            top = if (compactRightStack) 46.dp else 52.dp,
+                            end = 8.dp,
+                            bottom = 8.dp
+                        )
+                        .verticalScroll(rememberScrollState()),
                     horizontalAlignment = Alignment.End,
-                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                    verticalArrangement = Arrangement.spacedBy(if (compactRightStack) 4.dp else 6.dp)
                 ) {
                     FloatingTopIconPill(
                         icon = Icons.Rounded.Fullscreen,
@@ -861,7 +900,7 @@ fun EditorScreen(
                 }
             }
 
-            // Floating Interactive X / Y / Z Numeric Coordinate Pill (viewport bottom-right)
+            // Floating Interactive X / Y / Z Numeric Coordinate Pill (shifts left when tight Landscape height to avoid right stack overlap)
             if (selectedNode != null && !hasBottomDrawer) {
                 FloatingTransformCoordinatePill(
                     transform = selectedNode.transform,
@@ -871,7 +910,10 @@ fun EditorScreen(
                     panelStyle = panelStyle,
                     modifier = Modifier
                         .align(Alignment.BottomEnd)
-                        .padding(end = 8.dp, bottom = 8.dp)
+                        .padding(
+                            end = if (compactRightStack) 52.dp else 8.dp,
+                            bottom = 8.dp
+                        )
                 )
             }
 
@@ -1123,10 +1165,10 @@ fun EditorScreen(
         )
     }
 
-    // Blender-Style Adaptive Non-Blocking Pro Studio Shell:
+    // Adaptive Non-Blocking Pro Studio Shell:
     // - Zen Fullscreen Mode: 100% pure live 3D Viewport + floating Exit pill
-    // - Landscape (Blender Pro): Left Slim/Labeled Rail + Center 68% LIVE Viewport + Right 32% Docked Glass Inspector + Bottom Timeline
-    // - Portrait (1-Hand Split): Top 56% (or 64% Compact) LIVE Viewport + Bottom 44% (or 36% Compact) Docked Glass Inspector (0% overlap!)
+    // - Landscape (Studio Pro): Left Slim/Labeled Rail + Center 68% LIVE Viewport + Right 32% Docked Inspector + Bottom Timeline
+    // - Portrait (1-Hand Split): Top 56% (or 64% Compact) LIVE Viewport + Bottom 44% (or 36% Compact) Docked Inspector (0% overlap!)
     BoxWithConstraints(
         modifier = modifier
             .fillMaxSize()
@@ -1152,8 +1194,9 @@ fun EditorScreen(
                 railWidth = railWidth,
                 showLabels = layoutSpec.showRailLabels,
                 panelStyle = panelStyle,
+                hideStatusBar = hideStatusBar,
                 showBottomPlayCorner = layoutSpec.isLandscape,
-                shortClock = shortClock,
+                shortClockProvider = { shortClock },
                 isPlaying = isPlaying,
                 onTogglePlay = viewModel::togglePlayback,
                 onExitToHub = viewModel::exitEditorToHub,
@@ -1217,7 +1260,11 @@ fun EditorScreen(
                 viewportPane(Modifier.fillMaxSize())
             }
             layoutSpec.isLandscape -> {
-                Row(modifier = Modifier.fillMaxSize()) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .displayCutoutPadding()
+                ) {
                     dockedRail()
                     Box(
                         modifier = Modifier
@@ -1245,7 +1292,7 @@ fun EditorScreen(
                                     modifier = Modifier
                                         .weight(layoutSpec.panelFraction)
                                         .fillMaxHeight()
-                                        .statusBarsPadding()
+                                        .then(if (hideStatusBar) Modifier else Modifier.statusBarsPadding())
                                 ) {
                                     if (state.inspectorOpen) {
                                         inspectorDockPane(false)
@@ -1625,8 +1672,9 @@ private fun DockedLeftStudioRail(
     railWidth: androidx.compose.ui.unit.Dp,
     showLabels: Boolean,
     panelStyle: PanelStyle,
+    hideStatusBar: Boolean,
     showBottomPlayCorner: Boolean,
-    shortClock: String,
+    shortClockProvider: () -> String,
     isPlaying: Boolean,
     onTogglePlay: () -> Unit,
     onExitToHub: () -> Unit,
@@ -1658,7 +1706,7 @@ private fun DockedLeftStudioRail(
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .statusBarsPadding(),
+                .then(if (hideStatusBar) Modifier else Modifier.statusBarsPadding()),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
             when {
@@ -1716,7 +1764,7 @@ private fun DockedLeftStudioRail(
                             onClick = { onSelectEditSubMode(EditSubMode.VERTEX) },
                             testTag = "submode_vertex"
                         )
-                        Spacer(Modifier.height(12.dp))
+                        Spacer(Modifier.height(16.dp))
                     }
                 }
                 selectedNode == null -> {
@@ -1854,7 +1902,7 @@ private fun DockedLeftStudioRail(
                             onClick = { onOpenModal(EditorModalSheet.ACTION_CONTROL) },
                             testTag = "rail_tool_control"
                         )
-                        Spacer(Modifier.height(12.dp))
+                        Spacer(Modifier.height(16.dp))
                     }
                 }
                 else -> {
@@ -2034,7 +2082,7 @@ private fun DockedLeftStudioRail(
                             onClick = onFocusCamera,
                             testTag = "rail_tool_reset_camera"
                         )
-                        Spacer(Modifier.height(12.dp))
+                        Spacer(Modifier.height(16.dp))
                     }
                 }
             }
@@ -2051,14 +2099,7 @@ private fun DockedLeftStudioRail(
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
-                    Text(
-                        text = shortClock,
-                        style = MaterialTheme.typography.labelSmall.copy(fontFamily = MonoFontFamily, fontSize = 10.sp),
-                        color = TextPrimary,
-                        maxLines = 1,
-                        softWrap = false,
-                        overflow = TextOverflow.Ellipsis
-                    )
+                    RailPlayheadClockText(clockProvider = shortClockProvider)
                     Surface(
                         onClick = onTogglePlay,
                         shape = RoundedCornerShape(10.dp),
@@ -2085,6 +2126,18 @@ private fun DockedLeftStudioRail(
 }
 
 @Composable
+private fun RailPlayheadClockText(clockProvider: () -> String) {
+    Text(
+        text = clockProvider(),
+        style = MaterialTheme.typography.labelSmall.copy(fontFamily = MonoFontFamily, fontSize = 10.sp),
+        color = TextPrimary,
+        maxLines = 1,
+        softWrap = false,
+        overflow = TextOverflow.Ellipsis
+    )
+}
+
+@Composable
 private fun RailSectionDivider() {
     HorizontalDivider(
         color = HairlineBorder.copy(alpha = 0.45f),
@@ -2099,7 +2152,7 @@ private fun FloatingTopIconPill(
     contentDescription: String,
     active: Boolean,
     activeColor: Color = ElectricIndigo,
-    panelStyle: PanelStyle = PanelStyle.GLASS,
+    panelStyle: PanelStyle = PanelStyle.SOLID,
     onClick: () -> Unit,
     testTag: String
 ) {

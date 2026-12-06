@@ -132,7 +132,7 @@ fun ExportStudioDialog(
                 }
 
                 // 2. 3D Scene / Mesh Interchange Formats
-                Text("3D Scene Formats (Blender / Unity / CAD)", style = MaterialTheme.typography.labelMedium, color = TextSecondary)
+                Text("3D Scene Formats (Studio / Game Engine / CAD)", style = MaterialTheme.typography.labelMedium, color = TextSecondary)
                 val meshFormats = ExportFormat.entries.filter { it != ExportFormat.MP4 && it != ExportFormat.IMAGE_SEQUENCE }
                 meshFormats.chunked(3).forEach { rowFmts ->
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
@@ -475,12 +475,12 @@ fun ExportStudioDialog(
                     }
                 } else {
                     val formatDesc = when (state.format) {
-                        ExportFormat.GLB -> "glTF 2.0 Binary (.glb) — Industry-standard Blender/Unity/Godot interchange with posed meshes, normals, UVs & PBR materials."
-                        ExportFormat.OBJ -> "Wavefront OBJ (.obj + companion .mtl) — Universal Blender, Maya & ZBrush mesh format with posed geometry & material library."
-                        ExportFormat.FBX -> "Autodesk FBX 7.4 ASCII (.fbx) — Direct Blender & Unreal Engine import preserving posed meshes, normals, UVs & material colors."
+                        ExportFormat.GLB -> "glTF 2.0 Binary (.glb) — Industry-standard 3D studio & game-engine interchange with posed meshes, normals, UVs & PBR materials."
+                        ExportFormat.OBJ -> "Wavefront OBJ (.obj + companion .mtl) — Universal desktop 3D & sculpting mesh format with posed geometry & material library."
+                        ExportFormat.FBX -> "FBX 7.4 ASCII (.fbx) — Universal desktop 3D & real-time engine import preserving posed meshes, normals, UVs & material colors."
                         ExportFormat.STL -> "Binary STL (.stl) — Solid watertight triangle mesh ideal for 3D printing slicers and CAD workflows."
                         ExportFormat.PLY -> "Stanford PLY (.ply) — High-precision vertex-colored 3D mesh with full per-vertex RGB skin & costume colors."
-                        ExportFormat.DAE -> "Collada XML (.dae) — Open-standard Blender & game-engine interchange with geometry, normals & UVs."
+                        ExportFormat.DAE -> "Collada XML (.dae) — Open-standard 3D studio & game-engine interchange with geometry, normals & UVs."
                         ExportFormat.MP4, ExportFormat.IMAGE_SEQUENCE -> ""
                     }
                     Surface(

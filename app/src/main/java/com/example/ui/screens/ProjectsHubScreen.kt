@@ -171,7 +171,7 @@ fun ProjectsHubScreen(
                                 ) {
                                     Icon(
                                         Icons.AutoMirrored.Rounded.HelpOutline,
-                                        contentDescription = "Blender Format Guide",
+                                        contentDescription = "3D Import Guide",
                                         tint = TextSecondary
                                     )
                                 }

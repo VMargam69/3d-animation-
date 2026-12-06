@@ -20,6 +20,7 @@ import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.FormatSize
+import androidx.compose.material.icons.rounded.Fullscreen
 import androidx.compose.material.icons.rounded.ScreenRotation
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -115,7 +116,7 @@ fun StudioSettingsSheet(
                         overflow = TextOverflow.Ellipsis
                     )
                     Text(
-                        text = "Adaptive Blender layout • Saved automatically offline",
+                        text = "Adaptive Pro Studio layout • Saved automatically offline",
                         style = MaterialTheme.typography.labelSmall,
                         color = TextSecondary,
                         maxLines = 1,
@@ -138,7 +139,39 @@ fun StudioSettingsSheet(
 
             HorizontalDivider(color = HairlineBorder.copy(alpha = 0.65f))
 
-            // 1. UI Size Preset
+            // 1. Notification / Status Bar
+            SettingsSectionHeader(
+                icon = Icons.Rounded.Fullscreen,
+                title = "Notification / Status Bar",
+                subtitle = "Hide top system bar for maximum 3D Viewport height"
+            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                SettingsOptionCard(
+                    title = "Hidden (Fullscreen)",
+                    subtitle = "Swipe down to peek",
+                    selected = settings.hideStatusBar,
+                    panelStyle = settings.panelStyle,
+                    accentColor = StudioCyan,
+                    onClick = { onUpdateSettings { it.copy(hideStatusBar = true) } },
+                    testTag = "settings_status_bar_hidden",
+                    modifier = Modifier.weight(1f)
+                )
+                SettingsOptionCard(
+                    title = "Visible",
+                    subtitle = "Show clock & battery",
+                    selected = !settings.hideStatusBar,
+                    panelStyle = settings.panelStyle,
+                    accentColor = ElectricIndigo,
+                    onClick = { onUpdateSettings { it.copy(hideStatusBar = false) } },
+                    testTag = "settings_status_bar_visible",
+                    modifier = Modifier.weight(1f)
+                )
+            }
+
+            // 2. UI Size Preset
             SettingsSectionHeader(
                 icon = Icons.Rounded.FormatSize,
                 title = "UI Size & Touch Density",
@@ -162,11 +195,11 @@ fun StudioSettingsSheet(
                 }
             }
 
-            // 2. Screen Orientation
+            // 3. Screen Orientation
             SettingsSectionHeader(
                 icon = Icons.Rounded.ScreenRotation,
                 title = "Screen Orientation",
-                subtitle = "Switch between Blender Pro Landscape or 1-Hand Portrait"
+                subtitle = "Switch between Studio Pro Landscape or 1-Hand Portrait"
             )
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -186,11 +219,11 @@ fun StudioSettingsSheet(
                 }
             }
 
-            // 3. Tool Rail Style
+            // 4. Tool Rail Style
             SettingsSectionHeader(
                 icon = Icons.AutoMirrored.Rounded.ViewSidebar,
                 title = "Left Tool Rail Style",
-                subtitle = "Compact Blender icon rail or labeled buttons"
+                subtitle = "Compact icon-only rail or labeled studio buttons"
             )
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -210,11 +243,11 @@ fun StudioSettingsSheet(
                 }
             }
 
-            // 4. Panel Surface Style
+            // 5. Panel Surface Style
             SettingsSectionHeader(
                 icon = Icons.Rounded.AutoAwesome,
-                title = "Panel Glass Style",
-                subtitle = "60 FPS translucent frosted glass or solid dark contrast"
+                title = "Panel Style",
+                subtitle = "High-contrast solid dark or 60 FPS translucent frosted glass"
             )
             Row(
                 modifier = Modifier.fillMaxWidth(),

@@ -6,6 +6,7 @@ import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Surface
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
@@ -21,9 +22,29 @@ import com.example.data.RailStyle
 val GlassFillColor = Color(0xD60B101B)
 val SolidDarkFillColor = Color(0xFA0E1320)
 
+// Hoisted static brushes & borders so recompositions incur zero per-frame Brush/BorderStroke allocations
+private val GlassDefaultBorderBrush = Brush.linearGradient(
+    listOf(
+        Color.White.copy(alpha = 0.22f),
+        Color.White.copy(alpha = 0.05f)
+    )
+)
+private val SolidDefaultBorderBrush = Brush.linearGradient(
+    listOf(
+        Color.White.copy(alpha = 0.14f),
+        Color.White.copy(alpha = 0.06f)
+    )
+)
+private val GlassDefaultBorder1dp = BorderStroke(1.dp, GlassDefaultBorderBrush)
+private val SolidDefaultBorder1dp = BorderStroke(1.dp, SolidDefaultBorderBrush)
+private val GlassSheenColors = listOf(
+    Color.White.copy(alpha = 0.09f),
+    Color.Transparent
+)
+
 /**
  * Pure, unit-testable layout specification guaranteeing an unobstructed live 3D viewport
- * across Portrait vertical split, Landscape Blender Pro horizontal split, and 1-tap Zen mode.
+ * across Portrait vertical split, Landscape Studio Pro horizontal split, and 1-tap Zen mode.
  */
 data class AdaptiveViewportLayoutSpec(
     val isLandscape: Boolean,
@@ -106,13 +127,13 @@ data class AdaptiveViewportLayoutSpec(
 }
 
 /**
- * Zero-overhead 60 FPS frosted glass container for DraftRig 3D studio panels.
- * Achieves translucent glass depth via dark tinted fill, top 35% specular highlight sheen,
- * and crisp diagonal rim border without any expensive offscreen render passes.
+ * Zero-overhead 60 FPS studio panel surface supporting Solid Dark and Frosted Glass themes.
+ * Uses cached BorderStroke / Brush instances and draws the top 35% specular sheen directly
+ * in the draw phase without offscreen render passes.
  */
 @Composable
 fun StudioGlassSurface(
-    panelStyle: PanelStyle = PanelStyle.GLASS,
+    panelStyle: PanelStyle = PanelStyle.SOLID,
     shape: Shape = RoundedCornerShape(14.dp),
     accentBorderColor: Color? = null,
     borderWidth: Dp = 1.dp,
@@ -123,25 +144,23 @@ fun StudioGlassSurface(
 ) {
     val isGlass = panelStyle == PanelStyle.GLASS
     val baseFill = fillOverride ?: if (isGlass) GlassFillColor else SolidDarkFillColor
-    val borderBrush = when {
-        accentBorderColor != null -> Brush.linearGradient(
-            listOf(
-                accentBorderColor.copy(alpha = 0.90f),
-                accentBorderColor.copy(alpha = 0.42f)
+    val borderStroke = remember(isGlass, accentBorderColor, borderWidth) {
+        when {
+            accentBorderColor != null -> BorderStroke(
+                borderWidth,
+                Brush.linearGradient(
+                    listOf(
+                        accentBorderColor.copy(alpha = 0.90f),
+                        accentBorderColor.copy(alpha = 0.42f)
+                    )
+                )
             )
-        )
-        isGlass -> Brush.linearGradient(
-            listOf(
-                Color.White.copy(alpha = 0.22f),
-                Color.White.copy(alpha = 0.05f)
+            borderWidth == 1.dp -> if (isGlass) GlassDefaultBorder1dp else SolidDefaultBorder1dp
+            else -> BorderStroke(
+                borderWidth,
+                if (isGlass) GlassDefaultBorderBrush else SolidDefaultBorderBrush
             )
-        )
-        else -> Brush.linearGradient(
-            listOf(
-                Color.White.copy(alpha = 0.14f),
-                Color.White.copy(alpha = 0.06f)
-            )
-        )
+        }
     }
 
     val glassContent: @Composable () -> Unit = {
@@ -152,10 +171,7 @@ fun StudioGlassSurface(
                     val sheenHeight = size.height * 0.35f
                     drawRect(
                         brush = Brush.verticalGradient(
-                            colors = listOf(
-                                Color.White.copy(alpha = 0.09f),
-                                Color.Transparent
-                            ),
+                            colors = GlassSheenColors,
                             startY = 0f,
                             endY = sheenHeight
                         ),
@@ -173,7 +189,7 @@ fun StudioGlassSurface(
             onClick = onClick,
             shape = shape,
             color = Color.Transparent,
-            border = BorderStroke(borderWidth, borderBrush),
+            border = borderStroke,
             modifier = modifier,
             content = glassContent
         )
@@ -181,7 +197,7 @@ fun StudioGlassSurface(
         Surface(
             shape = shape,
             color = Color.Transparent,
-            border = BorderStroke(borderWidth, borderBrush),
+            border = borderStroke,
             modifier = modifier,
             content = glassContent
         )
