@@ -80,11 +80,13 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.data.PanelStyle
 import com.example.engine.model.AnimationClipTrack
 import com.example.engine.model.InterpolationType
 import com.example.engine.model.Keyframe
 import com.example.engine.model.SceneDocument
 import com.example.engine.model.SceneNode
+import com.example.ui.components.StudioGlassSurface
 import com.example.ui.theme.CharcoalCanvas
 import com.example.ui.theme.DangerRed
 import com.example.ui.theme.ElectricIndigo
@@ -131,6 +133,7 @@ fun BottomTimelinePanel(
     onZoomTimeline: (Float) -> Unit,
     onRenameSelectedNode: (String) -> Unit = {},
     hidePlayButton: Boolean = false,
+    panelStyle: PanelStyle = PanelStyle.GLASS,
     modifier: Modifier = Modifier
 ) {
     val tl = scene.timeline
@@ -168,9 +171,9 @@ fun BottomTimelinePanel(
     }
     val audioTrack = scene.audioTrack
 
-    Surface(
-        color = PanelNearBlack,
-        border = BorderStroke(1.dp, HairlineBorder),
+    StudioGlassSurface(
+        panelStyle = panelStyle,
+        shape = RoundedCornerShape(topStart = 12.dp, topEnd = 12.dp),
         modifier = modifier
             .fillMaxWidth()
             .navigationBarsPadding()

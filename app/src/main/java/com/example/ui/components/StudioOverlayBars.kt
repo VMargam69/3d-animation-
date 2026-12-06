@@ -77,6 +77,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.data.PanelStyle
 import com.example.engine.gl.GizmoAxisHit
 import com.example.engine.gl.GizmoScreenLabels
 import com.example.engine.gl.SkyEnvironmentManager
@@ -233,7 +234,8 @@ fun FloatingTransformCoordinatePill(
     tool: TransformTool,
     onUpdateTransform: (Transform3D) -> Unit,
     modifier: Modifier = Modifier,
-    activeDragAxis: GizmoAxisHit = GizmoAxisHit.NONE
+    activeDragAxis: GizmoAxisHit = GizmoAxisHit.NONE,
+    panelStyle: PanelStyle = PanelStyle.GLASS
 ) {
     if (tool != TransformTool.MOVE && tool != TransformTool.ROTATE && tool != TransformTool.SCALE) return
 
@@ -269,11 +271,9 @@ fun FloatingTransformCoordinatePill(
         else -> String.format(Locale.US, "%.2f", v)
     }
 
-    Surface(
-        color = Color(0xE614171F),
+    StudioGlassSurface(
+        panelStyle = panelStyle,
         shape = RoundedCornerShape(14.dp),
-        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.14f)),
-        shadowElevation = 6.dp,
         modifier = modifier.testTag("floating_xyz_coordinate_pill")
     ) {
         Row(
@@ -462,12 +462,12 @@ fun InlineSmoothnessSliderBar(
     nodeName: String,
     onChangeSmoothness: (Float) -> Unit,
     onClose: () -> Unit,
+    panelStyle: PanelStyle = PanelStyle.GLASS,
     modifier: Modifier = Modifier
 ) {
-    Surface(
-        color = PanelNearBlack.copy(alpha = 0.94f),
+    StudioGlassSurface(
+        panelStyle = panelStyle,
         shape = RoundedCornerShape(16.dp),
-        border = BorderStroke(1.dp, HairlineBorder),
         modifier = modifier
             .fillMaxWidth()
             .testTag("inline_smoothness_bar")
@@ -567,6 +567,7 @@ fun InlineSkyQuickBar(
     onUpdateConfig: (SkyEnvironmentConfig) -> Unit,
     onOpenFullSkySheet: () -> Unit,
     onClose: () -> Unit,
+    panelStyle: PanelStyle = PanelStyle.GLASS,
     modifier: Modifier = Modifier
 ) {
     var activeSubControl by remember { mutableStateOf("TIME") } // TIME, ANGLE, PRESET
@@ -574,10 +575,9 @@ fun InlineSkyQuickBar(
         SkyEnvironmentManager.estimateTimeOfDayHour(config)
     }
 
-    Surface(
-        color = PanelNearBlack.copy(alpha = 0.94f),
+    StudioGlassSurface(
+        panelStyle = panelStyle,
         shape = RoundedCornerShape(16.dp),
-        border = BorderStroke(1.dp, HairlineBorder),
         modifier = modifier
             .fillMaxWidth()
             .testTag("inline_sky_quick_bar")
@@ -745,6 +745,7 @@ fun ModelingBottomActionStrip(
     onOpenRigging: (() -> Unit)? = null,
     onOpenExport: (() -> Unit)? = null,
     onExitEditMode: () -> Unit,
+    panelStyle: PanelStyle = PanelStyle.GLASS,
     modifier: Modifier = Modifier
 ) {
     var renameOpen by remember { mutableStateOf(false) }
@@ -756,14 +757,13 @@ fun ModelingBottomActionStrip(
         verticalArrangement = Arrangement.spacedBy(6.dp)
     ) {
         if (!nodeName.isNullOrBlank() && onRenameNode != null) {
-            Surface(
+            StudioGlassSurface(
+                panelStyle = panelStyle,
+                shape = RoundedCornerShape(999.dp),
                 onClick = {
                     renameDraft = nodeName
                     renameOpen = true
                 },
-                color = PanelNearBlack.copy(alpha = 0.88f),
-                shape = RoundedCornerShape(999.dp),
-                border = BorderStroke(1.dp, HairlineBorder),
                 modifier = Modifier.testTag("modeling_inline_rename_pill")
             ) {
                 Row(
@@ -783,10 +783,10 @@ fun ModelingBottomActionStrip(
             }
         }
 
-        Surface(
-            color = PanelNearBlack.copy(alpha = 0.96f),
+        StudioGlassSurface(
+            panelStyle = panelStyle,
             shape = RoundedCornerShape(14.dp),
-            border = BorderStroke(1.dp, KeyframeAmber.copy(alpha = 0.55f)),
+            accentBorderColor = KeyframeAmber,
             modifier = Modifier
                 .fillMaxWidth()
                 .testTag("modeling_bottom_action_strip")

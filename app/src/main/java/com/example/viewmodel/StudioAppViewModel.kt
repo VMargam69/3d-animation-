@@ -11,6 +11,8 @@ import com.example.data.SavedMaterialEntity
 import com.example.data.SavedPoseEntity
 import com.example.data.SceneSerializer
 import com.example.data.StudioRepository
+import com.example.data.StudioSettingsRepository
+import com.example.data.StudioSettingsState
 import com.example.engine.animation.AnimationEvaluator
 import com.example.engine.animation.AnimationPresetInfo
 import com.example.engine.animation.IkSolver
@@ -105,6 +107,7 @@ import java.util.UUID
 
 class StudioAppViewModel(application: Application) : AndroidViewModel(application) {
     private val repository = StudioRepository(application)
+    private val settingsRepository = StudioSettingsRepository(application)
 
     val projects: StateFlow<List<ProjectEntity>> = repository.projectsFlow
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
@@ -118,7 +121,9 @@ class StudioAppViewModel(application: Application) : AndroidViewModel(applicatio
     val savedMaterials: StateFlow<List<SavedMaterialEntity>> = repository.savedMaterialsFlow
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
-    private val _uiState = MutableStateFlow(StudioUiState())
+    private val _uiState = MutableStateFlow(
+        StudioUiState(studioSettings = settingsRepository.load())
+    )
     val uiState: StateFlow<StudioUiState> = _uiState.asStateFlow()
 
     companion object {
@@ -185,6 +190,16 @@ class StudioAppViewModel(application: Application) : AndroidViewModel(applicatio
 
     fun selectHubTab(tab: HubTab) {
         _uiState.update { it.copy(hubTab = tab) }
+    }
+
+    fun updateStudioSettings(transform: (StudioSettingsState) -> StudioSettingsState) {
+        val updated = transform(_uiState.value.studioSettings)
+        settingsRepository.save(updated)
+        _uiState.update { it.copy(studioSettings = updated) }
+    }
+
+    fun setStudioSettingsOpen(open: Boolean) {
+        _uiState.update { it.copy(showStudioSettings = open) }
     }
 
     fun openQuickStartScene() {

@@ -3,13 +3,10 @@ package com.example.ui.screens
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
-import androidx.compose.animation.slideInHorizontally
-import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -55,6 +52,8 @@ import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.FaceRetouchingNatural
 import androidx.compose.material.icons.rounded.FileUpload
 import androidx.compose.material.icons.rounded.FolderOpen
+import androidx.compose.material.icons.rounded.Fullscreen
+import androidx.compose.material.icons.rounded.FullscreenExit
 import androidx.compose.material.icons.rounded.Grain
 import androidx.compose.material.icons.rounded.GridOn
 import androidx.compose.material.icons.rounded.Groups
@@ -70,6 +69,7 @@ import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Save
+import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Title
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.Videocam
@@ -113,6 +113,7 @@ import android.os.Handler
 import android.os.Looper
 import androidx.compose.ui.text.font.FontWeight
 import com.example.data.LibraryAssetEntity
+import com.example.data.PanelStyle
 import com.example.data.SavedMaterialEntity
 import com.example.data.SavedPoseEntity
 import com.example.engine.gl.GizmoAxisHit
@@ -127,11 +128,13 @@ import com.example.engine.model.PbrChannelSlot
 import com.example.engine.model.PrimitiveKind
 import com.example.engine.model.ShadingMode
 import com.example.engine.model.TransformTool
+import com.example.ui.components.AdaptiveViewportLayoutSpec
 import com.example.ui.components.FloatingGizmoAxisLabelsOverlay
 import com.example.ui.components.FloatingTransformCoordinatePill
 import com.example.ui.components.InlineSkyQuickBar
 import com.example.ui.components.InlineSmoothnessSliderBar
 import com.example.ui.components.ModelingBottomActionStrip
+import com.example.ui.components.StudioGlassSurface
 import com.example.ui.theme.CharcoalCanvas
 import com.example.ui.theme.DangerRed
 import com.example.ui.theme.ElectricIndigo
@@ -174,6 +177,10 @@ fun EditorScreen(
     var viewportMenuExpanded by remember { mutableStateOf(false) }
     var smoothnessBarOpen by remember { mutableStateOf(false) }
     var skyBarOpen by remember { mutableStateOf(false) }
+    var zenMode by remember { mutableStateOf(false) }
+    var compactPortraitPanel by remember { mutableStateOf(false) }
+    val settings = state.studioSettings
+    val panelStyle = settings.panelStyle
     val gizmoLabelsState = remember { mutableStateOf(GizmoScreenLabels()) }
     val pendingGizmoLabels = remember { AtomicReference<GizmoScreenLabels?>(null) }
     val viewportFpsState = remember { mutableIntStateOf(state.viewportFps) }
@@ -199,6 +206,8 @@ fun EditorScreen(
 
     BackHandler {
         when {
+            state.showStudioSettings -> viewModel.setStudioSettingsOpen(false)
+            zenMode -> zenMode = false
             state.activeModal != EditorModalSheet.NONE -> viewModel.closeModal()
             smoothnessBarOpen -> smoothnessBarOpen = false
             skyBarOpen -> skyBarOpen = false
@@ -277,7 +286,6 @@ fun EditorScreen(
     val viewportPane: @Composable (Modifier) -> Unit = { paneModifier ->
         // Full-Bleed Unobstructed 3D Viewport with minimal floating top/bottom HUD
         BoxWithConstraints(modifier = paneModifier) {
-            val isWide = maxWidth >= 640.dp
             val isNarrow = maxWidth < 340.dp
 
             // Native OpenGL ES 3.0 PBR Viewport
@@ -331,129 +339,175 @@ fun EditorScreen(
                 }
             }
 
-            // Minimal Floating Top HUD Row (Left: Back + Project + FPS | Right: Shading, Export, Outliner)
-            Row(
-                modifier = Modifier
-                    .align(Alignment.TopCenter)
-                    .fillMaxWidth()
-                    .statusBarsPadding()
-                    .padding(horizontal = if (isNarrow) 6.dp else 8.dp, vertical = 6.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(if (isNarrow) 4.dp else 6.dp)
-            ) {
-                // Top-Left Compact Back & Project Pill (never squeezed on compact phones!)
-                Surface(
-                    color = PanelNearBlack.copy(alpha = 0.86f),
-                    shape = RoundedCornerShape(12.dp),
-                    border = BorderStroke(1.dp, HairlineBorder),
-                    modifier = Modifier.height(38.dp).weight(1f)
+            if (zenMode) {
+                // 1-Tap Zen Fullscreen Mode: 100% unobstructed 3D viewport with a single floating Exit pill
+                StudioGlassSurface(
+                    panelStyle = panelStyle,
+                    shape = RoundedCornerShape(999.dp),
+                    accentBorderColor = StudioCyan,
+                    onClick = { zenMode = false },
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .statusBarsPadding()
+                        .padding(top = 8.dp, end = 10.dp)
+                        .height(48.dp)
+                        .testTag("editor_exit_zen_button")
                 ) {
                     Row(
-                        modifier = Modifier.padding(end = 6.dp),
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(2.dp)
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .size(38.dp)
-                                .clip(RoundedCornerShape(12.dp))
-                                .clickable { viewModel.exitEditorToHub() }
-                                .testTag("editor_back_button"),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Icon(
-                                imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
-                                contentDescription = "Back to projects",
-                                tint = TextPrimary,
-                                modifier = Modifier.size(18.dp)
-                            )
-                        }
-                        Text(
-                            text = state.scene.projectName,
-                            style = MaterialTheme.typography.labelLarge,
-                            color = TextPrimary,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f)
-                        )
-                        if (state.isDirty) {
-                            Spacer(Modifier.width(3.dp))
-                            Box(
-                                modifier = Modifier
-                                    .size(6.dp)
-                                    .clip(CircleShape)
-                                    .background(KeyframeAmber)
-                            )
-                        }
-                        if (!isNarrow) {
-                            Spacer(Modifier.width(5.dp))
-                            ViewportFpsBadge(fpsProvider = { viewportFpsState.intValue })
-                        }
-                    }
-                }
-
-                // Shading Mode Quick Pill
-                Surface(
-                    onClick = {
-                        val next = ShadingMode.entries[(state.shadingMode.ordinal + 1) % ShadingMode.entries.size]
-                        viewModel.setShadingMode(next)
-                    },
-                    shape = RoundedCornerShape(10.dp),
-                    color = PanelNearBlack.copy(alpha = 0.86f),
-                    border = BorderStroke(1.dp, if (state.shadingMode == ShadingMode.TOON) KeyframeAmber else HairlineBorder),
-                    modifier = Modifier.height(38.dp).testTag("shading_toggle_button")
-                ) {
-                    Box(
-                        modifier = Modifier.padding(horizontal = if (isNarrow) 6.dp else 9.dp),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Text(
-                            text = state.shadingMode.label,
-                            style = MaterialTheme.typography.labelSmall,
-                            color = if (state.shadingMode == ShadingMode.TOON) KeyframeAmber else TextPrimary,
-                            maxLines = 1,
-                            softWrap = false
-                        )
-                    }
-                }
-
-                // Export / Share Primary Pill
-                Surface(
-                    onClick = { viewModel.openModal(EditorModalSheet.EXPORT) },
-                    shape = RoundedCornerShape(10.dp),
-                    color = ElectricIndigo,
-                    modifier = Modifier.height(38.dp).testTag("editor_export_button")
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = if (isNarrow) 8.dp else 11.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
                         Icon(
-                            imageVector = Icons.Rounded.MovieCreation,
-                            contentDescription = "Export Video or 3D Model",
-                            tint = TextPrimary,
-                            modifier = Modifier.size(16.dp)
+                            imageVector = Icons.Rounded.FullscreenExit,
+                            contentDescription = "Exit Zen Fullscreen",
+                            tint = StudioCyan,
+                            modifier = Modifier.size(20.dp)
                         )
-                        if (!isNarrow) {
-                            Text("Export", style = MaterialTheme.typography.labelMedium, color = TextPrimary, maxLines = 1, softWrap = false)
-                        }
+                        Text(
+                            text = "Exit Zen",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = TextPrimary,
+                            maxLines = 1
+                        )
                     }
                 }
+            } else {
+                // Minimal Floating Top HUD Row (Left: Back + Project + FPS | Right: Shading, Export, Settings, Outliner)
+                Row(
+                    modifier = Modifier
+                        .align(Alignment.TopCenter)
+                        .fillMaxWidth()
+                        .statusBarsPadding()
+                        .padding(horizontal = if (isNarrow) 6.dp else 8.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(if (isNarrow) 4.dp else 6.dp)
+                ) {
+                    // Top-Left Compact Back & Project Pill (never squeezed on compact phones!)
+                    StudioGlassSurface(
+                        panelStyle = panelStyle,
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.height(38.dp).weight(1f)
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .padding(end = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(2.dp)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(38.dp)
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .clickable { viewModel.exitEditorToHub() }
+                                    .testTag("editor_back_button"),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
+                                    contentDescription = "Back to projects",
+                                    tint = TextPrimary,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                            Text(
+                                text = state.scene.projectName,
+                                style = MaterialTheme.typography.labelLarge,
+                                color = TextPrimary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f)
+                            )
+                            if (state.isDirty) {
+                                Spacer(Modifier.width(3.dp))
+                                Box(
+                                    modifier = Modifier
+                                        .size(6.dp)
+                                        .clip(CircleShape)
+                                        .background(KeyframeAmber)
+                                )
+                            }
+                            if (!isNarrow) {
+                                Spacer(Modifier.width(5.dp))
+                                ViewportFpsBadge(fpsProvider = { viewportFpsState.intValue })
+                            }
+                        }
+                    }
 
-                // Floating Right Scene Outliner Toggle
-                FloatingTopIconPill(
-                    icon = Icons.Rounded.AccountTree,
-                    contentDescription = "Toggle Scene Outliner",
-                    active = state.outlinerOpen,
-                    activeColor = StudioCyan,
-                    onClick = { viewModel.toggleOutliner() },
-                    testTag = "editor_outliner_toggle"
-                )
-            }
+                    // Shading Mode Quick Pill
+                    StudioGlassSurface(
+                        panelStyle = panelStyle,
+                        shape = RoundedCornerShape(10.dp),
+                        accentBorderColor = if (state.shadingMode == ShadingMode.TOON) KeyframeAmber else null,
+                        onClick = {
+                            val next = ShadingMode.entries[(state.shadingMode.ordinal + 1) % ShadingMode.entries.size]
+                            viewModel.setShadingMode(next)
+                        },
+                        modifier = Modifier.height(38.dp).testTag("shading_toggle_button")
+                    ) {
+                        Box(
+                            modifier = Modifier.padding(horizontal = if (isNarrow) 6.dp else 9.dp).fillMaxHeight(),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = state.shadingMode.label,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (state.shadingMode == ShadingMode.TOON) KeyframeAmber else TextPrimary,
+                                maxLines = 1,
+                                softWrap = false
+                            )
+                        }
+                    }
 
-            // Clean Right-Edge Utility Mini-Stack (Inspector, Quick Add +, Camera Views) — hidden when Outliner covers it
-            if (!state.outlinerOpen && !state.inspectorOpen) {
+                    // Export / Share Primary Pill
+                    Surface(
+                        onClick = { viewModel.openModal(EditorModalSheet.EXPORT) },
+                        shape = RoundedCornerShape(10.dp),
+                        color = ElectricIndigo,
+                        modifier = Modifier.height(38.dp).testTag("editor_export_button")
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = if (isNarrow) 8.dp else 11.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.MovieCreation,
+                                contentDescription = "Export Video or 3D Model",
+                                tint = TextPrimary,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            if (!isNarrow) {
+                                Text("Export", style = MaterialTheme.typography.labelMedium, color = TextPrimary, maxLines = 1, softWrap = false)
+                            }
+                        }
+                    }
+
+                    // Studio Workspace Settings Gear Pill
+                    FloatingTopIconPill(
+                        icon = Icons.Rounded.Settings,
+                        contentDescription = "Studio Workspace Settings",
+                        active = state.showStudioSettings,
+                        activeColor = StudioCyan,
+                        panelStyle = panelStyle,
+                        onClick = { viewModel.setStudioSettingsOpen(true) },
+                        testTag = "editor_settings_button"
+                    )
+
+                    // Scene Outliner Toggle
+                    FloatingTopIconPill(
+                        icon = Icons.Rounded.AccountTree,
+                        contentDescription = "Toggle Scene Outliner",
+                        active = state.outlinerOpen,
+                        activeColor = StudioCyan,
+                        panelStyle = panelStyle,
+                        onClick = { viewModel.toggleOutliner() },
+                        testTag = "editor_outliner_toggle"
+                    )
+                }
+
+                // Clean Right-Edge Utility Mini-Stack (Zen Fullscreen, Inspector, Quick Add +, Camera Views)
                 Column(
                     modifier = Modifier
                         .align(Alignment.TopEnd)
@@ -463,11 +517,28 @@ fun EditorScreen(
                     verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     FloatingTopIconPill(
+                        icon = Icons.Rounded.Fullscreen,
+                        contentDescription = "Enter Zen Fullscreen Preview",
+                        active = false,
+                        activeColor = StudioCyan,
+                        panelStyle = panelStyle,
+                        onClick = { zenMode = true },
+                        testTag = "editor_zen_toggle"
+                    )
+
+                    FloatingTopIconPill(
                         icon = Icons.Rounded.Tune,
                         contentDescription = "Toggle Inspector",
                         active = state.inspectorOpen,
                         activeColor = ElectricIndigo,
-                        onClick = { viewModel.openInspector(state.inspectorTab) },
+                        panelStyle = panelStyle,
+                        onClick = {
+                            if (state.inspectorOpen) {
+                                viewModel.closeInspector()
+                            } else {
+                                viewModel.openInspector(state.inspectorTab)
+                            }
+                        },
                         testTag = "editor_inspector_toggle"
                     )
 
@@ -477,6 +548,7 @@ fun EditorScreen(
                             icon = Icons.Rounded.Add,
                             contentDescription = "Add assets and studio tools",
                             active = false,
+                            panelStyle = panelStyle,
                             onClick = { addMenuExpanded = true },
                             testTag = "editor_quick_add_menu"
                         )
@@ -627,6 +699,7 @@ fun EditorScreen(
                             icon = Icons.Rounded.Videocam,
                             contentDescription = "Camera views and viewport overlays",
                             active = false,
+                            panelStyle = panelStyle,
                             onClick = { viewportMenuExpanded = true },
                             testTag = "editor_viewport_menu"
                         )
@@ -683,7 +756,6 @@ fun EditorScreen(
                         }
                     }
                 }
-            }
 
             // Floating Undo / Redo tucked cleanly at viewport bottom-left (right of docked rail, above timeline)
             if (!hasBottomDrawer) {
@@ -693,15 +765,13 @@ fun EditorScreen(
                         .padding(start = 10.dp, bottom = 8.dp),
                     horizontalArrangement = Arrangement.spacedBy(5.dp)
                 ) {
-                    Surface(
-                        onClick = { viewModel.undo() },
-                        enabled = state.canUndo,
+                    StudioGlassSurface(
+                        panelStyle = panelStyle,
                         shape = RoundedCornerShape(10.dp),
-                        color = PanelNearBlack.copy(alpha = 0.86f),
-                        border = BorderStroke(1.dp, HairlineBorder),
+                        onClick = { if (state.canUndo) viewModel.undo() },
                         modifier = Modifier.size(36.dp).testTag("floating_undo_button")
                     ) {
-                        Box(contentAlignment = Alignment.Center) {
+                        Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                             Icon(
                                 imageVector = Icons.AutoMirrored.Rounded.Undo,
                                 contentDescription = "Undo",
@@ -710,15 +780,13 @@ fun EditorScreen(
                             )
                         }
                     }
-                    Surface(
-                        onClick = { viewModel.redo() },
-                        enabled = state.canRedo,
+                    StudioGlassSurface(
+                        panelStyle = panelStyle,
                         shape = RoundedCornerShape(10.dp),
-                        color = PanelNearBlack.copy(alpha = 0.86f),
-                        border = BorderStroke(1.dp, HairlineBorder),
+                        onClick = { if (state.canRedo) viewModel.redo() },
                         modifier = Modifier.size(36.dp).testTag("floating_redo_button")
                     ) {
-                        Box(contentAlignment = Alignment.Center) {
+                        Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                             Icon(
                                 imageVector = Icons.AutoMirrored.Rounded.Redo,
                                 contentDescription = "Redo",
@@ -734,14 +802,13 @@ fun EditorScreen(
             if (selectedNode != null && !hasBottomDrawer && !isNarrow) {
                 var renameDialogOpen by remember(selectedNode.id) { mutableStateOf(false) }
                 var draftName by remember(selectedNode.id, selectedNode.name) { mutableStateOf(selectedNode.name) }
-                Surface(
+                StudioGlassSurface(
+                    panelStyle = panelStyle,
+                    shape = RoundedCornerShape(999.dp),
                     onClick = {
                         draftName = selectedNode.name
                         renameDialogOpen = true
                     },
-                    shape = RoundedCornerShape(999.dp),
-                    color = PanelNearBlack.copy(alpha = 0.72f),
-                    border = BorderStroke(1.dp, HairlineBorder.copy(alpha = 0.65f)),
                     modifier = Modifier
                         .align(Alignment.BottomCenter)
                         .padding(bottom = 10.dp)
@@ -801,6 +868,7 @@ fun EditorScreen(
                     tool = state.transformTool,
                     onUpdateTransform = viewModel::updateSelectedTransform,
                     activeDragAxis = activeDragAxis,
+                    panelStyle = panelStyle,
                     modifier = Modifier
                         .align(Alignment.BottomEnd)
                         .padding(end = 8.dp, bottom = 8.dp)
@@ -853,6 +921,7 @@ fun EditorScreen(
                     },
                     onOpenExport = { viewModel.openModal(EditorModalSheet.EXPORT) },
                     onExitEditMode = { viewModel.setEditorMode(EditorMode.OBJECT) },
+                    panelStyle = panelStyle,
                     modifier = Modifier
                         .align(Alignment.BottomCenter)
                         .padding(horizontal = 8.dp, vertical = 8.dp)
@@ -866,6 +935,7 @@ fun EditorScreen(
                     nodeName = selectedNode.name,
                     onChangeSmoothness = viewModel::applyMeshSmoothnessToSelected,
                     onClose = { smoothnessBarOpen = false },
+                    panelStyle = panelStyle,
                     modifier = Modifier
                         .align(Alignment.BottomCenter)
                         .padding(horizontal = 8.dp, vertical = 8.dp)
@@ -884,6 +954,7 @@ fun EditorScreen(
                         viewModel.openModal(EditorModalSheet.SKY_ENVIRONMENT)
                     },
                     onClose = { skyBarOpen = false },
+                    panelStyle = panelStyle,
                     modifier = Modifier
                         .align(Alignment.BottomCenter)
                         .padding(horizontal = 8.dp, vertical = 8.dp)
@@ -911,124 +982,109 @@ fun EditorScreen(
                 )
             }
 
-            // Floating Collapsible Right Scene Outliner Overlay Card
-            androidx.compose.animation.AnimatedVisibility(
-                visible = state.outlinerOpen && !state.inspectorOpen,
-                enter = slideInHorizontally { it },
-                exit = slideOutHorizontally { it },
-                modifier = Modifier
-                    .align(Alignment.CenterEnd)
-                    .statusBarsPadding()
-                    .padding(end = 8.dp, top = 52.dp, bottom = 10.dp)
-            ) {
-                SceneOutlinerPanel(
-                    scene = state.scene,
-                    selectedNodeId = state.selectedNodeId,
-                    multiSelectedNodeIds = state.multiSelectedNodeIds,
-                    onSelectNode = { nId, bId -> viewModel.selectNode(nId, bId) },
-                    onToggleMultiSelect = viewModel::toggleNodeMultiSelect,
-                    onToggleVisibility = viewModel::toggleNodeVisibility,
-                    onRenameNode = viewModel::renameNode,
-                    onAttachToBone = viewModel::attachNodeToBone,
-                    onDetachFromParent = viewModel::detachNodeFromParent,
-                    onGroupSelected = { viewModel.openModal(EditorModalSheet.GROUP_PIVOT) },
-                    onBatchToggleVisibility = viewModel::toggleMultiSelectedVisibility,
-                    onBatchDeleteSelected = viewModel::deleteMultiSelectedNodes,
-                    onClose = { viewModel.toggleOutliner(false) }
-                )
-            }
-
-            // Scrim for dismissing overlay Inspector on compact screens
-            if (!isWide && state.inspectorOpen) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .background(Color.Black.copy(alpha = 0.35f))
-                        .clickable(
-                            interactionSource = remember { MutableInteractionSource() },
-                            indication = null,
-                            onClick = viewModel::closeInspector
-                        )
-                )
-            }
-
-            // Collapsible Full Inspector Overlay Drawer
-            androidx.compose.animation.AnimatedVisibility(
-                visible = state.inspectorOpen,
-                enter = slideInHorizontally { it },
-                exit = slideOutHorizontally { it },
-                modifier = Modifier
-                    .align(Alignment.CenterEnd)
-                    .width(if (isWide) 340.dp else 284.dp)
-                    .fillMaxHeight()
-                    .statusBarsPadding()
-            ) {
-                StudioInspectorPanel(
-                    state = state,
-                    onSelectTab = viewModel::openInspector,
-                    onClose = viewModel::closeInspector,
-                    onSelectNode = { viewModel.selectNode(it) },
-                    onSetParent = viewModel::setNodeParent,
-                    onFocusSelected = viewModel::focusSelectedObject,
-                    onDuplicateSelected = viewModel::duplicateSelectedNode,
-                    onDeleteSelected = viewModel::deleteSelectedNode,
-                    onApplyBackdrop = viewModel::applyBackdropAnd3DSet,
-                    onToggleOnionSkin = viewModel::toggleOnionSkin,
-                    onToggleSafeFrame = viewModel::toggleSafeFrame,
-                    onToggleTurntable = viewModel::toggleTurntable,
-                    onUpdateTransform = viewModel::updateSelectedTransform,
-                    onAddPrimitive = viewModel::addPrimitive,
-                    onSetEditorMode = viewModel::setEditorMode,
-                    onSetEditSubMode = viewModel::setEditSubMode,
-                    onCycleEditElement = viewModel::cycleSelectedEditElement,
-                    onEditSubDelta = viewModel::applyEditSubElementDelta,
-                    onExtrudeFace = { viewModel.extrudeSelectedFace() },
-                    onInsetFace = { viewModel.insetSelectedFace() },
-                    onBevelMesh = viewModel::bevelSelectedMesh,
-                    onSubdivideMesh = viewModel::subdivideSelectedMesh,
-                    onUpdateMaterial = viewModel::updateSelectedMaterial,
-                    onApplySkinPreset = viewModel::applySkinPresetToSelected,
-                    onPickPbrTexture = onPickPbrTexture,
-                    onClearPbrTexture = viewModel::clearPbrTextureSlot,
-                    onOpenMaterialLibrary = { viewModel.openModal(EditorModalSheet.MATERIAL_LIBRARY) },
-                    onAddLight = viewModel::addLight,
-                    onUpdateLight = viewModel::updateSelectedLight,
-                    onAddCamera = viewModel::addCamera,
-                    onUpdateCamera = viewModel::updateSelectedCamera,
-                    onAttachHumanoidRig = viewModel::attachHumanoidRigToSelected,
-                    onSelectBone = viewModel::selectBone,
-                    onAddChildBone = viewModel::addChildBone,
-                    onRenameBone = viewModel::renameSelectedBone,
-                    onDeleteBone = viewModel::deleteSelectedBone,
-                    onUpdateBonePose = viewModel::updateSelectedBonePose,
-                    onResetPose = viewModel::resetSelectedSkeletonPose,
-                    onAutoBindWeights = viewModel::autoBindSelectedMesh,
-                    onToggleIkMode = viewModel::toggleIkMode,
-                    onSelectIkLimb = { limb -> viewModel.selectIkLimb(state.selectedNodeId, limb) },
-                    onNudgeIkTarget = viewModel::nudgeSelectedIkTarget,
-                    onSetIkPoleAngle = viewModel::setIkPoleAngle,
-                    onToggleFootPin = viewModel::toggleFootPin,
-                    onKeyIkLimb = viewModel::keyframeSelectedIkLimb,
-                    onMirrorPose = { viewModel.mirrorSelectedPose(insertKeyframes = false) },
-                    onOpenPoseLibrary = { viewModel.openModal(EditorModalSheet.POSE_LIBRARY) },
-                    onUpdateCameraCinematic = { nodeId, targetId, clearTarget, aimHeight, follow, shakePreset, shakeIntensity, dutchRoll ->
-                        viewModel.updateCameraCinematicSettings(
-                            nodeId = nodeId,
-                            lookAtTargetNodeId = targetId,
-                            clearLookAtTarget = clearTarget,
-                            lookAtHeightOffset = aimHeight,
-                            followTargetOffset = follow,
-                            shakePreset = shakePreset,
-                            shakeIntensity = shakeIntensity,
-                            dutchRollDeg = dutchRoll
-                        )
-                    },
-                    onAddCameraCutAtCurrentFrame = viewModel::addCameraCutAtCurrentFrame,
-                    onRemoveCameraCut = viewModel::removeCameraCut,
-                    onAddCinematicCamera = viewModel::addCinematicCameraNode
-                )
             }
         }
+    }
+
+    val outlinerDockPane: @Composable (Boolean) -> Unit = { isPortraitDocked ->
+        SceneOutlinerPanel(
+            scene = state.scene,
+            selectedNodeId = state.selectedNodeId,
+            multiSelectedNodeIds = state.multiSelectedNodeIds,
+            onSelectNode = { nId, bId -> viewModel.selectNode(nId, bId) },
+            onToggleMultiSelect = viewModel::toggleNodeMultiSelect,
+            onToggleVisibility = viewModel::toggleNodeVisibility,
+            onRenameNode = viewModel::renameNode,
+            onAttachToBone = viewModel::attachNodeToBone,
+            onDetachFromParent = viewModel::detachNodeFromParent,
+            onGroupSelected = { viewModel.openModal(EditorModalSheet.GROUP_PIVOT) },
+            onBatchToggleVisibility = viewModel::toggleMultiSelectedVisibility,
+            onBatchDeleteSelected = viewModel::deleteMultiSelectedNodes,
+            onClose = { viewModel.toggleOutliner(false) },
+            panelStyle = panelStyle,
+            isPortraitDocked = isPortraitDocked,
+            isCompactHeight = compactPortraitPanel,
+            onToggleCompactHeight = if (isPortraitDocked) {
+                { compactPortraitPanel = !compactPortraitPanel }
+            } else {
+                null
+            }
+        )
+    }
+
+    val inspectorDockPane: @Composable (Boolean) -> Unit = { isPortraitDocked ->
+        StudioInspectorPanel(
+            state = state,
+            onSelectTab = viewModel::openInspector,
+            onClose = viewModel::closeInspector,
+            onSelectNode = { viewModel.selectNode(it) },
+            onSetParent = viewModel::setNodeParent,
+            onFocusSelected = viewModel::focusSelectedObject,
+            onDuplicateSelected = viewModel::duplicateSelectedNode,
+            onDeleteSelected = viewModel::deleteSelectedNode,
+            onApplyBackdrop = viewModel::applyBackdropAnd3DSet,
+            onToggleOnionSkin = viewModel::toggleOnionSkin,
+            onToggleSafeFrame = viewModel::toggleSafeFrame,
+            onToggleTurntable = viewModel::toggleTurntable,
+            onUpdateTransform = viewModel::updateSelectedTransform,
+            onAddPrimitive = viewModel::addPrimitive,
+            onSetEditorMode = viewModel::setEditorMode,
+            onSetEditSubMode = viewModel::setEditSubMode,
+            onCycleEditElement = viewModel::cycleSelectedEditElement,
+            onEditSubDelta = viewModel::applyEditSubElementDelta,
+            onExtrudeFace = { viewModel.extrudeSelectedFace() },
+            onInsetFace = { viewModel.insetSelectedFace() },
+            onBevelMesh = viewModel::bevelSelectedMesh,
+            onSubdivideMesh = viewModel::subdivideSelectedMesh,
+            onUpdateMaterial = viewModel::updateSelectedMaterial,
+            onApplySkinPreset = viewModel::applySkinPresetToSelected,
+            onPickPbrTexture = onPickPbrTexture,
+            onClearPbrTexture = viewModel::clearPbrTextureSlot,
+            onOpenMaterialLibrary = { viewModel.openModal(EditorModalSheet.MATERIAL_LIBRARY) },
+            onAddLight = viewModel::addLight,
+            onUpdateLight = viewModel::updateSelectedLight,
+            onAddCamera = viewModel::addCamera,
+            onUpdateCamera = viewModel::updateSelectedCamera,
+            onAttachHumanoidRig = viewModel::attachHumanoidRigToSelected,
+            onSelectBone = viewModel::selectBone,
+            onAddChildBone = viewModel::addChildBone,
+            onRenameBone = viewModel::renameSelectedBone,
+            onDeleteBone = viewModel::deleteSelectedBone,
+            onUpdateBonePose = viewModel::updateSelectedBonePose,
+            onResetPose = viewModel::resetSelectedSkeletonPose,
+            onAutoBindWeights = viewModel::autoBindSelectedMesh,
+            onToggleIkMode = viewModel::toggleIkMode,
+            onSelectIkLimb = { limb -> viewModel.selectIkLimb(state.selectedNodeId, limb) },
+            onNudgeIkTarget = viewModel::nudgeSelectedIkTarget,
+            onSetIkPoleAngle = viewModel::setIkPoleAngle,
+            onToggleFootPin = viewModel::toggleFootPin,
+            onKeyIkLimb = viewModel::keyframeSelectedIkLimb,
+            onMirrorPose = { viewModel.mirrorSelectedPose(insertKeyframes = false) },
+            onOpenPoseLibrary = { viewModel.openModal(EditorModalSheet.POSE_LIBRARY) },
+            onUpdateCameraCinematic = { nodeId, targetId, clearTarget, aimHeight, follow, shakePreset, shakeIntensity, dutchRoll ->
+                viewModel.updateCameraCinematicSettings(
+                    nodeId = nodeId,
+                    lookAtTargetNodeId = targetId,
+                    clearLookAtTarget = clearTarget,
+                    lookAtHeightOffset = aimHeight,
+                    followTargetOffset = follow,
+                    shakePreset = shakePreset,
+                    shakeIntensity = shakeIntensity,
+                    dutchRollDeg = dutchRoll
+                )
+            },
+            onAddCameraCutAtCurrentFrame = viewModel::addCameraCutAtCurrentFrame,
+            onRemoveCameraCut = viewModel::removeCameraCut,
+            onAddCinematicCamera = viewModel::addCinematicCameraNode,
+            panelStyle = panelStyle,
+            isPortraitDocked = isPortraitDocked,
+            isCompactHeight = compactPortraitPanel,
+            onToggleCompactHeight = if (isPortraitDocked) {
+                { compactPortraitPanel = !compactPortraitPanel }
+            } else {
+                null
+            }
+        )
     }
 
     val timelinePane: @Composable (Boolean) -> Unit = { hidePlay ->
@@ -1062,20 +1118,30 @@ fun EditorScreen(
             onRenameSelectedNode = { newName ->
                 state.selectedNodeId?.let { id -> viewModel.renameNode(id, newName) }
             },
-            hidePlayButton = hidePlay
+            hidePlayButton = hidePlay,
+            panelStyle = panelStyle
         )
     }
 
-    // Adaptive Pro Studio Shell:
-    // - Landscape / Tablet (>= 560dp): Full-height Docked Left Sidebar with pinned bottom-left MM:SS + Play L-corner
-    // - Compact Portrait (< 560dp): Docked Left Sidebar alongside unobstructed viewport, with full-width Bottom Timeline
+    // Blender-Style Adaptive Non-Blocking Pro Studio Shell:
+    // - Zen Fullscreen Mode: 100% pure live 3D Viewport + floating Exit pill
+    // - Landscape (Blender Pro): Left Slim/Labeled Rail + Center 68% LIVE Viewport + Right 32% Docked Glass Inspector + Bottom Timeline
+    // - Portrait (1-Hand Split): Top 56% (or 64% Compact) LIVE Viewport + Bottom 44% (or 36% Compact) Docked Glass Inspector (0% overlap!)
     BoxWithConstraints(
         modifier = modifier
             .fillMaxSize()
             .background(CharcoalCanvas)
     ) {
-        val isWideLayout = maxWidth >= 560.dp
-        val railWidth = if (isWideLayout) 64.dp else 54.dp
+        val activeSidePanel = state.inspectorOpen || state.outlinerOpen
+        val layoutSpec = AdaptiveViewportLayoutSpec.compute(
+            widthDp = maxWidth.value,
+            heightDp = maxHeight.value,
+            panelOpen = activeSidePanel,
+            compactPortraitPanel = compactPortraitPanel,
+            zenMode = zenMode,
+            railStyle = settings.railStyle
+        )
+        val railWidth = layoutSpec.railWidthDp.dp
 
         val dockedRail: @Composable () -> Unit = {
             DockedLeftStudioRail(
@@ -1084,7 +1150,9 @@ fun EditorScreen(
                 skyBarOpen = skyBarOpen,
                 smoothnessBarOpen = smoothnessBarOpen,
                 railWidth = railWidth,
-                showBottomPlayCorner = isWideLayout,
+                showLabels = layoutSpec.showRailLabels,
+                panelStyle = panelStyle,
+                showBottomPlayCorner = layoutSpec.isLandscape,
                 shortClock = shortClock,
                 isPlaying = isPlaying,
                 onTogglePlay = viewModel::togglePlayback,
@@ -1144,31 +1212,12 @@ fun EditorScreen(
             )
         }
 
-        if (isWideLayout) {
-            Row(modifier = Modifier.fillMaxSize()) {
-                dockedRail()
-                Box(
-                    modifier = Modifier
-                        .width(1.dp)
-                        .fillMaxHeight()
-                        .background(HairlineBorder)
-                )
-                Column(
-                    modifier = Modifier
-                        .weight(1f)
-                        .fillMaxHeight()
-                ) {
-                    viewportPane(Modifier.weight(1f).fillMaxWidth())
-                    timelinePane(true)
-                }
+        when {
+            layoutSpec.isZenMode -> {
+                viewportPane(Modifier.fillMaxSize())
             }
-        } else {
-            Column(modifier = Modifier.fillMaxSize()) {
-                Row(
-                    modifier = Modifier
-                        .weight(1f)
-                        .fillMaxWidth()
-                ) {
+            layoutSpec.isLandscape -> {
+                Row(modifier = Modifier.fillMaxSize()) {
                     dockedRail()
                     Box(
                         modifier = Modifier
@@ -1176,9 +1225,73 @@ fun EditorScreen(
                             .fillMaxHeight()
                             .background(HairlineBorder)
                     )
-                    viewportPane(Modifier.weight(1f).fillMaxHeight())
+                    Column(
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxHeight()
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .weight(1f)
+                                .fillMaxWidth()
+                        ) {
+                            viewportPane(
+                                Modifier
+                                    .weight(layoutSpec.viewportFraction)
+                                    .fillMaxHeight()
+                            )
+                            if (layoutSpec.isPanelOpen) {
+                                Box(
+                                    modifier = Modifier
+                                        .weight(layoutSpec.panelFraction)
+                                        .fillMaxHeight()
+                                        .statusBarsPadding()
+                                ) {
+                                    if (state.inspectorOpen) {
+                                        inspectorDockPane(false)
+                                    } else if (state.outlinerOpen) {
+                                        outlinerDockPane(false)
+                                    }
+                                }
+                            }
+                        }
+                        timelinePane(true)
+                    }
                 }
-                timelinePane(false)
+            }
+            else -> {
+                Column(modifier = Modifier.fillMaxSize()) {
+                    Row(
+                        modifier = Modifier
+                            .weight(if (layoutSpec.isPanelOpen) layoutSpec.viewportFraction else 1f)
+                            .fillMaxWidth()
+                    ) {
+                        dockedRail()
+                        Box(
+                            modifier = Modifier
+                                .width(1.dp)
+                                .fillMaxHeight()
+                                .background(HairlineBorder)
+                        )
+                        viewportPane(Modifier.weight(1f).fillMaxHeight())
+                    }
+                    if (layoutSpec.isPanelOpen) {
+                        Box(
+                            modifier = Modifier
+                                .weight(layoutSpec.panelFraction)
+                                .fillMaxWidth()
+                                .navigationBarsPadding()
+                        ) {
+                            if (state.inspectorOpen) {
+                                inspectorDockPane(true)
+                            } else if (state.outlinerOpen) {
+                                outlinerDockPane(true)
+                            }
+                        }
+                    } else {
+                        timelinePane(false)
+                    }
+                }
             }
         }
     }
@@ -1510,6 +1623,8 @@ private fun DockedLeftStudioRail(
     skyBarOpen: Boolean,
     smoothnessBarOpen: Boolean,
     railWidth: androidx.compose.ui.unit.Dp,
+    showLabels: Boolean,
+    panelStyle: PanelStyle,
     showBottomPlayCorner: Boolean,
     shortClock: String,
     isPlaying: Boolean,
@@ -1532,392 +1647,436 @@ private fun DockedLeftStudioRail(
     onToggleRigIk: () -> Unit,
     onFocusCamera: () -> Unit
 ) {
-    Column(
+    StudioGlassSurface(
+        panelStyle = panelStyle,
+        shape = RoundedCornerShape(0.dp),
         modifier = Modifier
             .width(railWidth)
             .fillMaxHeight()
-            .background(PanelNearBlack)
-            .statusBarsPadding()
-            .testTag("floating_left_tool_rail"),
-        horizontalAlignment = Alignment.CenterHorizontally
+            .testTag("floating_left_tool_rail")
     ) {
-        when {
-            state.editorMode == EditorMode.EDIT -> {
-                // MODELING MODE LEFT RAIL: Pinned < Done + 4-Icon Vertical Sub-Mode Rail (Object / Face / Edge / Vertex)
-                DockedRailToolButton(
-                    icon = Icons.Rounded.ChevronLeft,
-                    label = "Done",
-                    contentDescription = "Exit Modeling Mode",
-                    selected = false,
-                    onClick = onExitModelingMode,
-                    testTag = "rail_tool_deselect"
-                )
-                HorizontalDivider(color = HairlineBorder, thickness = 1.dp)
-                Column(
-                    modifier = Modifier
-                        .weight(1f)
-                        .fillMaxWidth()
-                        .verticalScroll(rememberScrollState())
-                        .padding(vertical = 8.dp, horizontal = 4.dp)
-                        .testTag("modeling_submode_rail"),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally
-                ) {
-                    DockedSubModeButton(
-                        icon = Icons.Rounded.ViewInAr,
-                        label = "Object",
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .statusBarsPadding(),
+            horizontalAlignment = Alignment.CenterHorizontally
+        ) {
+            when {
+                state.editorMode == EditorMode.EDIT -> {
+                    // MODELING MODE LEFT RAIL: Pinned < Done + 4-Icon Vertical Sub-Mode Rail (Object / Face / Edge / Vertex)
+                    DockedRailToolButton(
+                        icon = Icons.Rounded.ChevronLeft,
+                        label = "Done",
+                        contentDescription = "Exit Modeling Mode",
                         selected = false,
+                        showLabel = showLabels,
                         onClick = onExitModelingMode,
-                        testTag = "submode_object"
+                        testTag = "rail_tool_deselect"
                     )
-                    DockedSubModeButton(
-                        icon = Icons.Rounded.CropSquare,
-                        label = "Face",
-                        selected = state.editSubMode == EditSubMode.FACE,
-                        onClick = { onSelectEditSubMode(EditSubMode.FACE) },
-                        testTag = "submode_face"
-                    )
-                    DockedSubModeButton(
-                        icon = Icons.Rounded.LinearScale,
-                        label = "Edge",
-                        selected = state.editSubMode == EditSubMode.EDGE,
-                        onClick = { onSelectEditSubMode(EditSubMode.EDGE) },
-                        testTag = "submode_edge"
-                    )
-                    DockedSubModeButton(
-                        icon = Icons.Rounded.Grain,
-                        label = "Vertex",
-                        selected = state.editSubMode == EditSubMode.VERTEX,
-                        onClick = { onSelectEditSubMode(EditSubMode.VERTEX) },
-                        testTag = "submode_vertex"
-                    )
-                }
-            }
-            selectedNode == null -> {
-                // SCENE MODE LEFT RAIL: Pinned Home + Scrollable Scene Tools
-                DockedRailToolButton(
-                    icon = Icons.Rounded.Home,
-                    label = "Home",
-                    contentDescription = "Projects Home",
-                    selected = false,
-                    onClick = onExitToHub,
-                    testTag = "rail_scene_home"
-                )
-                HorizontalDivider(color = HairlineBorder, thickness = 1.dp)
-                Column(
-                    modifier = Modifier
-                        .weight(1f)
-                        .fillMaxWidth()
-                        .verticalScroll(rememberScrollState())
-                        .padding(vertical = 4.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally
-                ) {
-                    DockedRailToolButton(
-                        icon = Icons.Rounded.Groups,
-                        label = "Models",
-                        contentDescription = "Models & Shapes",
-                        selected = state.activeModal == EditorModalSheet.CHARACTER_LIBRARY,
-                        accentColor = StudioCyan,
-                        onClick = { onOpenModal(EditorModalSheet.CHARACTER_LIBRARY) },
-                        testTag = "rail_scene_models"
-                    )
-                    RailSectionDivider()
-                    DockedRailToolButton(
-                        icon = Icons.Rounded.WbSunny,
-                        label = "Sky",
-                        contentDescription = "Sky & Time of Day",
-                        selected = skyBarOpen || state.activeModal == EditorModalSheet.SKY_ENVIRONMENT,
-                        accentColor = KeyframeAmber,
-                        onClick = onToggleSkyBar,
-                        testTag = "rail_scene_sky"
-                    )
-                    RailSectionDivider()
-                    DockedRailToolButton(
-                        icon = Icons.Rounded.Videocam,
-                        label = "Camera",
-                        contentDescription = "Add Camera",
-                        selected = false,
-                        onClick = onAddCamera,
-                        testTag = "rail_scene_camera"
-                    )
-                    RailSectionDivider()
-                    DockedRailToolButton(
-                        icon = Icons.Rounded.Lightbulb,
-                        label = "Light",
-                        contentDescription = "Add Light",
-                        selected = false,
-                        accentColor = KeyframeAmber,
-                        onClick = onAddPointLight,
-                        testTag = "rail_scene_light"
-                    )
-                    RailSectionDivider()
-                    DockedRailToolButton(
-                        icon = Icons.Rounded.MovieFilter,
-                        label = "Media",
-                        contentDescription = "Media & 3D VFX Planes",
-                        selected = state.activeModal == EditorModalSheet.MEDIA_VFX,
-                        accentColor = StudioCyan,
-                        onClick = { onOpenModal(EditorModalSheet.MEDIA_VFX) },
-                        testTag = "rail_scene_media"
-                    )
-                    RailSectionDivider()
-                    DockedRailToolButton(
-                        icon = Icons.Rounded.Title,
-                        label = "Text",
-                        contentDescription = "Extruded 3D Text",
-                        selected = state.activeModal == EditorModalSheet.TEXT_3D,
-                        onClick = { onOpenModal(EditorModalSheet.TEXT_3D) },
-                        testTag = "rail_scene_text3d"
-                    )
-                    RailSectionDivider()
-                    DockedRailToolButton(
-                        icon = Icons.Rounded.AudioFile,
-                        label = "Audio",
-                        contentDescription = "Timeline Audio Track",
-                        selected = state.activeModal == EditorModalSheet.AUDIO_TRACK,
-                        accentColor = StudioCyan,
-                        onClick = { onOpenModal(EditorModalSheet.AUDIO_TRACK) },
-                        testTag = "rail_scene_audio"
-                    )
-                    DockedRailToolButton(
-                        icon = Icons.Rounded.Build,
-                        label = "Geo/Mod",
-                        contentDescription = "Modifiers & Procedural Geo Nodes",
-                        selected = state.activeModal == EditorModalSheet.MODIFIERS_GEO,
-                        accentColor = KeyframeAmber,
-                        onClick = { onOpenModal(EditorModalSheet.MODIFIERS_GEO) },
-                        testTag = "rail_scene_modifiers_geo"
-                    )
-                    DockedRailToolButton(
-                        icon = Icons.Rounded.Code,
-                        label = "Python",
-                        contentDescription = "Python Script Studio (dpy)",
-                        selected = state.activeModal == EditorModalSheet.PYTHON_SCRIPT,
-                        accentColor = StudioCyan,
-                        onClick = { onOpenModal(EditorModalSheet.PYTHON_SCRIPT) },
-                        testTag = "rail_scene_python"
-                    )
-                    HorizontalDivider(color = HairlineBorder, modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp))
-                    DockedRailToolButton(
-                        icon = Icons.Rounded.Animation,
-                        label = "Anims",
-                        contentDescription = "Full-Body 3D Animations (166)",
-                        selected = state.activeModal == EditorModalSheet.ANIMATION_LIBRARY,
-                        accentColor = StudioCyan,
-                        onClick = { onOpenModal(EditorModalSheet.ANIMATION_LIBRARY) },
-                        testTag = "rail_tool_animations"
-                    )
-                    DockedRailToolButton(
-                        icon = Icons.Rounded.FaceRetouchingNatural,
-                        label = "Control",
-                        contentDescription = "Character Control (159)",
-                        selected = state.activeModal == EditorModalSheet.ACTION_CONTROL,
-                        accentColor = StudioCyan,
-                        onClick = { onOpenModal(EditorModalSheet.ACTION_CONTROL) },
-                        testTag = "rail_tool_control"
-                    )
-                }
-            }
-            else -> {
-                // OBJECT SELECTED MODE LEFT RAIL: Pinned < Scene + Scrollable Transform, Live Material Sphere & Pro Tools
-                DockedRailToolButton(
-                    icon = Icons.Rounded.ChevronLeft,
-                    label = "Scene",
-                    contentDescription = "Deselect object (Scene Mode)",
-                    selected = false,
-                    onClick = onDeselect,
-                    testTag = "rail_tool_deselect"
-                )
-                HorizontalDivider(color = HairlineBorder, thickness = 1.dp)
-                Column(
-                    modifier = Modifier
-                        .weight(1f)
-                        .fillMaxWidth()
-                        .verticalScroll(rememberScrollState())
-                        .padding(vertical = 4.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally
-                ) {
-                    DockedRailToolButton(
-                        icon = Icons.Rounded.OpenWith,
-                        label = "Move",
-                        contentDescription = "Move tool",
-                        selected = state.editorMode == EditorMode.OBJECT && state.transformTool == TransformTool.MOVE,
-                        onClick = { onSelectTool(TransformTool.MOVE) },
-                        testTag = "rail_tool_move"
-                    )
-                    DockedRailToolButton(
-                        icon = Icons.AutoMirrored.Rounded.RotateRight,
-                        label = "Rotate",
-                        contentDescription = "Rotate tool",
-                        selected = state.editorMode == EditorMode.OBJECT && state.transformTool == TransformTool.ROTATE,
-                        onClick = { onSelectTool(TransformTool.ROTATE) },
-                        testTag = "rail_tool_rotate"
-                    )
-                    DockedRailToolButton(
-                        icon = Icons.Rounded.AspectRatio,
-                        label = "Scale",
-                        contentDescription = "Scale tool",
-                        selected = state.editorMode == EditorMode.OBJECT && state.transformTool == TransformTool.SCALE,
-                        onClick = { onSelectTool(TransformTool.SCALE) },
-                        testTag = "rail_tool_scale"
-                    )
-                    RailSectionDivider()
-                    // Signature Live 3D Material Sphere Tool Button
-                    DockedMaterialSphereRailButton(
-                        material = selectedNode.material,
-                        selected = state.materialStripOpen,
-                        onClick = onToggleMaterial,
-                        testTag = "rail_tool_material"
-                    )
-                    if (selectedNode.mesh != null) {
-                        DockedRailToolButton(
-                            icon = Icons.Rounded.BlurOn,
-                            label = "${selectedNode.material.smoothnessAngle.roundToInt()}°",
-                            contentDescription = "Mesh Smoothness Angle",
-                            selected = smoothnessBarOpen,
-                            accentColor = StudioCyan,
-                            onClick = onToggleSmoothness,
-                            testTag = "rail_tool_smoothness"
+                    HorizontalDivider(color = HairlineBorder, thickness = 1.dp)
+                    Column(
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxWidth()
+                            .verticalScroll(rememberScrollState())
+                            .padding(start = 4.dp, end = 4.dp, top = 8.dp, bottom = 16.dp)
+                            .testTag("modeling_submode_rail"),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally
+                    ) {
+                        DockedSubModeButton(
+                            icon = Icons.Rounded.ViewInAr,
+                            label = "Object",
+                            selected = false,
+                            showLabel = showLabels,
+                            onClick = onExitModelingMode,
+                            testTag = "submode_object"
                         )
+                        DockedSubModeButton(
+                            icon = Icons.Rounded.CropSquare,
+                            label = "Face",
+                            selected = state.editSubMode == EditSubMode.FACE,
+                            showLabel = showLabels,
+                            onClick = { onSelectEditSubMode(EditSubMode.FACE) },
+                            testTag = "submode_face"
+                        )
+                        DockedSubModeButton(
+                            icon = Icons.Rounded.LinearScale,
+                            label = "Edge",
+                            selected = state.editSubMode == EditSubMode.EDGE,
+                            showLabel = showLabels,
+                            onClick = { onSelectEditSubMode(EditSubMode.EDGE) },
+                            testTag = "submode_edge"
+                        )
+                        DockedSubModeButton(
+                            icon = Icons.Rounded.Grain,
+                            label = "Vertex",
+                            selected = state.editSubMode == EditSubMode.VERTEX,
+                            showLabel = showLabels,
+                            onClick = { onSelectEditSubMode(EditSubMode.VERTEX) },
+                            testTag = "submode_vertex"
+                        )
+                        Spacer(Modifier.height(12.dp))
                     }
-                    RailSectionDivider()
+                }
+                selectedNode == null -> {
+                    // SCENE MODE LEFT RAIL: Pinned Home + Scrollable Scene Tools
                     DockedRailToolButton(
-                        icon = Icons.Rounded.ContentCopy,
-                        label = "Copy",
-                        contentDescription = "Duplicate selected",
+                        icon = Icons.Rounded.Home,
+                        label = "Home",
+                        contentDescription = "Projects Home",
                         selected = false,
-                        onClick = onDuplicate,
-                        testTag = "rail_tool_copy"
+                        showLabel = showLabels,
+                        onClick = onExitToHub,
+                        testTag = "rail_scene_home"
                     )
+                    HorizontalDivider(color = HairlineBorder, thickness = 1.dp)
+                    Column(
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxWidth()
+                            .verticalScroll(rememberScrollState())
+                            .padding(top = 4.dp, bottom = 16.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally
+                    ) {
+                        DockedRailToolButton(
+                            icon = Icons.Rounded.Groups,
+                            label = "Models",
+                            contentDescription = "Models & Shapes",
+                            selected = state.activeModal == EditorModalSheet.CHARACTER_LIBRARY,
+                            accentColor = StudioCyan,
+                            showLabel = showLabels,
+                            onClick = { onOpenModal(EditorModalSheet.CHARACTER_LIBRARY) },
+                            testTag = "rail_scene_models"
+                        )
+                        RailSectionDivider()
+                        DockedRailToolButton(
+                            icon = Icons.Rounded.WbSunny,
+                            label = "Sky",
+                            contentDescription = "Sky & Time of Day",
+                            selected = skyBarOpen || state.activeModal == EditorModalSheet.SKY_ENVIRONMENT,
+                            accentColor = KeyframeAmber,
+                            showLabel = showLabels,
+                            onClick = onToggleSkyBar,
+                            testTag = "rail_scene_sky"
+                        )
+                        RailSectionDivider()
+                        DockedRailToolButton(
+                            icon = Icons.Rounded.Videocam,
+                            label = "Camera",
+                            contentDescription = "Add Camera",
+                            selected = false,
+                            showLabel = showLabels,
+                            onClick = onAddCamera,
+                            testTag = "rail_scene_camera"
+                        )
+                        RailSectionDivider()
+                        DockedRailToolButton(
+                            icon = Icons.Rounded.Lightbulb,
+                            label = "Light",
+                            contentDescription = "Add Light",
+                            selected = false,
+                            accentColor = KeyframeAmber,
+                            showLabel = showLabels,
+                            onClick = onAddPointLight,
+                            testTag = "rail_scene_light"
+                        )
+                        RailSectionDivider()
+                        DockedRailToolButton(
+                            icon = Icons.Rounded.MovieFilter,
+                            label = "Media",
+                            contentDescription = "Media & 3D VFX Planes",
+                            selected = state.activeModal == EditorModalSheet.MEDIA_VFX,
+                            accentColor = StudioCyan,
+                            showLabel = showLabels,
+                            onClick = { onOpenModal(EditorModalSheet.MEDIA_VFX) },
+                            testTag = "rail_scene_media"
+                        )
+                        RailSectionDivider()
+                        DockedRailToolButton(
+                            icon = Icons.Rounded.Title,
+                            label = "Text",
+                            contentDescription = "Extruded 3D Text",
+                            selected = state.activeModal == EditorModalSheet.TEXT_3D,
+                            showLabel = showLabels,
+                            onClick = { onOpenModal(EditorModalSheet.TEXT_3D) },
+                            testTag = "rail_scene_text3d"
+                        )
+                        RailSectionDivider()
+                        DockedRailToolButton(
+                            icon = Icons.Rounded.AudioFile,
+                            label = "Audio",
+                            contentDescription = "Timeline Audio Track",
+                            selected = state.activeModal == EditorModalSheet.AUDIO_TRACK,
+                            accentColor = StudioCyan,
+                            showLabel = showLabels,
+                            onClick = { onOpenModal(EditorModalSheet.AUDIO_TRACK) },
+                            testTag = "rail_scene_audio"
+                        )
+                        DockedRailToolButton(
+                            icon = Icons.Rounded.Build,
+                            label = "Geo/Mod",
+                            contentDescription = "Modifiers & Procedural Geo Nodes",
+                            selected = state.activeModal == EditorModalSheet.MODIFIERS_GEO,
+                            accentColor = KeyframeAmber,
+                            showLabel = showLabels,
+                            onClick = { onOpenModal(EditorModalSheet.MODIFIERS_GEO) },
+                            testTag = "rail_scene_modifiers_geo"
+                        )
+                        DockedRailToolButton(
+                            icon = Icons.Rounded.Code,
+                            label = "Python",
+                            contentDescription = "Python Script Studio (dpy)",
+                            selected = state.activeModal == EditorModalSheet.PYTHON_SCRIPT,
+                            accentColor = StudioCyan,
+                            showLabel = showLabels,
+                            onClick = { onOpenModal(EditorModalSheet.PYTHON_SCRIPT) },
+                            testTag = "rail_scene_python"
+                        )
+                        HorizontalDivider(color = HairlineBorder, modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp))
+                        DockedRailToolButton(
+                            icon = Icons.Rounded.Animation,
+                            label = "Anims",
+                            contentDescription = "Full-Body 3D Animations (166)",
+                            selected = state.activeModal == EditorModalSheet.ANIMATION_LIBRARY,
+                            accentColor = StudioCyan,
+                            showLabel = showLabels,
+                            onClick = { onOpenModal(EditorModalSheet.ANIMATION_LIBRARY) },
+                            testTag = "rail_tool_animations"
+                        )
+                        DockedRailToolButton(
+                            icon = Icons.Rounded.FaceRetouchingNatural,
+                            label = "Control",
+                            contentDescription = "Character Control (159)",
+                            selected = state.activeModal == EditorModalSheet.ACTION_CONTROL,
+                            accentColor = StudioCyan,
+                            showLabel = showLabels,
+                            onClick = { onOpenModal(EditorModalSheet.ACTION_CONTROL) },
+                            testTag = "rail_tool_control"
+                        )
+                        Spacer(Modifier.height(12.dp))
+                    }
+                }
+                else -> {
+                    // OBJECT SELECTED MODE LEFT RAIL: Pinned < Scene + Scrollable Transform, Live Material Sphere & Pro Tools
                     DockedRailToolButton(
-                        icon = if (selectedNode.visible) Icons.Rounded.Visibility else Icons.Rounded.VisibilityOff,
-                        label = if (selectedNode.visible) "Hide" else "Show",
-                        contentDescription = "Toggle visibility",
-                        selected = !selectedNode.visible,
-                        accentColor = KeyframeAmber,
-                        onClick = onToggleVisibility,
-                        testTag = "rail_tool_hide"
-                    )
-                    DockedRailToolButton(
-                        icon = Icons.Rounded.DeleteOutline,
-                        label = "Delete",
-                        contentDescription = "Delete selected",
+                        icon = Icons.Rounded.ChevronLeft,
+                        label = "Scene",
+                        contentDescription = "Deselect object (Scene Mode)",
                         selected = false,
-                        accentColor = DangerRed,
-                        onClick = onDelete,
-                        testTag = "rail_tool_delete"
+                        showLabel = showLabels,
+                        onClick = onDeselect,
+                        testTag = "rail_tool_deselect"
                     )
-                    HorizontalDivider(color = HairlineBorder, modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp))
-                    DockedRailToolButton(
-                        icon = Icons.Rounded.ViewInAr,
-                        label = "Model",
-                        contentDescription = "Modeling Edit Mode",
-                        selected = state.editorMode == EditorMode.EDIT,
-                        accentColor = KeyframeAmber,
-                        onClick = onToggleModelingMode,
-                        testTag = "rail_tool_modeling"
-                    )
-                    DockedRailToolButton(
-                        icon = Icons.Rounded.FolderOpen,
-                        label = "Group",
-                        contentDescription = "Group & Pivot",
-                        selected = state.activeModal == EditorModalSheet.GROUP_PIVOT,
-                        onClick = { onOpenModal(EditorModalSheet.GROUP_PIVOT) },
-                        testTag = "rail_tool_group"
-                    )
-                    DockedRailToolButton(
-                        icon = Icons.Rounded.Build,
-                        label = "Modify",
-                        contentDescription = "Mesh Modifiers & Geo Nodes",
-                        selected = state.activeModal == EditorModalSheet.MODIFIERS_GEO,
-                        accentColor = StudioCyan,
-                        onClick = { onOpenModal(EditorModalSheet.MODIFIERS_GEO) },
-                        testTag = "rail_tool_modifiers_geo"
-                    )
-                    DockedRailToolButton(
-                        icon = Icons.Rounded.AutoFixHigh,
-                        label = "Physics",
-                        contentDescription = "Rigid-Body Physics",
-                        selected = state.activeModal == EditorModalSheet.PHYSICS || selectedNode.physics?.enabled == true,
-                        accentColor = KeyframeAmber,
-                        onClick = { onOpenModal(EditorModalSheet.PHYSICS) },
-                        testTag = "rail_tool_physics"
-                    )
-                    DockedRailToolButton(
-                        icon = Icons.Rounded.AccessibilityNew,
-                        label = "Rig/IK",
-                        contentDescription = "IK and Bone Pose mode",
-                        selected = state.editorMode == EditorMode.POSE || state.ikEnabled,
-                        accentColor = if (state.ikEnabled) KeyframeAmber else ElectricIndigo,
-                        onClick = onToggleRigIk,
-                        testTag = "rail_tool_ik_bone"
-                    )
-                    DockedRailToolButton(
-                        icon = Icons.Rounded.Animation,
-                        label = "Anims",
-                        contentDescription = "Full-Body 3D Animations (166)",
-                        selected = state.activeModal == EditorModalSheet.ANIMATION_LIBRARY,
-                        accentColor = StudioCyan,
-                        onClick = { onOpenModal(EditorModalSheet.ANIMATION_LIBRARY) },
-                        testTag = "rail_tool_animations"
-                    )
-                    DockedRailToolButton(
-                        icon = Icons.Rounded.FaceRetouchingNatural,
-                        label = "Control",
-                        contentDescription = "Character Control (159)",
-                        selected = state.activeModal == EditorModalSheet.ACTION_CONTROL,
-                        accentColor = StudioCyan,
-                        onClick = { onOpenModal(EditorModalSheet.ACTION_CONTROL) },
-                        testTag = "rail_tool_control"
-                    )
-                    DockedRailToolButton(
-                        icon = Icons.Rounded.CenterFocusStrong,
-                        label = "Focus",
-                        contentDescription = "Focus & Reset Camera",
-                        selected = false,
-                        onClick = onFocusCamera,
-                        testTag = "rail_tool_reset_camera"
-                    )
+                    HorizontalDivider(color = HairlineBorder, thickness = 1.dp)
+                    Column(
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxWidth()
+                            .verticalScroll(rememberScrollState())
+                            .padding(top = 4.dp, bottom = 16.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally
+                    ) {
+                        DockedRailToolButton(
+                            icon = Icons.Rounded.OpenWith,
+                            label = "Move",
+                            contentDescription = "Move tool",
+                            selected = state.editorMode == EditorMode.OBJECT && state.transformTool == TransformTool.MOVE,
+                            showLabel = showLabels,
+                            onClick = { onSelectTool(TransformTool.MOVE) },
+                            testTag = "rail_tool_move"
+                        )
+                        DockedRailToolButton(
+                            icon = Icons.AutoMirrored.Rounded.RotateRight,
+                            label = "Rotate",
+                            contentDescription = "Rotate tool",
+                            selected = state.editorMode == EditorMode.OBJECT && state.transformTool == TransformTool.ROTATE,
+                            showLabel = showLabels,
+                            onClick = { onSelectTool(TransformTool.ROTATE) },
+                            testTag = "rail_tool_rotate"
+                        )
+                        DockedRailToolButton(
+                            icon = Icons.Rounded.AspectRatio,
+                            label = "Scale",
+                            contentDescription = "Scale tool",
+                            selected = state.editorMode == EditorMode.OBJECT && state.transformTool == TransformTool.SCALE,
+                            showLabel = showLabels,
+                            onClick = { onSelectTool(TransformTool.SCALE) },
+                            testTag = "rail_tool_scale"
+                        )
+                        RailSectionDivider()
+                        // Signature Live 3D Material Sphere Tool Button
+                        DockedMaterialSphereRailButton(
+                            material = selectedNode.material,
+                            selected = state.materialStripOpen,
+                            showLabel = showLabels,
+                            onClick = onToggleMaterial,
+                            testTag = "rail_tool_material"
+                        )
+                        if (selectedNode.mesh != null) {
+                            DockedRailToolButton(
+                                icon = Icons.Rounded.BlurOn,
+                                label = "${selectedNode.material.smoothnessAngle.roundToInt()}°",
+                                contentDescription = "Mesh Smoothness Angle",
+                                selected = smoothnessBarOpen,
+                                accentColor = StudioCyan,
+                                showLabel = showLabels,
+                                onClick = onToggleSmoothness,
+                                testTag = "rail_tool_smoothness"
+                            )
+                        }
+                        RailSectionDivider()
+                        DockedRailToolButton(
+                            icon = Icons.Rounded.ContentCopy,
+                            label = "Copy",
+                            contentDescription = "Duplicate selected",
+                            selected = false,
+                            showLabel = showLabels,
+                            onClick = onDuplicate,
+                            testTag = "rail_tool_copy"
+                        )
+                        DockedRailToolButton(
+                            icon = if (selectedNode.visible) Icons.Rounded.Visibility else Icons.Rounded.VisibilityOff,
+                            label = if (selectedNode.visible) "Hide" else "Show",
+                            contentDescription = "Toggle visibility",
+                            selected = !selectedNode.visible,
+                            accentColor = KeyframeAmber,
+                            showLabel = showLabels,
+                            onClick = onToggleVisibility,
+                            testTag = "rail_tool_hide"
+                        )
+                        DockedRailToolButton(
+                            icon = Icons.Rounded.DeleteOutline,
+                            label = "Delete",
+                            contentDescription = "Delete selected",
+                            selected = false,
+                            accentColor = DangerRed,
+                            showLabel = showLabels,
+                            onClick = onDelete,
+                            testTag = "rail_tool_delete"
+                        )
+                        HorizontalDivider(color = HairlineBorder, modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp))
+                        DockedRailToolButton(
+                            icon = Icons.Rounded.ViewInAr,
+                            label = "Model",
+                            contentDescription = "Modeling Edit Mode",
+                            selected = state.editorMode == EditorMode.EDIT,
+                            accentColor = KeyframeAmber,
+                            showLabel = showLabels,
+                            onClick = onToggleModelingMode,
+                            testTag = "rail_tool_modeling"
+                        )
+                        DockedRailToolButton(
+                            icon = Icons.Rounded.FolderOpen,
+                            label = "Group",
+                            contentDescription = "Group & Pivot",
+                            selected = state.activeModal == EditorModalSheet.GROUP_PIVOT,
+                            showLabel = showLabels,
+                            onClick = { onOpenModal(EditorModalSheet.GROUP_PIVOT) },
+                            testTag = "rail_tool_group"
+                        )
+                        DockedRailToolButton(
+                            icon = Icons.Rounded.Build,
+                            label = "Modify",
+                            contentDescription = "Mesh Modifiers & Geo Nodes",
+                            selected = state.activeModal == EditorModalSheet.MODIFIERS_GEO,
+                            accentColor = StudioCyan,
+                            showLabel = showLabels,
+                            onClick = { onOpenModal(EditorModalSheet.MODIFIERS_GEO) },
+                            testTag = "rail_tool_modifiers_geo"
+                        )
+                        DockedRailToolButton(
+                            icon = Icons.Rounded.AutoFixHigh,
+                            label = "Physics",
+                            contentDescription = "Rigid-Body Physics",
+                            selected = state.activeModal == EditorModalSheet.PHYSICS || selectedNode.physics?.enabled == true,
+                            accentColor = KeyframeAmber,
+                            showLabel = showLabels,
+                            onClick = { onOpenModal(EditorModalSheet.PHYSICS) },
+                            testTag = "rail_tool_physics"
+                        )
+                        DockedRailToolButton(
+                            icon = Icons.Rounded.AccessibilityNew,
+                            label = "Rig/IK",
+                            contentDescription = "IK and Bone Pose mode",
+                            selected = state.editorMode == EditorMode.POSE || state.ikEnabled,
+                            accentColor = if (state.ikEnabled) KeyframeAmber else ElectricIndigo,
+                            showLabel = showLabels,
+                            onClick = onToggleRigIk,
+                            testTag = "rail_tool_ik_bone"
+                        )
+                        DockedRailToolButton(
+                            icon = Icons.Rounded.Animation,
+                            label = "Anims",
+                            contentDescription = "Full-Body 3D Animations (166)",
+                            selected = state.activeModal == EditorModalSheet.ANIMATION_LIBRARY,
+                            accentColor = StudioCyan,
+                            showLabel = showLabels,
+                            onClick = { onOpenModal(EditorModalSheet.ANIMATION_LIBRARY) },
+                            testTag = "rail_tool_animations"
+                        )
+                        DockedRailToolButton(
+                            icon = Icons.Rounded.FaceRetouchingNatural,
+                            label = "Control",
+                            contentDescription = "Character Control (159)",
+                            selected = state.activeModal == EditorModalSheet.ACTION_CONTROL,
+                            accentColor = StudioCyan,
+                            showLabel = showLabels,
+                            onClick = { onOpenModal(EditorModalSheet.ACTION_CONTROL) },
+                            testTag = "rail_tool_control"
+                        )
+                        DockedRailToolButton(
+                            icon = Icons.Rounded.CenterFocusStrong,
+                            label = "Focus",
+                            contentDescription = "Focus & Reset Camera",
+                            selected = false,
+                            showLabel = showLabels,
+                            onClick = onFocusCamera,
+                            testTag = "rail_tool_reset_camera"
+                        )
+                        Spacer(Modifier.height(12.dp))
+                    }
                 }
             }
-        }
 
-        // Wide / Landscape Docked L-Corner: MM:SS Monospace Timer + Play/Pause Button
-        if (showBottomPlayCorner) {
-            HorizontalDivider(color = HairlineBorder, thickness = 1.dp)
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .background(PanelNearBlack)
-                    .navigationBarsPadding()
-                    .padding(horizontal = 6.dp, vertical = 6.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(4.dp)
-            ) {
-                Text(
-                    text = shortClock,
-                    style = MaterialTheme.typography.labelSmall.copy(fontFamily = MonoFontFamily, fontSize = 11.sp),
-                    color = TextPrimary,
-                    maxLines = 1,
-                    softWrap = false
-                )
-                Surface(
-                    onClick = onTogglePlay,
-                    shape = RoundedCornerShape(10.dp),
-                    color = if (isPlaying) ElectricIndigo else SurfaceElevated,
-                    border = BorderStroke(1.dp, if (isPlaying) StudioCyan else HairlineBorder),
+            // Wide / Landscape Docked L-Corner: MM:SS Monospace Timer + Play/Pause Button
+            if (showBottomPlayCorner) {
+                HorizontalDivider(color = HairlineBorder, thickness = 1.dp)
+                Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(42.dp)
-                        .testTag("timeline_play_pause_button")
+                        .background(Color.White.copy(alpha = 0.03f))
+                        .navigationBarsPadding()
+                        .padding(horizontal = 4.dp, vertical = 6.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        Icon(
-                            imageVector = if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-                            contentDescription = "Play or pause",
-                            tint = TextPrimary,
-                            modifier = Modifier.size(22.dp)
-                        )
+                    Text(
+                        text = shortClock,
+                        style = MaterialTheme.typography.labelSmall.copy(fontFamily = MonoFontFamily, fontSize = 10.sp),
+                        color = TextPrimary,
+                        maxLines = 1,
+                        softWrap = false,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Surface(
+                        onClick = onTogglePlay,
+                        shape = RoundedCornerShape(10.dp),
+                        color = if (isPlaying) ElectricIndigo else SurfaceElevated,
+                        border = BorderStroke(1.dp, if (isPlaying) StudioCyan else HairlineBorder),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(42.dp)
+                            .testTag("timeline_play_pause_button")
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                                contentDescription = "Play or pause",
+                                tint = TextPrimary,
+                                modifier = Modifier.size(22.dp)
+                            )
+                        }
                     }
                 }
             }
@@ -1940,17 +2099,19 @@ private fun FloatingTopIconPill(
     contentDescription: String,
     active: Boolean,
     activeColor: Color = ElectricIndigo,
+    panelStyle: PanelStyle = PanelStyle.GLASS,
     onClick: () -> Unit,
     testTag: String
 ) {
-    Surface(
-        onClick = onClick,
+    StudioGlassSurface(
+        panelStyle = panelStyle,
         shape = RoundedCornerShape(10.dp),
-        color = if (active) activeColor.copy(alpha = 0.28f) else PanelNearBlack.copy(alpha = 0.86f),
-        border = BorderStroke(1.dp, if (active) activeColor else HairlineBorder),
+        accentBorderColor = if (active) activeColor else null,
+        fillOverride = if (active) activeColor.copy(alpha = 0.28f) else null,
+        onClick = onClick,
         modifier = Modifier.size(38.dp).testTag(testTag)
     ) {
-        Box(contentAlignment = Alignment.Center) {
+        Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
             Icon(
                 imageVector = icon,
                 contentDescription = contentDescription,
@@ -1966,6 +2127,7 @@ private fun DockedSubModeButton(
     icon: ImageVector,
     label: String,
     selected: Boolean,
+    showLabel: Boolean = true,
     onClick: () -> Unit,
     testTag: String
 ) {
@@ -1976,11 +2138,11 @@ private fun DockedSubModeButton(
         border = BorderStroke(1.2.dp, if (selected) KeyframeAmber else HairlineBorder),
         modifier = Modifier
             .fillMaxWidth()
-            .height(50.dp)
+            .height(if (showLabel) 50.dp else 44.dp)
             .testTag(testTag)
     ) {
         Column(
-            modifier = Modifier.padding(vertical = 4.dp),
+            modifier = Modifier.padding(vertical = 4.dp, horizontal = 2.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.Center
         ) {
@@ -1990,14 +2152,17 @@ private fun DockedSubModeButton(
                 tint = if (selected) KeyframeAmber else TextPrimary,
                 modifier = Modifier.size(20.dp)
             )
-            Spacer(Modifier.height(2.dp))
-            Text(
-                text = label,
-                style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp, lineHeight = 10.sp),
-                color = if (selected) KeyframeAmber else TextSecondary,
-                maxLines = 1,
-                softWrap = false
-            )
+            if (showLabel) {
+                Spacer(Modifier.height(2.dp))
+                Text(
+                    text = label,
+                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp, lineHeight = 10.sp),
+                    color = if (selected) KeyframeAmber else TextSecondary,
+                    maxLines = 1,
+                    softWrap = false,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
         }
     }
 }
@@ -2006,6 +2171,7 @@ private fun DockedSubModeButton(
 private fun DockedMaterialSphereRailButton(
     material: MaterialData,
     selected: Boolean,
+    showLabel: Boolean = true,
     onClick: () -> Unit,
     testTag: String
 ) {
@@ -2017,11 +2183,11 @@ private fun DockedMaterialSphereRailButton(
         modifier = Modifier
             .fillMaxWidth()
             .padding(horizontal = 4.dp, vertical = 2.dp)
-            .height(52.dp)
+            .height(if (showLabel) 52.dp else 44.dp)
             .testTag(testTag)
     ) {
         Column(
-            modifier = Modifier.padding(vertical = 3.dp),
+            modifier = Modifier.padding(vertical = 3.dp, horizontal = 2.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.Center
         ) {
@@ -2033,15 +2199,17 @@ private fun DockedMaterialSphereRailButton(
                 selected = selected,
                 sizeDp = 24
             )
-            Spacer(Modifier.height(2.dp))
-            Text(
-                text = "Material",
-                style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp, lineHeight = 10.sp),
-                color = if (selected) TextPrimary else TextSecondary,
-                maxLines = 1,
-                softWrap = false,
-                overflow = TextOverflow.Clip
-            )
+            if (showLabel) {
+                Spacer(Modifier.height(2.dp))
+                Text(
+                    text = "Material",
+                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp, lineHeight = 10.sp),
+                    color = if (selected) TextPrimary else TextSecondary,
+                    maxLines = 1,
+                    softWrap = false,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
         }
     }
 }
@@ -2053,22 +2221,23 @@ private fun DockedRailToolButton(
     contentDescription: String,
     selected: Boolean,
     accentColor: Color = ElectricIndigo,
+    showLabel: Boolean = true,
     onClick: () -> Unit,
     testTag: String
 ) {
     Surface(
         onClick = onClick,
         shape = RoundedCornerShape(10.dp),
-        color = if (selected) accentColor.copy(alpha = 0.90f) else Color.Transparent,
-        border = if (selected) BorderStroke(1.dp, StudioCyan.copy(alpha = 0.7f)) else null,
+        color = if (selected) accentColor.copy(alpha = 0.88f) else Color.Transparent,
+        border = if (selected) BorderStroke(1.dp, StudioCyan.copy(alpha = 0.78f)) else null,
         modifier = Modifier
             .fillMaxWidth()
             .padding(horizontal = 4.dp, vertical = 2.dp)
-            .height(50.dp)
+            .height(if (showLabel) 50.dp else 44.dp)
             .testTag(testTag)
     ) {
         Column(
-            modifier = Modifier.padding(vertical = 3.dp),
+            modifier = Modifier.padding(vertical = 3.dp, horizontal = 2.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.Center
         ) {
@@ -2076,17 +2245,19 @@ private fun DockedRailToolButton(
                 imageVector = icon,
                 contentDescription = contentDescription,
                 tint = if (selected) TextPrimary else TextSecondary,
-                modifier = Modifier.size(20.dp)
+                modifier = Modifier.size(if (showLabel) 20.dp else 21.dp)
             )
-            Spacer(Modifier.height(2.dp))
-            Text(
-                text = label,
-                style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp, lineHeight = 10.sp),
-                color = if (selected) TextPrimary else TextMuted,
-                maxLines = 1,
-                softWrap = false,
-                overflow = TextOverflow.Clip
-            )
+            if (showLabel) {
+                Spacer(Modifier.height(2.dp))
+                Text(
+                    text = label,
+                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp, lineHeight = 10.sp),
+                    color = if (selected) TextPrimary else TextMuted,
+                    maxLines = 1,
+                    softWrap = false,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
         }
     }
 }

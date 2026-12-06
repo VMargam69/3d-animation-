@@ -1,6 +1,7 @@
 package com.example.viewmodel
 
 import android.net.Uri
+import com.example.data.StudioSettingsState
 import com.example.engine.model.CharacterBuildSpec
 import com.example.engine.model.EditSubMode
 import com.example.engine.model.EditorMode
@@ -261,5 +262,7 @@ data class StudioUiState(
     val lastScriptLogs: List<String> = emptyList(),
     val lastScriptError: String? = null,
     val lastScriptStats: String? = null,
+    val studioSettings: StudioSettingsState = StudioSettingsState(),
+    val showStudioSettings: Boolean = false,
     val toastMessage: String? = null
 )

@@ -15,14 +15,17 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AccessibilityNew
 import androidx.compose.material.icons.rounded.ChevronRight
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
+import androidx.compose.material.icons.rounded.KeyboardArrowUp
 import androidx.compose.material.icons.rounded.Lightbulb
 import androidx.compose.material.icons.rounded.Link
 import androidx.compose.material.icons.rounded.LinkOff
@@ -53,14 +56,17 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.example.data.PanelStyle
 import com.example.engine.model.Environment3DFactory
 import com.example.engine.model.NodeType
 import com.example.engine.model.SceneDocument
 import com.example.engine.model.SceneNode
+import com.example.ui.components.StudioGlassSurface
 import com.example.ui.theme.DangerRed
 import com.example.ui.theme.ElectricIndigo
 import com.example.ui.theme.HairlineBorder
@@ -97,6 +103,10 @@ fun SceneOutlinerPanel(
     onBatchToggleVisibility: () -> Unit = {},
     onBatchDeleteSelected: () -> Unit = {},
     onClose: () -> Unit,
+    panelStyle: PanelStyle = PanelStyle.GLASS,
+    isPortraitDocked: Boolean = false,
+    isCompactHeight: Boolean = false,
+    onToggleCompactHeight: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val visibleNodes = remember(scene.nodes) {
@@ -112,22 +122,43 @@ fun SceneOutlinerPanel(
     var renameTarget by remember { mutableStateOf<SceneNode?>(null) }
     var renameDraft by remember { mutableStateOf("") }
 
-    Surface(
-        color = PanelNearBlack.copy(alpha = 0.92f),
-        shape = RoundedCornerShape(16.dp),
-        border = BorderStroke(1.dp, HairlineBorder),
+    val panelShape = if (isPortraitDocked) {
+        RoundedCornerShape(topStart = 18.dp, topEnd = 18.dp)
+    } else {
+        RoundedCornerShape(topStart = 14.dp, bottomStart = 14.dp)
+    }
+
+    StudioGlassSurface(
+        panelStyle = panelStyle,
+        shape = panelShape,
         modifier = modifier
             .fillMaxHeight()
-            .width(260.dp)
+            .fillMaxWidth()
             .testTag("scene_outliner_panel")
     ) {
-        Column(modifier = Modifier.fillMaxHeight()) {
+        Column(modifier = Modifier.fillMaxHeight().fillMaxWidth()) {
+            if (isPortraitDocked) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = 6.dp, bottom = 2.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .width(36.dp)
+                            .height(4.dp)
+                            .clip(CircleShape)
+                            .background(Color.White.copy(alpha = 0.24f))
+                    )
+                }
+            }
             // Header
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .background(SurfaceElevated.copy(alpha = 0.9f))
-                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                    .background(Color.White.copy(alpha = 0.04f))
+                    .padding(horizontal = 12.dp, vertical = 4.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
@@ -136,11 +167,46 @@ fun SceneOutlinerPanel(
                     color = TextPrimary,
                     modifier = Modifier.weight(1f)
                 )
+                if (isPortraitDocked && onToggleCompactHeight != null) {
+                    Surface(
+                        onClick = onToggleCompactHeight,
+                        shape = RoundedCornerShape(10.dp),
+                        color = Color.White.copy(alpha = 0.08f),
+                        border = BorderStroke(1.dp, HairlineBorder),
+                        modifier = Modifier
+                            .height(36.dp)
+                            .testTag("outliner_height_toggle_button")
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(3.dp)
+                        ) {
+                            Icon(
+                                imageVector = if (isCompactHeight) Icons.Rounded.KeyboardArrowUp else Icons.Rounded.KeyboardArrowDown,
+                                contentDescription = if (isCompactHeight) "Expand to Half height" else "Shrink to Compact height",
+                                tint = StudioCyan,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Text(
+                                text = if (isCompactHeight) "Half" else "Compact",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = TextPrimary,
+                                maxLines = 1
+                            )
+                        }
+                    }
+                    Spacer(Modifier.width(4.dp))
+                }
                 IconButton(
                     onClick = onClose,
-                    modifier = Modifier.size(34.dp).testTag("outliner_close_button")
+                    modifier = Modifier.size(48.dp).testTag("outliner_close_button")
                 ) {
-                    Icon(Icons.Rounded.ChevronRight, contentDescription = "Collapse Outliner", tint = TextSecondary)
+                    Icon(
+                        imageVector = if (isPortraitDocked) Icons.Rounded.Close else Icons.Rounded.ChevronRight,
+                        contentDescription = "Collapse Outliner",
+                        tint = TextSecondary
+                    )
                 }
             }
 

@@ -33,6 +33,8 @@ import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Flip
 import androidx.compose.material.icons.rounded.Image
 import androidx.compose.material.icons.rounded.Key
+import androidx.compose.material.icons.rounded.KeyboardArrowDown
+import androidx.compose.material.icons.rounded.KeyboardArrowUp
 import androidx.compose.material.icons.rounded.Landscape
 import androidx.compose.material.icons.rounded.Lightbulb
 import androidx.compose.material.icons.rounded.Movie
@@ -83,11 +85,13 @@ import com.example.engine.model.PrimitiveKind
 import com.example.engine.model.SceneDocument
 import com.example.engine.model.SceneNode
 import com.example.engine.model.SkinPreset
+import com.example.data.PanelStyle
 import com.example.engine.model.Transform3D
 import com.example.engine.model.Vec3
 import com.example.ui.components.AxisSliderRow
 import com.example.ui.components.ColorSwatchGrid
 import com.example.ui.components.StudioFilterChip
+import com.example.ui.components.StudioGlassSurface
 import com.example.ui.theme.CharcoalCanvas
 import com.example.ui.theme.DangerRed
 import com.example.ui.theme.ElectricIndigo
@@ -165,25 +169,49 @@ fun StudioInspectorPanel(
     onAddCameraCutAtCurrentFrame: (cameraNodeId: String, blendFrames: Int) -> Unit = { _, _ -> },
     onRemoveCameraCut: (cutId: String) -> Unit = {},
     onAddCinematicCamera: () -> Unit = onAddCamera,
+    panelStyle: PanelStyle = PanelStyle.GLASS,
+    isPortraitDocked: Boolean = false,
+    isCompactHeight: Boolean = false,
+    onToggleCompactHeight: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val selectedNode = state.scene.nodes.firstOrNull { it.id == state.selectedNodeId }
+    val panelShape = if (isPortraitDocked) {
+        RoundedCornerShape(topStart = 18.dp, topEnd = 18.dp)
+    } else {
+        RoundedCornerShape(topStart = 14.dp, bottomStart = 14.dp)
+    }
 
-    Surface(
-        color = PanelNearBlack,
-        border = BorderStroke(1.dp, HairlineBorder),
-        shape = RoundedCornerShape(topStart = 14.dp, bottomStart = 14.dp),
+    StudioGlassSurface(
+        panelStyle = panelStyle,
+        shape = panelShape,
         modifier = modifier
             .fillMaxHeight()
             .testTag("studio_inspector_panel")
     ) {
         Column(modifier = Modifier.fillMaxWidth()) {
+            if (isPortraitDocked) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = 6.dp, bottom = 2.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .width(36.dp)
+                            .height(4.dp)
+                            .clip(CircleShape)
+                            .background(Color.White.copy(alpha = 0.24f))
+                    )
+                }
+            }
             // Header
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .background(CharcoalCanvas)
-                    .padding(horizontal = 12.dp, vertical = 6.dp),
+                    .background(Color.White.copy(alpha = 0.04f))
+                    .padding(horizontal = 12.dp, vertical = 4.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Column(modifier = Modifier.weight(1f)) {
@@ -200,9 +228,40 @@ fun StudioInspectorPanel(
                         color = TextMuted
                     )
                 }
+                if (isPortraitDocked && onToggleCompactHeight != null) {
+                    Surface(
+                        onClick = onToggleCompactHeight,
+                        shape = RoundedCornerShape(10.dp),
+                        color = Color.White.copy(alpha = 0.08f),
+                        border = BorderStroke(1.dp, HairlineBorder),
+                        modifier = Modifier
+                            .height(36.dp)
+                            .testTag("inspector_height_toggle_button")
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(3.dp)
+                        ) {
+                            Icon(
+                                imageVector = if (isCompactHeight) Icons.Rounded.KeyboardArrowUp else Icons.Rounded.KeyboardArrowDown,
+                                contentDescription = if (isCompactHeight) "Expand to Half height" else "Shrink to Compact height",
+                                tint = StudioCyan,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Text(
+                                text = if (isCompactHeight) "Half" else "Compact",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = TextPrimary,
+                                maxLines = 1
+                            )
+                        }
+                    }
+                    Spacer(Modifier.width(4.dp))
+                }
                 IconButton(
                     onClick = onClose,
-                    modifier = Modifier.size(44.dp).testTag("inspector_close_button")
+                    modifier = Modifier.size(48.dp).testTag("inspector_close_button")
                 ) {
                     Icon(Icons.Rounded.Close, contentDescription = "Close Inspector", tint = TextSecondary, modifier = Modifier.size(20.dp))
                 }

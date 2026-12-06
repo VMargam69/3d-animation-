@@ -2,6 +2,7 @@ package com.example
 
 import android.content.Context
 import android.content.Intent
+import android.content.pm.ActivityInfo
 import android.net.Uri
 import android.os.Bundle
 import android.provider.OpenableColumns
@@ -34,8 +35,10 @@ import androidx.compose.material.icons.rounded.AccessibilityNew
 import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.Groups
 import androidx.compose.material.icons.rounded.Inventory2
+import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.ViewInAr
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
@@ -49,6 +52,7 @@ import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -58,7 +62,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import androidx.core.content.FileProvider
 import androidx.core.content.IntentCompat
@@ -66,6 +72,7 @@ import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.data.DraftRigProjectPackager
+import com.example.data.OrientationPreference
 import com.example.engine.model.PbrChannelSlot
 import java.io.File
 import com.example.ui.components.BlenderWorkflowGuideDialog
@@ -75,6 +82,7 @@ import com.example.ui.screens.CharacterCreatorScreen
 import com.example.ui.screens.CharacterLibraryScreen
 import com.example.ui.screens.EditorScreen
 import com.example.ui.screens.ProjectsHubScreen
+import com.example.ui.screens.StudioSettingsSheet
 import com.example.ui.theme.CharcoalCanvas
 import com.example.ui.theme.DraftRigTheme
 import com.example.ui.theme.ElectricIndigo
@@ -190,8 +198,28 @@ class MainActivity : ComponentActivity() {
             navigationBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT)
         )
         setContent {
+            val rootState by vm.uiState.collectAsStateWithLifecycle()
+            val settings = rootState.studioSettings
+
+            LaunchedEffect(settings.orientation) {
+                requestedOrientation = when (settings.orientation) {
+                    OrientationPreference.AUTO -> ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+                    OrientationPreference.LANDSCAPE -> ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+                    OrientationPreference.PORTRAIT -> ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+                }
+            }
+
             DraftRigTheme {
-                DraftRigStudioRoot(viewModel = vm)
+                val baseDensity = LocalDensity.current
+                val scale = settings.uiScale.scale
+                CompositionLocalProvider(
+                    LocalDensity provides Density(
+                        density = baseDensity.density * scale,
+                        fontScale = baseDensity.fontScale * scale
+                    )
+                ) {
+                    DraftRigStudioRoot(viewModel = vm)
+                }
             }
         }
         if (savedInstanceState == null) {
@@ -340,6 +368,7 @@ private fun DraftRigStudioRoot(
                 StudioHubShell(
                     selectedTab = state.hubTab,
                     onSelectTab = viewModel::selectHubTab,
+                    onOpenSettings = { viewModel.setStudioSettingsOpen(true) },
                     snackbarHostState = snackbarHostState
                 ) {
                     when (state.hubTab) {
@@ -422,12 +451,21 @@ private fun DraftRigStudioRoot(
     if (showBlenderGuide) {
         BlenderWorkflowGuideDialog(onDismiss = { showBlenderGuide = false })
     }
+
+    if (state.showStudioSettings) {
+        StudioSettingsSheet(
+            settings = state.studioSettings,
+            onUpdateSettings = viewModel::updateStudioSettings,
+            onDismiss = { viewModel.setStudioSettingsOpen(false) }
+        )
+    }
 }
 
 @Composable
 private fun StudioHubShell(
     selectedTab: HubTab,
     onSelectTab: (HubTab) -> Unit,
+    onOpenSettings: () -> Unit,
     snackbarHostState: SnackbarHostState,
     content: @Composable () -> Unit
 ) {
@@ -482,6 +520,19 @@ private fun StudioHubShell(
                                 style = MaterialTheme.typography.labelSmall,
                                 color = StudioCyan,
                                 modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                            )
+                        }
+                        IconButton(
+                            onClick = onOpenSettings,
+                            modifier = Modifier
+                                .size(48.dp)
+                                .testTag("hub_settings_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Settings,
+                                contentDescription = "Studio Workspace Settings",
+                                tint = TextPrimary,
+                                modifier = Modifier.size(21.dp)
                             )
                         }
                     }
