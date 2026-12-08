@@ -173,10 +173,11 @@ object SkillPackageExporter {
         sb.appendLine("# DraftRig 3D Agent Skill — ${mode.label}")
         sb.appendLine()
         sb.appendLine("## Runtime & Sandbox Rules")
-        sb.appendLine("- Target runtime: DraftRig 3D Offline PocketPy v2.1.6 (`import dpy`, `import math` only).")
+        sb.appendLine("- Target runtime: DraftRig 3D Offline PocketPy v2.2.0 (`import dpy`, `import math` only).")
         sb.appendLine("- Command budget: Max 500 `dpy.*` operations per run; every script executes atomically under 1-Tap Undo.")
         sb.appendLine("- Never use `[]` or `{}` default arguments in Python function definitions; use `None` instead.")
         sb.appendLine("- Ergonomic handles supported: `obj = dpy.get('Hero')`, `obj = dpy.active()`, with `obj.location`, `obj.rotation`, `obj.scale`, and `obj.keyframe(frame)`.")
+        sb.appendLine("- Prefer flat loop unpacking (`for idx, item in enumerate(items):`); nested tuple loop targets are automatically rewritten safely by the engine.")
         sb.appendLine()
 
         when (mode) {

@@ -685,6 +685,7 @@ object ProjectTelemetryBuilder {
         sb.appendLine("=== DRAFTRIG 3D — NEW PROJECT AI DIRECTOR PROMPT ===")
         sb.appendLine("MODE: NEW PROJECT — You MAY call `dpy.clear_scene()` at the top to start from a clean stage.")
         sb.appendLine("You also have ergonomic object handles: `obj = dpy.get('Hero')`, `obj = dpy.active()`, with `obj.location`, `obj.rotation`, `obj.scale`, `obj.keyframe(frame)`.")
+        sb.appendLine("Loop tip: Prefer flat unpacking (`for idx, item in enumerate(items):`); nested tuple targets are auto-rewritten safely by DraftRig's PocketPy v2.2.0 engine.")
         if (vaultAssets.isNotEmpty()) {
             sb.appendLine()
             sb.appendLine("LOCAL ASSET VAULT (spawn directly via `dpy.spawn_vault_asset(asset_name='...', node_name='...', x=0.0, y=0.0, z=0.0, scale=1.0)`):")

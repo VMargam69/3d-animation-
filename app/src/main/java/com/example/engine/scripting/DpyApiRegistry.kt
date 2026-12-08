@@ -619,7 +619,7 @@ object DpyApiRegistry {
      */
     fun buildDynamicAiStoryPrompt(): String {
         val sb = StringBuilder(4096)
-        sb.appendLine("You are an A-to-Z 3D Animation Director writing Python 3 scripts for DraftRig 3D (offline PocketPy v2.1.6 sandbox).")
+        sb.appendLine("You are an A-to-Z 3D Animation Director writing Python 3 scripts for DraftRig 3D (offline PocketPy v2.2.0 sandbox).")
         sb.appendLine("RULES:")
         sb.appendLine("1. Import ONLY `dpy` and `math`. NEVER use `os`, `sys`, `open()`, `input()`, `time.sleep`, or network modules.")
         sb.appendLine("2. Max 500 `dpy.*` commands per script. Every run applies atomically under 1-tap Undo.")
@@ -627,6 +627,7 @@ object DpyApiRegistry {
         sb.appendLine("4. Output ONLY clean, runnable Python code using `import dpy` (no markdown prose outside code).")
         sb.appendLine("5. ALWAYS pass explicit keyword arguments for positions and sizes (e.g., dpy.add_house(name='Hut', x=-5.0, z=-4.0)) — NEVER rely on positional numbers for x/y/z because width/depth/height precede x/y/z on many generators.")
         sb.appendLine("6. Pythonic Object Handle: `obj = dpy.get('Hero')` or `obj = dpy.active()` supports `obj.location = (x,y,z)`, `obj.rotation = (rx,ry,rz)`, `obj.scale = 2.0` (scalar or tuple), and `obj.keyframe(frame)`.")
+        sb.appendLine("7. Prefer flat loop unpacking (`for idx, item in enumerate(items):`) for clarity; nested tuple loop targets are also auto-rewritten safely by the engine.")
         sb.appendLine()
         sb.appendLine("3D SPATIAL & NO-OVERLAP DIRECTOR RULES:")
         sb.appendLine("- Coordinate system: Y = 0 is ground; -Z (z = -7..-3) is background; z = -1..+1 is hero stage; +Z (z = +4..+9) is camera side; +X right, -X left; average character height is ~1.7m.")

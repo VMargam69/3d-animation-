@@ -424,8 +424,9 @@ object DraftRigScriptEngine {
             }?.name
             ?: ""
 
+        val compatSource = PythonSyntaxCompatRewriter.rewrite(sourceCode)
         val exec = NativePythonBridge.execute(
-            sourceCode = sourceCode,
+            sourceCode = compatSource,
             maxCommands = maxCommands,
             timeoutMs = timeoutMs,
             activeNodeName = activeNodeName

@@ -4,6 +4,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import kotlin.math.PI
 import kotlin.math.abs
+import kotlin.math.ceil
 import kotlin.math.cos
 import kotlin.math.floor
 import kotlin.math.max
@@ -13,6 +14,7 @@ import kotlin.math.roundToLong
 import kotlin.math.sin
 import kotlin.math.sqrt
 import kotlin.math.tan
+import kotlin.math.truncate
 
 data class PythonExecutionResult(
     val ok: Boolean,
@@ -24,7 +26,7 @@ data class PythonExecutionResult(
 )
 
 /**
- * Sandboxed JNI bridge to PocketPy v2.1.6 (`libdraftrig_native.so`) with a deterministic
+ * Sandboxed JNI bridge to PocketPy v2.2.0 (`libdraftrig_native.so`) with a deterministic
  * pure-Kotlin fallback interpreter for JVM Robolectric unit tests when `.so` is absent.
  */
 object NativePythonBridge {
@@ -182,7 +184,8 @@ object NativePythonBridge {
         )
 
         return try {
-            val lines = tokenizeLogicalLines(sourceCode)
+            val compatSource = PythonSyntaxCompatRewriter.rewrite(sourceCode)
+            val lines = tokenizeLogicalLines(compatSource)
             execBlock(lines, 0, lines.size, env)
             val elapsedMs = ((System.nanoTime() - startNs) / 1_000_000L).coerceAtLeast(0L)
             PythonExecutionResult(
@@ -347,14 +350,14 @@ object NativePythonBridge {
                     val header = stmt.removePrefix("for ").removeSuffix(":").trim()
                     val inPos = header.indexOf(" in ")
                     if (inPos <= 0) throw ScriptAbortException("SyntaxError at line ${line.lineNo}: invalid for loop")
-                    val varName = header.substring(0, inPos).trim()
+                    val targetExpr = header.substring(0, inPos).trim()
                     val iterExpr = header.substring(inPos + 4).trim()
                     val bodyStart = idx + 1
                     val bodyEnd = findBlockEnd(lines, bodyStart, line.indent)
                     val iterable = evalIterable(iterExpr, env, line.lineNo)
                     for (item in iterable) {
                         env.tick()
-                        env.vars[varName] = item
+                        assignFlatTarget(targetExpr, item, env, line.lineNo)
                         execBlock(lines, bodyStart, bodyEnd, env)
                     }
                     idx = bodyEnd
@@ -387,7 +390,7 @@ object NativePythonBridge {
                         val lhs = stmt.substring(0, assignIdx).trim()
                         val rhs = stmt.substring(assignIdx + 1).trim()
                         val rhsVal = evalExpr(rhs, env, line.lineNo)
-                        if (lhs.contains('.')) {
+                        if (lhs.contains('.') && !lhs.contains(',')) {
                             val dotIdx = lhs.indexOf('.')
                             val targetVar = lhs.substring(0, dotIdx).trim()
                             val propName = lhs.substring(dotIdx + 1).trim()
@@ -395,10 +398,7 @@ object NativePythonBridge {
                                 ?: throw ScriptAbortException("AttributeError at line ${line.lineNo}: cannot set attribute '$propName' on '$targetVar'")
                             applyHandleProperty(handle, propName, rhsVal, env, line.lineNo)
                         } else {
-                            if (!lhs.matches(Regex("[A-Za-z_][A-Za-z0-9_]*"))) {
-                                throw ScriptAbortException("SyntaxError at line ${line.lineNo}: invalid assignment target '$lhs'")
-                            }
-                            env.vars[lhs] = rhsVal
+                            assignFlatTarget(lhs, rhsVal, env, line.lineNo)
                         }
                     } else {
                         evalExpr(stmt, env, line.lineNo)
@@ -406,6 +406,31 @@ object NativePythonBridge {
                     idx++
                 }
             }
+        }
+    }
+
+    private fun assignFlatTarget(lhsRaw: String, value: Any?, env: FallbackEnv, lineNo: Int) {
+        val lhs = lhsRaw.trim()
+        val identRegex = Regex("[A-Za-z_][A-Za-z0-9_]*")
+        if (!lhs.contains(',')) {
+            if (!lhs.matches(identRegex)) {
+                throw ScriptAbortException("SyntaxError at line $lineNo: invalid assignment target '$lhs'")
+            }
+            env.vars[lhs] = value
+            return
+        }
+        val names = splitTopLevel(lhs, ',').filter { it.isNotEmpty() }
+        val seq = value as? List<*>
+            ?: throw ScriptAbortException("TypeError at line $lineNo: cannot unpack non-sequence into $lhs")
+        if (seq.size != names.size) {
+            throw ScriptAbortException("ValueError at line $lineNo: expected ${names.size} values to unpack, got ${seq.size}")
+        }
+        for (i in names.indices) {
+            val name = names[i]
+            if (!name.matches(identRegex)) {
+                throw ScriptAbortException("SyntaxError at line $lineNo: invalid assignment target '$name'")
+            }
+            env.vars[name] = seq[i]
         }
     }
 
@@ -751,6 +776,29 @@ object NativePythonBridge {
             "math.tan", "tan" -> return tan(toDouble(posArgs.firstOrNull(), lineNo))
             "math.sqrt", "sqrt" -> return sqrt(toDouble(posArgs.firstOrNull(), lineNo).coerceAtLeast(0.0))
             "math.fabs", "abs" -> return abs(toDouble(posArgs.firstOrNull(), lineNo))
+            "math.floor" -> return floor(toDouble(posArgs.firstOrNull(), lineNo)).toLong()
+            "math.ceil" -> return ceil(toDouble(posArgs.firstOrNull(), lineNo)).toLong()
+            "math.trunc" -> return truncate(toDouble(posArgs.firstOrNull(), lineNo)).toLong()
+            "enumerate" -> {
+                val seq = posArgs.firstOrNull() as? List<*>
+                    ?: throw ScriptAbortException("TypeError at line $lineNo: enumerate() expects a sequence")
+                val startIdx = kwArgs["start"]?.let { toLong(it, lineNo) }
+                    ?: posArgs.getOrNull(1)?.let { toLong(it, lineNo) }
+                    ?: 0L
+                return seq.mapIndexed { idx, v -> listOf(startIdx + idx.toLong(), v) }
+            }
+            "zip" -> {
+                val lists = posArgs.map {
+                    it as? List<*> ?: throw ScriptAbortException("TypeError at line $lineNo: zip() expects sequences")
+                }
+                if (lists.isEmpty()) return emptyList<Any?>()
+                val minLen = lists.minOf { it.size }
+                return (0 until minLen).map { i -> lists.map { it[i] } }
+            }
+            "list", "tuple" -> {
+                val seq = posArgs.firstOrNull() as? List<*> ?: emptyList<Any?>()
+                return seq.toList()
+            }
             "round" -> return toDouble(posArgs.firstOrNull(), lineNo).roundToLong()
             "int" -> return toLong(posArgs.firstOrNull(), lineNo)
             "float" -> return toDouble(posArgs.firstOrNull(), lineNo)

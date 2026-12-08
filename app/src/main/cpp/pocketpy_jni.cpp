@@ -2,6 +2,7 @@
 #include <jni.h>
 #endif
 #include <pocketpy.h>
+#include "pk_compat_rewriter.hpp"
 
 #include <algorithm>
 #include <chrono>
@@ -3432,7 +3433,7 @@ void hardenSandboxAndRegisterDpy() {
     }
 
     py_GlobalRef dpy = py_newmodule("dpy");
-    // NOTE: PocketPy v2.1.6 `py_newfunction()` only allows literal defaults (num, str, bool, None, tuple).
+    // NOTE: PocketPy v2.2.0 `py_newfunction()` only allows literal defaults (num, str, bool, None, tuple).
     // NEVER use `[]` or `{}` in signatures — PocketPy aborts with SIGABRT on invalid signature syntax!
     // Every function includes at least one default so PocketPy compiles it as FuncType_NORMAL (supports kwargs).
     py_bind(dpy, "add_primitive(kind='cube', name='', x=0.0, y=0.0, z=0.0, rx=0.0, ry=0.0, rz=0.0, sx=1.0, sy=1.0, sz=1.0, color='#38BDF8')", dpy_add_primitive);
@@ -3674,7 +3675,7 @@ std::string executeDraftRigPythonUtf8(
         return "{\"ok\":false,\"error\":\"Script source is empty\",\"logs\":[],\"commands\":[],\"elapsedMs\":0}";
     }
 
-    const std::string code = sanitizeUtf8(rawCode);
+    const std::string code = rewriteNestedTupleForLoops(sanitizeUtf8(rawCode));
     std::lock_guard<std::mutex> lock(g_pocketpyMutex);
 
     if (!g_pocketpyInitialized) {

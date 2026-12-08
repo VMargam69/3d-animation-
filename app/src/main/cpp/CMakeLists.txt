@@ -53,7 +53,7 @@ if(TARGET Jolt)
     target_compile_options(Jolt PRIVATE "-fno-fast-math" "-ffunction-sections" "-fdata-sections")
 endif()
 
-# Fetch PocketPy v2.1.6 (MIT License) sandboxed static library (no OS/file/network/thread access, native watchdog enabled)
+# Fetch PocketPy v2.2.0 (MIT License) sandboxed static library (no OS/file/network/thread access, native watchdog enabled)
 set(PK_BUILD_STATIC_LIB ON CACHE BOOL "" FORCE)
 set(PK_BUILD_SHARED_LIB OFF CACHE BOOL "" FORCE)
 set(PK_ENABLE_OS OFF CACHE BOOL "" FORCE)
@@ -69,7 +69,7 @@ set(PK_BUILD_WITH_UNITY ON CACHE BOOL "" FORCE)
 FetchContent_Declare(
     pocketpy
     GIT_REPOSITORY https://github.com/pocketpy/pocketpy.git
-    GIT_TAG v2.1.6
+    GIT_TAG v2.2.0
     GIT_SHALLOW TRUE
 )
 FetchContent_MakeAvailable(pocketpy)
