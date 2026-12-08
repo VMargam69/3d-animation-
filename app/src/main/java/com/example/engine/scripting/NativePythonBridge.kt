@@ -52,7 +52,8 @@ object NativePythonBridge {
     fun execute(
         sourceCode: String,
         maxCommands: Int = MAX_SCRIPT_COMMANDS,
-        timeoutMs: Long = DEFAULT_TIMEOUT_MS
+        timeoutMs: Long = DEFAULT_TIMEOUT_MS,
+        activeNodeName: String = ""
     ): PythonExecutionResult {
         val safeMax = maxCommands.coerceIn(1, MAX_SCRIPT_COMMANDS)
         val safeTimeout = timeoutMs.coerceIn(50L, 5000L)
@@ -66,8 +67,18 @@ object NativePythonBridge {
 
         if (isPocketPyAvailable) {
             try {
+                val effectiveSource = if (activeNodeName.isNotBlank()) {
+                    val escaped = activeNodeName
+                        .replace("\\", "\\\\")
+                        .replace("\"", "\\\"")
+                        .replace("\n", "")
+                        .replace("\r", "")
+                    "import dpy\ndpy._active_name = \"$escaped\"\n$sourceCode"
+                } else {
+                    sourceCode
+                }
                 val rawBytes = nativeExecuteDraftRigPython(
-                    sourceCode.toByteArray(Charsets.UTF_8),
+                    effectiveSource.toByteArray(Charsets.UTF_8),
                     safeMax,
                     safeTimeout
                 )
@@ -82,7 +93,7 @@ object NativePythonBridge {
                 )
             }
         }
-        return evaluateKotlinFallback(sourceCode, safeMax, safeTimeout)
+        return evaluateKotlinFallback(sourceCode, safeMax, safeTimeout, activeNodeName)
     }
 
     private fun parseNativeJsonResponse(rawJson: String): PythonExecutionResult {
@@ -123,9 +134,17 @@ object NativePythonBridge {
 
     private class ScriptAbortException(message: String) : RuntimeException(message)
 
+    private class FallbackNodeHandle(
+        val name: String,
+        var loc: Triple<Double, Double, Double> = Triple(0.0, 0.0, 0.0),
+        var rot: Triple<Double, Double, Double> = Triple(0.0, 0.0, 0.0),
+        var scl: Triple<Double, Double, Double> = Triple(1.0, 1.0, 1.0)
+    )
+
     private class FallbackEnv(
         val maxCommands: Int,
-        val deadlineNs: Long
+        val deadlineNs: Long,
+        val activeNodeName: String = ""
     ) {
         val vars = LinkedHashMap<String, Any?>()
         val logs = ArrayList<String>()
@@ -151,11 +170,16 @@ object NativePythonBridge {
     internal fun evaluateKotlinFallback(
         sourceCode: String,
         maxCommands: Int = MAX_SCRIPT_COMMANDS,
-        timeoutMs: Long = DEFAULT_TIMEOUT_MS
+        timeoutMs: Long = DEFAULT_TIMEOUT_MS,
+        activeNodeName: String = ""
     ): PythonExecutionResult {
         val startNs = System.nanoTime()
         val deadlineNs = startNs + timeoutMs * 1_000_000L
-        val env = FallbackEnv(maxCommands = maxCommands, deadlineNs = deadlineNs)
+        val env = FallbackEnv(
+            maxCommands = maxCommands,
+            deadlineNs = deadlineNs,
+            activeNodeName = activeNodeName
+        )
 
         return try {
             val lines = tokenizeLogicalLines(sourceCode)
@@ -362,10 +386,20 @@ object NativePythonBridge {
                     if (assignIdx > 0) {
                         val lhs = stmt.substring(0, assignIdx).trim()
                         val rhs = stmt.substring(assignIdx + 1).trim()
-                        if (!lhs.matches(Regex("[A-Za-z_][A-Za-z0-9_]*"))) {
-                            throw ScriptAbortException("SyntaxError at line ${line.lineNo}: invalid assignment target '$lhs'")
+                        val rhsVal = evalExpr(rhs, env, line.lineNo)
+                        if (lhs.contains('.')) {
+                            val dotIdx = lhs.indexOf('.')
+                            val targetVar = lhs.substring(0, dotIdx).trim()
+                            val propName = lhs.substring(dotIdx + 1).trim()
+                            val handle = env.vars[targetVar] as? FallbackNodeHandle
+                                ?: throw ScriptAbortException("AttributeError at line ${line.lineNo}: cannot set attribute '$propName' on '$targetVar'")
+                            applyHandleProperty(handle, propName, rhsVal, env, line.lineNo)
+                        } else {
+                            if (!lhs.matches(Regex("[A-Za-z_][A-Za-z0-9_]*"))) {
+                                throw ScriptAbortException("SyntaxError at line ${line.lineNo}: invalid assignment target '$lhs'")
+                            }
+                            env.vars[lhs] = rhsVal
                         }
-                        env.vars[lhs] = evalExpr(rhs, env, line.lineNo)
                     } else {
                         evalExpr(stmt, env, line.lineNo)
                     }
@@ -578,7 +612,97 @@ object NativePythonBridge {
         }
         if (env.vars.containsKey(s)) return env.vars[s]
 
+        // Handle attribute reads (e.g., obj.name, obj.location, obj.rotation, obj.scale)
+        val dotIdx = s.indexOf('.')
+        if (dotIdx > 0 && dotIdx < s.length - 1) {
+            val varName = s.substring(0, dotIdx).trim()
+            val attr = s.substring(dotIdx + 1).trim()
+            val handle = env.vars[varName] as? FallbackNodeHandle
+            if (handle != null) {
+                return when (attr) {
+                    "name" -> handle.name
+                    "location" -> listOf(handle.loc.first, handle.loc.second, handle.loc.third)
+                    "rotation" -> listOf(handle.rot.first, handle.rot.second, handle.rot.third)
+                    "scale" -> listOf(handle.scl.first, handle.scl.second, handle.scl.third)
+                    else -> throw ScriptAbortException("AttributeError at line $lineNo: handle '${handle.name}' has no attribute '$attr'")
+                }
+            }
+        }
+
         throw ScriptAbortException("NameError at line $lineNo: name '$s' is not defined")
+    }
+
+    private fun parseVec3OrScalar(value: Any?, lineNo: Int): Triple<Double, Double, Double> {
+        return when (value) {
+            is Number -> {
+                val d = value.toDouble()
+                Triple(d, d, d)
+            }
+            is List<*> -> {
+                if (value.size >= 3) {
+                    Triple(
+                        toDouble(value[0], lineNo),
+                        toDouble(value[1], lineNo),
+                        toDouble(value[2], lineNo)
+                    )
+                } else if (value.size == 1) {
+                    val d = toDouble(value[0], lineNo)
+                    Triple(d, d, d)
+                } else {
+                    throw ScriptAbortException("ValueError at line $lineNo: expected 3-element tuple/list or scalar")
+                }
+            }
+            else -> {
+                val d = toDouble(value, lineNo)
+                Triple(d, d, d)
+            }
+        }
+    }
+
+    private fun applyHandleProperty(
+        handle: FallbackNodeHandle,
+        prop: String,
+        value: Any?,
+        env: FallbackEnv,
+        lineNo: Int
+    ) {
+        val v = parseVec3OrScalar(value, lineNo)
+        when (prop) {
+            "location" -> {
+                handle.loc = v
+                env.pushCommand(
+                    JSONObject()
+                        .put("op", "move")
+                        .put("name", handle.name)
+                        .put("x", v.first)
+                        .put("y", v.second)
+                        .put("z", v.third)
+                )
+            }
+            "rotation" -> {
+                handle.rot = v
+                env.pushCommand(
+                    JSONObject()
+                        .put("op", "rotate")
+                        .put("name", handle.name)
+                        .put("rx", v.first)
+                        .put("ry", v.second)
+                        .put("rz", v.third)
+                )
+            }
+            "scale" -> {
+                handle.scl = v
+                env.pushCommand(
+                    JSONObject()
+                        .put("op", "scale")
+                        .put("name", handle.name)
+                        .put("sx", v.first)
+                        .put("sy", v.second)
+                        .put("sz", v.third)
+                )
+            }
+            else -> throw ScriptAbortException("AttributeError at line $lineNo: handle '${handle.name}' has no writable property '$prop'")
+        }
     }
 
     private fun evalFString(body: String, env: FallbackEnv, lineNo: Int): String {
@@ -642,7 +766,44 @@ object NativePythonBridge {
 
         if (fnName.startsWith("dpy.")) {
             val op = fnName.removePrefix("dpy.")
+            if (op == "get") {
+                val targetName = kwArgs["name"]?.let { formatPythonValue(it) }
+                    ?: posArgs.firstOrNull()?.let { formatPythonValue(it) }
+                    ?: ""
+                return FallbackNodeHandle(targetName)
+            }
+            if (op == "active") {
+                return FallbackNodeHandle(env.activeNodeName)
+            }
             return evalDpyCommand(op, posArgs, kwArgs, env, lineNo)
+        }
+
+        val dotIdx = fnName.indexOf('.')
+        if (dotIdx > 0) {
+            val varName = fnName.substring(0, dotIdx).trim()
+            val method = fnName.substring(dotIdx + 1).trim()
+            val handle = env.vars[varName] as? FallbackNodeHandle
+            if (handle != null && method == "keyframe") {
+                val frame = kwArgs["frame"]?.let { toLong(it, lineNo) }
+                    ?: posArgs.firstOrNull()?.let { toLong(it, lineNo) }
+                    ?: 0L
+                env.pushCommand(
+                    JSONObject()
+                        .put("op", "keyframe_transform")
+                        .put("name", handle.name)
+                        .put("frame", frame)
+                        .put("x", handle.loc.first)
+                        .put("y", handle.loc.second)
+                        .put("z", handle.loc.third)
+                        .put("rx", handle.rot.first)
+                        .put("ry", handle.rot.second)
+                        .put("rz", handle.rot.third)
+                        .put("sx", handle.scl.first)
+                        .put("sy", handle.scl.second)
+                        .put("sz", handle.scl.third)
+                )
+                return null
+            }
         }
 
         throw ScriptAbortException("NameError at line $lineNo: unknown function '$fnName'")
@@ -800,10 +961,15 @@ object NativePythonBridge {
                     .put("rz", numArg(3, "rz", 0.0))
             }
             "scale" -> {
+                val sx = numArg(1, "sx", 1.0)
+                val syRaw = kw["sy"] ?: pos.getOrNull(2)
+                val szRaw = kw["sz"] ?: pos.getOrNull(3)
+                val sy = if (syRaw != null) toDouble(syRaw, lineNo) else sx
+                val sz = if (szRaw != null) toDouble(szRaw, lineNo) else sx
                 cmd.put("name", strArg(0, "name", ""))
-                    .put("sx", numArg(1, "sx", 1.0))
-                    .put("sy", numArg(2, "sy", 1.0))
-                    .put("sz", numArg(3, "sz", 1.0))
+                    .put("sx", sx)
+                    .put("sy", sy)
+                    .put("sz", sz)
             }
             "delete" -> {
                 cmd.put("name", strArg(0, "name", ""))
@@ -1764,11 +1930,301 @@ object NativePythonBridge {
                     .put("start_frame", if (sfVal != null) toLong(sfVal, lineNo) else 0L)
                     .put("end_frame", if (efVal != null) toLong(efVal, lineNo) else 90L)
             }
-            else -> throw ScriptAbortException("AttributeError at line $lineNo: module 'dpy' has no function '$op'")
+            "add_water_lake" -> {
+                val nVal = kw["name"] ?: pos.getOrNull(0)
+                val name = if (nVal != null) formatPythonValue(nVal) else "Water_Lake"
+                val wVal = kw["width"] ?: pos.getOrNull(1)
+                val lVal = kw["length"] ?: pos.getOrNull(2)
+                val yVal = kw["y"] ?: pos.getOrNull(3)
+                val wsVal = kw["wave_speed"] ?: kw["speed"] ?: pos.getOrNull(4)
+                val colVal = kw["deep_color_hex"] ?: kw["color"] ?: pos.getOrNull(5)
+                cmd.put("name", name)
+                    .put("width", if (wVal != null) toDouble(wVal, lineNo) else 20.0)
+                    .put("length", if (lVal != null) toDouble(lVal, lineNo) else 20.0)
+                    .put("y", if (yVal != null) toDouble(yVal, lineNo) else 0.0)
+                    .put("wave_speed", if (wsVal != null) toDouble(wsVal, lineNo) else 1.0)
+                    .put("deep_color_hex", if (colVal != null) formatPythonValue(colVal) else "#0E4D64")
+                retVal = name
+            }
+            "scatter_on_mesh" -> {
+                val tmVal = kw["target_mesh"] ?: kw["target"] ?: pos.getOrNull(0)
+                val spVal = kw["source_prop"] ?: kw["source"] ?: pos.getOrNull(1)
+                val cntVal = kw["count"] ?: pos.getOrNull(2)
+                val modeVal = kw["mode"] ?: pos.getOrNull(3)
+                val minSVal = kw["min_scale"] ?: pos.getOrNull(4)
+                val maxSVal = kw["max_scale"] ?: pos.getOrNull(5)
+                val seedVal = kw["seed"] ?: pos.getOrNull(6)
+                cmd.put("target_mesh", if (tmVal != null) formatPythonValue(tmVal) else "")
+                    .put("source_prop", if (spVal != null) formatPythonValue(spVal) else "")
+                    .put("count", if (cntVal != null) toLong(cntVal, lineNo) else 40L)
+                    .put("mode", if (modeVal != null) formatPythonValue(modeVal) else "TOP_MOSS")
+                    .put("min_scale", if (minSVal != null) toDouble(minSVal, lineNo) else 0.6)
+                    .put("max_scale", if (maxSVal != null) toDouble(maxSVal, lineNo) else 1.2)
+                    .put("seed", if (seedVal != null) toLong(seedVal, lineNo) else 42L)
+            }
+            "add_hanging_vines" -> {
+                val tmVal = kw["target_mesh"] ?: kw["target"] ?: pos.getOrNull(0)
+                val cntVal = kw["count"] ?: pos.getOrNull(1)
+                val minLVal = kw["min_length"] ?: pos.getOrNull(2)
+                val maxLVal = kw["max_length"] ?: pos.getOrNull(3)
+                val seedVal = kw["seed"] ?: pos.getOrNull(4)
+                cmd.put("target_mesh", if (tmVal != null) formatPythonValue(tmVal) else "")
+                    .put("count", if (cntVal != null) toLong(cntVal, lineNo) else 24L)
+                    .put("min_length", if (minLVal != null) toDouble(minLVal, lineNo) else 0.8)
+                    .put("max_length", if (maxLVal != null) toDouble(maxLVal, lineNo) else 2.4)
+                    .put("seed", if (seedVal != null) toLong(seedVal, lineNo) else 17L)
+            }
+            "set_real_height" -> {
+                val nVal = kw["name"] ?: kw["node_name"] ?: pos.getOrNull(0)
+                val hVal = kw["target_height_meters"] ?: kw["height"] ?: pos.getOrNull(1)
+                cmd.put("name", if (nVal != null) formatPythonValue(nVal) else "")
+                    .put("target_height_meters", if (hVal != null) toDouble(hVal, lineNo) else 1.75)
+            }
+            "set_cinematic_vignette" -> {
+                val sVal = kw["strength"] ?: pos.getOrNull(0)
+                cmd.put("strength", if (sVal != null) toDouble(sVal, lineNo) else 0.35)
+            }
+            "set_locomotion_style" -> {
+                val nVal = kw["name"] ?: kw["node_name"] ?: pos.getOrNull(0)
+                val stVal = kw["style"] ?: pos.getOrNull(1)
+                val spdVal = kw["speed"] ?: pos.getOrNull(2)
+                val bfVal = kw["blend_frames"] ?: pos.getOrNull(3)
+                cmd.put("name", if (nVal != null) formatPythonValue(nVal) else "")
+                    .put("style", if (stVal != null) formatPythonValue(stVal) else "NORMAL")
+                    .put("speed", if (spdVal != null) toDouble(spdVal, lineNo) else 1.0)
+                    .put("blend_frames", if (bfVal != null) toLong(bfVal, lineNo) else 10L)
+            }
+            "walk_to_target" -> {
+                val nVal = kw["name"] ?: kw["node_name"] ?: pos.getOrNull(0)
+                val txVal = kw["target_x"] ?: kw["x"] ?: pos.getOrNull(1)
+                val tzVal = kw["target_z"] ?: kw["z"] ?: pos.getOrNull(2)
+                val stVal = kw["style"] ?: pos.getOrNull(3)
+                val sfVal = kw["start_frame"] ?: pos.getOrNull(4)
+                val efVal = kw["end_frame"] ?: pos.getOrNull(5)
+                cmd.put("name", if (nVal != null) formatPythonValue(nVal) else "")
+                    .put("target_x", if (txVal != null) toDouble(txVal, lineNo) else 0.0)
+                    .put("target_z", if (tzVal != null) toDouble(tzVal, lineNo) else 0.0)
+                    .put("style", if (stVal != null) formatPythonValue(stVal) else "NORMAL")
+                    .put("start_frame", if (sfVal != null) toLong(sfVal, lineNo) else 0L)
+                    .put("end_frame", if (efVal != null) toLong(efVal, lineNo) else 90L)
+            }
+            "interact_with_object" -> {
+                val cVal = kw["character"] ?: kw["char_name"] ?: pos.getOrNull(0)
+                val pVal = kw["prop"] ?: kw["prop_name"] ?: pos.getOrNull(1)
+                val aVal = kw["action"] ?: pos.getOrNull(2)
+                val sfVal = kw["start_frame"] ?: pos.getOrNull(3)
+                cmd.put("character", if (cVal != null) formatPythonValue(cVal) else "")
+                    .put("prop", if (pVal != null) formatPythonValue(pVal) else "")
+                    .put("action", if (aVal != null) formatPythonValue(aVal) else "WALK_SIT")
+                    .put("start_frame", if (sfVal != null) toLong(sfVal, lineNo) else 0L)
+            }
+            "choreograph_duel" -> {
+                val aVal = kw["fighter_a"] ?: pos.getOrNull(0)
+                val bVal = kw["fighter_b"] ?: pos.getOrNull(1)
+                val stVal = kw["style"] ?: pos.getOrNull(2)
+                val sfVal = kw["start_frame"] ?: pos.getOrNull(3)
+                val smVal = kw["slowmo_impact"] ?: pos.getOrNull(4)
+                cmd.put("fighter_a", if (aVal != null) formatPythonValue(aVal) else "")
+                    .put("fighter_b", if (bVal != null) formatPythonValue(bVal) else "")
+                    .put("style", if (stVal != null) formatPythonValue(stVal) else "SINGLE_SWORD")
+                    .put("start_frame", if (sfVal != null) toLong(sfVal, lineNo) else 0L)
+                    .put("slowmo_impact", if (smVal != null) toBool(smVal) else true)
+            }
+            "choreograph_crowd_surround" -> {
+                val hVal = kw["hero"] ?: pos.getOrNull(0)
+                val csvVal = kw["attackers_csv"] ?: kw["attackers"] ?: pos.getOrNull(1)
+                val rVal = kw["radius"] ?: pos.getOrNull(2)
+                val sfVal = kw["start_frame"] ?: pos.getOrNull(3)
+                cmd.put("hero", if (hVal != null) formatPythonValue(hVal) else "")
+                    .put("attackers_csv", if (csvVal != null) formatPythonValue(csvVal) else "")
+                    .put("radius", if (rVal != null) toDouble(rVal, lineNo) else 3.0)
+                    .put("start_frame", if (sfVal != null) toLong(sfVal, lineNo) else 0L)
+            }
+            "set_toon_shader" -> {
+                val nVal = kw["name"] ?: pos.getOrNull(0)
+                val enVal = kw["enabled"] ?: pos.getOrNull(1)
+                val stVal = kw["steps"] ?: pos.getOrNull(2)
+                val owVal = kw["outline_width"] ?: pos.getOrNull(3)
+                val rsVal = kw["rim_strength"] ?: pos.getOrNull(4)
+                val sfVal = kw["smooth_face_normals"] ?: pos.getOrNull(5)
+                cmd.put("name", if (nVal != null) formatPythonValue(nVal) else "")
+                    .put("enabled", if (enVal != null) toBool(enVal) else true)
+                    .put("steps", if (stVal != null) toLong(stVal, lineNo) else 3L)
+                    .put("outline_width", if (owVal != null) toDouble(owVal, lineNo) else 0.015)
+                    .put("rim_strength", if (rsVal != null) toDouble(rsVal, lineNo) else 0.4)
+                    .put("smooth_face_normals", if (sfVal != null) toBool(sfVal) else true)
+            }
+            "create_hair_strand" -> {
+                val thVal = kw["target_head"] ?: pos.getOrNull(0)
+                val stVal = kw["style"] ?: pos.getOrNull(1)
+                val cVal = kw["count"] ?: pos.getOrNull(2)
+                val lVal = kw["length"] ?: pos.getOrNull(3)
+                val tVal = kw["taper"] ?: pos.getOrNull(4)
+                val colVal = kw["color"] ?: pos.getOrNull(5)
+                cmd.put("target_head", if (thVal != null) formatPythonValue(thVal) else "")
+                    .put("style", if (stVal != null) formatPythonValue(stVal) else "PONYTAIL")
+                    .put("count", if (cVal != null) toLong(cVal, lineNo) else 8L)
+                    .put("length", if (lVal != null) toDouble(lVal, lineNo) else 0.45)
+                    .put("taper", if (tVal != null) toDouble(tVal, lineNo) else 0.15)
+                    .put("color", if (colVal != null) formatPythonValue(colVal) else "#2B1D14")
+            }
+            "fit_and_transfer_weights" -> {
+                val oVal = kw["outfit_name"] ?: pos.getOrNull(0)
+                val bVal = kw["body_name"] ?: pos.getOrNull(1)
+                val offVal = kw["offset"] ?: pos.getOrNull(2)
+                val thVal = kw["thickness"] ?: pos.getOrNull(3)
+                cmd.put("outfit_name", if (oVal != null) formatPythonValue(oVal) else "")
+                    .put("body_name", if (bVal != null) formatPythonValue(bVal) else "")
+                    .put("offset", if (offVal != null) toDouble(offVal, lineNo) else 0.012)
+                    .put("thickness", if (thVal != null) toDouble(thVal, lineNo) else 0.008)
+            }
+            "add_spring_bone" -> {
+                val nVal = kw["node_name"] ?: pos.getOrNull(0)
+                val bVal = kw["bone_name"] ?: pos.getOrNull(1)
+                val stVal = kw["stiffness"] ?: pos.getOrNull(2)
+                val dVal = kw["damping"] ?: pos.getOrNull(3)
+                val gVal = kw["gravity"] ?: pos.getOrNull(4)
+                cmd.put("node_name", if (nVal != null) formatPythonValue(nVal) else "")
+                    .put("bone_name", if (bVal != null) formatPythonValue(bVal) else "")
+                    .put("stiffness", if (stVal != null) toDouble(stVal, lineNo) else 0.45)
+                    .put("damping", if (dVal != null) toDouble(dVal, lineNo) else 0.25)
+                    .put("gravity", if (gVal != null) toDouble(gVal, lineNo) else 0.3)
+            }
+            "set_facial_expression" -> {
+                val nVal = kw["node_name"] ?: pos.getOrNull(0)
+                val pVal = kw["preset"] ?: pos.getOrNull(1)
+                val wVal = kw["weight"] ?: pos.getOrNull(2)
+                val abVal = kw["auto_blink"] ?: pos.getOrNull(3)
+                cmd.put("node_name", if (nVal != null) formatPythonValue(nVal) else "")
+                    .put("preset", if (pVal != null) formatPythonValue(pVal) else "SMILE")
+                    .put("weight", if (wVal != null) toDouble(wVal, lineNo) else 1.0)
+                    .put("auto_blink", if (abVal != null) toBool(abVal) else true)
+            }
+            "set_color_grading" -> {
+                val pVal = kw["preset"] ?: pos.getOrNull(0)
+                val exVal = kw["exposure"] ?: pos.getOrNull(1)
+                val coVal = kw["contrast"] ?: pos.getOrNull(2)
+                val saVal = kw["saturation"] ?: pos.getOrNull(3)
+                val teVal = kw["temperature"] ?: pos.getOrNull(4)
+                cmd.put("preset", if (pVal != null) formatPythonValue(pVal) else "NEUTRAL")
+                    .put("exposure", if (exVal != null) toDouble(exVal, lineNo) else 0.0)
+                    .put("contrast", if (coVal != null) toDouble(coVal, lineNo) else 1.0)
+                    .put("saturation", if (saVal != null) toDouble(saVal, lineNo) else 1.0)
+                    .put("temperature", if (teVal != null) toDouble(teVal, lineNo) else 0.0)
+            }
+            "get_scene_summary" -> {
+                // No parameters; emits summary telemetry into logs during DraftRigScriptEngine.applyCommands
+            }
+            "spawn_vault_asset" -> {
+                val assetName = strArg(0, "asset_name", "")
+                val nodeName = strArg(1, "node_name", "")
+                cmd.put("asset_name", assetName)
+                    .put("node_name", nodeName)
+                    .put("x", numArg(2, "x", 0.0))
+                    .put("y", numArg(3, "y", 0.0))
+                    .put("z", numArg(4, "z", 0.0))
+                    .put("scale", numArg(5, "scale", 1.0))
+                retVal = nodeName.ifBlank { assetName }
+            }
+            "add_camera_shot" -> {
+                val startFrame = intArg(0, "start_frame", 0L)
+                cmd.put("start_frame", startFrame)
+                    .put("end_frame", intArg(1, "end_frame", 60L))
+                    .put("cam_x", numArg(2, "cam_x", 0.0))
+                    .put("cam_y", numArg(3, "cam_y", 2.0))
+                    .put("cam_z", numArg(4, "cam_z", 6.0))
+                    .put("target_x", numArg(5, "target_x", 0.0))
+                    .put("target_y", numArg(6, "target_y", 1.0))
+                    .put("target_z", numArg(7, "target_z", 0.0))
+                    .put("fov", numArg(8, "fov", 45.0))
+                retVal = "ShotCam_$startFrame"
+            }
+            "add_loft_limb" -> {
+                val name = strArg(0, "name", "Loft_Limb")
+                cmd.put("name", name)
+                    .put("rings_csv", strArg(1, "rings_csv", "0.0,0.12,0.10;0.5,0.08,0.07"))
+                    .put("segments", intArg(2, "segments", 12L))
+                    .put("mirror_x", boolArg(3, "mirror_x", false))
+                    .put("smooth", boolArg(4, "smooth", true))
+                    .put("color", strArg(5, "color", "#E0AC69"))
+                retVal = name
+            }
+            "mirror_part" -> {
+                val srcName = strArg(0, "source_name", "")
+                val newName = strArg(1, "new_name", "")
+                cmd.put("source_name", srcName)
+                    .put("new_name", newName)
+                    .put("axis", strArg(2, "axis", "X"))
+                retVal = newName.ifBlank { "${srcName}_Mirror" }
+            }
+            "add_limb_between" -> {
+                val name = strArg(0, "name", "Limb")
+                cmd.put("name", name)
+                    .put("x1", numArg(1, "x1", 0.0))
+                    .put("y1", numArg(2, "y1", 0.0))
+                    .put("z1", numArg(3, "z1", 0.0))
+                    .put("x2", numArg(4, "x2", 0.0))
+                    .put("y2", numArg(5, "y2", 0.5))
+                    .put("z2", numArg(6, "z2", 0.0))
+                    .put("r1", numArg(7, "r1", 0.08))
+                    .put("r2", numArg(8, "r2", 0.06))
+                    .put("color", strArg(9, "color", "#E0AC69"))
+                retVal = name
+            }
+            "get_bounds" -> {
+                cmd.put("name", strArg(0, "name", ""))
+            }
+            "verify_assembly" -> {
+                cmd.put("prefix", strArg(0, "prefix", ""))
+            }
+            "animate_assembly" -> {
+                cmd.put("prefix", strArg(0, "prefix", ""))
+                    .put("start_frame", intArg(1, "start_frame", 0L))
+                    .put("end_frame", intArg(2, "end_frame", 90L))
+                    .put("explode_dist", numArg(3, "explode_dist", 2.5))
+            }
+            else -> {
+                val closest = findClosestDpyOp(op)
+                val hint = if (closest != null) " Did you mean dpy.$closest()?" else ""
+                throw ScriptAbortException("AttributeError at line $lineNo: module 'dpy' has no function '$op'.$hint")
+            }
         }
 
         env.pushCommand(cmd)
         return retVal
+    }
+
+    private fun findClosestDpyOp(query: String): String? {
+        if (query.isBlank()) return null
+        val q = query.lowercase()
+        var best: String? = null
+        var bestDist = Int.MAX_VALUE
+        for (candidate in DpyApiRegistry.allOps) {
+            val d = levenshteinDistance(q, candidate.lowercase())
+            if (d < bestDist) {
+                bestDist = d
+                best = candidate
+            }
+        }
+        return if (best != null && bestDist <= max(3, q.length / 2 + 2)) best else null
+    }
+
+    private fun levenshteinDistance(a: String, b: String): Int {
+        if (a.isEmpty()) return b.length
+        if (b.isEmpty()) return a.length
+        var prev = IntArray(b.length + 1) { it }
+        var curr = IntArray(b.length + 1)
+        for (i in 1..a.length) {
+            curr[0] = i
+            for (j in 1..b.length) {
+                val cost = if (a[i - 1] == b[j - 1]) 0 else 1
+                curr[j] = min(min(prev[j] + 1, curr[j - 1] + 1), prev[j - 1] + cost)
+            }
+            val tmp = prev
+            prev = curr
+            curr = tmp
+        }
+        return prev[b.length]
     }
 
     private fun matchingClose(s: String, openIdx: Int): Int {

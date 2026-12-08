@@ -333,6 +333,31 @@ object AnimationEvaluator {
                 }
             }
 
+            // Phase 4C: 10-Style Procedural Locomotion Director with smooth cubic crossfade
+            val locoCfg = node.locomotionConfig
+            if (locoCfg != null && locoCfg.enabled && !hasActiveFullBody) {
+                val locoPose = ActionLocomotionEngine.evaluateBlended(locoCfg, frame, timeline.fps)
+                val skel = node.skeleton
+                val hasExplicitPos = nodeKfs.any { it.property == KeyframeProperty.POSITION }
+                if (skel != null && skel.bones.isNotEmpty()) {
+                    if (!hasExplicitPos) {
+                        pos += locoPose.rootPosDelta
+                    }
+                    val remapped = UniversalBoneMapper.remapBoneRotations(skel, locoPose.boneRotations)
+                    remapped.forEach { (bId, bRot) ->
+                        val existing = boneRotations[bId] ?: Vec3.ZERO
+                        boneRotations[bId] = existing + bRot
+                    }
+                } else {
+                    if (!hasExplicitPos) {
+                        pos += locoPose.rootPosDelta
+                    }
+                    if (nodeKfs.none { it.property == KeyframeProperty.ROTATION }) {
+                        rot += locoPose.rootRotDeltaDeg
+                    }
+                }
+            }
+
             // Override with explicit per-bone keyframes if authored
             node.skeleton?.bones?.forEach { bone ->
                 val boneKfs = nodeKfs.filter { it.property == KeyframeProperty.BONE_ROTATION && it.targetBoneId == bone.id }
@@ -347,7 +372,37 @@ object AnimationEvaluator {
                 }
             }
 
+            // Phase 4D: Deterministic 60 FPS Spring / Jiggle Bone secondary bounce
+            if (node.springBones.isNotEmpty()) {
+                val motionAmp = if (hasActiveFullBody || (locoCfg != null && locoCfg.enabled) || nodeKfs.isNotEmpty()) 1.0f else 0.35f
+                val skel = node.skeleton
+                for (sIdx in 0 until node.springBones.size) {
+                    val sb = node.springBones[sIdx]
+                    val seed = ((node.id.hashCode() * 31 + sb.boneName.hashCode() + sIdx * 17) and 0xFF) * 0.05f
+                    val bounceDeg = SpringBoneEngine.evaluateSpringRotationDeg(
+                        config = sb,
+                        timeSec = timeSec,
+                        parentMotionAmp = motionAmp,
+                        phaseSeed = seed
+                    )
+                    if (skel != null && skel.bones.isNotEmpty()) {
+                        val matchedBone = skel.bones.firstOrNull {
+                            it.id.equals(sb.boneName, ignoreCase = true) ||
+                                it.name.equals(sb.boneName, ignoreCase = true)
+                        }
+                        if (matchedBone != null) {
+                            val existing = boneRotations[matchedBone.id] ?: Vec3.ZERO
+                            boneRotations[matchedBone.id] = existing + bounceDeg
+                        }
+                    } else {
+                        // Unrigged hair/cape mesh with spring bone gets smooth secondary root bounce
+                        rot = Vec3(rot.x + bounceDeg.x * 0.45f, rot.y + bounceDeg.y * 0.35f, rot.z + bounceDeg.z * 0.45f)
+                    }
+                }
+            }
+
             // Drive Pro Viseme AUTO_LIP_SYNC (with legacy waveformPeaks fallback) when a timeline audio track is active
+            var lipSyncActiveForNode = false
             val audio = scene.audioTrack
             if (audio != null && !audio.muted && audio.driveAutoLipSync) {
                 val targetId = audio.lipSyncTargetNodeId
@@ -390,6 +445,7 @@ object AnimationEvaluator {
                                 val gatedEnergy = energy * vol
                                 val noiseGate = audio.lipSyncNoiseGate.coerceIn(0f, 0.5f)
                                 if (gatedEnergy >= noiseGate && rawOpen > 0.005f) {
+                                    lipSyncActiveForNode = true
                                     val gateFade = ((gatedEnergy - noiseGate) / 0.06f).coerceIn(0f, 1f)
                                     val sens = audio.lipSyncSensitivity.coerceIn(0.2f, 2.5f)
                                     val scaledOpen = (rawOpen * vol * sens * gateFade).coerceIn(0f, 1f)
@@ -444,7 +500,9 @@ object AnimationEvaluator {
                             val peakIdx = (normT * (audio.waveformPeaks.size - 1)).toInt().coerceIn(0, audio.waveformPeaks.lastIndex)
                             val amp = (audio.waveformPeaks[peakIdx] * audio.volume).coerceIn(0f, 1f)
                             if (timeSec <= audioSec && amp > 0.04f) {
+                                lipSyncActiveForNode = true
                                 nodeFacialState = nodeFacialState.copy(
+                                    active = true,
                                     mouthOpen = maxOf(nodeFacialState.mouthOpen, (amp * 1.15f).coerceIn(0f, 1f)),
                                     mouthWidth = (0.35f + amp * 0.45f).coerceIn(0f, 1f)
                                 )
@@ -452,6 +510,18 @@ object AnimationEvaluator {
                         }
                     }
                 }
+            }
+
+            // Phase 4D: Facial Expression Presets + Auto Natural Eye Blink (strictly preserves Lip-Sync mouth jaw!)
+            val facialCfg = node.facialExpression
+            if (facialCfg != null) {
+                nodeFacialState = FacialExpressionEngine.blendExpression(
+                    base = nodeFacialState,
+                    config = facialCfg,
+                    timeSec = timeSec,
+                    nodeSeed = node.id.hashCode(),
+                    preserveLipSyncMouth = lipSyncActiveForNode
+                )
             }
 
             // Deterministic Procedural Motion Modifiers (Sway, Spin, Flicker — 0 per-frame allocations)

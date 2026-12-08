@@ -15,8 +15,12 @@ import com.example.engine.model.CameraPreset
 import com.example.engine.model.CameraShakePreset
 import com.example.engine.model.ChromaKeyMode
 import com.example.engine.model.CloudClusterConfig
+import com.example.engine.model.ColorGradingConfig
+import com.example.engine.model.ColorGradingPreset
 import com.example.engine.model.CullMode
 import com.example.engine.model.EasingCurve
+import com.example.engine.model.FacialExpressionConfig
+import com.example.engine.model.FacialExpressionPreset
 import com.example.engine.model.InterpolationType
 import com.example.engine.model.Keyframe
 import com.example.engine.model.KeyframeProperty
@@ -27,6 +31,8 @@ import com.example.engine.model.LightBeamData
 import com.example.engine.model.LightData
 import com.example.engine.model.LightMasks
 import com.example.engine.model.LightType
+import com.example.engine.model.LocomotionConfig
+import com.example.engine.model.LocomotionStyle
 import com.example.engine.model.MaterialData
 import com.example.engine.model.MediaPlaneData
 import com.example.engine.model.MeshData
@@ -42,6 +48,7 @@ import com.example.engine.model.SceneNode
 import com.example.engine.model.SkeletonData
 import com.example.engine.model.SkyEnvironmentConfig
 import com.example.engine.model.SkyEnvironmentPreset
+import com.example.engine.model.SpringBoneConfig
 import com.example.engine.model.Text3DData
 import com.example.engine.model.TimelineState
 import com.example.engine.model.Transform3D
@@ -81,6 +88,19 @@ object SceneSerializer {
                 put("bloomIntensity", safeDouble(doc.skyConfig.bloomIntensity, 0.0))
                 if (doc.skyConfig.activeWeatherPreset != null) put("activeWeatherPreset", doc.skyConfig.activeWeatherPreset)
                 put("weatherIntensity", safeDouble(doc.skyConfig.weatherIntensity, 0.75))
+                if (doc.skyConfig.vignetteStrength > 0f) {
+                    put("vignetteStrength", safeDouble(doc.skyConfig.vignetteStrength, 0.0))
+                }
+                val cg = doc.skyConfig.colorGrading
+                if (!cg.isNeutral() || cg.preset != ColorGradingPreset.NEUTRAL) {
+                    put("colorGrading", JSONObject().apply {
+                        put("preset", cg.preset.name)
+                        put("exposure", safeDouble(cg.exposure, 0.0))
+                        put("contrast", safeDouble(cg.contrast, 1.0))
+                        put("saturation", safeDouble(cg.saturation, 1.0))
+                        put("temperature", safeDouble(cg.temperature, 0.0))
+                    })
+                }
             })
             doc.audioTrack?.let { audio ->
                 put("audioTrack", JSONObject().apply {
@@ -332,7 +352,17 @@ object SceneSerializer {
                 cloudDensity = skyObj.optDouble("cloudDensity", 0.35).toFloat().coerceIn(0f, 1f),
                 bloomIntensity = skyObj.optDouble("bloomIntensity", 0.0).toFloat().coerceIn(0f, 1f),
                 activeWeatherPreset = optNullableString(skyObj, "activeWeatherPreset"),
-                weatherIntensity = skyObj.optDouble("weatherIntensity", 0.75).toFloat().coerceIn(0f, 1f)
+                weatherIntensity = skyObj.optDouble("weatherIntensity", 0.75).toFloat().coerceIn(0f, 1f),
+                vignetteStrength = skyObj.optDouble("vignetteStrength", 0.0).toFloat().coerceIn(0f, 1f),
+                colorGrading = skyObj.optJSONObject("colorGrading")?.let { cgObj ->
+                    ColorGradingConfig(
+                        preset = ColorGradingPreset.fromString(cgObj.optString("preset", "NEUTRAL")),
+                        exposure = cgObj.optDouble("exposure", 0.0).toFloat(),
+                        contrast = cgObj.optDouble("contrast", 1.0).toFloat(),
+                        saturation = cgObj.optDouble("saturation", 1.0).toFloat(),
+                        temperature = cgObj.optDouble("temperature", 0.0).toFloat()
+                    ).clamped()
+                } ?: ColorGradingConfig()
             )
         } else SkyEnvironmentConfig()
 
@@ -451,6 +481,10 @@ object SceneSerializer {
             put("unlit", node.material.unlit)
             put("smoothnessAngle", safeDouble(node.material.smoothnessAngle, 50.0))
             put("wetness", safeDouble(node.material.wetness, 0.0))
+            put("toonSteps", node.material.toonSteps.coerceIn(2, 4))
+            put("toonOutlineWidth", safeDouble(node.material.toonOutlineWidth, 0.015))
+            put("toonRimStrength", safeDouble(node.material.toonRimStrength, 0.4))
+            put("smoothFaceNormals", node.material.smoothFaceNormals)
         })
         node.mesh?.let { m ->
             put("mesh", JSONObject().apply {
@@ -627,6 +661,42 @@ object SceneSerializer {
         if (node.socketOffsetPos != Vec3.ZERO) put("socketOffsetPos", vec3ToJson(node.socketOffsetPos))
         if (node.socketOffsetRot != Vec3.ZERO) put("socketOffsetRot", vec3ToJson(node.socketOffsetRot))
         if (!node.useDualQuaternionSkinning) put("useDualQuaternionSkinning", false)
+        if (node.isWaterSurface) {
+            put("isWaterSurface", true)
+            put("waterWaveSpeed", safeDouble(node.waterWaveSpeed, 1.0))
+            put("waterWaveHeight", safeDouble(node.waterWaveHeight, 0.08))
+            put("waterDeepColor", node.waterDeepColor)
+            put("waterShallowColor", node.waterShallowColor)
+        }
+        node.locomotionConfig?.let { lc ->
+            put("locomotionConfig", JSONObject().apply {
+                put("style", lc.style.name)
+                put("speed", safeDouble(lc.speed, 1.0))
+                put("blendFrames", lc.blendFrames.coerceIn(0, 30))
+                put("startFrame", lc.startFrame)
+                if (lc.previousStyle != null) put("previousStyle", lc.previousStyle.name)
+                put("enabled", lc.enabled)
+            })
+        }
+        if (node.springBones.isNotEmpty()) {
+            put("springBones", JSONArray().apply {
+                node.springBones.forEach { sb ->
+                    put(JSONObject().apply {
+                        put("boneName", sb.boneName)
+                        put("stiffness", safeDouble(sb.stiffness, 0.45))
+                        put("damping", safeDouble(sb.damping, 0.25))
+                        put("gravity", safeDouble(sb.gravity, 0.3))
+                    })
+                }
+            })
+        }
+        node.facialExpression?.let { fe ->
+            put("facialExpression", JSONObject().apply {
+                put("preset", fe.preset.name)
+                put("weight", safeDouble(fe.weight, 1.0))
+                put("autoBlink", fe.autoBlink)
+            })
+        }
     }
 
     fun deserializeNode(o: JSONObject): SceneNode {
@@ -663,7 +733,11 @@ object SceneSerializer {
                 cullMode = runCatching { CullMode.valueOf(matObj.optString("cullMode", "AUTO")) }.getOrDefault(CullMode.AUTO),
                 unlit = matObj.optBoolean("unlit", false),
                 smoothnessAngle = matObj.optDouble("smoothnessAngle", 50.0).toFloat(),
-                wetness = matObj.optDouble("wetness", 0.0).toFloat().coerceIn(0f, 1f)
+                wetness = matObj.optDouble("wetness", 0.0).toFloat().coerceIn(0f, 1f),
+                toonSteps = matObj.optInt("toonSteps", 3).coerceIn(2, 4),
+                toonOutlineWidth = matObj.optDouble("toonOutlineWidth", 0.015).toFloat().coerceIn(0f, 0.08f),
+                toonRimStrength = matObj.optDouble("toonRimStrength", 0.4).toFloat().coerceIn(0f, 1.5f),
+                smoothFaceNormals = matObj.optBoolean("smoothFaceNormals", false)
             )
         } else MaterialData()
 
@@ -866,6 +940,42 @@ object SceneSerializer {
             )
         } else ProceduralMotionConfig()
 
+        val locoObj = o.optJSONObject("locomotionConfig")
+        val locomotionConfig = if (locoObj != null) {
+            LocomotionConfig(
+                style = LocomotionStyle.fromString(locoObj.optString("style", "NORMAL")),
+                speed = locoObj.optDouble("speed", 1.0).toFloat().coerceIn(0.25f, 2.5f),
+                blendFrames = locoObj.optInt("blendFrames", 10).coerceIn(0, 30),
+                startFrame = locoObj.optInt("startFrame", 0).coerceAtLeast(0),
+                previousStyle = optNullableString(locoObj, "previousStyle")?.let { LocomotionStyle.fromString(it) },
+                enabled = locoObj.optBoolean("enabled", true)
+            )
+        } else null
+
+        val springBones = mutableListOf<SpringBoneConfig>()
+        o.optJSONArray("springBones")?.let { sbArr ->
+            for (i in 0 until sbArr.length()) {
+                val sbObj = sbArr.optJSONObject(i) ?: continue
+                val bName = sbObj.optString("boneName", "").trim()
+                if (bName.isNotEmpty()) {
+                    springBones += SpringBoneConfig(
+                        boneName = bName,
+                        stiffness = sbObj.optDouble("stiffness", 0.45).toFloat().coerceIn(0.05f, 1.0f),
+                        damping = sbObj.optDouble("damping", 0.25).toFloat().coerceIn(0.05f, 1.0f),
+                        gravity = sbObj.optDouble("gravity", 0.3).toFloat().coerceIn(0f, 1.5f)
+                    )
+                }
+            }
+        }
+        val feObj = o.optJSONObject("facialExpression")
+        val facialExpression = if (feObj != null) {
+            FacialExpressionConfig(
+                preset = FacialExpressionPreset.fromString(feObj.optString("preset", "NEUTRAL")),
+                weight = feObj.optDouble("weight", 1.0).toFloat().coerceIn(0f, 1f),
+                autoBlink = feObj.optBoolean("autoBlink", true)
+            )
+        } else null
+
         return SceneNode(
             id = o.optString("id"),
             parentId = optNullableString(o, "parentId"),
@@ -902,7 +1012,15 @@ object SceneSerializer {
             attachedBoneName = optNullableString(o, "attachedBoneName"),
             socketOffsetPos = jsonToVec3(o.optJSONArray("socketOffsetPos"), Vec3.ZERO),
             socketOffsetRot = jsonToVec3(o.optJSONArray("socketOffsetRot"), Vec3.ZERO),
-            useDualQuaternionSkinning = o.optBoolean("useDualQuaternionSkinning", true)
+            useDualQuaternionSkinning = o.optBoolean("useDualQuaternionSkinning", true),
+            isWaterSurface = o.optBoolean("isWaterSurface", false),
+            waterWaveSpeed = o.optDouble("waterWaveSpeed", 1.0).toFloat().coerceIn(0f, 6f),
+            waterWaveHeight = o.optDouble("waterWaveHeight", 0.08).toFloat().coerceIn(0f, 0.5f),
+            waterDeepColor = o.optInt("waterDeepColor", 0xFF0E4D64.toInt()),
+            waterShallowColor = o.optInt("waterShallowColor", 0xFF2FA4B8.toInt()),
+            locomotionConfig = locomotionConfig,
+            springBones = springBones,
+            facialExpression = facialExpression
         )
     }
 

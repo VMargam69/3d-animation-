@@ -218,6 +218,11 @@ data class ExportUiState(
     val errorMessage: String? = null
 )
 
+enum class ReferencePinMode(val label: String) {
+    CORNER_PIP("Corner PiP"),
+    FULL_GHOST("Full Ghost")
+}
+
 data class StudioUiState(
     val destination: AppDestination = AppDestination.HUB,
     val hubTab: HubTab = HubTab.PROJECTS,
@@ -262,7 +267,13 @@ data class StudioUiState(
     val lastScriptLogs: List<String> = emptyList(),
     val lastScriptError: String? = null,
     val lastScriptStats: String? = null,
+    val isExportingSkillZip: Boolean = false,
+    val skillExportProgress: String? = null,
     val studioSettings: StudioSettingsState = StudioSettingsState(),
     val showStudioSettings: Boolean = false,
+    val referenceImagePath: String? = null,
+    val referenceImageVisible: Boolean = true,
+    val referenceImageMode: ReferencePinMode = ReferencePinMode.CORNER_PIP,
+    val referenceImageOpacity: Float = 0.55f,
     val toastMessage: String? = null
 )

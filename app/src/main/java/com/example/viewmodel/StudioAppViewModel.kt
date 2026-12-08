@@ -18,12 +18,18 @@ import com.example.data.SceneSerializer
 import com.example.data.StudioRepository
 import com.example.data.StudioSettingsRepository
 import com.example.data.StudioSettingsState
+import com.example.engine.animation.ActionChoreographyEngine
+import com.example.engine.animation.ActionLocomotionEngine
 import com.example.engine.animation.AnimationEvaluator
 import com.example.engine.animation.AnimationPresetInfo
 import com.example.engine.animation.AutoRigEngine
 import com.example.engine.animation.AutoRigTemplate
 import com.example.engine.animation.CreatureMotionEngine
+import com.example.engine.animation.DuelStyle
+import com.example.engine.animation.FacialExpressionEngine
 import com.example.engine.animation.IkSolver
+import com.example.engine.animation.InteractionAction
+import com.example.engine.animation.OutfitWeightTransferEngine
 import com.example.engine.audio.TimelineAudioManager
 import com.example.engine.gl.GizmoAxisHit
 import com.example.engine.gl.SceneViewportPicker
@@ -44,6 +50,7 @@ import com.example.engine.model.CharacterBuildSpec
 import com.example.engine.model.CharacterCategory
 import com.example.engine.model.CharacterMeshBuilder
 import com.example.engine.model.ChromaKeyMode
+import com.example.engine.model.ColorGradingConfig
 import com.example.engine.model.CullMode
 import com.example.engine.model.DeformMode
 import com.example.engine.model.EditSubMode
@@ -51,16 +58,27 @@ import com.example.engine.model.EditorMode
 import com.example.engine.model.Environment3DFactory
 import com.example.engine.model.ExportFormat
 import com.example.engine.model.ExportResolution
+import com.example.engine.model.FacialExpressionConfig
+import com.example.engine.model.FacialExpressionPreset
+import com.example.engine.model.HairBuilderEngine
+import com.example.engine.model.HairPreset
 import com.example.engine.model.IkLimb
+import com.example.engine.model.SculptBrush
+import com.example.engine.model.SpringBoneConfig
+import com.example.engine.model.SymmetrySculptEngine
 import com.example.engine.model.ImageSequenceCodec
 import com.example.engine.model.InterpolationType
 import com.example.engine.model.Keyframe
 import com.example.engine.model.KeyframeProperty
 import com.example.engine.model.LathePreset
 import com.example.engine.model.LightData
+import com.example.engine.model.LocomotionConfig
+import com.example.engine.model.LocomotionStyle
 import com.example.engine.model.LightMasks
 import com.example.engine.model.LightType
 import com.example.engine.model.MaterialData
+import com.example.engine.model.SurfaceFoliageEngine
+import com.example.engine.model.SurfaceScatterMode
 import com.example.engine.model.TerrainScatterEngine
 import com.example.engine.model.WeatherController
 import com.example.engine.model.WeatherPreset
@@ -97,8 +115,13 @@ import com.example.engine.model.SkeletonData
 import com.example.engine.model.SkinPreset
 import com.example.engine.model.TreeStyle
 import com.example.engine.model.UvProjectionMode
+import com.example.engine.io.SkillPackageExportResult
+import com.example.engine.io.SkillPackageExporter
+import com.example.engine.scripting.AiPromptMode
 import com.example.engine.scripting.DraftRigScriptEngine
 import com.example.engine.scripting.NativePythonBridge
+import com.example.engine.scripting.ProjectTelemetryBuilder
+import com.example.engine.scripting.VaultAssetSummary
 import com.example.engine.model.SkyEnvironmentConfig
 import com.example.engine.model.SkyEnvironmentPreset
 import com.example.engine.model.Text3DData
@@ -3086,6 +3109,8 @@ class StudioAppViewModel(application: Application) : AndroidViewModel(applicatio
     fun runDraftRigScript(code: String) {
         if (_uiState.value.isScriptRunning) return
         val baseScene = _uiState.value.scene
+        val currentSelectedId = _uiState.value.selectedNodeId
+        val vaultIndex = libraryAssets.value.map { VaultAssetSummary.fromEntity(it) }
         _uiState.update {
             it.copy(
                 isScriptRunning = true,
@@ -3094,7 +3119,12 @@ class StudioAppViewModel(application: Application) : AndroidViewModel(applicatio
         }
         viewModelScope.launch {
             val result = withContext(Dispatchers.Default) {
-                DraftRigScriptEngine.runScript(baseScene, code)
+                DraftRigScriptEngine.runScript(
+                    scene = baseScene,
+                    sourceCode = code,
+                    selectedNodeId = currentSelectedId,
+                    vaultAssets = vaultIndex
+                )
             }
             val engineLabel = if (result.usedNativePocketPy) "PocketPy" else "Sandbox"
             if (result.ok) {
@@ -3114,7 +3144,7 @@ class StudioAppViewModel(application: Application) : AndroidViewModel(applicatio
                         lastScriptStats = stats
                     )
                 }
-                notify("Python script applied (${result.appliedOps} ops)")
+                notify("Python script applied (${result.appliedOps} ops) • 1-Tap Undo ready")
             } else {
                 val stats = "0 / ${NativePythonBridge.MAX_SCRIPT_COMMANDS} ops • ${result.elapsedMs} ms • $engineLabel"
                 _uiState.update { state ->
@@ -3125,6 +3155,78 @@ class StudioAppViewModel(application: Application) : AndroidViewModel(applicatio
                         lastScriptStats = stats
                     )
                 }
+            }
+        }
+    }
+
+    fun buildAiPromptForMode(mode: AiPromptMode): String {
+        val state = _uiState.value
+        val vaultIndex = libraryAssets.value.map { VaultAssetSummary.fromEntity(it) }
+        return when (mode) {
+            AiPromptMode.NEW_PROJECT -> ProjectTelemetryBuilder.buildNewProjectPrompt(vaultIndex)
+            AiPromptMode.EXISTING_PROJECT -> ProjectTelemetryBuilder.buildExistingProjectEditPrompt(
+                scene = state.scene,
+                selectedNodeId = state.selectedNodeId,
+                activeTool = state.transformTool,
+                vaultAssets = vaultIndex
+            )
+            AiPromptMode.CHARACTER_BUILDER -> ProjectTelemetryBuilder.buildCharacterBuilderPrompt(
+                scene = state.scene,
+                selectedNodeId = state.selectedNodeId,
+                vaultAssets = vaultIndex
+            )
+        }
+    }
+
+    fun exportAgentSkillZip(
+        mode: AiPromptMode,
+        onReadyToShare: (SkillPackageExportResult) -> Unit
+    ) {
+        if (_uiState.value.isExportingSkillZip) return
+        val state = _uiState.value
+        val vaultIndex = libraryAssets.value.map { VaultAssetSummary.fromEntity(it) }
+        _uiState.update {
+            it.copy(
+                isExportingSkillZip = true,
+                skillExportProgress = "Preparing ${mode.zipFileName}..."
+            )
+        }
+        viewModelScope.launch {
+            val result = withContext(Dispatchers.IO) {
+                runCatching {
+                    SkillPackageExporter.exportSkillZip(
+                        context = getApplication(),
+                        scene = state.scene,
+                        mode = mode,
+                        selectedNodeId = state.selectedNodeId,
+                        activeTool = state.transformTool,
+                        vaultAssets = vaultIndex,
+                        onProgress = { msg ->
+                            _uiState.update { st ->
+                                st.copy(skillExportProgress = msg)
+                            }
+                        }
+                    )
+                }.getOrElse { t ->
+                    SkillPackageExportResult(
+                        ok = false,
+                        mode = mode,
+                        error = t.message ?: "Skill ZIP export failed"
+                    )
+                }
+            }
+            _uiState.update {
+                it.copy(
+                    isExportingSkillZip = false,
+                    skillExportProgress = null
+                )
+            }
+            if (result.ok) {
+                val kb = (result.totalBytes / 1024L).coerceAtLeast(1L)
+                notify("Skill ZIP ready: ${result.zipFile?.name ?: mode.zipFileName} (${result.capturedViews.size} views • ${kb} KB)")
+                onReadyToShare(result)
+            } else {
+                notify("Skill ZIP error: ${result.error ?: "unknown error"}")
             }
         }
     }
@@ -4225,6 +4327,509 @@ class StudioAppViewModel(application: Application) : AndroidViewModel(applicatio
             )
         }
         notify("Applied Quadruped Walk cycle across 0..$endFrame frames")
+    }
+
+    // --- Phase 4B: Animated Water Lake, Surface Foliage/Vines, Real-World Scale & Viewport Reference Pin ---
+
+    fun addWaterLake(name: String = "Water Lake") {
+        val lake = SurfaceFoliageEngine.createWaterLakeNode(name = name)
+        mutateScene(recordUndo = true) { doc ->
+            doc.copy(nodes = doc.nodes + lake)
+        }
+        _uiState.update { it.copy(selectedNodeId = lake.id, selectedBoneId = null) }
+        notify("Added Animated Water Lake")
+    }
+
+    fun updateSelectedWaterProperties(waveSpeed: Float, waveHeight: Float) {
+        val sel = selectedNode() ?: return
+        if (!sel.isWaterSurface) return
+        val clampedSpeed = waveSpeed.coerceIn(0f, 6f)
+        val clampedHeight = waveHeight.coerceIn(0f, 0.5f)
+        mutateScene(recordUndo = false) { doc ->
+            doc.copy(
+                nodes = doc.nodes.map { n ->
+                    if (n.id == sel.id) {
+                        n.copy(waterWaveSpeed = clampedSpeed, waterWaveHeight = clampedHeight)
+                    } else n
+                }
+            )
+        }
+    }
+
+    fun setSelectedRealHeight(targetHeightMeters: Float) {
+        val sel = selectedNode() ?: return
+        val beforeH = SurfaceFoliageEngine.measureWorldHeightMeters(sel)
+        if (beforeH <= 1e-4f) {
+            notify("Cannot measure height on flat or empty object")
+            return
+        }
+        val resized = SurfaceFoliageEngine.setRealHeight(sel, targetHeightMeters)
+        mutateScene(recordUndo = true) { doc ->
+            doc.copy(nodes = doc.nodes.map { if (it.id == sel.id) resized else it })
+        }
+        val afterH = SurfaceFoliageEngine.measureWorldHeightMeters(resized)
+        notify(String.format(java.util.Locale.US, "Matched ${sel.name} height to %.2fm", afterH))
+    }
+
+    fun scatterFoliageOnSelectedMesh(
+        sourceNodeId: String,
+        count: Int = 36,
+        mode: SurfaceScatterMode = SurfaceScatterMode.TOP_MOSS,
+        minScale: Float = 0.6f,
+        maxScale: Float = 1.2f,
+        seed: Int = 42
+    ) {
+        val target = selectedNode() ?: return
+        val source = _uiState.value.scene.nodes.firstOrNull { it.id == sourceNodeId } ?: run {
+            notify("Select a valid source prop to scatter")
+            return
+        }
+        val spawned = SurfaceFoliageEngine.scatterOnMesh(
+            targetNode = target,
+            sourcePropNode = source,
+            count = count,
+            mode = mode,
+            minScale = minScale,
+            maxScale = maxScale,
+            seed = seed
+        )
+        if (spawned.isEmpty()) {
+            notify("No matching surface faces found on ${target.name} for ${mode.label}")
+            return
+        }
+        mutateScene(recordUndo = true) { doc ->
+            doc.copy(nodes = doc.nodes + spawned)
+        }
+        notify("Scattered ${spawned.size} linked ${source.name} (${mode.label}) on ${target.name}")
+    }
+
+    fun addHangingVinesToSelected(
+        count: Int = 24,
+        minLength: Float = 0.8f,
+        maxLength: Float = 2.4f,
+        seed: Int = 17
+    ) {
+        val target = selectedNode() ?: return
+        val vineNode = SurfaceFoliageEngine.addHangingVines(
+            targetNode = target,
+            count = count,
+            minLength = minLength,
+            maxLength = maxLength,
+            seed = seed
+        )
+        mutateScene(recordUndo = true) { doc ->
+            doc.copy(nodes = doc.nodes + vineNode)
+        }
+        notify("Added hanging vines to ${target.name}")
+    }
+
+    /**
+     * Loads a local Reference Image via Zero-Permission Android Photo Picker and downscales
+     * safely to max 1280px inside app-private storage. Strictly UI-only (never exported in MP4).
+     */
+    fun loadReferenceImageFromUri(uri: Uri) {
+        safeLaunch("Could not load reference image") {
+            val savedPath = withContext(Dispatchers.IO) {
+                val ctx = getApplication<Application>()
+                val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                ctx.contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, bounds) }
+                val srcW = bounds.outWidth.coerceAtLeast(1)
+                val srcH = bounds.outHeight.coerceAtLeast(1)
+                var sample = 1
+                while ((srcW / sample) > 1280 || (srcH / sample) > 1280) {
+                    sample *= 2
+                }
+                val decodeOpts = BitmapFactory.Options().apply { inSampleSize = sample }
+                val raw = ctx.contentResolver.openInputStream(uri)?.use {
+                    BitmapFactory.decodeStream(it, null, decodeOpts)
+                } ?: error("Unsupported image format")
+                val scale = minOf(1280f / raw.width.coerceAtLeast(1), 1280f / raw.height.coerceAtLeast(1), 1f)
+                val finalBmp = if (scale < 0.999f) {
+                    val tw = (raw.width * scale).roundToInt().coerceAtLeast(16)
+                    val th = (raw.height * scale).roundToInt().coerceAtLeast(16)
+                    Bitmap.createScaledBitmap(raw, tw, th, true).also {
+                        if (it !== raw) raw.recycle()
+                    }
+                } else raw
+                val dir = File(ctx.filesDir, "reference_pins").apply { mkdirs() }
+                val outFile = File(dir, "ref_${System.currentTimeMillis()}.jpg")
+                FileOutputStream(outFile).use { fos ->
+                    finalBmp.compress(Bitmap.CompressFormat.JPEG, 90, fos)
+                }
+                finalBmp.recycle()
+                outFile.absolutePath
+            }
+            _uiState.update {
+                it.copy(
+                    referenceImagePath = savedPath,
+                    referenceImageVisible = true
+                )
+            }
+            notify("Pinned reference image (viewport only)")
+        }
+    }
+
+    fun setReferenceImageMode(mode: ReferencePinMode) {
+        _uiState.update { it.copy(referenceImageMode = mode) }
+    }
+
+    fun setReferenceImageOpacity(opacity: Float) {
+        _uiState.update { it.copy(referenceImageOpacity = opacity.coerceIn(0f, 1f)) }
+    }
+
+    fun toggleReferenceImageVisible() {
+        _uiState.update { it.copy(referenceImageVisible = !it.referenceImageVisible) }
+    }
+
+    fun clearReferenceImage() {
+        _uiState.update { it.copy(referenceImagePath = null, referenceImageVisible = true) }
+        notify("Cleared reference image pin")
+    }
+
+    // --- Phase 4C: 10-Style Locomotion Director, Walk-to-Target, Smart Interactions, Action Duel & Crowd Surround ---
+
+    fun setSelectedLocomotionStyle(
+        style: LocomotionStyle,
+        speed: Float = 1.0f,
+        blendFrames: Int = 10,
+        enabled: Boolean = true,
+        recordUndo: Boolean = true
+    ) {
+        val sel = selectedNode() ?: return
+        val clampedSpeed = speed.coerceIn(ActionLocomotionEngine.MIN_SPEED, ActionLocomotionEngine.MAX_SPEED)
+        val clampedBlend = blendFrames.coerceIn(ActionLocomotionEngine.MIN_BLEND_FRAMES, ActionLocomotionEngine.MAX_BLEND_FRAMES)
+        val curFrame = _uiState.value.scene.timeline.currentFrame.roundToInt().coerceAtLeast(0)
+        val prevCfg = sel.locomotionConfig
+        val prevStyle = if (prevCfg != null && prevCfg.enabled && prevCfg.style != style) {
+            prevCfg.style
+        } else {
+            prevCfg?.previousStyle
+        }
+        val nextCfg = LocomotionConfig(
+            style = style,
+            speed = clampedSpeed,
+            blendFrames = clampedBlend,
+            startFrame = if (prevCfg?.style != style) curFrame else prevCfg.startFrame,
+            previousStyle = prevStyle,
+            enabled = enabled
+        )
+        mutateScene(recordUndo = recordUndo) { doc ->
+            doc.copy(nodes = doc.nodes.map { if (it.id == sel.id) it.copy(locomotionConfig = nextCfg) else it })
+        }
+        if (recordUndo) {
+            notify(if (enabled) "${sel.name}: ${style.label} gait (${String.format(java.util.Locale.US, "%.2fx", clampedSpeed)})" else "${sel.name}: Live gait turned off")
+        }
+    }
+
+    fun walkSelectedToTarget(
+        targetX: Float,
+        targetZ: Float,
+        style: LocomotionStyle = LocomotionStyle.NORMAL,
+        durationFrames: Int = 72
+    ) {
+        val sel = selectedNode() ?: return
+        val docNow = _uiState.value.scene
+        val fStart = docNow.timeline.currentFrame.roundToInt().coerceAtLeast(0)
+        val fEnd = (fStart + durationFrames.coerceIn(12, 360)).coerceAtMost(6000)
+        val walkRes = ActionLocomotionEngine.generateWalkToTarget(
+            node = sel,
+            targetX = targetX,
+            targetZ = targetZ,
+            style = style,
+            startFrame = fStart,
+            endFrame = fEnd,
+            scene = docNow,
+            fps = docNow.timeline.fps
+        )
+        mutateScene(recordUndo = true) { doc ->
+            val merged = ActionLocomotionEngine.mergeKeyframes(doc.timeline.keyframes, walkRes.keyframes)
+            doc.copy(
+                timeline = doc.timeline.copy(
+                    totalFrames = maxOf(doc.timeline.totalFrames, fEnd),
+                    keyframes = merged
+                )
+            )
+        }
+        notify("${sel.name} walks (${style.label}) to (${String.format(java.util.Locale.US, "%.1f", targetX)}, ${String.format(java.util.Locale.US, "%.1f", targetZ)}) f$fStart..f$fEnd")
+    }
+
+    fun interactSelectedWithProp(propNodeId: String?, action: InteractionAction) {
+        val sel = selectedNode() ?: return
+        val docNow = _uiState.value.scene
+        val prop = propNodeId?.let { pid -> docNow.nodes.firstOrNull { it.id == pid && it.id != sel.id } }
+        val fStart = docNow.timeline.currentFrame.roundToInt().coerceAtLeast(0)
+        val res = ActionChoreographyEngine.choreographInteraction(
+            character = sel,
+            prop = prop,
+            action = action,
+            startFrame = fStart,
+            scene = docNow,
+            fps = docNow.timeline.fps
+        )
+        mutateScene(recordUndo = true) { doc ->
+            val nextNodes = if (res.updatedNodes.isEmpty()) doc.nodes else doc.nodes.map { res.updatedNodes[it.id] ?: it }
+            val merged = ActionLocomotionEngine.mergeKeyframes(doc.timeline.keyframes, res.keyframes)
+            doc.copy(
+                nodes = nextNodes,
+                timeline = doc.timeline.copy(
+                    totalFrames = maxOf(doc.timeline.totalFrames, res.endFrame),
+                    keyframes = merged
+                )
+            )
+        }
+        notify(res.summary)
+    }
+
+    fun choreographDuelWithSelected(
+        opponentNodeId: String,
+        style: DuelStyle = DuelStyle.SINGLE_SWORD,
+        slowmoImpact: Boolean = true
+    ) {
+        val sel = selectedNode() ?: return
+        val docNow = _uiState.value.scene
+        val opp = docNow.nodes.firstOrNull { it.id == opponentNodeId && it.id != sel.id } ?: run {
+            notify("Select an opponent to choreograph a duel")
+            return
+        }
+        val fStart = docNow.timeline.currentFrame.roundToInt().coerceAtLeast(0)
+        val res = ActionChoreographyEngine.choreographDuel(
+            fighterA = sel,
+            fighterB = opp,
+            style = style,
+            startFrame = fStart,
+            slowmoImpact = slowmoImpact,
+            scene = docNow,
+            fps = docNow.timeline.fps
+        )
+        mutateScene(recordUndo = true) { doc ->
+            val merged = ActionLocomotionEngine.mergeKeyframes(doc.timeline.keyframes, res.keyframes)
+            doc.copy(
+                timeline = doc.timeline.copy(
+                    totalFrames = maxOf(doc.timeline.totalFrames, res.endFrame),
+                    keyframes = merged
+                )
+            )
+        }
+        notify(res.summary)
+    }
+
+    fun choreographCrowdSurroundSelected(
+        attackerIds: List<String>,
+        radius: Float = 3.0f
+    ) {
+        val hero = selectedNode() ?: return
+        val docNow = _uiState.value.scene
+        val attackers = attackerIds.mapNotNull { aid ->
+            docNow.nodes.firstOrNull { it.id == aid && it.id != hero.id }
+        }
+        if (attackers.isEmpty()) {
+            notify("Add 1 or more nearby characters to surround ${hero.name}")
+            return
+        }
+        val fStart = docNow.timeline.currentFrame.roundToInt().coerceAtLeast(0)
+        val res = ActionChoreographyEngine.choreographCrowdSurround(
+            hero = hero,
+            attackers = attackers,
+            radius = radius,
+            startFrame = fStart,
+            scene = docNow,
+            fps = docNow.timeline.fps
+        )
+        mutateScene(recordUndo = true) { doc ->
+            val merged = ActionLocomotionEngine.mergeKeyframes(doc.timeline.keyframes, res.keyframes)
+            doc.copy(
+                timeline = doc.timeline.copy(
+                    totalFrames = maxOf(doc.timeline.totalFrames, res.endFrame),
+                    keyframes = merged
+                )
+            )
+        }
+        notify(res.summary)
+    }
+
+    // --- Phase 4D: Stylized Character Pro, Anime Toon Shader, Hair, Outfit Transfer, Spring Bones, Facial Expressions, Sculpt & Color Grading ---
+
+    fun updateSelectedToonShader(
+        enabled: Boolean,
+        steps: Int,
+        outlineWidth: Float,
+        rimStrength: Float,
+        smoothFaceNormals: Boolean,
+        recordUndo: Boolean = true
+    ) {
+        val sel = selectedNode() ?: return
+        mutateScene(recordUndo = recordUndo) { doc ->
+            doc.copy(
+                nodes = doc.nodes.map { n ->
+                    if (n.id != sel.id) {
+                        n
+                    } else {
+                        val applySmoothNow = enabled && smoothFaceNormals && !n.material.smoothFaceNormals
+                        val updatedMesh = if (applySmoothNow && n.mesh != null) {
+                            FacialExpressionEngine.applySmoothFaceNormals(n.mesh)
+                        } else {
+                            n.mesh
+                        }
+                        n.copy(
+                            mesh = updatedMesh,
+                            material = n.material.copy(
+                                shaderStyle = if (enabled) "TOON" else "PBR",
+                                toonSteps = steps.coerceIn(2, 4),
+                                toonOutlineWidth = outlineWidth.coerceIn(0f, 0.08f),
+                                toonRimStrength = rimStrength.coerceIn(0f, 1.5f),
+                                smoothFaceNormals = enabled && smoothFaceNormals
+                            )
+                        )
+                    }
+                }
+            )
+        }
+    }
+
+    fun createHairOnSelected(
+        style: HairPreset,
+        count: Int = 8,
+        length: Float = 0.45f,
+        taper: Float = 0.15f,
+        colorHex: Long = 0xFF2B1D14L
+    ) {
+        val target = selectedNode()
+        val hairNode = HairBuilderEngine.createHairStrandNode(
+            targetHead = target,
+            style = style,
+            count = count,
+            length = length,
+            taper = taper,
+            colorHex = colorHex
+        )
+        mutateScene(recordUndo = true) { doc ->
+            doc.copy(nodes = doc.nodes + hairNode)
+        }
+        selectNode(hairNode.id)
+        notify("Built ${style.label} (${hairNode.mesh?.triangleCount ?: 0} tris)")
+    }
+
+    fun fitAndTransferSelectedOutfit(
+        bodyNodeId: String,
+        offset: Float = 0.012f,
+        thickness: Float = 0.008f
+    ) {
+        val outfit = selectedNode() ?: return
+        val body = _uiState.value.scene.nodes.firstOrNull { it.id == bodyNodeId } ?: return
+        if (outfit.id == body.id || outfit.mesh == null || body.mesh == null || body.skeleton == null) {
+            notify("Select an outfit mesh and a rigged character body.")
+            return
+        }
+        val transferred = OutfitWeightTransferEngine.fitAndTransferWeights(
+            outfit = outfit,
+            body = body,
+            offset = offset,
+            thickness = thickness
+        )
+        mutateScene(recordUndo = true) { doc ->
+            doc.copy(nodes = doc.nodes.map { if (it.id == outfit.id) transferred else it })
+        }
+        notify("Fitted ${outfit.name} & transferred weights from ${body.name}")
+    }
+
+    fun addSpringBoneToSelected(
+        boneName: String,
+        stiffness: Float = 0.45f,
+        damping: Float = 0.25f,
+        gravity: Float = 0.30f
+    ) {
+        val sel = selectedNode() ?: return
+        val cleanName = boneName.trim().ifEmpty { "Hair_Root" }
+        val cfg = SpringBoneConfig(
+            boneName = cleanName,
+            stiffness = stiffness.coerceIn(0.05f, 1.0f),
+            damping = damping.coerceIn(0.05f, 1.0f),
+            gravity = gravity.coerceIn(0f, 1.5f)
+        )
+        mutateScene(recordUndo = true) { doc ->
+            doc.copy(
+                nodes = doc.nodes.map { n ->
+                    if (n.id != sel.id) n
+                    else n.copy(springBones = n.springBones.filterNot { it.boneName.equals(cleanName, ignoreCase = true) } + cfg)
+                }
+            )
+        }
+        notify("Spring bone attached to $cleanName")
+    }
+
+    fun removeSpringBoneFromSelected(boneName: String) {
+        val sel = selectedNode() ?: return
+        mutateScene(recordUndo = true) { doc ->
+            doc.copy(
+                nodes = doc.nodes.map { n ->
+                    if (n.id != sel.id) n
+                    else n.copy(springBones = n.springBones.filterNot { it.boneName.equals(boneName, ignoreCase = true) })
+                }
+            )
+        }
+        notify("Removed spring bone $boneName")
+    }
+
+    fun setSelectedFacialExpression(
+        preset: FacialExpressionPreset,
+        weight: Float = 1.0f,
+        autoBlink: Boolean = true,
+        recordUndo: Boolean = true
+    ) {
+        val sel = selectedNode() ?: return
+        val cfg = FacialExpressionConfig(
+            preset = preset,
+            weight = weight.coerceIn(0f, 1f),
+            autoBlink = autoBlink
+        )
+        mutateScene(recordUndo = recordUndo) { doc ->
+            doc.copy(nodes = doc.nodes.map { if (it.id == sel.id) it.copy(facialExpression = cfg) else it })
+        }
+    }
+
+    fun applySymmetrySculptOnSelected(
+        brush: SculptBrush,
+        radius: Float = 0.40f,
+        strength: Float = 0.45f,
+        mirrorX: Boolean = true
+    ) {
+        val sel = selectedNode() ?: return
+        val mesh = sel.mesh ?: return
+        val bounds = mesh.computeLocalBounds()
+        // Sculpt upper-front cheek/crown region symmetrically around +X and -X
+        val spanX = (bounds.max.x - bounds.min.x).coerceAtLeast(0.2f)
+        val spanY = (bounds.max.y - bounds.min.y).coerceAtLeast(0.2f)
+        val center = Vec3(
+            x = spanX * 0.22f,
+            y = bounds.min.y + spanY * 0.72f,
+            z = bounds.max.z * 0.65f
+        )
+        val delta = Vec3(0.035f, 0.025f, 0.045f)
+        val res = SymmetrySculptEngine.applyBrush(
+            mesh = mesh,
+            brush = brush,
+            centerLocal = center,
+            deltaLocal = delta,
+            radius = radius,
+            strength = strength,
+            mirrorX = mirrorX
+        )
+        if (!res.ok) {
+            notify(res.message)
+            return
+        }
+        if (res.affectedVertices > 0) {
+            mutateScene(recordUndo = true) { doc ->
+                doc.copy(nodes = doc.nodes.map { if (it.id == sel.id) it.copy(mesh = res.mesh) else it })
+            }
+        }
+        notify(res.message)
+    }
+
+    fun updateColorGrading(config: ColorGradingConfig) {
+        mutateScene(recordUndo = false) { doc ->
+            doc.copy(skyConfig = doc.skyConfig.copy(colorGrading = config.clamped()))
+        }
     }
 
     // --- Helpers ---

@@ -70,13 +70,20 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.engine.animation.AnimationEvaluator
 import com.example.engine.animation.AutoRigTemplate
+import com.example.engine.animation.DuelStyle
+import com.example.engine.animation.InteractionAction
 import com.example.engine.model.BackdropPreset
 import com.example.engine.model.CameraData
 import com.example.engine.model.CameraShakePreset
+import com.example.engine.model.ColorGradingConfig
+import com.example.engine.model.FacialExpressionPreset
+import com.example.engine.model.HairPreset
+import com.example.engine.model.LocomotionStyle
 import com.example.engine.model.EditSubMode
 import com.example.engine.model.EditorMode
 import com.example.engine.model.Environment3DFactory
 import com.example.engine.model.IkLimb
+import com.example.engine.model.SculptBrush
 import com.example.engine.model.LightData
 import com.example.engine.model.LightMasks
 import com.example.engine.model.LightType
@@ -94,10 +101,12 @@ import com.example.engine.model.LandscapeConfig
 import com.example.engine.model.LightBeamData
 import com.example.engine.model.ProceduralMotionConfig
 import com.example.engine.model.SkyEnvironmentConfig
+import com.example.engine.model.SurfaceScatterMode
 import com.example.data.PanelStyle
 import com.example.engine.model.Transform3D
 import com.example.engine.model.Vec3
 import com.example.engine.model.WeatherPreset
+import com.example.viewmodel.ReferencePinMode
 import com.example.ui.components.AxisSliderRow
 import com.example.ui.components.ColorSwatchGrid
 import com.example.ui.components.StudioControlCard
@@ -219,6 +228,28 @@ fun StudioInspectorPanel(
     onApplyBoneWave: (bonePrefix: String, axis: String, amplitudeDeg: Float, speed: Float, phaseLag: Float) -> Unit = { _, _, _, _, _ -> },
     onApplyWingFlap: (amplitudeDeg: Float, speed: Float) -> Unit = { _, _ -> },
     onApplyQuadrupedWalk: (speed: Float, strideDeg: Float, bodyWeight: Float) -> Unit = { _, _, _ -> },
+    onMatchRealHeight: (Float) -> Unit = {},
+    onScatterFoliageOnMesh: (sourceNodeId: String, count: Int, mode: SurfaceScatterMode) -> Unit = { _, _, _ -> },
+    onAddHangingVines: (count: Int) -> Unit = {},
+    onUpdateWater: (waveSpeed: Float, waveHeight: Float) -> Unit = { _, _ -> },
+    onLoadReferenceImage: () -> Unit = {},
+    onSetReferenceMode: (ReferencePinMode) -> Unit = {},
+    onSetReferenceOpacity: (Float) -> Unit = {},
+    onToggleReferenceVisible: () -> Unit = {},
+    onClearReferenceImage: () -> Unit = {},
+    onSetLocomotionStyle: (style: LocomotionStyle, speed: Float, blendFrames: Int, enabled: Boolean, recordUndo: Boolean) -> Unit = { _, _, _, _, _ -> },
+    onWalkToTarget: (targetX: Float, targetZ: Float, style: LocomotionStyle, durationFrames: Int) -> Unit = { _, _, _, _ -> },
+    onInteractWithObject: (propNodeId: String?, action: InteractionAction) -> Unit = { _, _ -> },
+    onChoreographDuel: (opponentNodeId: String, style: DuelStyle, slowmoImpact: Boolean) -> Unit = { _, _, _ -> },
+    onChoreographCrowdSurround: (attackerIds: List<String>, radius: Float) -> Unit = { _, _ -> },
+    onUpdateToonShader: (enabled: Boolean, steps: Int, outlineWidth: Float, rimStrength: Float, smoothFaceNormals: Boolean, recordUndo: Boolean) -> Unit = { _, _, _, _, _, _ -> },
+    onCreateHairStrand: (style: HairPreset, count: Int, length: Float, taper: Float, colorHex: Long) -> Unit = { _, _, _, _, _ -> },
+    onFitAndTransferOutfit: (bodyNodeId: String, offset: Float, thickness: Float) -> Unit = { _, _, _ -> },
+    onAddSpringBone: (boneName: String, stiffness: Float, damping: Float, gravity: Float) -> Unit = { _, _, _, _ -> },
+    onRemoveSpringBone: (boneName: String) -> Unit = {},
+    onSetFacialExpression: (preset: FacialExpressionPreset, weight: Float, autoBlink: Boolean, recordUndo: Boolean) -> Unit = { _, _, _, _ -> },
+    onApplySculptStroke: (brush: SculptBrush, radius: Float, strength: Float, mirrorX: Boolean) -> Unit = { _, _, _, _ -> },
+    onUpdateColorGrading: (ColorGradingConfig) -> Unit = {},
     panelStyle: PanelStyle = PanelStyle.SOLID,
     isPortraitDocked: Boolean = false,
     isCompactHeight: Boolean = false,
@@ -375,6 +406,10 @@ fun StudioInspectorPanel(
                         showOnionSkin = state.showOnionSkin,
                         showSafeFrame = state.showSafeFrame,
                         turntableMode = state.turntableMode,
+                        referenceImagePath = state.referenceImagePath,
+                        referenceImageVisible = state.referenceImageVisible,
+                        referenceImageMode = state.referenceImageMode,
+                        referenceImageOpacity = state.referenceImageOpacity,
                         onApplyBackdrop = onApplyBackdrop,
                         onUpdateSkyConfig = onUpdateSkyConfig,
                         onApplyWeatherPreset = onApplyWeatherPreset,
@@ -383,7 +418,13 @@ fun StudioInspectorPanel(
                         onClearSkyPanorama = onClearSkyPanorama,
                         onToggleOnionSkin = onToggleOnionSkin,
                         onToggleSafeFrame = onToggleSafeFrame,
-                        onToggleTurntable = onToggleTurntable
+                        onToggleTurntable = onToggleTurntable,
+                        onLoadReferenceImage = onLoadReferenceImage,
+                        onSetReferenceMode = onSetReferenceMode,
+                        onSetReferenceOpacity = onSetReferenceOpacity,
+                        onToggleReferenceVisible = onToggleReferenceVisible,
+                        onClearReferenceImage = onClearReferenceImage,
+                        onUpdateColorGrading = onUpdateColorGrading
                     )
                     InspectorTab.TRANSFORM -> TransformInspectorContent(
                         node = selectedNode,
@@ -403,10 +444,12 @@ fun StudioInspectorPanel(
                         onUpdateCloudCluster = onUpdateCloudCluster,
                         onUpdateLightBeam = onUpdateLightBeam,
                         onUpdateAmbientParticles = onUpdateAmbientParticles,
-                        onUpdateProceduralMotion = onUpdateProceduralMotion
+                        onUpdateProceduralMotion = onUpdateProceduralMotion,
+                        onUpdateWater = onUpdateWater
                     )
                     InspectorTab.MODEL -> ModelingInspectorContent(
                         node = selectedNode,
+                        allNodes = state.scene.nodes,
                         editorMode = state.editorMode,
                         editSubMode = state.editSubMode,
                         selectedElementIndex = state.selectedElementIndex,
@@ -420,7 +463,12 @@ fun StudioInspectorPanel(
                         onBevelMesh = onBevelMesh,
                         onSubdivideMesh = onSubdivideMesh,
                         onSetPivot = onSetPivot,
-                        onDuplicateLinked = onDuplicateLinked
+                        onDuplicateLinked = onDuplicateLinked,
+                        onMatchRealHeight = onMatchRealHeight,
+                        onScatterFoliageOnMesh = onScatterFoliageOnMesh,
+                        onAddHangingVines = onAddHangingVines,
+                        onUpdateWater = onUpdateWater,
+                        onApplySculptStroke = onApplySculptStroke
                     )
                     InspectorTab.MATERIAL -> MaterialInspectorContent(
                         node = selectedNode,
@@ -431,7 +479,8 @@ fun StudioInspectorPanel(
                         onOpenMaterialLibrary = onOpenMaterialLibrary,
                         onSetCastShadow = onSetCastShadow,
                         onSetWetness = onSetWetness,
-                        onSetLightMask = onSetLightMask
+                        onSetLightMask = onSetLightMask,
+                        onUpdateToonShader = onUpdateToonShader
                     )
                     InspectorTab.LIGHT_CAM -> LightCameraInspectorContent(
                         node = selectedNode,
@@ -477,7 +526,17 @@ fun StudioInspectorPanel(
                         onDetachFromBone = onDetachFromBone,
                         onApplyBoneWave = onApplyBoneWave,
                         onApplyWingFlap = onApplyWingFlap,
-                        onApplyQuadrupedWalk = onApplyQuadrupedWalk
+                        onApplyQuadrupedWalk = onApplyQuadrupedWalk,
+                        onSetLocomotionStyle = onSetLocomotionStyle,
+                        onWalkToTarget = onWalkToTarget,
+                        onInteractWithObject = onInteractWithObject,
+                        onChoreographDuel = onChoreographDuel,
+                        onChoreographCrowdSurround = onChoreographCrowdSurround,
+                        onCreateHairStrand = onCreateHairStrand,
+                        onFitAndTransferOutfit = onFitAndTransferOutfit,
+                        onAddSpringBone = onAddSpringBone,
+                        onRemoveSpringBone = onRemoveSpringBone,
+                        onSetFacialExpression = onSetFacialExpression
                     )
                 }
             }
@@ -493,6 +552,10 @@ private fun World3DInspectorContent(
     showOnionSkin: Boolean,
     showSafeFrame: Boolean,
     turntableMode: Boolean,
+    referenceImagePath: String?,
+    referenceImageVisible: Boolean,
+    referenceImageMode: ReferencePinMode,
+    referenceImageOpacity: Float,
     onApplyBackdrop: (BackdropPreset, Boolean) -> Unit,
     onUpdateSkyConfig: (SkyEnvironmentConfig) -> Unit,
     onApplyWeatherPreset: (WeatherPreset) -> Unit,
@@ -501,7 +564,13 @@ private fun World3DInspectorContent(
     onClearSkyPanorama: () -> Unit,
     onToggleOnionSkin: () -> Unit,
     onToggleSafeFrame: () -> Unit,
-    onToggleTurntable: () -> Unit
+    onToggleTurntable: () -> Unit,
+    onLoadReferenceImage: () -> Unit,
+    onSetReferenceMode: (ReferencePinMode) -> Unit,
+    onSetReferenceOpacity: (Float) -> Unit,
+    onToggleReferenceVisible: () -> Unit,
+    onClearReferenceImage: () -> Unit,
+    onUpdateColorGrading: (ColorGradingConfig) -> Unit = {}
 ) {
     var include3DProps by remember { mutableStateOf(true) }
 
@@ -726,6 +795,34 @@ private fun World3DInspectorContent(
         defaultValue = 0f
     )
 
+    StudioProSlider(
+        label = "Cinematic Vignette",
+        value = skyConfig.vignetteStrength,
+        valueRange = 0f..1f,
+        onValueChange = { onUpdateSkyConfig(skyConfig.copy(vignetteStrength = it)) },
+        defaultValue = 0f,
+        valueText = if (skyConfig.greenScreenEnabled) "Off (Green)" else "${(skyConfig.vignetteStrength * 100f).toInt()}%",
+        accentColor = KeyframeAmber,
+        modifier = Modifier.testTag("world_cinematic_vignette_slider")
+    )
+
+    Phase4DColorGradingCard(
+        skyConfig = skyConfig,
+        onUpdateColorGrading = onUpdateColorGrading
+    )
+
+    Phase4BReferencePinCard(
+        referenceImagePath = referenceImagePath,
+        referenceImageVisible = referenceImageVisible,
+        referenceImageMode = referenceImageMode,
+        referenceImageOpacity = referenceImageOpacity,
+        onLoadReferenceImage = onLoadReferenceImage,
+        onSetReferenceMode = onSetReferenceMode,
+        onSetReferenceOpacity = onSetReferenceOpacity,
+        onToggleReferenceVisible = onToggleReferenceVisible,
+        onClearReferenceImage = onClearReferenceImage
+    )
+
     HorizontalDivider(color = HairlineBorder)
     Text("Pro Viewport Tools", style = MaterialTheme.typography.titleSmall, color = KeyframeAmber)
 
@@ -854,7 +951,8 @@ private fun TransformInspectorContent(
     onUpdateCloudCluster: (CloudClusterConfig) -> Unit = {},
     onUpdateLightBeam: (LightBeamData) -> Unit = {},
     onUpdateAmbientParticles: (AmbientParticleData) -> Unit = {},
-    onUpdateProceduralMotion: (ProceduralMotionConfig) -> Unit = {}
+    onUpdateProceduralMotion: (ProceduralMotionConfig) -> Unit = {},
+    onUpdateWater: (waveSpeed: Float, waveHeight: Float) -> Unit = { _, _ -> }
 ) {
     if (node == null) {
         Text("Tap any 3D object in the viewport to edit its X, Y, Z transform.", style = MaterialTheme.typography.bodySmall, color = TextSecondary)
@@ -969,11 +1067,18 @@ private fun TransformInspectorContent(
         onUpdateAmbientParticles = onUpdateAmbientParticles,
         onUpdateProceduralMotion = onUpdateProceduralMotion
     )
+    if (node.isWaterSurface) {
+        Phase4BWaterControlsCard(
+            node = node,
+            onUpdateWater = onUpdateWater
+        )
+    }
 }
 
 @Composable
 private fun ModelingInspectorContent(
     node: SceneNode?,
+    allNodes: List<SceneNode>,
     editorMode: EditorMode,
     editSubMode: EditSubMode,
     selectedElementIndex: Int,
@@ -987,7 +1092,12 @@ private fun ModelingInspectorContent(
     onBevelMesh: () -> Unit,
     onSubdivideMesh: () -> Unit,
     onSetPivot: (PivotMode) -> Unit = {},
-    onDuplicateLinked: () -> Unit = {}
+    onDuplicateLinked: () -> Unit = {},
+    onMatchRealHeight: (Float) -> Unit = {},
+    onScatterFoliageOnMesh: (sourceNodeId: String, count: Int, mode: SurfaceScatterMode) -> Unit = { _, _, _ -> },
+    onAddHangingVines: (count: Int) -> Unit = {},
+    onUpdateWater: (waveSpeed: Float, waveHeight: Float) -> Unit = { _, _ -> },
+    onApplySculptStroke: (brush: SculptBrush, radius: Float, strength: Float, mirrorX: Boolean) -> Unit = { _, _, _, _ -> }
 ) {
     Text("Add 3D Primitive", style = MaterialTheme.typography.titleSmall, color = TextPrimary)
     val prims = PrimitiveKind.entries.filter { it != PrimitiveKind.CUSTOM }
@@ -1077,6 +1187,28 @@ private fun ModelingInspectorContent(
         Spacer(Modifier.width(6.dp))
         Text("Duplicate Linked Instance (Shared Mesh)", style = MaterialTheme.typography.labelSmall, color = TextPrimary)
     }
+
+    HorizontalDivider(color = HairlineBorder)
+    Phase4BRealWorldScaleCard(
+        node = node,
+        onMatchRealHeight = onMatchRealHeight
+    )
+    Phase4BSurfaceFoliageCard(
+        node = node,
+        allNodes = allNodes,
+        onScatterOnMesh = onScatterFoliageOnMesh,
+        onAddHangingVines = onAddHangingVines
+    )
+    if (node.isWaterSurface) {
+        Phase4BWaterControlsCard(
+            node = node,
+            onUpdateWater = onUpdateWater
+        )
+    }
+    Phase4DSymmetrySculptCard(
+        node = node,
+        onApplySculptStroke = onApplySculptStroke
+    )
 }
 
 @Composable
@@ -1089,7 +1221,8 @@ private fun MaterialInspectorContent(
     onOpenMaterialLibrary: () -> Unit,
     onSetCastShadow: (Boolean) -> Unit = {},
     onSetWetness: (Float) -> Unit = {},
-    onSetLightMask: (Int) -> Unit = {}
+    onSetLightMask: (Int) -> Unit = {},
+    onUpdateToonShader: (enabled: Boolean, steps: Int, outlineWidth: Float, rimStrength: Float, smoothFaceNormals: Boolean, recordUndo: Boolean) -> Unit = { _, _, _, _, _, _ -> }
 ) {
     Button(
         onClick = onOpenMaterialLibrary,
@@ -1131,6 +1264,12 @@ private fun MaterialInspectorContent(
             )
         }
     }
+
+    // Phase 4D: Anime / Toon Cel Shader Pro Card
+    Phase4DToonShaderCard(
+        material = mat,
+        onUpdateToonShader = onUpdateToonShader
+    )
 
     // Pro Skin & Surface Shaders
     Text("Procedural Surface Presets (GPU)", style = MaterialTheme.typography.titleSmall, color = StudioCyan)
@@ -1653,12 +1792,44 @@ private fun RiggingInspectorContent(
     onDetachFromBone: () -> Unit,
     onApplyBoneWave: (bonePrefix: String, axis: String, amplitudeDeg: Float, speed: Float, phaseLag: Float) -> Unit,
     onApplyWingFlap: (amplitudeDeg: Float, speed: Float) -> Unit,
-    onApplyQuadrupedWalk: (speed: Float, strideDeg: Float, bodyWeight: Float) -> Unit
+    onApplyQuadrupedWalk: (speed: Float, strideDeg: Float, bodyWeight: Float) -> Unit,
+    onSetLocomotionStyle: (style: LocomotionStyle, speed: Float, blendFrames: Int, enabled: Boolean, recordUndo: Boolean) -> Unit,
+    onWalkToTarget: (targetX: Float, targetZ: Float, style: LocomotionStyle, durationFrames: Int) -> Unit,
+    onInteractWithObject: (propNodeId: String?, action: InteractionAction) -> Unit,
+    onChoreographDuel: (opponentNodeId: String, style: DuelStyle, slowmoImpact: Boolean) -> Unit,
+    onChoreographCrowdSurround: (attackerIds: List<String>, radius: Float) -> Unit,
+    onCreateHairStrand: (style: HairPreset, count: Int, length: Float, taper: Float, colorHex: Long) -> Unit = { _, _, _, _, _ -> },
+    onFitAndTransferOutfit: (bodyNodeId: String, offset: Float, thickness: Float) -> Unit = { _, _, _ -> },
+    onAddSpringBone: (boneName: String, stiffness: Float, damping: Float, gravity: Float) -> Unit = { _, _, _, _ -> },
+    onRemoveSpringBone: (boneName: String) -> Unit = {},
+    onSetFacialExpression: (preset: FacialExpressionPreset, weight: Float, autoBlink: Boolean, recordUndo: Boolean) -> Unit = { _, _, _, _ -> }
 ) {
     if (node == null) {
         Text("Select a 3D character or mesh to auto-rig, attach props, drag IK handles, and pose its skeleton.", style = MaterialTheme.typography.bodySmall, color = TextSecondary)
         return
     }
+
+    // Phase 4D: Stylized Character Pro (Hair Builder, Outfit Fit & Weight Transfer, Spring Bones, Facial Expressions)
+    Phase4DStylizedCharacterCard(
+        node = node,
+        allNodes = allNodes,
+        onCreateHairStrand = onCreateHairStrand,
+        onFitAndTransferOutfit = onFitAndTransferOutfit,
+        onAddSpringBone = onAddSpringBone,
+        onRemoveSpringBone = onRemoveSpringBone,
+        onSetFacialExpression = onSetFacialExpression
+    )
+
+    // Phase 4C: 10-Style Locomotion Director, Walk-to-Target, Smart Interactions, Action Duel & Crowd Surround
+    Phase4CActionDirectorCard(
+        node = node,
+        allNodes = allNodes,
+        onSetLocomotionStyle = onSetLocomotionStyle,
+        onWalkToTarget = onWalkToTarget,
+        onInteractWithObject = onInteractWithObject,
+        onChoreographDuel = onChoreographDuel,
+        onChoreographCrowdSurround = onChoreographCrowdSurround
+    )
 
     // Phase 4A: Offline Auto-Rig (6 Species + GVB + Dual Quaternion Skin)
     Phase4AutoRigCard(

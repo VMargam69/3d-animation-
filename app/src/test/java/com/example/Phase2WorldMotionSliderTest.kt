@@ -298,12 +298,12 @@ class Phase2WorldMotionSliderTest {
     }
 
     @Test
-    fun dpy145CommandsAreIn4WaySyncAndExecuteEndToEnd() {
-        assertEquals(145, DpyApiRegistry.allCommands.size)
-        assertEquals(145, DpyApiRegistry.allOps.size)
+    fun dpy155CommandsAreIn4WaySyncAndExecuteEndToEnd() {
+        assertEquals(170, DpyApiRegistry.allCommands.size)
+        assertEquals(170, DpyApiRegistry.allOps.size)
         assertEquals(DpyApiRegistry.allOps, DraftRigScriptEngine.SUPPORTED_OPS)
 
-        // Verify C++ pocketpy_jni.cpp binds all 145 ops with < 244 char signatures and ZERO []/{} defaults
+        // Verify C++ pocketpy_jni.cpp binds all 161 ops with < 244 char signatures and ZERO []/{} defaults
         val cppFile = File(projectRoot(), "app/src/main/cpp/pocketpy_jni.cpp")
         assertTrue("pocketpy_jni.cpp must exist", cppFile.exists())
         val cppText = cppFile.readText()

@@ -221,6 +221,67 @@ enum class SkyEnvironmentPreset(
     )
 }
 
+enum class ColorGradingPreset(
+    val label: String,
+    val exposure: Float,
+    val contrast: Float,
+    val saturation: Float,
+    val temperature: Float
+) {
+    NEUTRAL("Neutral", 0.0f, 1.0f, 1.0f, 0.0f),
+    ANIME_VIBRANT("Anime Vibrant", 0.14f, 1.14f, 1.32f, 0.08f),
+    SUNSET_NEON("Sunset Neon", 0.08f, 1.22f, 1.38f, 0.34f),
+    WARM_CINEMA("Warm Cinema", -0.05f, 1.18f, 0.96f, 0.24f),
+    NOIR("Noir", -0.08f, 1.38f, 0.06f, -0.14f);
+
+    companion object {
+        fun fromString(raw: String): ColorGradingPreset = when (
+            raw.trim().uppercase().replace('-', '_').replace(' ', '_')
+        ) {
+            "ANIME", "ANIME_VIBRANT", "VIBRANT" -> ANIME_VIBRANT
+            "SUNSET", "SUNSET_NEON", "NEON" -> SUNSET_NEON
+            "WARM", "WARM_CINEMA", "CINEMA" -> WARM_CINEMA
+            "NOIR", "BW", "MONOCHROME" -> NOIR
+            else -> NEUTRAL
+        }
+    }
+}
+
+data class ColorGradingConfig(
+    val preset: ColorGradingPreset = ColorGradingPreset.NEUTRAL,
+    val exposure: Float = 0.0f,      // -2.0..2.0 EV stops
+    val contrast: Float = 1.0f,      // 0.5..1.8
+    val saturation: Float = 1.0f,    // 0.0..2.0
+    val temperature: Float = 0.0f    // -1.0 (cool) .. 1.0 (warm)
+) {
+    fun clamped(): ColorGradingConfig = copy(
+        exposure = exposure.coerceIn(-2.0f, 2.0f),
+        contrast = contrast.coerceIn(0.5f, 1.8f),
+        saturation = saturation.coerceIn(0.0f, 2.0f),
+        temperature = temperature.coerceIn(-1.0f, 1.0f)
+    )
+
+    fun isNeutral(): Boolean =
+        kotlin.math.abs(exposure) < 0.005f &&
+            kotlin.math.abs(contrast - 1.0f) < 0.005f &&
+            kotlin.math.abs(saturation - 1.0f) < 0.005f &&
+            kotlin.math.abs(temperature) < 0.005f
+
+    /** Strictly returns neutral identity values whenever Green Screen is active to protect #00FF00 purity. */
+    fun effective(greenScreenEnabled: Boolean): ColorGradingConfig =
+        if (greenScreenEnabled) ColorGradingConfig() else clamped()
+
+    companion object {
+        fun fromPreset(preset: ColorGradingPreset): ColorGradingConfig = ColorGradingConfig(
+            preset = preset,
+            exposure = preset.exposure,
+            contrast = preset.contrast,
+            saturation = preset.saturation,
+            temperature = preset.temperature
+        )
+    }
+}
+
 data class SkyEnvironmentConfig(
     val preset: SkyEnvironmentPreset = SkyEnvironmentPreset.STUDIO_DARK_GRID,
     val sunElevationDeg: Float = preset.sunElevationDeg,
@@ -242,8 +303,21 @@ data class SkyEnvironmentConfig(
     val cloudDensity: Float = 0.35f,
     val bloomIntensity: Float = 0f,
     val activeWeatherPreset: String? = null,
-    val weatherIntensity: Float = 0.75f
-)
+    val weatherIntensity: Float = 0.75f,
+    val vignetteStrength: Float = 0f,
+    val colorGrading: ColorGradingConfig = ColorGradingConfig()
+) {
+    /** Strictly returns 0f whenever #00FF00 Green Screen mode is enabled to preserve chroma-key purity. */
+    fun effectiveVignetteStrength(): Float =
+        if (greenScreenEnabled) 0f else vignetteStrength.coerceIn(0f, 1f)
+
+    /** Strictly returns 0f whenever #00FF00 Green Screen mode is enabled to preserve chroma-key purity. */
+    fun effectiveBloomIntensity(): Float =
+        if (greenScreenEnabled) 0f else bloomIntensity.coerceIn(0f, 1f)
+
+    /** Strictly returns neutral color grading whenever #00FF00 Green Screen mode is enabled. */
+    fun effectiveColorGrading(): ColorGradingConfig = colorGrading.effective(greenScreenEnabled)
+}
 
 data class Text3DData(
     val text: String = "YOUR TEXT",
@@ -482,6 +556,51 @@ data class ProceduralMotionConfig(
     val isAnyEnabled: Boolean get() = swayEnabled || spinEnabled || flickerEnabled
 }
 
+/**
+ * Phase 4C: 10 distinct procedural humanoid locomotion styles evaluated at 60 FPS
+ * with optional smooth crossfade blending across style transitions.
+ */
+enum class LocomotionStyle(val label: String) {
+    NORMAL("Normal"),
+    SLOW("Slow"),
+    STEALTH("Stealth"),
+    INJURED_LIMP("Injured Limp"),
+    ZOMBIE("Zombie"),
+    BOXING("Boxing"),
+    HAPPY_DANCE("Happy Dance"),
+    ELBOW_CRAWL("Elbow Crawl"),
+    HAND_CRAWL("Hand Crawl"),
+    SPRINT("Sprint");
+
+    companion object {
+        fun fromString(raw: String): LocomotionStyle {
+            val clean = raw.trim().uppercase().replace(" ", "_").replace("-", "_")
+            return when (clean) {
+                "NORMAL", "WALK", "DEFAULT" -> NORMAL
+                "SLOW", "STROLL", "TIRED" -> SLOW
+                "STEALTH", "SNEAK", "CROUCH_WALK" -> STEALTH
+                "INJURED_LIMP", "INJURED", "LIMP", "WOUNDED" -> INJURED_LIMP
+                "ZOMBIE", "SHAMBLE", "UNDEAD" -> ZOMBIE
+                "BOXING", "BOX", "FIGHT", "GUARD" -> BOXING
+                "HAPPY_DANCE", "DANCE", "HAPPY", "CELEBRATE" -> HAPPY_DANCE
+                "ELBOW_CRAWL", "ARMY_CRAWL", "PRONE_CRAWL" -> ELBOW_CRAWL
+                "HAND_CRAWL", "CRAWL", "QUADRUPED_CRAWL" -> HAND_CRAWL
+                "SPRINT", "RUN", "DASH", "FAST" -> SPRINT
+                else -> entries.firstOrNull { it.name.equals(clean, ignoreCase = true) } ?: NORMAL
+            }
+        }
+    }
+}
+
+data class LocomotionConfig(
+    val style: LocomotionStyle = LocomotionStyle.NORMAL,
+    val speed: Float = 1.0f,
+    val blendFrames: Int = 10,
+    val startFrame: Int = 0,
+    val previousStyle: LocomotionStyle? = null,
+    val enabled: Boolean = true
+)
+
 enum class KeyframeProperty(val label: String) {
     POSITION("Position"),
     ROTATION("Rotation"),
@@ -708,7 +827,46 @@ data class MaterialData(
     val cullMode: CullMode = CullMode.AUTO,
     val unlit: Boolean = false,
     val smoothnessAngle: Float = 30f,
-    val wetness: Float = 0.0f
+    val wetness: Float = 0.0f,
+    val toonSteps: Int = 3,
+    val toonOutlineWidth: Float = 0.015f,
+    val toonRimStrength: Float = 0.4f,
+    val smoothFaceNormals: Boolean = false
+)
+
+data class SpringBoneConfig(
+    val boneName: String,
+    val stiffness: Float = 0.45f,
+    val damping: Float = 0.25f,
+    val gravity: Float = 0.3f
+)
+
+enum class FacialExpressionPreset(val label: String) {
+    NEUTRAL("Neutral"),
+    SMILE("Smile"),
+    ANGRY("Angry"),
+    SURPRISED("Surprised"),
+    BLINK("Blink"),
+    WINK("Wink");
+
+    companion object {
+        fun fromString(raw: String): FacialExpressionPreset = when (
+            raw.trim().uppercase().replace('-', '_').replace(' ', '_')
+        ) {
+            "SMILE", "HAPPY", "JOY", "GRIN" -> SMILE
+            "ANGRY", "MAD", "FURIOUS", "HEROIC" -> ANGRY
+            "SURPRISED", "SHOCKED", "AMAZED", "EXCITED" -> SURPRISED
+            "BLINK", "SLEEP", "CLOSED" -> BLINK
+            "WINK" -> WINK
+            else -> NEUTRAL
+        }
+    }
+}
+
+data class FacialExpressionConfig(
+    val preset: FacialExpressionPreset = FacialExpressionPreset.NEUTRAL,
+    val weight: Float = 1.0f,
+    val autoBlink: Boolean = true
 )
 
 data class MeshData(
@@ -923,7 +1081,15 @@ data class SceneNode(
     val attachedBoneName: String? = null,
     val socketOffsetPos: Vec3 = Vec3.ZERO,
     val socketOffsetRot: Vec3 = Vec3.ZERO,
-    val useDualQuaternionSkinning: Boolean = true
+    val useDualQuaternionSkinning: Boolean = true,
+    val isWaterSurface: Boolean = false,
+    val waterWaveSpeed: Float = 1.0f,
+    val waterWaveHeight: Float = 0.08f,
+    val waterDeepColor: Int = 0xFF0E4D64.toInt(),
+    val waterShallowColor: Int = 0xFF2FA4B8.toInt(),
+    val locomotionConfig: LocomotionConfig? = null,
+    val springBones: List<SpringBoneConfig> = emptyList(),
+    val facialExpression: FacialExpressionConfig? = null
 )
 
 data class Keyframe(

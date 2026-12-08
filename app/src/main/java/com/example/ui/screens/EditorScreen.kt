@@ -6,8 +6,10 @@ import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import android.graphics.BitmapFactory
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -84,6 +86,7 @@ import androidx.compose.material.icons.rounded.Videocam
 import androidx.compose.material.icons.rounded.ViewInAr
 import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material.icons.rounded.VisibilityOff
+import androidx.compose.material.icons.rounded.Waves
 import androidx.compose.material.icons.rounded.WbSunny
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DropdownMenu
@@ -103,21 +106,28 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.RectangleShape
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import android.os.Handler
 import android.os.Looper
 import androidx.compose.ui.text.font.FontWeight
@@ -166,6 +176,7 @@ import com.example.engine.model.SceneNode
 import com.example.viewmodel.EditorModalSheet
 import com.example.viewmodel.HubTab
 import com.example.viewmodel.InspectorTab
+import com.example.viewmodel.ReferencePinMode
 import com.example.viewmodel.StudioAppViewModel
 import com.example.viewmodel.StudioUiState
 import java.util.Locale
@@ -213,6 +224,18 @@ fun EditorScreen(
     }
     val launchHeightmapPicker: () -> Unit = {
         heightmapPickerLauncher.launch(
+            PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+        )
+    }
+    val referenceImagePickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia()
+    ) { uri ->
+        if (uri != null) {
+            viewModel.loadReferenceImageFromUri(uri)
+        }
+    }
+    val launchReferenceImagePicker: () -> Unit = {
+        referenceImagePickerLauncher.launch(
             PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
         )
     }
@@ -436,6 +459,67 @@ fun EditorScreen(
                         for (i in 1..2) {
                             drawLine(Color.White.copy(alpha = 0.22f), Offset(left + thirdW * i, top), Offset(left + thirdW * i, bottom), strokeWidth = 1f)
                             drawLine(Color.White.copy(alpha = 0.22f), Offset(left, top + thirdH * i), Offset(right, top + thirdH * i), strokeWidth = 1f)
+                        }
+                    }
+                }
+            }
+
+            // Phase 4B: Viewport-Only Reference Image Pin (strictly Compose overlay; NEVER baked into VideoExporter MP4)
+            if (state.referenceImageVisible && !state.referenceImagePath.isNullOrBlank()) {
+                val refPath = state.referenceImagePath
+                val refBitmap by produceState<ImageBitmap?>(initialValue = null, key1 = refPath) {
+                    value = withContext(Dispatchers.IO) {
+                        runCatching { BitmapFactory.decodeFile(refPath)?.asImageBitmap() }.getOrNull()
+                    }
+                }
+                val bmp = refBitmap
+                if (bmp != null) {
+                    when (state.referenceImageMode) {
+                        ReferencePinMode.FULL_GHOST -> {
+                            Image(
+                                bitmap = bmp,
+                                contentDescription = "Viewport Reference Ghost Overlay",
+                                contentScale = ContentScale.Fit,
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .alpha(state.referenceImageOpacity.coerceIn(0f, 1f))
+                                    .testTag("viewport_reference_ghost_overlay")
+                            )
+                        }
+                        ReferencePinMode.CORNER_PIP -> {
+                            Surface(
+                                shape = RoundedCornerShape(10.dp),
+                                color = PanelNearBlack.copy(alpha = 0.85f),
+                                border = BorderStroke(1.dp, StudioCyan.copy(alpha = 0.72f)),
+                                modifier = Modifier
+                                    .align(Alignment.TopEnd)
+                                    .then(topInsetModifier)
+                                    .padding(top = 60.dp, end = 64.dp)
+                                    .size(width = 132.dp, height = 92.dp)
+                                    .alpha(state.referenceImageOpacity.coerceIn(0.15f, 1f))
+                                    .testTag("viewport_reference_pip_card")
+                            ) {
+                                Box(modifier = Modifier.fillMaxSize()) {
+                                    Image(
+                                        bitmap = bmp,
+                                        contentDescription = "Viewport Reference Pin Thumbnail",
+                                        contentScale = ContentScale.Crop,
+                                        modifier = Modifier.fillMaxSize()
+                                    )
+                                    Surface(
+                                        color = PanelNearBlack.copy(alpha = 0.75f),
+                                        shape = RoundedCornerShape(bottomEnd = 6.dp),
+                                        modifier = Modifier.align(Alignment.TopStart)
+                                    ) {
+                                        Text(
+                                            text = "REF",
+                                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp, fontWeight = FontWeight.Bold),
+                                            color = StudioCyan,
+                                            modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp)
+                                        )
+                                    }
+                                }
+                            }
                         }
                     }
                 }
@@ -867,6 +951,15 @@ fun EditorScreen(
                                     viewModel.addParametricLandscape()
                                 },
                                 modifier = Modifier.testTag("add_landscape_item")
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Water Lake", color = TextPrimary) },
+                                leadingIcon = { Icon(Icons.Rounded.Waves, null, tint = StudioCyan) },
+                                onClick = {
+                                    addMenuExpanded = false
+                                    viewModel.addWaterLake()
+                                },
+                                modifier = Modifier.testTag("add_water_lake_item")
                             )
                             DropdownMenuItem(
                                 text = { Text("3D Cloud Cluster", color = TextPrimary) },
@@ -1390,6 +1483,30 @@ fun EditorScreen(
             onApplyBoneWave = viewModel::applyCreatureBoneWave,
             onApplyWingFlap = viewModel::applyCreatureWingFlap,
             onApplyQuadrupedWalk = viewModel::applyCreatureQuadrupedWalk,
+            onMatchRealHeight = viewModel::setSelectedRealHeight,
+            onScatterFoliageOnMesh = { srcId, cnt, mode ->
+                viewModel.scatterFoliageOnSelectedMesh(sourceNodeId = srcId, count = cnt, mode = mode)
+            },
+            onAddHangingVines = { cnt -> viewModel.addHangingVinesToSelected(count = cnt) },
+            onUpdateWater = viewModel::updateSelectedWaterProperties,
+            onLoadReferenceImage = launchReferenceImagePicker,
+            onSetReferenceMode = viewModel::setReferenceImageMode,
+            onSetReferenceOpacity = viewModel::setReferenceImageOpacity,
+            onToggleReferenceVisible = viewModel::toggleReferenceImageVisible,
+            onClearReferenceImage = viewModel::clearReferenceImage,
+            onSetLocomotionStyle = viewModel::setSelectedLocomotionStyle,
+            onWalkToTarget = viewModel::walkSelectedToTarget,
+            onInteractWithObject = viewModel::interactSelectedWithProp,
+            onChoreographDuel = viewModel::choreographDuelWithSelected,
+            onChoreographCrowdSurround = viewModel::choreographCrowdSurroundSelected,
+            onUpdateToonShader = viewModel::updateSelectedToonShader,
+            onCreateHairStrand = viewModel::createHairOnSelected,
+            onFitAndTransferOutfit = viewModel::fitAndTransferSelectedOutfit,
+            onAddSpringBone = viewModel::addSpringBoneToSelected,
+            onRemoveSpringBone = viewModel::removeSpringBoneFromSelected,
+            onSetFacialExpression = viewModel::setSelectedFacialExpression,
+            onApplySculptStroke = viewModel::applySymmetrySculptOnSelected,
+            onUpdateColorGrading = viewModel::updateColorGrading,
             panelStyle = panelStyle,
             isPortraitDocked = isPortraitDocked,
             isCompactHeight = compactPortraitPanel,
@@ -1956,7 +2073,13 @@ fun EditorScreen(
                         onRunScript = viewModel::runDraftRigScript,
                         onClearConsole = viewModel::clearScriptConsole,
                         onShowMessage = viewModel::showToastMessage,
-                        selectedNode = state.scene.nodes.firstOrNull { it.id == state.selectedNodeId }
+                        selectedNode = state.scene.nodes.firstOrNull { it.id == state.selectedNodeId },
+                        isExportingSkillZip = state.isExportingSkillZip,
+                        skillExportProgress = state.skillExportProgress,
+                        canUndo = state.canUndo,
+                        onUndoLastScript = viewModel::undo,
+                        onCopyAiPromptMode = viewModel::buildAiPromptForMode,
+                        onExportSkillZip = viewModel::exportAgentSkillZip
                     )
                 }
             }

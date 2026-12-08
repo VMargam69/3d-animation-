@@ -1,13 +1,19 @@
 package com.example.engine.scripting
 
+import com.example.engine.animation.ActionChoreographyEngine
+import com.example.engine.animation.ActionLocomotionEngine
 import com.example.engine.animation.AutoRigEngine
 import com.example.engine.animation.AutoRigTemplate
 import com.example.engine.animation.CreatureMotionEngine
+import com.example.engine.animation.DuelStyle
+import com.example.engine.animation.FacialExpressionEngine
 import com.example.engine.animation.FullBodyAnimationCatalog
+import com.example.engine.animation.InteractionAction
 import com.example.engine.animation.ModularActionEngine
 import com.example.engine.animation.ModularChannel
 import com.example.engine.animation.ModularControlSelection
 import com.example.engine.animation.ModularPresetCatalog
+import com.example.engine.animation.OutfitWeightTransferEngine
 import com.example.engine.animation.SpeakingMode
 import com.example.engine.gl.SkyEnvironmentManager
 import com.example.engine.model.AnimationClipTrack
@@ -19,10 +25,16 @@ import com.example.engine.model.CameraShakePreset
 import com.example.engine.model.CharacterBuildSpec
 import com.example.engine.model.CharacterCategory
 import com.example.engine.model.CharacterMeshBuilder
+import com.example.engine.model.ColorGradingConfig
+import com.example.engine.model.ColorGradingPreset
 import com.example.engine.model.CostumePreset
 import com.example.engine.model.CullMode
 import com.example.engine.model.DeformMode
 import com.example.engine.model.EmotionIconKind
+import com.example.engine.model.FacialExpressionConfig
+import com.example.engine.model.FacialExpressionPreset
+import com.example.engine.model.HairBuilderEngine
+import com.example.engine.model.HairPreset
 import com.example.engine.model.IndianStoryGenerators
 import com.example.engine.model.InterpolationType
 import com.example.engine.model.Keyframe
@@ -31,6 +43,8 @@ import com.example.engine.model.LathePreset
 import com.example.engine.model.LightData
 import com.example.engine.model.LightMasks
 import com.example.engine.model.LightType
+import com.example.engine.model.LocomotionConfig
+import com.example.engine.model.LocomotionStyle
 import com.example.engine.model.MaterialData
 import com.example.engine.model.Math3D
 import com.example.engine.io.MediaPlaneManager
@@ -43,6 +57,9 @@ import com.example.engine.model.NodeType
 import com.example.engine.model.OrganicKind
 import com.example.engine.model.ParticlePreset
 import com.example.engine.model.PhysicsBodyData
+import com.example.engine.model.SpringBoneConfig
+import com.example.engine.model.SurfaceFoliageEngine
+import com.example.engine.model.SurfaceScatterMode
 import com.example.engine.model.PhysicsBodyType
 import com.example.engine.model.PivotMode
 import com.example.engine.model.PrimitiveKind
@@ -74,16 +91,22 @@ import com.example.engine.model.TreeStyle
 import com.example.engine.model.UvProjectionMode
 import com.example.engine.model.Vec3
 import com.example.engine.model.WeaponKind
+import com.example.data.SceneSerializer
+import com.example.engine.model.ModularAssemblyEngine
 import com.example.engine.physics.ClothPhysicsSolver
 import com.example.engine.physics.ClothPreset
 import com.example.engine.physics.ClothSimConfig
 import com.example.engine.physics.RigidBodyPhysicsEngine
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.File
+import java.util.Locale
 import java.util.UUID
 import kotlin.math.PI
+import kotlin.math.atan2
 import kotlin.math.cos
 import kotlin.math.floor
+import kotlin.math.hypot
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.sin
@@ -370,19 +393,42 @@ object DraftRigScriptEngine {
         "set_weather_preset", "set_cull_distance", "animate_terrain_follow",
         // Phase 4A: Offline Auto-Rig (6 Species), AI Bone Control, Socket Attachment & Creature Motion (7 new; pose_bone upgraded)
         "auto_rig_mesh", "list_bones", "reset_pose", "attach_to_bone",
-        "animate_bone_wave", "animate_wing_flap", "animate_quadruped_walk"
+        "animate_bone_wave", "animate_wing_flap", "animate_quadruped_walk",
+        // Phase 4B: Animated Water Lake, Surface Foliage/Moss, Hanging Vines, Match Real Height & Cinematic Vignette (5 new)
+        "add_water_lake", "scatter_on_mesh", "add_hanging_vines",
+        "set_real_height", "set_cinematic_vignette",
+        // Phase 4C: 10-Style Locomotion Director, Walk-to-Target, Smart Interactions, Action Duel & Crowd Surround (5 new)
+        "set_locomotion_style", "walk_to_target", "interact_with_object",
+        "choreograph_duel", "choreograph_crowd_surround",
+        // Phase 4D: Anime/Toon Cel Shader, Curve Hair Builder, Outfit Fit & Transfer, Spring Bones, Facial Expressions & Pro Color Grading (6 new)
+        "set_toon_shader", "create_hair_strand", "fit_and_transfer_weights",
+        "add_spring_bone", "set_facial_expression", "set_color_grading",
+        // Phase 5: Unified AI Telemetry, Vault Spawning & Modular 3D Modeling (9 new; 161 -> 170)
+        "get_scene_summary", "spawn_vault_asset", "add_camera_shot",
+        "add_loft_limb", "mirror_part", "add_limb_between",
+        "get_bounds", "verify_assembly", "animate_assembly"
     )
 
     fun runScript(
         scene: SceneDocument,
         sourceCode: String,
         maxCommands: Int = NativePythonBridge.MAX_SCRIPT_COMMANDS,
-        timeoutMs: Long = NativePythonBridge.DEFAULT_TIMEOUT_MS
+        timeoutMs: Long = NativePythonBridge.DEFAULT_TIMEOUT_MS,
+        selectedNodeId: String? = null,
+        vaultAssets: List<VaultAssetSummary> = emptyList()
     ): ScriptApplyResult {
+        val activeNodeName = selectedNodeId
+            ?.let { id -> scene.nodes.firstOrNull { it.id == id }?.name }
+            ?: scene.nodes.firstOrNull {
+                it.nodeType != NodeType.CAMERA && it.nodeType != NodeType.LIGHT
+            }?.name
+            ?: ""
+
         val exec = NativePythonBridge.execute(
             sourceCode = sourceCode,
             maxCommands = maxCommands,
-            timeoutMs = timeoutMs
+            timeoutMs = timeoutMs,
+            activeNodeName = activeNodeName
         )
         if (!exec.ok) {
             return ScriptApplyResult(
@@ -400,7 +446,12 @@ object DraftRigScriptEngine {
         val parsed = exec.commands.map { json ->
             ScriptCommand(op = json.optString("op", ""), json = json)
         }
-        val applied = applyCommands(scene, parsed)
+        val applied = applyCommands(
+            scene = scene,
+            commands = parsed,
+            selectedNodeId = selectedNodeId,
+            vaultAssets = vaultAssets
+        )
         return applied.copy(
             logs = exec.logs + applied.logs,
             elapsedMs = exec.elapsedMs,
@@ -410,7 +461,9 @@ object DraftRigScriptEngine {
 
     fun applyCommands(
         scene: SceneDocument,
-        commands: List<ScriptCommand>
+        commands: List<ScriptCommand>,
+        selectedNodeId: String? = null,
+        vaultAssets: List<VaultAssetSummary> = emptyList()
     ): ScriptApplyResult {
         if (commands.size > NativePythonBridge.MAX_SCRIPT_COMMANDS) {
             return ScriptApplyResult(
@@ -1492,6 +1545,14 @@ object DraftRigScriptEngine {
                                     durationFrames = duration,
                                     loop = true,
                                     colorHex = 0xFFEC4899
+                                )
+                            )
+                            val mappedPreset = FacialExpressionPreset.fromString(mood)
+                            nodes[idx] = nodes[idx].copy(
+                                facialExpression = FacialExpressionConfig(
+                                    preset = mappedPreset,
+                                    weight = 1.0f,
+                                    autoBlink = true
                                 )
                             )
                         }
@@ -3203,6 +3264,600 @@ object DraftRigScriptEngine {
                             keyframes.clear()
                             keyframes.addAll(merged)
                         }
+                    }
+
+                    "add_water_lake" -> {
+                        val name = j.optString("name", "Water_Lake").ifBlank { "Water_Lake" }
+                        val width = j.optFloat("width", 20f)
+                        val length = j.optFloat("length", 20f)
+                        val y = j.optFloat("y", 0f)
+                        val waveSpeed = j.optFloat("wave_speed", 1.0f)
+                        val deepColorHex = j.optString("deep_color_hex", "#0E4D64")
+                        val lakeNode = SurfaceFoliageEngine.createWaterLakeNode(
+                            name = name,
+                            width = width,
+                            length = length,
+                            y = y,
+                            waveSpeed = waveSpeed,
+                            deepColorHex = deepColorHex
+                        )
+                        nodes.add(lakeNode)
+                        createdNodes++
+                    }
+
+                    "scatter_on_mesh" -> {
+                        val targetName = j.optString("target_mesh", "")
+                        val sourceName = j.optString("source_prop", "")
+                        val count = j.optInt("count", 40)
+                        val mode = SurfaceScatterMode.fromString(j.optString("mode", "TOP_MOSS"))
+                        val minScale = j.optFloat("min_scale", 0.6f)
+                        val maxScale = j.optFloat("max_scale", 1.2f)
+                        val seed = j.optInt("seed", 42)
+                        val targetIdx = findNodeIndex(targetName)
+                        val sourceIdx = findNodeIndex(sourceName)
+                        if (targetIdx >= 0 && sourceIdx >= 0) {
+                            val spawned = SurfaceFoliageEngine.scatterOnMesh(
+                                targetNode = nodes[targetIdx],
+                                sourcePropNode = nodes[sourceIdx],
+                                count = count,
+                                mode = mode,
+                                minScale = minScale,
+                                maxScale = maxScale,
+                                seed = seed
+                            )
+                            nodes.addAll(spawned)
+                            createdNodes += spawned.size
+                        }
+                    }
+
+                    "add_hanging_vines" -> {
+                        val targetName = j.optString("target_mesh", "")
+                        val count = j.optInt("count", 24)
+                        val minLength = j.optFloat("min_length", 0.8f)
+                        val maxLength = j.optFloat("max_length", 2.4f)
+                        val seed = j.optInt("seed", 17)
+                        val targetIdx = findNodeIndex(targetName)
+                        if (targetIdx >= 0) {
+                            val vineNode = SurfaceFoliageEngine.addHangingVines(
+                                targetNode = nodes[targetIdx],
+                                count = count,
+                                minLength = minLength,
+                                maxLength = maxLength,
+                                seed = seed
+                            )
+                            nodes.add(vineNode)
+                            createdNodes++
+                        }
+                    }
+
+                    "set_real_height" -> {
+                        val name = j.optString("name", "")
+                        val targetHeight = j.optFloat("target_height_meters", 1.75f)
+                        val idx = findNodeIndex(name)
+                        if (idx >= 0) {
+                            nodes[idx] = SurfaceFoliageEngine.setRealHeight(nodes[idx], targetHeight)
+                        }
+                    }
+
+                    "set_cinematic_vignette" -> {
+                        val strength = j.optFloat("strength", 0.35f).coerceIn(0f, 1f)
+                        skyConfig = skyConfig.copy(vignetteStrength = strength)
+                    }
+
+                    // ---------- Phase 4C: 10-Style Locomotion Director, Walk-to-Target, Smart Interactions, Duel & Crowd Surround ----------
+
+                    "set_locomotion_style" -> {
+                        val name = j.optString("name", "")
+                        val style = LocomotionStyle.fromString(j.optString("style", "NORMAL"))
+                        val speed = j.optFloat("speed", 1.0f).coerceIn(ActionLocomotionEngine.MIN_SPEED, ActionLocomotionEngine.MAX_SPEED)
+                        val blendFrames = j.optInt("blend_frames", 10).coerceIn(ActionLocomotionEngine.MIN_BLEND_FRAMES, ActionLocomotionEngine.MAX_BLEND_FRAMES)
+                        val idx = findNodeIndex(name)
+                        if (idx >= 0) {
+                            val existingCfg = nodes[idx].locomotionConfig
+                            nodes[idx] = nodes[idx].copy(
+                                locomotionConfig = LocomotionConfig(
+                                    style = style,
+                                    speed = speed,
+                                    blendFrames = blendFrames,
+                                    startFrame = scene.timeline.currentFrame.toInt().coerceAtLeast(0),
+                                    previousStyle = existingCfg?.takeIf { it.enabled && it.style != style }?.style,
+                                    enabled = true
+                                )
+                            )
+                        }
+                    }
+
+                    "walk_to_target" -> {
+                        val name = j.optString("name", "")
+                        val targetX = j.optFloat("target_x", 0f)
+                        val targetZ = j.optFloat("target_z", 0f)
+                        val style = LocomotionStyle.fromString(j.optString("style", "NORMAL"))
+                        val startFrame = j.optInt("start_frame", 0).coerceIn(0, 5990)
+                        val endFrame = j.optInt("end_frame", 90).coerceIn(startFrame + 2, 6000)
+                        val idx = findNodeIndex(name)
+                        if (idx >= 0) {
+                            if (endFrame > totalFrames) totalFrames = endFrame
+                            val liveScene = scene.copy(nodes = nodes)
+                            val walkRes = ActionLocomotionEngine.generateWalkToTarget(
+                                node = nodes[idx],
+                                targetX = targetX,
+                                targetZ = targetZ,
+                                style = style,
+                                startFrame = startFrame,
+                                endFrame = endFrame,
+                                scene = liveScene,
+                                fps = fps
+                            )
+                            val merged = ActionLocomotionEngine.mergeKeyframes(keyframes, walkRes.keyframes)
+                            keyframes.clear()
+                            keyframes.addAll(merged)
+                        }
+                    }
+
+                    "interact_with_object" -> {
+                        val charName = j.optString("character", "")
+                        val propName = j.optString("prop", "")
+                        val action = InteractionAction.fromString(j.optString("action", "WALK_SIT"))
+                        val startFrame = j.optInt("start_frame", 0).coerceIn(0, 5950)
+                        val charIdx = findNodeIndex(charName)
+                        if (charIdx >= 0) {
+                            val propIdx = if (propName.isNotBlank()) findNodeIndex(propName) else -1
+                            val propNode = if (propIdx >= 0) nodes[propIdx] else null
+                            val liveScene = scene.copy(nodes = nodes)
+                            val res = ActionChoreographyEngine.choreographInteraction(
+                                character = nodes[charIdx],
+                                prop = propNode,
+                                action = action,
+                                startFrame = startFrame,
+                                scene = liveScene,
+                                fps = fps
+                            )
+                            if (res.endFrame > totalFrames) totalFrames = res.endFrame.coerceAtMost(6000)
+                            res.updatedNodes.forEach { (id, updated) ->
+                                val uIdx = nodes.indexOfFirst { it.id == id }
+                                if (uIdx >= 0) nodes[uIdx] = updated
+                            }
+                            val merged = ActionLocomotionEngine.mergeKeyframes(keyframes, res.keyframes)
+                            keyframes.clear()
+                            keyframes.addAll(merged)
+                        }
+                    }
+
+                    "choreograph_duel" -> {
+                        val aName = j.optString("fighter_a", "")
+                        val bName = j.optString("fighter_b", "")
+                        val style = DuelStyle.fromString(j.optString("style", "SINGLE_SWORD"))
+                        val startFrame = j.optInt("start_frame", 0).coerceIn(0, 5900)
+                        val slowmoImpact = j.optBoolean("slowmo_impact", true)
+                        val aIdx = findNodeIndex(aName)
+                        val bIdx = findNodeIndex(bName)
+                        if (aIdx >= 0 && bIdx >= 0 && aIdx != bIdx) {
+                            val liveScene = scene.copy(nodes = nodes)
+                            val res = ActionChoreographyEngine.choreographDuel(
+                                fighterA = nodes[aIdx],
+                                fighterB = nodes[bIdx],
+                                style = style,
+                                startFrame = startFrame,
+                                slowmoImpact = slowmoImpact,
+                                scene = liveScene,
+                                fps = fps
+                            )
+                            if (res.endFrame > totalFrames) totalFrames = res.endFrame.coerceAtMost(6000)
+                            val merged = ActionLocomotionEngine.mergeKeyframes(keyframes, res.keyframes)
+                            keyframes.clear()
+                            keyframes.addAll(merged)
+                        }
+                    }
+
+                    "choreograph_crowd_surround" -> {
+                        val heroName = j.optString("hero", "")
+                        val attackersCsv = j.optString("attackers_csv", "")
+                        val radius = j.optFloat("radius", 3.0f).coerceIn(1.5f, 20f)
+                        val startFrame = j.optInt("start_frame", 0).coerceIn(0, 5800)
+                        val heroIdx = findNodeIndex(heroName)
+                        if (heroIdx >= 0) {
+                            val attackerNodes = attackersCsv
+                                .split(",")
+                                .map { it.trim() }
+                                .filter { it.isNotEmpty() }
+                                .mapNotNull { aName ->
+                                    val ai = findNodeIndex(aName)
+                                    if (ai >= 0 && ai != heroIdx) nodes[ai] else null
+                                }
+                            val liveScene = scene.copy(nodes = nodes)
+                            val res = ActionChoreographyEngine.choreographCrowdSurround(
+                                hero = nodes[heroIdx],
+                                attackers = attackerNodes,
+                                radius = radius,
+                                startFrame = startFrame,
+                                scene = liveScene,
+                                fps = fps
+                            )
+                            if (res.endFrame > totalFrames) totalFrames = res.endFrame.coerceAtMost(6000)
+                            val merged = ActionLocomotionEngine.mergeKeyframes(keyframes, res.keyframes)
+                            keyframes.clear()
+                            keyframes.addAll(merged)
+                        }
+                    }
+
+                    "set_toon_shader" -> {
+                        val idx = findNodeIndex(j.optString("name", ""))
+                        if (idx >= 0) {
+                            val enabled = j.optBoolean("enabled", true)
+                            val steps = j.optInt("steps", 3).coerceIn(2, 4)
+                            val outlineW = j.optFloat("outline_width", 0.015f).coerceIn(0f, 0.08f)
+                            val rimStr = j.optFloat("rim_strength", 0.4f).coerceIn(0f, 1.5f)
+                            val smoothFace = j.optBoolean("smooth_face_normals", true)
+                            val cur = nodes[idx]
+                            val updatedMesh = if (enabled && smoothFace && cur.mesh != null) {
+                                FacialExpressionEngine.applySmoothFaceNormals(cur.mesh)
+                            } else {
+                                cur.mesh
+                            }
+                            nodes[idx] = cur.copy(
+                                mesh = updatedMesh,
+                                material = cur.material.copy(
+                                    shaderStyle = if (enabled) "TOON" else "PBR",
+                                    toonSteps = steps,
+                                    toonOutlineWidth = outlineW,
+                                    toonRimStrength = rimStr,
+                                    smoothFaceNormals = enabled && smoothFace
+                                )
+                            )
+                        }
+                    }
+
+                    "create_hair_strand" -> {
+                        val targetName = j.optString("target_head", "").trim()
+                        val targetIdx = if (targetName.isNotEmpty()) findNodeIndex(targetName) else -1
+                        val targetNode = if (targetIdx >= 0) nodes[targetIdx] else null
+                        val style = HairPreset.fromString(j.optString("style", "PONYTAIL"))
+                        val count = j.optInt("count", 8).coerceIn(3, 24)
+                        val length = j.optFloat("length", 0.45f).coerceIn(0.12f, 1.40f)
+                        val taper = j.optFloat("taper", 0.15f).coerceIn(0.02f, 0.85f)
+                        val colorHex = parseColorHex(j.optString("color", "#2B1D14"))
+                        val hairNode = HairBuilderEngine.createHairStrandNode(
+                            targetHead = targetNode,
+                            style = style,
+                            count = count,
+                            length = length,
+                            taper = taper,
+                            colorHex = colorHex
+                        )
+                        nodes.add(hairNode)
+                        createdNodes++
+                    }
+
+                    "fit_and_transfer_weights" -> {
+                        val outfitIdx = findNodeIndex(j.optString("outfit_name", ""))
+                        val bodyIdx = findNodeIndex(j.optString("body_name", ""))
+                        if (outfitIdx >= 0 && bodyIdx >= 0 && outfitIdx != bodyIdx) {
+                            val offset = j.optFloat("offset", 0.012f).coerceIn(0f, 0.15f)
+                            val thickness = j.optFloat("thickness", 0.008f).coerceIn(0f, 0.08f)
+                            nodes[outfitIdx] = OutfitWeightTransferEngine.fitAndTransferWeights(
+                                outfit = nodes[outfitIdx],
+                                body = nodes[bodyIdx],
+                                offset = offset,
+                                thickness = thickness
+                            )
+                        }
+                    }
+
+                    "add_spring_bone" -> {
+                        val idx = findNodeIndex(j.optString("node_name", ""))
+                        if (idx >= 0) {
+                            val boneName = j.optString("bone_name", "").trim().ifEmpty { "Hair_Root" }
+                            val stiff = j.optFloat("stiffness", 0.45f).coerceIn(0.05f, 1.0f)
+                            val damp = j.optFloat("damping", 0.25f).coerceIn(0.05f, 1.0f)
+                            val grav = j.optFloat("gravity", 0.3f).coerceIn(0f, 1.5f)
+                            val cur = nodes[idx]
+                            val filtered = cur.springBones.filterNot { it.boneName.equals(boneName, ignoreCase = true) }
+                            nodes[idx] = cur.copy(
+                                springBones = filtered + SpringBoneConfig(
+                                    boneName = boneName,
+                                    stiffness = stiff,
+                                    damping = damp,
+                                    gravity = grav
+                                )
+                            )
+                        }
+                    }
+
+                    "set_facial_expression" -> {
+                        val idx = findNodeIndex(j.optString("node_name", ""))
+                        if (idx >= 0) {
+                            val preset = FacialExpressionPreset.fromString(j.optString("preset", "SMILE"))
+                            val weight = j.optFloat("weight", 1.0f).coerceIn(0f, 1.0f)
+                            val autoBlink = j.optBoolean("auto_blink", true)
+                            nodes[idx] = nodes[idx].copy(
+                                facialExpression = FacialExpressionConfig(
+                                    preset = preset,
+                                    weight = weight,
+                                    autoBlink = autoBlink
+                                )
+                            )
+                        }
+                    }
+
+                    "set_color_grading" -> {
+                        val preset = ColorGradingPreset.fromString(j.optString("preset", "NEUTRAL"))
+                        val rawExp = j.optFloat("exposure", 0.0f)
+                        val rawCon = j.optFloat("contrast", 1.0f)
+                        val rawSat = j.optFloat("saturation", 1.0f)
+                        val rawTemp = j.optFloat("temperature", 0.0f)
+                        val slidersAtDefault = kotlin.math.abs(rawExp) < 0.001f &&
+                            kotlin.math.abs(rawCon - 1.0f) < 0.001f &&
+                            kotlin.math.abs(rawSat - 1.0f) < 0.001f &&
+                            kotlin.math.abs(rawTemp) < 0.001f
+                        val newGrade = if (preset != ColorGradingPreset.NEUTRAL && slidersAtDefault) {
+                            ColorGradingConfig.fromPreset(preset)
+                        } else {
+                            ColorGradingConfig(
+                                preset = preset,
+                                exposure = rawExp,
+                                contrast = rawCon,
+                                saturation = rawSat,
+                                temperature = rawTemp
+                            ).clamped()
+                        }
+                        skyConfig = skyConfig.copy(colorGrading = newGrade)
+                    }
+
+                    // ---------- Phase 5: Unified AI Telemetry, Vault Spawning & Modular 3D Modeling (9 new) ----------
+
+                    "get_scene_summary" -> {
+                        val snapshotDoc = scene.copy(
+                            nodes = nodes.toList(),
+                            timeline = scene.timeline.copy(
+                                fps = fps,
+                                totalFrames = totalFrames,
+                                keyframes = keyframes.toList(),
+                                clips = clips.toList(),
+                                cameraCuts = cameraCuts.toList()
+                            ),
+                            backdropPreset = backdropPreset,
+                            skyConfig = skyConfig,
+                            hiddenLayers = hiddenLayers.toSet(),
+                            aspectRatioPreset = aspectRatioPreset
+                        )
+                        val summary = ProjectTelemetryBuilder.buildCompactTelemetryText(
+                            scene = snapshotDoc,
+                            selectedNodeId = selectedNodeId,
+                            vaultAssets = vaultAssets
+                        )
+                        commandLogs.add(summary)
+                    }
+
+                    "spawn_vault_asset" -> {
+                        val assetName = j.optString("asset_name", "").trim()
+                        val customName = j.optString("node_name", "").trim()
+                        val x = j.optFloat("x", 0f)
+                        val y = j.optFloat("y", 0f)
+                        val z = j.optFloat("z", 0f)
+                        val sc = j.optFloat("scale", 1f).coerceIn(0.05f, 50f)
+
+                        val matched = vaultAssets.firstOrNull { it.name.equals(assetName, ignoreCase = true) }
+                            ?: vaultAssets.firstOrNull { it.name.contains(assetName, ignoreCase = true) }
+
+                        val loadedNode: SceneNode? = matched?.serializedNodePath?.let { path ->
+                            val f = File(path)
+                            if (f.exists()) {
+                                runCatching {
+                                    SceneSerializer.deserializeNode(JSONObject(f.readText()))
+                                }.getOrNull()
+                            } else {
+                                null
+                            }
+                        }
+
+                        val finalName = customName.ifBlank { matched?.name ?: assetName.ifBlank { "Vault_Asset" } }
+                        val spawned: SceneNode = if (loadedNode != null) {
+                            loadedNode.copy(
+                                id = UUID.randomUUID().toString(),
+                                name = finalName,
+                                transform = loadedNode.transform.copy(
+                                    position = Vec3(x, y, z),
+                                    scale = Vec3(
+                                        loadedNode.transform.scale.x * sc,
+                                        loadedNode.transform.scale.y * sc,
+                                        loadedNode.transform.scale.z * sc
+                                    )
+                                ),
+                                sourceFormat = loadedNode.sourceFormat ?: matched.sourceFormat.ifBlank { "VAULT" }
+                            )
+                        } else {
+                            val isChar = matched?.assetCategory?.contains("CHARACTER", ignoreCase = true) == true
+                            if (isChar) {
+                                val builtChar = CharacterMeshBuilder.buildRiggedCharacterNode(
+                                    buildCharacterSpec(finalName, "desi_hero")
+                                )
+                                builtChar.copy(
+                                    transform = Transform3D(
+                                        position = Vec3(x, y, z),
+                                        scale = Vec3(sc, sc, sc)
+                                    ),
+                                    sourceFormat = matched.sourceFormat.ifBlank { "VAULT" }
+                                )
+                            } else {
+                                SceneNode(
+                                    name = finalName,
+                                    nodeType = NodeType.MESH,
+                                    mesh = PrimitiveMeshFactory.createCube(1f),
+                                    material = MaterialData(name = "$finalName Mat", baseColor = 0xFF38BDF8),
+                                    transform = Transform3D(
+                                        position = Vec3(x, y, z),
+                                        scale = Vec3(sc, sc, sc)
+                                    ),
+                                    sourceFormat = matched?.sourceFormat?.ifBlank { "VAULT" } ?: "VAULT"
+                                )
+                            }
+                        }
+                        nodes.add(spawned)
+                        createdNodes++
+                        commandLogs.add("Spawned vault asset '$finalName' at (${String.format(Locale.US, "%.2f", x)}, ${String.format(Locale.US, "%.2f", y)}, ${String.format(Locale.US, "%.2f", z)})")
+                    }
+
+                    "add_camera_shot" -> {
+                        val startFrame = j.optInt("start_frame", 0).coerceIn(0, 6000)
+                        val endFrame = j.optInt("end_frame", startFrame + 60).coerceIn(startFrame, 6000)
+                        val cx = j.optFloat("cam_x", 0f)
+                        val cy = j.optFloat("cam_y", 2f)
+                        val cz = j.optFloat("cam_z", 6f)
+                        val tx = j.optFloat("target_x", 0f)
+                        val ty = j.optFloat("target_y", 1f)
+                        val tz = j.optFloat("target_z", 0f)
+                        val fov = j.optFloat("fov", 45f).coerceIn(15f, 110f)
+
+                        val dx = tx - cx
+                        val dy = ty - cy
+                        val dz = tz - cz
+                        val horizDist = hypot(dx.toDouble(), dz.toDouble()).toFloat().coerceAtLeast(1e-4f)
+                        val yawDeg = (atan2(dx.toDouble(), -dz.toDouble()) * 180.0 / PI).toFloat()
+                        val pitchDeg = (atan2(dy.toDouble(), horizDist.toDouble()) * 180.0 / PI).toFloat()
+
+                        val camName = "ShotCam_$startFrame"
+                        val camNode = SceneNode(
+                            name = camName,
+                            nodeType = NodeType.CAMERA,
+                            transform = Transform3D(
+                                position = Vec3(cx, cy, cz),
+                                rotation = Vec3(pitchDeg, yawDeg, 0f)
+                            ),
+                            camera = CameraData(fov = fov, isActive = startFrame == 0)
+                        )
+                        if (startFrame == 0) {
+                            for (i in nodes.indices) {
+                                val c = nodes[i].camera
+                                if (c != null && c.isActive) {
+                                    nodes[i] = nodes[i].copy(camera = c.copy(isActive = false))
+                                }
+                            }
+                        }
+                        nodes.add(camNode)
+                        createdNodes++
+                        if (endFrame > totalFrames) totalFrames = endFrame
+                        cameraCuts.removeAll { it.frame == startFrame }
+                        cameraCuts.add(
+                            CameraCutMarker(
+                                id = UUID.randomUUID().toString(),
+                                frame = startFrame,
+                                cameraNodeId = camNode.id,
+                                blendFrames = 0,
+                                label = camName
+                            )
+                        )
+                        cameraCuts.sortBy { it.frame }
+                        commandLogs.add("Added camera shot '$camName' (frames $startFrame..$endFrame, fov=${String.format(Locale.US, "%.0f", fov)})")
+                    }
+
+                    "add_loft_limb" -> {
+                        val name = j.optString("name", "Loft_Limb").ifBlank { "Loft_Limb" }
+                        val ringsCsv = j.optString("rings_csv", "0.0,0.12,0.10;0.5,0.08,0.07")
+                        val segments = j.optInt("segments", 12).coerceIn(6, 48)
+                        val mirrorX = j.optBoolean("mirror_x", false)
+                        val smooth = j.optBoolean("smooth", true)
+                        val color = parseColorHex(j.optString("color", "#E0AC69"))
+                        val mesh = ModularAssemblyEngine.buildLoftLimbMesh(
+                            ringsCsv = ringsCsv,
+                            segments = segments,
+                            mirrorX = mirrorX,
+                            smooth = smooth
+                        )
+                        nodes.add(
+                            SceneNode(
+                                name = name,
+                                nodeType = NodeType.MESH,
+                                mesh = mesh,
+                                material = MaterialData(name = "$name Mat", baseColor = color, metallic = 0.08f, roughness = 0.55f)
+                            )
+                        )
+                        createdNodes++
+                    }
+
+                    "mirror_part" -> {
+                        val srcName = j.optString("source_name", "")
+                        val newName = j.optString("new_name", "")
+                        val axis = j.optString("axis", "X")
+                        val srcIdx = findNodeIndex(srcName)
+                        if (srcIdx >= 0) {
+                            val mirrored = ModularAssemblyEngine.mirrorPartNode(
+                                source = nodes[srcIdx],
+                                newName = newName,
+                                axisRaw = axis
+                            )
+                            nodes.add(mirrored)
+                            createdNodes++
+                        } else {
+                            commandLogs.add("mirror_part: source node '$srcName' not found.")
+                        }
+                    }
+
+                    "add_limb_between" -> {
+                        val name = j.optString("name", "Limb").ifBlank { "Limb" }
+                        val p1 = Vec3(j.optFloat("x1", 0f), j.optFloat("y1", 0f), j.optFloat("z1", 0f))
+                        val p2 = Vec3(j.optFloat("x2", 0f), j.optFloat("y2", 0.5f), j.optFloat("z2", 0f))
+                        val r1 = j.optFloat("r1", 0.08f)
+                        val r2 = j.optFloat("r2", 0.06f)
+                        val color = parseColorHex(j.optString("color", "#E0AC69"))
+                        val limbNode = ModularAssemblyEngine.buildLimbBetweenNode(
+                            name = name,
+                            p1 = p1,
+                            p2 = p2,
+                            r1 = r1,
+                            r2 = r2,
+                            colorHex = color
+                        )
+                        nodes.add(limbNode)
+                        createdNodes++
+                    }
+
+                    "get_bounds" -> {
+                        val targetName = j.optString("name", "")
+                        val idx = findNodeIndex(targetName)
+                        if (idx >= 0) {
+                            val n = nodes[idx]
+                            val bounds = ProjectTelemetryBuilder.computeNodeWorldBounds(n)
+                            val bMin = bounds.min
+                            val bMax = bounds.max
+                            val size = Vec3(bMax.x - bMin.x, bMax.y - bMin.y, bMax.z - bMin.z)
+                            val ctr = Vec3((bMin.x + bMax.x) * 0.5f, (bMin.y + bMax.y) * 0.5f, (bMin.z + bMax.z) * 0.5f)
+                            commandLogs.add(
+                                String.format(
+                                    Locale.US,
+                                    "BOUNDS[%s]: min=(%.2f,%.2f,%.2f) max=(%.2f,%.2f,%.2f) size=(%.2f,%.2f,%.2f) center=(%.2f,%.2f,%.2f)",
+                                    n.name,
+                                    bMin.x, bMin.y, bMin.z,
+                                    bMax.x, bMax.y, bMax.z,
+                                    size.x, size.y, size.z,
+                                    ctr.x, ctr.y, ctr.z
+                                )
+                            )
+                        } else {
+                            commandLogs.add("BOUNDS[$targetName]: node not found.")
+                        }
+                    }
+
+                    "verify_assembly" -> {
+                        val prefix = j.optString("prefix", "")
+                        val report = ModularAssemblyEngine.verifyAssembly(nodes, prefix)
+                        commandLogs.add(report.formatLog())
+                    }
+
+                    "animate_assembly" -> {
+                        val prefix = j.optString("prefix", "")
+                        val startFrame = j.optInt("start_frame", 0).coerceIn(0, 6000)
+                        val endFrame = j.optInt("end_frame", startFrame + 90).coerceIn(startFrame + 2, 6000)
+                        val explodeDist = j.optFloat("explode_dist", 2.5f)
+                        val builtKeys = ModularAssemblyEngine.buildAssemblyExplosionKeyframes(
+                            nodes = nodes,
+                            prefix = prefix,
+                            startFrame = startFrame,
+                            endFrame = endFrame,
+                            explodeDist = explodeDist
+                        )
+                        keyframes.addAll(builtKeys)
+                        if (endFrame > totalFrames) totalFrames = endFrame
+                        commandLogs.add("Animated modular assembly '$prefix' (${builtKeys.size} keyframes, frames $startFrame..$endFrame)")
                     }
 
                     else -> {

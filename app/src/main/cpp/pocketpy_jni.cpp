@@ -536,11 +536,19 @@ static bool dpy_rotate(int /*argc*/, py_StackRef argv) {
 
 static bool dpy_scale(int /*argc*/, py_StackRef argv) {
     std::string name;
-    double sx, sy, sz;
+    double sx = 1.0, sy = 1.0, sz = 1.0;
     if (!readStringArg(py_arg(0), &name)) return false;
     if (!readFloatArg(py_arg(1), &sx)) return false;
-    if (!readFloatArg(py_arg(2), &sy)) return false;
-    if (!readFloatArg(py_arg(3), &sz)) return false;
+    if (py_isnone(py_arg(2))) {
+        sy = sx;
+    } else if (!readFloatArg(py_arg(2), &sy)) {
+        return false;
+    }
+    if (py_isnone(py_arg(3))) {
+        sz = sx;
+    } else if (!readFloatArg(py_arg(3), &sz)) {
+        return false;
+    }
 
     std::ostringstream oss;
     oss << "{\"op\":\"scale\",\"name\":" << jsonQuoted(name)
@@ -2828,6 +2836,569 @@ static bool dpy_animate_quadruped_walk(int /*argc*/, py_StackRef argv) {
     return true;
 }
 
+// Phase 4B: Animated Water Lake, Surface Foliage/Moss, Hanging Vines, Match Real Height & Cinematic Vignette
+static bool dpy_add_water_lake(int /*argc*/, py_StackRef argv) {
+    std::string name, deepColorHex;
+    double width = 20.0, length = 20.0, y = 0.0, waveSpeed = 1.0;
+    if (!readStringArg(py_arg(0), &name)) return false;
+    if (!readFloatArg(py_arg(1), &width)) return false;
+    if (!readFloatArg(py_arg(2), &length)) return false;
+    if (!readFloatArg(py_arg(3), &y)) return false;
+    if (!readFloatArg(py_arg(4), &waveSpeed)) return false;
+    if (!readStringArg(py_arg(5), &deepColorHex)) return false;
+    std::ostringstream oss;
+    oss << "{\"op\":\"add_water_lake\",\"name\":" << jsonQuoted(name)
+        << ",\"width\":" << jsonNum(width)
+        << ",\"length\":" << jsonNum(length)
+        << ",\"y\":" << jsonNum(y)
+        << ",\"wave_speed\":" << jsonNum(waveSpeed)
+        << ",\"deep_color_hex\":" << jsonQuoted(deepColorHex) << "}";
+    if (!checkGuardsAndPush(activeCtx(), oss.str())) return false;
+    py_newstr(py_retval(), name.c_str());
+    return true;
+}
+
+static bool dpy_scatter_on_mesh(int /*argc*/, py_StackRef argv) {
+    std::string targetMesh, sourceProp, mode;
+    int64_t count = 40, seed = 42;
+    double minScale = 0.6, maxScale = 1.2;
+    if (!readStringArg(py_arg(0), &targetMesh)) return false;
+    if (!readStringArg(py_arg(1), &sourceProp)) return false;
+    if (!readIntArg(py_arg(2), &count)) return false;
+    if (!readStringArg(py_arg(3), &mode)) return false;
+    if (!readFloatArg(py_arg(4), &minScale)) return false;
+    if (!readFloatArg(py_arg(5), &maxScale)) return false;
+    if (!readIntArg(py_arg(6), &seed)) return false;
+    std::ostringstream oss;
+    oss << "{\"op\":\"scatter_on_mesh\",\"target_mesh\":" << jsonQuoted(targetMesh)
+        << ",\"source_prop\":" << jsonQuoted(sourceProp)
+        << ",\"count\":" << count
+        << ",\"mode\":" << jsonQuoted(mode)
+        << ",\"min_scale\":" << jsonNum(minScale)
+        << ",\"max_scale\":" << jsonNum(maxScale)
+        << ",\"seed\":" << seed << "}";
+    if (!checkGuardsAndPush(activeCtx(), oss.str())) return false;
+    py_newnone(py_retval());
+    return true;
+}
+
+static bool dpy_add_hanging_vines(int /*argc*/, py_StackRef argv) {
+    std::string targetMesh;
+    int64_t count = 24, seed = 17;
+    double minLength = 0.8, maxLength = 2.4;
+    if (!readStringArg(py_arg(0), &targetMesh)) return false;
+    if (!readIntArg(py_arg(1), &count)) return false;
+    if (!readFloatArg(py_arg(2), &minLength)) return false;
+    if (!readFloatArg(py_arg(3), &maxLength)) return false;
+    if (!readIntArg(py_arg(4), &seed)) return false;
+    std::ostringstream oss;
+    oss << "{\"op\":\"add_hanging_vines\",\"target_mesh\":" << jsonQuoted(targetMesh)
+        << ",\"count\":" << count
+        << ",\"min_length\":" << jsonNum(minLength)
+        << ",\"max_length\":" << jsonNum(maxLength)
+        << ",\"seed\":" << seed << "}";
+    if (!checkGuardsAndPush(activeCtx(), oss.str())) return false;
+    py_newnone(py_retval());
+    return true;
+}
+
+static bool dpy_set_real_height(int /*argc*/, py_StackRef argv) {
+    std::string name;
+    double targetHeightMeters = 1.75;
+    if (!readStringArg(py_arg(0), &name)) return false;
+    if (!readFloatArg(py_arg(1), &targetHeightMeters)) return false;
+    std::ostringstream oss;
+    oss << "{\"op\":\"set_real_height\",\"name\":" << jsonQuoted(name)
+        << ",\"target_height_meters\":" << jsonNum(targetHeightMeters) << "}";
+    if (!checkGuardsAndPush(activeCtx(), oss.str())) return false;
+    py_newnone(py_retval());
+    return true;
+}
+
+static bool dpy_set_cinematic_vignette(int /*argc*/, py_StackRef argv) {
+    double strength = 0.35;
+    if (!readFloatArg(py_arg(0), &strength)) return false;
+    std::ostringstream oss;
+    oss << "{\"op\":\"set_cinematic_vignette\",\"strength\":" << jsonNum(strength) << "}";
+    if (!checkGuardsAndPush(activeCtx(), oss.str())) return false;
+    py_newnone(py_retval());
+    return true;
+}
+
+// ---------- Phase 4C: 10-Style Locomotion Director, Walk-to-Target, Smart Interactions, Action Duel & Crowd Surround (5 new) ----------
+
+static bool dpy_set_locomotion_style(int /*argc*/, py_StackRef argv) {
+    std::string name, style;
+    double speed = 1.0;
+    int64_t blendFrames = 10;
+    if (!readStringArg(py_arg(0), &name)) return false;
+    if (!readStringArg(py_arg(1), &style)) return false;
+    if (!readFloatArg(py_arg(2), &speed)) return false;
+    if (!readIntArg(py_arg(3), &blendFrames)) return false;
+    std::ostringstream oss;
+    oss << "{\"op\":\"set_locomotion_style\",\"name\":" << jsonQuoted(name)
+        << ",\"style\":" << jsonQuoted(style)
+        << ",\"speed\":" << jsonNum(speed)
+        << ",\"blend_frames\":" << blendFrames << "}";
+    if (!checkGuardsAndPush(activeCtx(), oss.str())) return false;
+    py_newnone(py_retval());
+    return true;
+}
+
+static bool dpy_walk_to_target(int /*argc*/, py_StackRef argv) {
+    std::string name, style;
+    double targetX = 0.0, targetZ = 0.0;
+    int64_t startFrame = 0, endFrame = 90;
+    if (!readStringArg(py_arg(0), &name)) return false;
+    if (!readFloatArg(py_arg(1), &targetX)) return false;
+    if (!readFloatArg(py_arg(2), &targetZ)) return false;
+    if (!readStringArg(py_arg(3), &style)) return false;
+    if (!readIntArg(py_arg(4), &startFrame)) return false;
+    if (!readIntArg(py_arg(5), &endFrame)) return false;
+    std::ostringstream oss;
+    oss << "{\"op\":\"walk_to_target\",\"name\":" << jsonQuoted(name)
+        << ",\"target_x\":" << jsonNum(targetX)
+        << ",\"target_z\":" << jsonNum(targetZ)
+        << ",\"style\":" << jsonQuoted(style)
+        << ",\"start_frame\":" << startFrame
+        << ",\"end_frame\":" << endFrame << "}";
+    if (!checkGuardsAndPush(activeCtx(), oss.str())) return false;
+    py_newnone(py_retval());
+    return true;
+}
+
+static bool dpy_interact_with_object(int /*argc*/, py_StackRef argv) {
+    std::string character, prop, action;
+    int64_t startFrame = 0;
+    if (!readStringArg(py_arg(0), &character)) return false;
+    if (!readStringArg(py_arg(1), &prop)) return false;
+    if (!readStringArg(py_arg(2), &action)) return false;
+    if (!readIntArg(py_arg(3), &startFrame)) return false;
+    std::ostringstream oss;
+    oss << "{\"op\":\"interact_with_object\",\"character\":" << jsonQuoted(character)
+        << ",\"prop\":" << jsonQuoted(prop)
+        << ",\"action\":" << jsonQuoted(action)
+        << ",\"start_frame\":" << startFrame << "}";
+    if (!checkGuardsAndPush(activeCtx(), oss.str())) return false;
+    py_newnone(py_retval());
+    return true;
+}
+
+static bool dpy_choreograph_duel(int /*argc*/, py_StackRef argv) {
+    std::string fighterA, fighterB, style;
+    int64_t startFrame = 0;
+    bool slowmoImpact = true;
+    if (!readStringArg(py_arg(0), &fighterA)) return false;
+    if (!readStringArg(py_arg(1), &fighterB)) return false;
+    if (!readStringArg(py_arg(2), &style)) return false;
+    if (!readIntArg(py_arg(3), &startFrame)) return false;
+    if (!readBoolArg(py_arg(4), &slowmoImpact)) return false;
+    std::ostringstream oss;
+    oss << "{\"op\":\"choreograph_duel\",\"fighter_a\":" << jsonQuoted(fighterA)
+        << ",\"fighter_b\":" << jsonQuoted(fighterB)
+        << ",\"style\":" << jsonQuoted(style)
+        << ",\"start_frame\":" << startFrame
+        << ",\"slowmo_impact\":" << (slowmoImpact ? "true" : "false") << "}";
+    if (!checkGuardsAndPush(activeCtx(), oss.str())) return false;
+    py_newnone(py_retval());
+    return true;
+}
+
+static bool dpy_choreograph_crowd_surround(int /*argc*/, py_StackRef argv) {
+    std::string hero, attackersCsv;
+    double radius = 3.0;
+    int64_t startFrame = 0;
+    if (!readStringArg(py_arg(0), &hero)) return false;
+    if (!readStringArg(py_arg(1), &attackersCsv)) return false;
+    if (!readFloatArg(py_arg(2), &radius)) return false;
+    if (!readIntArg(py_arg(3), &startFrame)) return false;
+    std::ostringstream oss;
+    oss << "{\"op\":\"choreograph_crowd_surround\",\"hero\":" << jsonQuoted(hero)
+        << ",\"attackers_csv\":" << jsonQuoted(attackersCsv)
+        << ",\"radius\":" << jsonNum(radius)
+        << ",\"start_frame\":" << startFrame << "}";
+    if (!checkGuardsAndPush(activeCtx(), oss.str())) return false;
+    py_newnone(py_retval());
+    return true;
+}
+
+// Phase 4D: Anime/Toon Cel Shader, Curve Hair Builder, Outfit Fit & Weight Transfer, Spring Bones, Facial Expressions & Pro Color Grading (6 new)
+static bool dpy_set_toon_shader(int /*argc*/, py_StackRef argv) {
+    std::string name;
+    bool enabled = true;
+    int64_t steps = 3;
+    double outlineWidth = 0.015, rimStrength = 0.4;
+    bool smoothFaceNormals = true;
+    if (!readStringArg(py_arg(0), &name)) return false;
+    if (!readBoolArg(py_arg(1), &enabled)) return false;
+    if (!readIntArg(py_arg(2), &steps)) return false;
+    if (!readFloatArg(py_arg(3), &outlineWidth)) return false;
+    if (!readFloatArg(py_arg(4), &rimStrength)) return false;
+    if (!readBoolArg(py_arg(5), &smoothFaceNormals)) return false;
+    std::ostringstream oss;
+    oss << "{\"op\":\"set_toon_shader\",\"name\":" << jsonQuoted(name)
+        << ",\"enabled\":" << (enabled ? "true" : "false")
+        << ",\"steps\":" << steps
+        << ",\"outline_width\":" << jsonNum(outlineWidth)
+        << ",\"rim_strength\":" << jsonNum(rimStrength)
+        << ",\"smooth_face_normals\":" << (smoothFaceNormals ? "true" : "false") << "}";
+    if (!checkGuardsAndPush(activeCtx(), oss.str())) return false;
+    py_newnone(py_retval());
+    return true;
+}
+
+static bool dpy_create_hair_strand(int /*argc*/, py_StackRef argv) {
+    std::string targetHead, style, color;
+    int64_t count = 8;
+    double length = 0.45, taper = 0.15;
+    if (!readStringArg(py_arg(0), &targetHead)) return false;
+    if (!readStringArg(py_arg(1), &style)) return false;
+    if (!readIntArg(py_arg(2), &count)) return false;
+    if (!readFloatArg(py_arg(3), &length)) return false;
+    if (!readFloatArg(py_arg(4), &taper)) return false;
+    if (!readStringArg(py_arg(5), &color)) return false;
+    std::ostringstream oss;
+    oss << "{\"op\":\"create_hair_strand\",\"target_head\":" << jsonQuoted(targetHead)
+        << ",\"style\":" << jsonQuoted(style)
+        << ",\"count\":" << count
+        << ",\"length\":" << jsonNum(length)
+        << ",\"taper\":" << jsonNum(taper)
+        << ",\"color\":" << jsonQuoted(color) << "}";
+    if (!checkGuardsAndPush(activeCtx(), oss.str())) return false;
+    py_newnone(py_retval());
+    return true;
+}
+
+static bool dpy_fit_and_transfer_weights(int /*argc*/, py_StackRef argv) {
+    std::string outfitName, bodyName;
+    double offset = 0.012, thickness = 0.008;
+    if (!readStringArg(py_arg(0), &outfitName)) return false;
+    if (!readStringArg(py_arg(1), &bodyName)) return false;
+    if (!readFloatArg(py_arg(2), &offset)) return false;
+    if (!readFloatArg(py_arg(3), &thickness)) return false;
+    std::ostringstream oss;
+    oss << "{\"op\":\"fit_and_transfer_weights\",\"outfit_name\":" << jsonQuoted(outfitName)
+        << ",\"body_name\":" << jsonQuoted(bodyName)
+        << ",\"offset\":" << jsonNum(offset)
+        << ",\"thickness\":" << jsonNum(thickness) << "}";
+    if (!checkGuardsAndPush(activeCtx(), oss.str())) return false;
+    py_newnone(py_retval());
+    return true;
+}
+
+static bool dpy_add_spring_bone(int /*argc*/, py_StackRef argv) {
+    std::string nodeName, boneName;
+    double stiffness = 0.45, damping = 0.25, gravity = 0.3;
+    if (!readStringArg(py_arg(0), &nodeName)) return false;
+    if (!readStringArg(py_arg(1), &boneName)) return false;
+    if (!readFloatArg(py_arg(2), &stiffness)) return false;
+    if (!readFloatArg(py_arg(3), &damping)) return false;
+    if (!readFloatArg(py_arg(4), &gravity)) return false;
+    std::ostringstream oss;
+    oss << "{\"op\":\"add_spring_bone\",\"node_name\":" << jsonQuoted(nodeName)
+        << ",\"bone_name\":" << jsonQuoted(boneName)
+        << ",\"stiffness\":" << jsonNum(stiffness)
+        << ",\"damping\":" << jsonNum(damping)
+        << ",\"gravity\":" << jsonNum(gravity) << "}";
+    if (!checkGuardsAndPush(activeCtx(), oss.str())) return false;
+    py_newnone(py_retval());
+    return true;
+}
+
+static bool dpy_set_facial_expression(int /*argc*/, py_StackRef argv) {
+    std::string nodeName, preset;
+    double weight = 1.0;
+    bool autoBlink = true;
+    if (!readStringArg(py_arg(0), &nodeName)) return false;
+    if (!readStringArg(py_arg(1), &preset)) return false;
+    if (!readFloatArg(py_arg(2), &weight)) return false;
+    if (!readBoolArg(py_arg(3), &autoBlink)) return false;
+    std::ostringstream oss;
+    oss << "{\"op\":\"set_facial_expression\",\"node_name\":" << jsonQuoted(nodeName)
+        << ",\"preset\":" << jsonQuoted(preset)
+        << ",\"weight\":" << jsonNum(weight)
+        << ",\"auto_blink\":" << (autoBlink ? "true" : "false") << "}";
+    if (!checkGuardsAndPush(activeCtx(), oss.str())) return false;
+    py_newnone(py_retval());
+    return true;
+}
+
+static bool dpy_set_color_grading(int /*argc*/, py_StackRef argv) {
+    std::string preset;
+    double exposure = 0.0, contrast = 1.0, saturation = 1.0, temperature = 0.0;
+    if (!readStringArg(py_arg(0), &preset)) return false;
+    if (!readFloatArg(py_arg(1), &exposure)) return false;
+    if (!readFloatArg(py_arg(2), &contrast)) return false;
+    if (!readFloatArg(py_arg(3), &saturation)) return false;
+    if (!readFloatArg(py_arg(4), &temperature)) return false;
+    std::ostringstream oss;
+    oss << "{\"op\":\"set_color_grading\",\"preset\":" << jsonQuoted(preset)
+        << ",\"exposure\":" << jsonNum(exposure)
+        << ",\"contrast\":" << jsonNum(contrast)
+        << ",\"saturation\":" << jsonNum(saturation)
+        << ",\"temperature\":" << jsonNum(temperature) << "}";
+    if (!checkGuardsAndPush(activeCtx(), oss.str())) return false;
+    py_newnone(py_retval());
+    return true;
+}
+
+// ---------- Phase 5: Unified AI Telemetry, Vault Spawning & Modular 3D Modeling (9 new; 161 -> 170) ----------
+
+static bool dpy_get_scene_summary(int /*argc*/, py_StackRef /*argv*/) {
+    if (!checkGuardsAndPush(activeCtx(), "{\"op\":\"get_scene_summary\"}")) return false;
+    py_newnone(py_retval());
+    return true;
+}
+
+static bool dpy_spawn_vault_asset(int /*argc*/, py_StackRef argv) {
+    std::string assetName, nodeName;
+    double x = 0.0, y = 0.0, z = 0.0, scale = 1.0;
+    if (!readStringArg(py_arg(0), &assetName)) return false;
+    if (!readStringArg(py_arg(1), &nodeName)) return false;
+    if (!readFloatArg(py_arg(2), &x)) return false;
+    if (!readFloatArg(py_arg(3), &y)) return false;
+    if (!readFloatArg(py_arg(4), &z)) return false;
+    if (!readFloatArg(py_arg(5), &scale)) return false;
+
+    std::ostringstream oss;
+    oss << "{\"op\":\"spawn_vault_asset\""
+        << ",\"asset_name\":" << jsonQuoted(assetName)
+        << ",\"node_name\":" << jsonQuoted(nodeName)
+        << ",\"x\":" << jsonNum(x)
+        << ",\"y\":" << jsonNum(y)
+        << ",\"z\":" << jsonNum(z)
+        << ",\"scale\":" << jsonNum(scale) << "}";
+    if (!checkGuardsAndPush(activeCtx(), oss.str())) return false;
+    std::string retName = nodeName.empty() ? assetName : nodeName;
+    py_newstr(py_retval(), retName.c_str());
+    return true;
+}
+
+static bool dpy_add_camera_shot(int /*argc*/, py_StackRef argv) {
+    int64_t startFrame = 0, endFrame = 60;
+    double camX = 0.0, camY = 2.0, camZ = 6.0;
+    double targetX = 0.0, targetY = 1.0, targetZ = 0.0, fov = 45.0;
+    if (!readIntArg(py_arg(0), &startFrame)) return false;
+    if (!readIntArg(py_arg(1), &endFrame)) return false;
+    if (!readFloatArg(py_arg(2), &camX)) return false;
+    if (!readFloatArg(py_arg(3), &camY)) return false;
+    if (!readFloatArg(py_arg(4), &camZ)) return false;
+    if (!readFloatArg(py_arg(5), &targetX)) return false;
+    if (!readFloatArg(py_arg(6), &targetY)) return false;
+    if (!readFloatArg(py_arg(7), &targetZ)) return false;
+    if (!readFloatArg(py_arg(8), &fov)) return false;
+
+    std::ostringstream oss;
+    oss << "{\"op\":\"add_camera_shot\""
+        << ",\"start_frame\":" << startFrame
+        << ",\"end_frame\":" << endFrame
+        << ",\"cam_x\":" << jsonNum(camX)
+        << ",\"cam_y\":" << jsonNum(camY)
+        << ",\"cam_z\":" << jsonNum(camZ)
+        << ",\"target_x\":" << jsonNum(targetX)
+        << ",\"target_y\":" << jsonNum(targetY)
+        << ",\"target_z\":" << jsonNum(targetZ)
+        << ",\"fov\":" << jsonNum(fov) << "}";
+    if (!checkGuardsAndPush(activeCtx(), oss.str())) return false;
+    std::string camLabel = "ShotCam_" + std::to_string(startFrame);
+    py_newstr(py_retval(), camLabel.c_str());
+    return true;
+}
+
+static bool dpy_add_loft_limb(int /*argc*/, py_StackRef argv) {
+    std::string name, ringsCsv, color;
+    int64_t segments = 12;
+    bool mirrorX = false, smooth = true;
+    if (!readStringArg(py_arg(0), &name)) return false;
+    if (!readStringArg(py_arg(1), &ringsCsv)) return false;
+    if (!readIntArg(py_arg(2), &segments)) return false;
+    if (!readBoolArg(py_arg(3), &mirrorX)) return false;
+    if (!readBoolArg(py_arg(4), &smooth)) return false;
+    if (!readStringArg(py_arg(5), &color)) return false;
+
+    std::ostringstream oss;
+    oss << "{\"op\":\"add_loft_limb\""
+        << ",\"name\":" << jsonQuoted(name)
+        << ",\"rings_csv\":" << jsonQuoted(ringsCsv)
+        << ",\"segments\":" << segments
+        << ",\"mirror_x\":" << (mirrorX ? "true" : "false")
+        << ",\"smooth\":" << (smooth ? "true" : "false")
+        << ",\"color\":" << jsonQuoted(color) << "}";
+    if (!checkGuardsAndPush(activeCtx(), oss.str())) return false;
+    py_newstr(py_retval(), name.c_str());
+    return true;
+}
+
+static bool dpy_mirror_part(int /*argc*/, py_StackRef argv) {
+    std::string sourceName, newName, axis;
+    if (!readStringArg(py_arg(0), &sourceName)) return false;
+    if (!readStringArg(py_arg(1), &newName)) return false;
+    if (!readStringArg(py_arg(2), &axis)) return false;
+
+    std::ostringstream oss;
+    oss << "{\"op\":\"mirror_part\""
+        << ",\"source_name\":" << jsonQuoted(sourceName)
+        << ",\"new_name\":" << jsonQuoted(newName)
+        << ",\"axis\":" << jsonQuoted(axis) << "}";
+    if (!checkGuardsAndPush(activeCtx(), oss.str())) return false;
+    std::string retName = newName.empty() ? (sourceName + "_Mirror") : newName;
+    py_newstr(py_retval(), retName.c_str());
+    return true;
+}
+
+static bool dpy_add_limb_between(int /*argc*/, py_StackRef argv) {
+    std::string name, color;
+    double x1 = 0.0, y1 = 0.0, z1 = 0.0;
+    double x2 = 0.0, y2 = 0.5, z2 = 0.0;
+    double r1 = 0.08, r2 = 0.06;
+    if (!readStringArg(py_arg(0), &name)) return false;
+    if (!readFloatArg(py_arg(1), &x1)) return false;
+    if (!readFloatArg(py_arg(2), &y1)) return false;
+    if (!readFloatArg(py_arg(3), &z1)) return false;
+    if (!readFloatArg(py_arg(4), &x2)) return false;
+    if (!readFloatArg(py_arg(5), &y2)) return false;
+    if (!readFloatArg(py_arg(6), &z2)) return false;
+    if (!readFloatArg(py_arg(7), &r1)) return false;
+    if (!readFloatArg(py_arg(8), &r2)) return false;
+    if (!readStringArg(py_arg(9), &color)) return false;
+
+    std::ostringstream oss;
+    oss << "{\"op\":\"add_limb_between\""
+        << ",\"name\":" << jsonQuoted(name)
+        << ",\"x1\":" << jsonNum(x1) << ",\"y1\":" << jsonNum(y1) << ",\"z1\":" << jsonNum(z1)
+        << ",\"x2\":" << jsonNum(x2) << ",\"y2\":" << jsonNum(y2) << ",\"z2\":" << jsonNum(z2)
+        << ",\"r1\":" << jsonNum(r1) << ",\"r2\":" << jsonNum(r2)
+        << ",\"color\":" << jsonQuoted(color) << "}";
+    if (!checkGuardsAndPush(activeCtx(), oss.str())) return false;
+    py_newstr(py_retval(), name.c_str());
+    return true;
+}
+
+static bool dpy_get_bounds(int /*argc*/, py_StackRef argv) {
+    std::string name;
+    if (!readStringArg(py_arg(0), &name)) return false;
+
+    std::ostringstream oss;
+    oss << "{\"op\":\"get_bounds\",\"name\":" << jsonQuoted(name) << "}";
+    if (!checkGuardsAndPush(activeCtx(), oss.str())) return false;
+    py_newnone(py_retval());
+    return true;
+}
+
+static bool dpy_verify_assembly(int /*argc*/, py_StackRef argv) {
+    std::string prefix;
+    if (!readStringArg(py_arg(0), &prefix)) return false;
+
+    std::ostringstream oss;
+    oss << "{\"op\":\"verify_assembly\",\"prefix\":" << jsonQuoted(prefix) << "}";
+    if (!checkGuardsAndPush(activeCtx(), oss.str())) return false;
+    py_newnone(py_retval());
+    return true;
+}
+
+static bool dpy_animate_assembly(int /*argc*/, py_StackRef argv) {
+    std::string prefix;
+    int64_t startFrame = 0, endFrame = 90;
+    double explodeDist = 2.5;
+    if (!readStringArg(py_arg(0), &prefix)) return false;
+    if (!readIntArg(py_arg(1), &startFrame)) return false;
+    if (!readIntArg(py_arg(2), &endFrame)) return false;
+    if (!readFloatArg(py_arg(3), &explodeDist)) return false;
+
+    std::ostringstream oss;
+    oss << "{\"op\":\"animate_assembly\""
+        << ",\"prefix\":" << jsonQuoted(prefix)
+        << ",\"start_frame\":" << startFrame
+        << ",\"end_frame\":" << endFrame
+        << ",\"explode_dist\":" << jsonNum(explodeDist) << "}";
+    if (!checkGuardsAndPush(activeCtx(), oss.str())) return false;
+    py_newnone(py_retval());
+    return true;
+}
+
+static int levenshteinDist(const std::string& a, const std::string& b) {
+    const size_t n = a.size();
+    const size_t m = b.size();
+    if (n == 0) return static_cast<int>(m);
+    if (m == 0) return static_cast<int>(n);
+    std::vector<int> prev(m + 1), curr(m + 1);
+    for (size_t j = 0; j <= m; ++j) prev[j] = static_cast<int>(j);
+    for (size_t i = 1; i <= n; ++i) {
+        curr[0] = static_cast<int>(i);
+        for (size_t j = 1; j <= m; ++j) {
+            int cost = (a[i - 1] == b[j - 1]) ? 0 : 1;
+            curr[j] = std::min({prev[j] + 1, curr[j - 1] + 1, prev[j - 1] + cost});
+        }
+        std::swap(prev, curr);
+    }
+    return prev[m];
+}
+
+static const char* kDpyPythonHelpers = R"PY(
+_active_name = ''
+
+class _DpyHandle:
+    def __init__(self, name=''):
+        self.name = str(name)
+        self._loc = (0.0, 0.0, 0.0)
+        self._rot = (0.0, 0.0, 0.0)
+        self._scl = (1.0, 1.0, 1.0)
+
+    @property
+    def location(self):
+        return self._loc
+
+    @location.setter
+    def location(self, val):
+        if isinstance(val, (int, float)):
+            t = (float(val), float(val), float(val))
+        else:
+            t = (float(val[0]), float(val[1]), float(val[2]))
+        self._loc = t
+        move(self.name, t[0], t[1], t[2])
+
+    @property
+    def rotation(self):
+        return self._rot
+
+    @rotation.setter
+    def rotation(self, val):
+        if isinstance(val, (int, float)):
+            t = (float(val), float(val), float(val))
+        else:
+            t = (float(val[0]), float(val[1]), float(val[2]))
+        self._rot = t
+        rotate(self.name, t[0], t[1], t[2])
+
+    @property
+    def scale(self):
+        return self._scl
+
+    @scale.setter
+    def scale(self, val):
+        if isinstance(val, (int, float)):
+            s = float(val)
+            t = (s, s, s)
+        else:
+            t = (float(val[0]), float(val[1]), float(val[2]))
+        self._scl = t
+        scale(self.name, t[0], t[1], t[2])
+
+    def keyframe(self, frame=0):
+        keyframe_transform(
+            self.name, int(frame),
+            self._loc[0], self._loc[1], self._loc[2],
+            self._rot[0], self._rot[1], self._rot[2],
+            self._scl[0], self._scl[1], self._scl[2]
+        )
+
+def get(name=''):
+    return _DpyHandle(name)
+
+def active():
+    return _DpyHandle(_active_name)
+)PY";
+
 void hardenSandboxAndRegisterDpy() {
     py_Callbacks* cb = py_callbacks();
     cb->importfile = sandboxImportFile;
@@ -2873,7 +3444,7 @@ void hardenSandboxAndRegisterDpy() {
     py_bind(dpy, "scatter(kind='cone', prefix='Prop', count=20, radius=10.0, seed=7, minScale=0.7, maxScale=1.6, color='#2E7D32')", dpy_scatter);
     py_bind(dpy, "move(name='', x=0.0, y=0.0, z=0.0)", dpy_move);
     py_bind(dpy, "rotate(name='', rx=0.0, ry=0.0, rz=0.0)", dpy_rotate);
-    py_bind(dpy, "scale(name='', sx=1.0, sy=1.0, sz=1.0)", dpy_scale);
+    py_bind(dpy, "scale(name='', sx=1.0, sy=None, sz=None)", dpy_scale);
     py_bind(dpy, "delete(name='')", dpy_delete);
     py_bind(dpy, "set_material(name='', color='#38BDF8', metallic=0.1, roughness=0.45)", dpy_set_material);
     py_bind(dpy, "set_physics(name='', dynamic=True, mass=1.0, bounciness=0.45)", dpy_set_physics);
@@ -3028,6 +3599,44 @@ void hardenSandboxAndRegisterDpy() {
     py_bind(dpy, "animate_wing_flap(node_name='', left_prefix='L_Wing', right_prefix='R_Wing', amplitude_deg=35.0, speed=2.0, start_frame=0, end_frame=90)", dpy_animate_wing_flap);
     py_bind(dpy, "animate_quadruped_walk(node_name='', speed=1.0, stride_deg=24.0, body_weight=0.5, start_frame=0, end_frame=90)", dpy_animate_quadruped_walk);
 
+    // Phase 4B: Animated Water Lake, Surface Foliage/Moss, Hanging Vines, Match Real Height & Cinematic Vignette (5 new)
+    py_bind(dpy, "add_water_lake(name='Water_Lake', width=20.0, length=20.0, y=0.0, wave_speed=1.0, deep_color_hex='#0E4D64')", dpy_add_water_lake);
+    py_bind(dpy, "scatter_on_mesh(target_mesh='', source_prop='', count=40, mode='TOP_MOSS', min_scale=0.6, max_scale=1.2, seed=42)", dpy_scatter_on_mesh);
+    py_bind(dpy, "add_hanging_vines(target_mesh='', count=24, min_length=0.8, max_length=2.4, seed=17)", dpy_add_hanging_vines);
+    py_bind(dpy, "set_real_height(name='', target_height_meters=1.75)", dpy_set_real_height);
+    py_bind(dpy, "set_cinematic_vignette(strength=0.35)", dpy_set_cinematic_vignette);
+
+    // Phase 4C: 10-Style Locomotion Director, Walk-to-Target, Smart Interactions, Action Duel & Crowd Surround (5 new)
+    py_bind(dpy, "set_locomotion_style(name='', style='NORMAL', speed=1.0, blend_frames=10)", dpy_set_locomotion_style);
+    py_bind(dpy, "walk_to_target(name='', target_x=0.0, target_z=0.0, style='NORMAL', start_frame=0, end_frame=90)", dpy_walk_to_target);
+    py_bind(dpy, "interact_with_object(character='', prop='', action='WALK_SIT', start_frame=0)", dpy_interact_with_object);
+    py_bind(dpy, "choreograph_duel(fighter_a='', fighter_b='', style='SINGLE_SWORD', start_frame=0, slowmo_impact=True)", dpy_choreograph_duel);
+    py_bind(dpy, "choreograph_crowd_surround(hero='', attackers_csv='', radius=3.0, start_frame=0)", dpy_choreograph_crowd_surround);
+
+    // Phase 4D: Anime/Toon Cel Shader, Curve Hair Builder, Outfit Fit & Weight Transfer, Spring Bones, Facial Expressions & Pro Color Grading (6 new)
+    py_bind(dpy, "set_toon_shader(name='', enabled=True, steps=3, outline_width=0.015, rim_strength=0.4, smooth_face_normals=True)", dpy_set_toon_shader);
+    py_bind(dpy, "create_hair_strand(target_head='', style='PONYTAIL', count=8, length=0.45, taper=0.15, color='#2B1D14')", dpy_create_hair_strand);
+    py_bind(dpy, "fit_and_transfer_weights(outfit_name='', body_name='', offset=0.012, thickness=0.008)", dpy_fit_and_transfer_weights);
+    py_bind(dpy, "add_spring_bone(node_name='', bone_name='', stiffness=0.45, damping=0.25, gravity=0.3)", dpy_add_spring_bone);
+    py_bind(dpy, "set_facial_expression(node_name='', preset='SMILE', weight=1.0, auto_blink=True)", dpy_set_facial_expression);
+    py_bind(dpy, "set_color_grading(preset='NEUTRAL', exposure=0.0, contrast=1.0, saturation=1.0, temperature=0.0)", dpy_set_color_grading);
+
+    // Phase 5: Unified AI Telemetry, Vault Spawning & Modular 3D Modeling (9 new; 161 -> 170)
+    py_bind(dpy, "get_scene_summary()", dpy_get_scene_summary);
+    py_bind(dpy, "spawn_vault_asset(asset_name='', node_name='', x=0.0, y=0.0, z=0.0, scale=1.0)", dpy_spawn_vault_asset);
+    py_bind(dpy, "add_camera_shot(start_frame=0, end_frame=60, cam_x=0.0, cam_y=2.0, cam_z=6.0, target_x=0.0, target_y=1.0, target_z=0.0, fov=45.0)", dpy_add_camera_shot);
+    py_bind(dpy, "add_loft_limb(name='Loft_Limb', rings_csv='0.0,0.12,0.10;0.5,0.08,0.07', segments=12, mirror_x=False, smooth=True, color='#E0AC69')", dpy_add_loft_limb);
+    py_bind(dpy, "mirror_part(source_name='', new_name='', axis='X')", dpy_mirror_part);
+    py_bind(dpy, "add_limb_between(name='Limb', x1=0.0, y1=0.0, z1=0.0, x2=0.0, y2=0.5, z2=0.0, r1=0.08, r2=0.06, color='#E0AC69')", dpy_add_limb_between);
+    py_bind(dpy, "get_bounds(name='')", dpy_get_bounds);
+    py_bind(dpy, "verify_assembly(prefix='')", dpy_verify_assembly);
+    py_bind(dpy, "animate_assembly(prefix='', start_frame=0, end_frame=90, explode_dist=2.5)", dpy_animate_assembly);
+
+    // Attach Pythonic _DpyHandle, dpy.get(name), and dpy.active() helpers inside `dpy`
+    if (!py_exec(kDpyPythonHelpers, "<dpy_helpers>", EXEC_MODE, dpy)) {
+        py_clearexc(nullptr);
+    }
+
     // Expose `dpy` directly in __main__ globals as well as via `import dpy`
     py_setglobal(py_name("dpy"), dpy);
 }
@@ -3108,6 +3717,36 @@ std::string executeDraftRigPythonUtf8(
             if (formatted != nullptr) {
                 errorMsg = sanitizeUtf8(formatted);
                 py_free(formatted);
+                // Helpful Levenshtein hint if user mistyped a `dpy.<fn>` attribute
+                const size_t attrPos = errorMsg.find("has no attribute '");
+                if (attrPos != std::string::npos && errorMsg.find("dpy") != std::string::npos) {
+                    const size_t start = attrPos + 18;
+                    const size_t end = errorMsg.find('\'', start);
+                    if (end != std::string::npos && end > start) {
+                        const std::string badAttr = errorMsg.substr(start, end - start);
+                        static const char* kCommonOps[] = {
+                            "add_primitive", "add_camera", "add_camera_shot", "add_character", "add_loft_limb",
+                            "add_limb_between", "mirror_part", "get_bounds", "verify_assembly", "animate_assembly",
+                            "get_scene_summary", "spawn_vault_asset", "move", "rotate", "scale", "keyframe",
+                            "keyframe_transform", "set_material", "set_toon_shader", "set_real_height",
+                            "auto_rig_mesh", "pose_bone", "walk_to_target", "set_locomotion_style",
+                            "create_hair_strand", "add_spring_bone", "set_facial_expression", "set_color_grading",
+                            "add_water_lake", "add_landscape", "set_weather_preset", "clear_scene"
+                        };
+                        std::string best = "add_primitive";
+                        int bestDist = 999;
+                        for (const char* cand : kCommonOps) {
+                            int d = levenshteinDist(badAttr, cand);
+                            if (d < bestDist) {
+                                bestDist = d;
+                                best = cand;
+                            }
+                        }
+                        if (bestDist <= 6) {
+                            errorMsg += " Did you mean dpy." + best + "()?";
+                        }
+                    }
+                }
             } else {
                 errorMsg = "Python execution error";
             }

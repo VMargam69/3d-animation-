@@ -2,7 +2,7 @@ package com.example.ui.theme
 
 import androidx.compose.ui.graphics.Color
 
-// Pro mobile 3D studio dark theme (Blender / Nomad Sculpt inspired)
+// Pro mobile 3D studio dark theme palette
 val CharcoalCanvas = Color(0xFF121418)
 val PanelNearBlack = Color(0xFF1C1F26)
 val SurfaceCard = Color(0xFF1C1F26)

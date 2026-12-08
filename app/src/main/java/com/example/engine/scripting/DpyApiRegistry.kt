@@ -1,20 +1,28 @@
 package com.example.engine.scripting
 
 import com.example.engine.animation.AutoRigTemplate
+import com.example.engine.animation.DuelStyle
 import com.example.engine.animation.FullBodyAnimationCatalog
+import com.example.engine.animation.InteractionAction
 import com.example.engine.model.AmbientParticlePreset
 import com.example.engine.model.AspectRatioPreset
 import com.example.engine.model.CameraShakePreset
+import com.example.engine.model.ColorGradingPreset
 import com.example.engine.model.DeformMode
 import com.example.engine.model.EasingCurve
 import com.example.engine.model.EmotionIconKind
+import com.example.engine.model.FacialExpressionPreset
+import com.example.engine.model.HairPreset
 import com.example.engine.model.LandscapeNoiseType
 import com.example.engine.model.LandscapePreset
 import com.example.engine.model.LathePreset
 import com.example.engine.model.LightType
+import com.example.engine.model.LocomotionStyle
 import com.example.engine.model.ModifierAxis
 import com.example.engine.model.ParticlePreset
+import com.example.engine.model.SculptBrush
 import com.example.engine.model.SkyEnvironmentPreset
+import com.example.engine.model.SurfaceScatterMode
 import com.example.engine.model.TreeStyle
 import com.example.engine.model.WeaponKind
 import com.example.engine.model.WeatherPreset
@@ -438,9 +446,9 @@ object DpyApiRegistry {
         ),
         DpyCommandSpec(
             op = "scale",
-            signature = "dpy.scale(name='', sx=1.0, sy=1.0, sz=1.0)",
+            signature = "dpy.scale(name='', sx=1.0, sy=None, sz=None)",
             category = CAT_TRANSFORMS,
-            description = "Sets node scale"
+            description = "Sets node scale (passing scalar sx auto-coerces uniform sx, sx, sx)"
         ),
         DpyCommandSpec(
             op = "delete",
@@ -567,13 +575,46 @@ object DpyApiRegistry {
         DpyCommandSpec("attach_to_bone", "dpy.attach_to_bone(prop_name='', char_name='', bone_name='RightHand', ox=0.0, oy=0.0, oz=0.0)", CAT_CHARACTERS, "Attaches any prop/weapon/hat/saddle to a character's moving bone socket with local offset"),
         DpyCommandSpec("animate_bone_wave", "dpy.animate_bone_wave(node_name='', bone_prefix='Spine', axis='Y', amplitude_deg=18.0, speed=1.5, phase_lag=0.6, start_frame=0, end_frame=90)", CAT_CHARACTERS, "Generates traveling sine-wave bone keyframes along a bone chain (snakes, tails, dragon necks, tentacles)"),
         DpyCommandSpec("animate_wing_flap", "dpy.animate_wing_flap(node_name='', left_prefix='L_Wing', right_prefix='R_Wing', amplitude_deg=35.0, speed=2.0, start_frame=0, end_frame=90)", CAT_CHARACTERS, "Generates mirrored bird/dragon wing flapping keyframes with progressive outer-wing phase lag"),
-        DpyCommandSpec("animate_quadruped_walk", "dpy.animate_quadruped_walk(node_name='', speed=1.0, stride_deg=24.0, body_weight=0.5, start_frame=0, end_frame=90)", CAT_CHARACTERS, "Generates a 4-legged diagonal phase-offset walk cycle with body sway and head/tail counter-balance")
+        DpyCommandSpec("animate_quadruped_walk", "dpy.animate_quadruped_walk(node_name='', speed=1.0, stride_deg=24.0, body_weight=0.5, start_frame=0, end_frame=90)", CAT_CHARACTERS, "Generates a 4-legged diagonal phase-offset walk cycle with body sway and head/tail counter-balance"),
+
+        // Phase 4B: Animated Water Lake, Surface Foliage/Moss, Hanging Vines, Match Real Height & Cinematic Vignette (5 new)
+        DpyCommandSpec("add_water_lake", "dpy.add_water_lake(name='Water_Lake', width=20.0, length=20.0, y=0.0, wave_speed=1.0, deep_color_hex='#0E4D64')", CAT_STUDIO_PRO, "Spawns a 60 FPS GPU-animated procedural water lake with Gerstner ripples, Fresnel reflection and sun sparkle"),
+        DpyCommandSpec("scatter_on_mesh", "dpy.scatter_on_mesh(target_mesh='', source_prop='', count=40, mode='TOP_MOSS', min_scale=0.6, max_scale=1.2, seed=42)", CAT_STUDIO_PRO, "Scatters up to 250 linked instanced props across any 3D mesh surface (TOP_MOSS, SIDE_VINES, or ALL)"),
+        DpyCommandSpec("add_hanging_vines", "dpy.add_hanging_vines(target_mesh='', count=24, min_length=0.8, max_length=2.4, seed=17)", CAT_STUDIO_PRO, "Generates one batched draping hanging-vine mesh with green gradient and wind sway on side/overhang faces (<= 250)"),
+        DpyCommandSpec("set_real_height", "dpy.set_real_height(name='', target_height_meters=1.75)", CAT_STUDIO_PRO, "Uniformly scales any 3D node so its exact world-space AABB height matches target meters (0.05m..200m)"),
+        DpyCommandSpec("set_cinematic_vignette", "dpy.set_cinematic_vignette(strength=0.35)", CAT_STUDIO_PRO, "Sets radial cinematic vignette strength (0.0..1.0) for viewport and MP4 export (auto-bypassed in Green Screen mode)"),
+
+        // Phase 4C: 10-Style Locomotion Director, Walk-to-Target, Smart Interactions, Action Duel & Crowd Surround (5 new)
+        DpyCommandSpec("set_locomotion_style", "dpy.set_locomotion_style(name='', style='NORMAL', speed=1.0, blend_frames=10)", CAT_CHARACTERS, "Sets a 10-style procedural locomotion gait (NORMAL, SLOW, STEALTH, INJURED_LIMP, ZOMBIE, BOXING, HAPPY_DANCE, ELBOW_CRAWL, HAND_CRAWL, SPRINT) with smooth cubic crossfade"),
+        DpyCommandSpec("walk_to_target", "dpy.walk_to_target(name='', target_x=0.0, target_z=0.0, style='NORMAL', start_frame=0, end_frame=90)", CAT_CHARACTERS, "Auto-turns and walks any character across flat or hilly terrain to (target_x, target_z) using any of the 10 locomotion styles"),
+        DpyCommandSpec("interact_with_object", "dpy.interact_with_object(character='', prop='', action='WALK_SIT', start_frame=0)", CAT_CHARACTERS, "Choreographs smart object interactions (WALK_SIT, PICK_UP attaching prop to RightHand socket, JUMP_OVER obstacle, CROUCH)"),
+        DpyCommandSpec("choreograph_duel", "dpy.choreograph_duel(fighter_a='', fighter_b='', style='SINGLE_SWORD', start_frame=0, slowmo_impact=True)", CAT_CHARACTERS, "Auto-faces two fighters and choreographs a synchronized sword/parry duel (SINGLE_SWORD, DUAL_SWORD, PARRY) with optional slow-mo impact clash"),
+        DpyCommandSpec("choreograph_crowd_surround", "dpy.choreograph_crowd_surround(hero='', attackers_csv='', radius=3.0, start_frame=0)", CAT_CHARACTERS, "Positions comma-separated attackers evenly on a non-overlapping ring around hero with staggered turn-based strikes and hero counters"),
+
+        // Phase 4D: Anime/Toon Cel Shader, Curve Hair Builder, Outfit Fit & Transfer, Spring Bones, Facial Expressions & Pro Color Grading (6 new)
+        DpyCommandSpec("set_toon_shader", "dpy.set_toon_shader(name='', enabled=True, steps=3, outline_width=0.015, rim_strength=0.4, smooth_face_normals=True)", CAT_STUDIO_PRO, "Enables Anime/Toon Cel Shading (2-4 bands, ink outline, rim glow, Auto Smooth Face Normals) on any character or mesh"),
+        DpyCommandSpec("create_hair_strand", "dpy.create_hair_strand(target_head='', style='PONYTAIL', count=8, length=0.45, taper=0.15, color='#2B1D14')", CAT_CHARACTERS, "Builds tapered low-poly hair strands (PONYTAIL, ANIME_BANGS, BOB_CUT, SPIKY, LONG_FLOW; <= 1500 tris) auto-snapped to target head"),
+        DpyCommandSpec("fit_and_transfer_weights", "dpy.fit_and_transfer_weights(outfit_name='', body_name='', offset=0.012, thickness=0.008)", CAT_CHARACTERS, "Applies anti-poke-through offset + optional cloth thickness and transfers normalized Top-4 Dual Quaternion skin weights from rigged body to outfit"),
+        DpyCommandSpec("add_spring_bone", "dpy.add_spring_bone(node_name='', bone_name='', stiffness=0.45, damping=0.25, gravity=0.3)", CAT_CHARACTERS, "Attaches deterministic 60 FPS spring/jiggle secondary physics to a bone or hair/cape attachment"),
+        DpyCommandSpec("set_facial_expression", "dpy.set_facial_expression(node_name='', preset='SMILE', weight=1.0, auto_blink=True)", CAT_CHARACTERS, "Applies facial expression preset (NEUTRAL, SMILE, ANGRY, SURPRISED, BLINK, WINK) with automatic natural eye blink preserving Lip-Sync"),
+        DpyCommandSpec("set_color_grading", "dpy.set_color_grading(preset='NEUTRAL', exposure=0.0, contrast=1.0, saturation=1.0, temperature=0.0)", CAT_STUDIO_PRO, "Sets built-in Pro Color Grading (NEUTRAL, ANIME_VIBRANT, SUNSET_NEON, WARM_CINEMA, NOIR) for viewport & MP4 export (auto-bypassed in Green Screen)"),
+
+        // Phase 5: Unified AI Telemetry, Vault Spawning & Modular 3D Modeling (9 new; 161 -> 170)
+        DpyCommandSpec("get_scene_summary", "dpy.get_scene_summary()", CAT_STAGE, "Logs a compact live A-to-Z summary of current scene nodes, timeline, map bounds, and vault assets"),
+        DpyCommandSpec("spawn_vault_asset", "dpy.spawn_vault_asset(asset_name='', node_name='', x=0.0, y=0.0, z=0.0, scale=1.0)", CAT_STAGE, "Spawns an asset from the local Asset Vault by name at (x, y, z) with uniform scale"),
+        DpyCommandSpec("add_camera_shot", "dpy.add_camera_shot(start_frame=0, end_frame=60, cam_x=0.0, cam_y=2.0, cam_z=6.0, target_x=0.0, target_y=1.0, target_z=0.0, fov=45.0)", CAT_CAMERA, "Creates an aimed shot camera looking at target and schedules its timeline cut marker at start_frame"),
+        DpyCommandSpec("add_loft_limb", "dpy.add_loft_limb(name='Loft_Limb', rings_csv='0.0,0.12,0.10;0.5,0.08,0.07', segments=12, mirror_x=False, smooth=True, color='#E0AC69')", CAT_PRIMITIVES, "Lofts an organic cross-section mesh from semicolon-separated 'y,rx,rz' rings with optional X-mirroring and smooth normals"),
+        DpyCommandSpec("mirror_part", "dpy.mirror_part(source_name='', new_name='', axis='X')", CAT_PRIMITIVES, "Clones a modular 3D part mirrored across X/Y/Z with reversed triangle winding for outward unit normals"),
+        DpyCommandSpec("add_limb_between", "dpy.add_limb_between(name='Limb', x1=0.0, y1=0.0, z1=0.0, x2=0.0, y2=0.5, z2=0.0, r1=0.08, r2=0.06, color='#E0AC69')", CAT_PRIMITIVES, "Builds a tapered capsule/limb mesh connecting exact 3D points (x1,y1,z1) -> (x2,y2,z2) with zero floating gaps"),
+        DpyCommandSpec("get_bounds", "dpy.get_bounds(name='')", CAT_TRANSFORMS, "Logs world-space AABB min/max/size/center of any named node in meters"),
+        DpyCommandSpec("verify_assembly", "dpy.verify_assembly(prefix='')", CAT_PRIMITIVES, "Audits all modular parts matching prefix for >8cm floating gaps or degenerate zero-size geometry"),
+        DpyCommandSpec("animate_assembly", "dpy.animate_assembly(prefix='', start_frame=0, end_frame=90, explode_dist=2.5)", CAT_TRANSFORMS, "Generates smooth exploded-view -> reassembly keyframes for all modular parts matching prefix")
     )
 
     val allOps: Set<String> by lazy { allCommands.map { it.op }.toSet() }
 
     /**
-     * Dynamically constructs an always-up-to-date AI Director system prompt for Gemini/ChatGPT
+     * Dynamically constructs an always-up-to-date AI Director system prompt for external AI assistants
      * from [allCommands], live app enums, and the live [FullBodyAnimationCatalog].
      */
     fun buildDynamicAiStoryPrompt(): String {
@@ -585,6 +626,7 @@ object DpyApiRegistry {
         sb.appendLine("3. In any Python helper function you define, NEVER use `[]` or `{}` as default parameters — use `None` instead.")
         sb.appendLine("4. Output ONLY clean, runnable Python code using `import dpy` (no markdown prose outside code).")
         sb.appendLine("5. ALWAYS pass explicit keyword arguments for positions and sizes (e.g., dpy.add_house(name='Hut', x=-5.0, z=-4.0)) — NEVER rely on positional numbers for x/y/z because width/depth/height precede x/y/z on many generators.")
+        sb.appendLine("6. Pythonic Object Handle: `obj = dpy.get('Hero')` or `obj = dpy.active()` supports `obj.location = (x,y,z)`, `obj.rotation = (rx,ry,rz)`, `obj.scale = 2.0` (scalar or tuple), and `obj.keyframe(frame)`.")
         sb.appendLine()
         sb.appendLine("3D SPATIAL & NO-OVERLAP DIRECTOR RULES:")
         sb.appendLine("- Coordinate system: Y = 0 is ground; -Z (z = -7..-3) is background; z = -1..+1 is hero stage; +Z (z = +4..+9) is camera side; +X right, -X left; average character height is ~1.7m.")
@@ -611,6 +653,10 @@ object DpyApiRegistry {
         sb.appendLine("- Weapon kinds: ${WeaponKind.entries.joinToString(", ") { it.name }} | Emotion icons: ${EmotionIconKind.entries.joinToString(", ") { it.name }}")
         sb.appendLine("- Aspect ratios: ${AspectRatioPreset.entries.joinToString(", ") { it.shortLabel }} | Light masks: ALL, SCENE, SKY_BACKDROP | Pivot modes: CENTER, BOTTOM_CENTER, CUSTOM")
         sb.appendLine("- Auto-Rig species templates: ${AutoRigTemplate.entries.joinToString(", ") { it.name }} (use auto_rig_mesh, list_bones, pose_bone, reset_pose, attach_to_bone, animate_bone_wave, animate_wing_flap, animate_quadruped_walk)")
+        sb.appendLine("- Surface Foliage scatter modes: ${SurfaceScatterMode.entries.joinToString(", ") { it.name }} (use add_water_lake, scatter_on_mesh, add_hanging_vines, set_real_height, set_cinematic_vignette)")
+        sb.appendLine("- Locomotion styles (10): ${LocomotionStyle.entries.joinToString(", ") { it.name }} | Interactions: ${InteractionAction.entries.joinToString(", ") { it.name }} | Duel styles: ${DuelStyle.entries.joinToString(", ") { it.name }} (use set_locomotion_style, walk_to_target, interact_with_object, choreograph_duel, choreograph_crowd_surround)")
+        sb.appendLine("- Stylized Anime & Character Pro: Hair presets: ${HairPreset.entries.joinToString(", ") { it.name }} | Facial presets: ${FacialExpressionPreset.entries.joinToString(", ") { it.name }} | Color Grading presets: ${ColorGradingPreset.entries.joinToString(", ") { it.name }} | Sculpt brushes: ${SculptBrush.entries.joinToString(", ") { it.name }} (use set_toon_shader, create_hair_strand, fit_and_transfer_weights, add_spring_bone, set_facial_expression, set_color_grading)")
+        sb.appendLine("- Modular 3D Modeling & Telemetry: get_scene_summary, spawn_vault_asset, add_camera_shot, add_loft_limb, mirror_part, add_limb_between, get_bounds, verify_assembly, animate_assembly")
 
         val featuredIds = listOf(
             "fb_namaskar", "fb_gods_ashirwaad", "fb_walk", "fb_run",

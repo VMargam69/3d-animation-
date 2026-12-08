@@ -12,6 +12,7 @@ import com.example.engine.model.AmbientParticleSystem
 import com.example.engine.model.BackdropPreset
 import com.example.engine.model.CameraPreset
 import com.example.engine.model.ChromaKeyMode
+import com.example.engine.model.ColorGradingConfig
 import com.example.engine.model.CullMode
 import com.example.engine.model.EditSubMode
 import com.example.engine.model.EditorMode
@@ -150,6 +151,15 @@ private class InstancedMeshUniforms(program: Int) {
     val uHeightFogHeight = GLES30.glGetUniformLocation(program, "uHeightFogHeight")
     val uHeightFogColor = GLES30.glGetUniformLocation(program, "uHeightFogColor")
     val uBloomIntensity = GLES30.glGetUniformLocation(program, "uBloomIntensity")
+    val uToonSteps = GLES30.glGetUniformLocation(program, "uToonSteps")
+    val uToonOutlineWidth = GLES30.glGetUniformLocation(program, "uToonOutlineWidth")
+    val uToonRimStrength = GLES30.glGetUniformLocation(program, "uToonRimStrength")
+    val uToonSmoothFace = GLES30.glGetUniformLocation(program, "uToonSmoothFace")
+    val uGradeEnabled = GLES30.glGetUniformLocation(program, "uGradeEnabled")
+    val uGradeExposure = GLES30.glGetUniformLocation(program, "uGradeExposure")
+    val uGradeContrast = GLES30.glGetUniformLocation(program, "uGradeContrast")
+    val uGradeSaturation = GLES30.glGetUniformLocation(program, "uGradeSaturation")
+    val uGradeTemperature = GLES30.glGetUniformLocation(program, "uGradeTemperature")
     val uLightCount = GLES30.glGetUniformLocation(program, "uLightCount")
     val uLightPos = GLES30.glGetUniformLocation(program, "uLightPos")
     val uLightDir = GLES30.glGetUniformLocation(program, "uLightDir")
@@ -309,6 +319,8 @@ class GlSceneRenderer : GLSurfaceView.Renderer {
     private var instancedMeshProgram = 0
     private var lineProgram = 0
     private var lightBeamProgram = 0
+    private var waterLakeProgram = 0
+    private var vignetteOverlayProgram = 0
     private var postClarityProgram = 0
     private var viewportW = 1
     private var viewportH = 1
@@ -520,6 +532,15 @@ class GlSceneRenderer : GLSurfaceView.Renderer {
     private var uHeightFogHeight = -1
     private var uHeightFogColor = -1
     private var uBloomIntensity = -1
+    private var uToonSteps = -1
+    private var uToonOutlineWidth = -1
+    private var uToonRimStrength = -1
+    private var uToonSmoothFace = -1
+    private var uGradeEnabled = -1
+    private var uGradeExposure = -1
+    private var uGradeContrast = -1
+    private var uGradeSaturation = -1
+    private var uGradeTemperature = -1
     private var uUseSkinning = -1
     private var uBoneMatrices = -1
     private var uLightCount = -1
@@ -558,6 +579,36 @@ class GlSceneRenderer : GLSurfaceView.Renderer {
     private var uPostCinemaTone = -1
     private var uPostGreenScreen = -1
     private var uPostBloomIntensity = -1
+    private var uPostVignetteStrength = -1
+    private var uPostGradeExposure = -1
+    private var uPostGradeContrast = -1
+    private var uPostGradeSaturation = -1
+    private var uPostGradeTemperature = -1
+    private var activeViewportGradeEnabled = false
+    private var activeEffectiveColorGrading = ColorGradingConfig()
+
+    // Cached uniform locations for vignetteOverlayProgram (live viewport cinematic vignette)
+    private var uVigOverlayStrength = -1
+
+    // Cached uniform locations for waterLakeProgram (Phase 4B procedural animated water lake)
+    private var uWaterModel = -1
+    private var uWaterView = -1
+    private var uWaterProj = -1
+    private var uWaterTime = -1
+    private var uWaterWaveSpeed = -1
+    private var uWaterWaveHeight = -1
+    private var uWaterCameraPos = -1
+    private var uWaterDeepColor = -1
+    private var uWaterShallowColor = -1
+    private var uWaterSkyZenith = -1
+    private var uWaterSkyHorizon = -1
+    private var uWaterSunColor = -1
+    private var uWaterSunDir = -1
+    private var uWaterFogEnabled = -1
+    private var uWaterFogColor = -1
+    private var uWaterFogDistance = -1
+    private var uWaterFogOpacity = -1
+    private var uWaterSelected = -1
 
     // Shared pure-Kotlin 3D viewport picker (gizmo axes, IK handles, bones, objects)
     private val picker = SceneViewportPicker()
@@ -623,6 +674,7 @@ class GlSceneRenderer : GLSurfaceView.Renderer {
     private val tempNormalMat = FloatArray(9)
     private val opaqueDraws = ArrayList<MeshDrawEntry>(32)
     private val transparentDraws = ArrayList<MeshDrawEntry>(8)
+    private val waterDraws = ArrayList<MeshDrawEntry>(4)
     private val lightBeamDraws = ArrayList<MeshDrawEntry>(4)
     private val particleDraws = ArrayList<Pair<SceneNode, EvaluatedNodeState>>(4)
     private val particleLocalMatrices = FloatArray(AmbientParticleSystem.MAX_AMBIENT_PARTICLES * 16)
@@ -661,6 +713,14 @@ class GlSceneRenderer : GLSurfaceView.Renderer {
         lightBeamProgram = ShaderLibrary.compileProgram(
             ShaderLibrary.LIGHT_BEAM_VERTEX_SHADER,
             ShaderLibrary.LIGHT_BEAM_FRAGMENT_SHADER
+        )
+        waterLakeProgram = ShaderLibrary.compileProgram(
+            ShaderLibrary.WATER_LAKE_VERTEX_SHADER,
+            ShaderLibrary.WATER_LAKE_FRAGMENT_SHADER
+        )
+        vignetteOverlayProgram = ShaderLibrary.compileProgram(
+            ShaderLibrary.POST_CLARITY_VERTEX_SHADER,
+            ShaderLibrary.VIGNETTE_OVERLAY_FRAGMENT_SHADER
         )
         if (exportHighQuality) {
             postClarityProgram = ShaderLibrary.compileProgram(
@@ -792,6 +852,15 @@ class GlSceneRenderer : GLSurfaceView.Renderer {
         uHeightFogHeight = GLES30.glGetUniformLocation(meshProgram, "uHeightFogHeight")
         uHeightFogColor = GLES30.glGetUniformLocation(meshProgram, "uHeightFogColor")
         uBloomIntensity = GLES30.glGetUniformLocation(meshProgram, "uBloomIntensity")
+        uToonSteps = GLES30.glGetUniformLocation(meshProgram, "uToonSteps")
+        uToonOutlineWidth = GLES30.glGetUniformLocation(meshProgram, "uToonOutlineWidth")
+        uToonRimStrength = GLES30.glGetUniformLocation(meshProgram, "uToonRimStrength")
+        uToonSmoothFace = GLES30.glGetUniformLocation(meshProgram, "uToonSmoothFace")
+        uGradeEnabled = GLES30.glGetUniformLocation(meshProgram, "uGradeEnabled")
+        uGradeExposure = GLES30.glGetUniformLocation(meshProgram, "uGradeExposure")
+        uGradeContrast = GLES30.glGetUniformLocation(meshProgram, "uGradeContrast")
+        uGradeSaturation = GLES30.glGetUniformLocation(meshProgram, "uGradeSaturation")
+        uGradeTemperature = GLES30.glGetUniformLocation(meshProgram, "uGradeTemperature")
         uUseSkinning = GLES30.glGetUniformLocation(meshProgram, "uUseSkinning")
         uBoneMatrices = GLES30.glGetUniformLocation(meshProgram, "uBoneMatrices")
         uLightCount = GLES30.glGetUniformLocation(meshProgram, "uLightCount")
@@ -828,6 +897,34 @@ class GlSceneRenderer : GLSurfaceView.Renderer {
             uPostCinemaTone = GLES30.glGetUniformLocation(postClarityProgram, "uCinemaTone")
             uPostGreenScreen = GLES30.glGetUniformLocation(postClarityProgram, "uGreenScreen")
             uPostBloomIntensity = GLES30.glGetUniformLocation(postClarityProgram, "uBloomIntensity")
+            uPostVignetteStrength = GLES30.glGetUniformLocation(postClarityProgram, "uVignetteStrength")
+            uPostGradeExposure = GLES30.glGetUniformLocation(postClarityProgram, "uGradeExposure")
+            uPostGradeContrast = GLES30.glGetUniformLocation(postClarityProgram, "uGradeContrast")
+            uPostGradeSaturation = GLES30.glGetUniformLocation(postClarityProgram, "uGradeSaturation")
+            uPostGradeTemperature = GLES30.glGetUniformLocation(postClarityProgram, "uGradeTemperature")
+        }
+        if (vignetteOverlayProgram != 0) {
+            uVigOverlayStrength = GLES30.glGetUniformLocation(vignetteOverlayProgram, "uVignetteStrength")
+        }
+        if (waterLakeProgram != 0) {
+            uWaterModel = GLES30.glGetUniformLocation(waterLakeProgram, "uModel")
+            uWaterView = GLES30.glGetUniformLocation(waterLakeProgram, "uView")
+            uWaterProj = GLES30.glGetUniformLocation(waterLakeProgram, "uProjection")
+            uWaterTime = GLES30.glGetUniformLocation(waterLakeProgram, "uTimeSeconds")
+            uWaterWaveSpeed = GLES30.glGetUniformLocation(waterLakeProgram, "uWaveSpeed")
+            uWaterWaveHeight = GLES30.glGetUniformLocation(waterLakeProgram, "uWaveHeight")
+            uWaterCameraPos = GLES30.glGetUniformLocation(waterLakeProgram, "uCameraPos")
+            uWaterDeepColor = GLES30.glGetUniformLocation(waterLakeProgram, "uDeepColor")
+            uWaterShallowColor = GLES30.glGetUniformLocation(waterLakeProgram, "uShallowColor")
+            uWaterSkyZenith = GLES30.glGetUniformLocation(waterLakeProgram, "uSkyZenithColor")
+            uWaterSkyHorizon = GLES30.glGetUniformLocation(waterLakeProgram, "uSkyHorizonColor")
+            uWaterSunColor = GLES30.glGetUniformLocation(waterLakeProgram, "uSunColor")
+            uWaterSunDir = GLES30.glGetUniformLocation(waterLakeProgram, "uSunDir")
+            uWaterFogEnabled = GLES30.glGetUniformLocation(waterLakeProgram, "uFogEnabled")
+            uWaterFogColor = GLES30.glGetUniformLocation(waterLakeProgram, "uFogColor")
+            uWaterFogDistance = GLES30.glGetUniformLocation(waterLakeProgram, "uFogDistance")
+            uWaterFogOpacity = GLES30.glGetUniformLocation(waterLakeProgram, "uFogOpacity")
+            uWaterSelected = GLES30.glGetUniformLocation(waterLakeProgram, "uSelected")
         }
 
         // Bind every PBR & shadow sampler uniform upfront to its own dedicated texture unit (0..5)
@@ -1055,7 +1152,9 @@ class GlSceneRenderer : GLSurfaceView.Renderer {
         outWidth: Int,
         outHeight: Int,
         greenScreenEnabled: Boolean,
-        bloomIntensity: Float
+        bloomIntensity: Float,
+        vignetteStrength: Float,
+        colorGrading: ColorGradingConfig = ColorGradingConfig()
     ) {
         if (exportUseMsaa) {
             GLES30.glBindFramebuffer(GLES30.GL_READ_FRAMEBUFFER, exportMsaaFbo)
@@ -1076,6 +1175,7 @@ class GlSceneRenderer : GLSurfaceView.Renderer {
         GLES30.glDepthMask(false)
 
         val scaleRatio = (exportRenderW.toFloat() / outWidth.coerceAtLeast(1).toFloat()).coerceIn(1.0f, 2.5f)
+        val effGrade = colorGrading.effective(greenScreenEnabled)
         GLES30.glUseProgram(postClarityProgram)
         GLES30.glActiveTexture(GLES30.GL_TEXTURE0)
         GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, exportResolveTex)
@@ -1088,6 +1188,11 @@ class GlSceneRenderer : GLSurfaceView.Renderer {
         GLES30.glUniform1i(uPostCinemaTone, if (exportCinemaTone && !greenScreenEnabled) 1 else 0)
         GLES30.glUniform1i(uPostGreenScreen, if (greenScreenEnabled) 1 else 0)
         GLES30.glUniform1f(uPostBloomIntensity, if (greenScreenEnabled) 0f else bloomIntensity.coerceIn(0f, 1f))
+        GLES30.glUniform1f(uPostVignetteStrength, if (greenScreenEnabled) 0f else vignetteStrength.coerceIn(0f, 1f))
+        GLES30.glUniform1f(uPostGradeExposure, effGrade.exposure)
+        GLES30.glUniform1f(uPostGradeContrast, effGrade.contrast)
+        GLES30.glUniform1f(uPostGradeSaturation, effGrade.saturation)
+        GLES30.glUniform1f(uPostGradeTemperature, effGrade.temperature)
 
         GLES30.glBindVertexArray(skyVao)
         GLES30.glDrawArrays(GLES30.GL_TRIANGLES, 0, 3)
@@ -1120,6 +1225,9 @@ class GlSceneRenderer : GLSurfaceView.Renderer {
         if (meshProgram != 0) GLES30.glDeleteProgram(meshProgram)
         if (instancedMeshProgram != 0) GLES30.glDeleteProgram(instancedMeshProgram)
         if (lineProgram != 0) GLES30.glDeleteProgram(lineProgram)
+        if (lightBeamProgram != 0) GLES30.glDeleteProgram(lightBeamProgram)
+        if (waterLakeProgram != 0) GLES30.glDeleteProgram(waterLakeProgram)
+        if (vignetteOverlayProgram != 0) GLES30.glDeleteProgram(vignetteOverlayProgram)
         if (postClarityProgram != 0) GLES30.glDeleteProgram(postClarityProgram)
         skyVao = 0
         skyVbo = 0
@@ -1144,6 +1252,9 @@ class GlSceneRenderer : GLSurfaceView.Renderer {
         uInstShadowLightSpace = -1
         instMeshUniforms = null
         lineProgram = 0
+        lightBeamProgram = 0
+        waterLakeProgram = 0
+        vignetteOverlayProgram = 0
         postClarityProgram = 0
         initialized = false
     }
@@ -1380,9 +1491,10 @@ class GlSceneRenderer : GLSurfaceView.Renderer {
             if (d.y < 0.22f) Vec3(d.x, 0.45f, d.z).normalized() else d.normalized()
         }
 
-        // Partition visible meshes into opaque, transparent, volumetric light beams & ambient particles
+        // Partition visible meshes into opaque, transparent, animated water, volumetric light beams & ambient particles
         opaqueDraws.clear()
         transparentDraws.clear()
+        waterDraws.clear()
         lightBeamDraws.clear()
         particleDraws.clear()
         for (node in cfg.scene.nodes) {
@@ -1407,6 +1519,10 @@ class GlSceneRenderer : GLSurfaceView.Renderer {
             val wz = state.worldMatrix[14] - camPos.z
             val distSq = wx * wx + wy * wy + wz * wz
             val entry = MeshDrawEntry(node, state, mesh, distSq)
+            if (node.isWaterSurface) {
+                waterDraws.add(entry)
+                continue
+            }
             val hasChroma = node.nodeType == NodeType.MEDIA_PLANE &&
                 (node.mediaPlane?.chromaKeyMode ?: ChromaKeyMode.NONE) != ChromaKeyMode.NONE
             if (node.material.opacity < 0.995f || hasChroma) {
@@ -1417,6 +1533,9 @@ class GlSceneRenderer : GLSurfaceView.Renderer {
         }
         if (transparentDraws.size > 1) {
             transparentDraws.sortByDescending { it.distSq }
+        }
+        if (waterDraws.size > 1) {
+            waterDraws.sortByDescending { it.distSq }
         }
         if (lightBeamDraws.size > 1) {
             lightBeamDraws.sortByDescending { it.distSq }
@@ -1550,7 +1669,16 @@ class GlSceneRenderer : GLSurfaceView.Renderer {
             litSky.heightFogColorLinear[1],
             litSky.heightFogColorLinear[2]
         )
-        GLES30.glUniform1f(uBloomIntensity, litSky.bloomIntensity)
+        val effBloom = effectiveSky.effectiveBloomIntensity()
+        val effGrade = effectiveSky.effectiveColorGrading()
+        activeEffectiveColorGrading = effGrade
+        activeViewportGradeEnabled = !useExportPostPipeline && !effectiveSky.greenScreenEnabled && !effGrade.isNeutral()
+        GLES30.glUniform1f(uBloomIntensity, if (effectiveSky.greenScreenEnabled) 0f else maxOf(litSky.bloomIntensity, effBloom))
+        GLES30.glUniform1i(uGradeEnabled, if (activeViewportGradeEnabled) 1 else 0)
+        GLES30.glUniform1f(uGradeExposure, effGrade.exposure)
+        GLES30.glUniform1f(uGradeContrast, effGrade.contrast)
+        GLES30.glUniform1f(uGradeSaturation, effGrade.saturation)
+        GLES30.glUniform1f(uGradeTemperature, effGrade.temperature)
         GLES30.glUniform1f(uExposure, litSky.exposure)
         val iblScale = (effectiveSky.iblIntensity / 26_000f).coerceIn(0.45f, 2.0f)
         val zenithLin = SkyEnvironmentManager.hexToLinearRgb(effectiveSky.preset.backdrop.zenithHex)
@@ -1889,6 +2017,33 @@ class GlSceneRenderer : GLSurfaceView.Renderer {
             GLES30.glUseProgram(meshProgram)
         }
 
+        // 3b-water. Phase 4B 60 FPS Procedural Animated Water Lakes (dual-octave Gerstner ripples + Fresnel reflection + sun sparkle)
+        if (waterDraws.isNotEmpty() && shadingInt != 2 && waterLakeProgram != 0) {
+            drawWaterLakePass(
+                camPos = camPos,
+                timeSec = clothTimeSec,
+                litSky = litSky,
+                sunDir = effectiveShadowDir,
+                selectedNodeId = if (forExport) null else cfg.selectedNodeId
+            )
+            GLES30.glUseProgram(meshProgram)
+        } else if (waterDraws.isNotEmpty() && shadingInt == 2) {
+            for (entry in waterDraws) {
+                drawMeshWireframeOverlay(
+                    mesh = entry.mesh,
+                    worldMatrix = entry.state.worldMatrix,
+                    skeleton = null,
+                    bonePose = emptyMap(),
+                    viewProj = tempViewProj,
+                    isEditMode = false,
+                    editSubMode = cfg.editSubMode,
+                    selectedElementIndex = -1,
+                    useDualQuaternion = false
+                )
+            }
+            GLES30.glUseProgram(meshProgram)
+        }
+
         // 3b-beams. 60 FPS Fresnel-Faded Additive Volumetric God-Ray Light Beams
         // Strictly skipped when Green Screen mode is enabled to preserve pure #00FF00 chroma-key background.
         if (lightBeamDraws.isNotEmpty() && !effectiveSky.greenScreenEnabled && shadingInt != 2 && lightBeamProgram != 0) {
@@ -1932,7 +2087,12 @@ class GlSceneRenderer : GLSurfaceView.Renderer {
             }
         }
 
+        val effectiveVignette = effectiveSky.effectiveVignetteStrength()
         if (!forExport) {
+            // Phase 4B: Live Viewport Cinematic Vignette (bypassed strictly in #00FF00 Green Screen mode, drawn beneath HUD/gizmos)
+            if (effectiveVignette > 0.004f && vignetteOverlayProgram != 0) {
+                drawVignetteOverlayPass(effectiveVignette)
+            }
             // 4. Light & Camera Viewport Markers
             gizmoOverlayRenderer.drawHelpersForLightsAndCameras(cfg.scene, evaluated, cfg.selectedNodeId, tempViewProj)
 
@@ -2002,8 +2162,17 @@ class GlSceneRenderer : GLSurfaceView.Renderer {
             emitGizmoLabelsIfChanged(cfg, nextLabels)
             GLES30.glEnable(GLES30.GL_DEPTH_TEST)
         } else if (useExportPostPipeline) {
-            // Pass 2 (Export Only): Resolve 4x MSAA -> Supersample Texture -> Soft Bloom + CAS Clarity + ACES Cinema + IGN Dither
-            resolveAndApplyClarityPostPass(safeW, safeH, effectiveSky.greenScreenEnabled, litSky.bloomIntensity)
+            // Pass 2 (Export Only): Resolve 4x MSAA -> Supersample Texture -> Soft Bloom + CAS Clarity + ACES Cinema + Color Grading + Vignette + IGN Dither
+            resolveAndApplyClarityPostPass(
+                outWidth = safeW,
+                outHeight = safeH,
+                greenScreenEnabled = effectiveSky.greenScreenEnabled,
+                bloomIntensity = if (effectiveSky.greenScreenEnabled) 0f else maxOf(litSky.bloomIntensity, effectiveSky.effectiveBloomIntensity()),
+                vignetteStrength = effectiveVignette,
+                colorGrading = effectiveSky.colorGrading
+            )
+        } else if (effectiveVignette > 0.004f && vignetteOverlayProgram != 0) {
+            drawVignetteOverlayPass(effectiveVignette)
         }
     }
 
@@ -2854,6 +3023,10 @@ class GlSceneRenderer : GLSurfaceView.Renderer {
         GLES30.glUniform1f(uOpacity, material.opacity.coerceIn(0f, 1f))
         GLES30.glUniform1f(uSubsurface, material.subsurface.coerceIn(0f, 1f))
         GLES30.glUniform1f(uWetness, material.wetness.coerceIn(0f, 1f))
+        GLES30.glUniform1i(uToonSteps, material.toonSteps.coerceIn(2, 4))
+        GLES30.glUniform1f(uToonOutlineWidth, material.toonOutlineWidth.coerceIn(0f, 0.08f))
+        GLES30.glUniform1f(uToonRimStrength, material.toonRimStrength.coerceIn(0f, 1.5f))
+        GLES30.glUniform1i(uToonSmoothFace, if (material.smoothFaceNormals) 1 else 0)
         GLES30.glUniform1i(uObjectLightMask, objectLightMask)
         GLES30.glUniform3f(
             uEmissionColor,
@@ -3293,6 +3466,91 @@ class GlSceneRenderer : GLSurfaceView.Renderer {
         GLES30.glDepthMask(true)
     }
 
+    private fun drawWaterLakePass(
+        camPos: Vec3,
+        timeSec: Float,
+        litSky: EvaluatedSkyLighting,
+        sunDir: Vec3,
+        selectedNodeId: String?
+    ) {
+        GLES30.glUseProgram(waterLakeProgram)
+        GLES30.glUniformMatrix4fv(uWaterView, 1, false, tempViewMat, 0)
+        GLES30.glUniformMatrix4fv(uWaterProj, 1, false, tempProjMat, 0)
+        GLES30.glUniform1f(uWaterTime, timeSec)
+        GLES30.glUniform3f(uWaterCameraPos, camPos.x, camPos.y, camPos.z)
+        val zenHex = litSky.preset.backdrop.zenithHex
+        val horHex = litSky.preset.backdrop.horizonHex
+        GLES30.glUniform3f(
+            uWaterSkyZenith,
+            ((zenHex shr 16) and 0xFF) / 255f,
+            ((zenHex shr 8) and 0xFF) / 255f,
+            (zenHex and 0xFF) / 255f
+        )
+        GLES30.glUniform3f(
+            uWaterSkyHorizon,
+            ((horHex shr 16) and 0xFF) / 255f,
+            ((horHex shr 8) and 0xFF) / 255f,
+            (horHex and 0xFF) / 255f
+        )
+        GLES30.glUniform3f(uWaterSunColor, litSky.sunColorLinear[0], litSky.sunColorLinear[1], litSky.sunColorLinear[2])
+        GLES30.glUniform3f(uWaterSunDir, sunDir.x, sunDir.y, sunDir.z)
+        GLES30.glUniform1i(uWaterFogEnabled, if (litSky.fogEnabled) 1 else 0)
+        GLES30.glUniform3f(uWaterFogColor, litSky.fogColorLinear[0], litSky.fogColorLinear[1], litSky.fogColorLinear[2])
+        GLES30.glUniform1f(uWaterFogDistance, litSky.fogDistance)
+        GLES30.glUniform1f(uWaterFogOpacity, litSky.fogOpacity)
+
+        GLES30.glEnable(GLES30.GL_DEPTH_TEST)
+        GLES30.glDepthMask(false)
+        GLES30.glDisable(GLES30.GL_CULL_FACE)
+        GLES30.glEnable(GLES30.GL_BLEND)
+        GLES30.glBlendFunc(GLES30.GL_SRC_ALPHA, GLES30.GL_ONE_MINUS_SRC_ALPHA)
+
+        for (i in 0 until waterDraws.size) {
+            val entry = waterDraws[i]
+            val node = entry.node
+            val gpuMesh = getOrUploadGpuMesh(node.sharedMeshId ?: node.id, entry.mesh)
+            GLES30.glUniformMatrix4fv(uWaterModel, 1, false, entry.state.worldMatrix, 0)
+            GLES30.glUniform1f(uWaterWaveSpeed, node.waterWaveSpeed.coerceIn(0f, 6f))
+            GLES30.glUniform1f(uWaterWaveHeight, node.waterWaveHeight.coerceIn(0f, 0.5f))
+
+            val deep = node.waterDeepColor
+            val shallow = node.waterShallowColor
+            GLES30.glUniform3f(
+                uWaterDeepColor,
+                ((deep shr 16) and 0xFF) / 255f,
+                ((deep shr 8) and 0xFF) / 255f,
+                (deep and 0xFF) / 255f
+            )
+            GLES30.glUniform3f(
+                uWaterShallowColor,
+                ((shallow shr 16) and 0xFF) / 255f,
+                ((shallow shr 8) and 0xFF) / 255f,
+                (shallow and 0xFF) / 255f
+            )
+            GLES30.glUniform1i(uWaterSelected, if (selectedNodeId != null && node.id == selectedNodeId) 1 else 0)
+
+            GLES30.glBindVertexArray(gpuMesh.vaoId)
+            GLES30.glDrawElements(GLES30.GL_TRIANGLES, gpuMesh.indexCount, GLES30.GL_UNSIGNED_INT, 0)
+        }
+        GLES30.glBindVertexArray(0)
+        GLES30.glDepthMask(true)
+    }
+
+    private fun drawVignetteOverlayPass(strength: Float) {
+        GLES30.glDisable(GLES30.GL_DEPTH_TEST)
+        GLES30.glDepthMask(false)
+        GLES30.glDisable(GLES30.GL_CULL_FACE)
+        GLES30.glEnable(GLES30.GL_BLEND)
+        GLES30.glBlendFunc(GLES30.GL_SRC_ALPHA, GLES30.GL_ONE_MINUS_SRC_ALPHA)
+        GLES30.glUseProgram(vignetteOverlayProgram)
+        GLES30.glUniform1f(uVigOverlayStrength, strength.coerceIn(0f, 1f))
+        GLES30.glBindVertexArray(skyVao)
+        GLES30.glDrawArrays(GLES30.GL_TRIANGLES, 0, 3)
+        GLES30.glBindVertexArray(0)
+        GLES30.glDepthMask(true)
+        GLES30.glEnable(GLES30.GL_DEPTH_TEST)
+    }
+
     private fun uploadInstancedSceneUniforms(
         u: InstancedMeshUniforms,
         camPos: Vec3,
@@ -3341,6 +3599,11 @@ class GlSceneRenderer : GLSurfaceView.Renderer {
             litSky.heightFogColorLinear[2]
         )
         GLES30.glUniform1f(u.uBloomIntensity, litSky.bloomIntensity)
+        GLES30.glUniform1i(u.uGradeEnabled, if (activeViewportGradeEnabled) 1 else 0)
+        GLES30.glUniform1f(u.uGradeExposure, activeEffectiveColorGrading.exposure)
+        GLES30.glUniform1f(u.uGradeContrast, activeEffectiveColorGrading.contrast)
+        GLES30.glUniform1f(u.uGradeSaturation, activeEffectiveColorGrading.saturation)
+        GLES30.glUniform1f(u.uGradeTemperature, activeEffectiveColorGrading.temperature)
         GLES30.glUniform1f(u.uExposure, litSky.exposure)
         GLES30.glUniform3f(u.uSkyZenithLinear, skyZenithR, skyZenithG, skyZenithB)
         GLES30.glUniform3f(u.uSkyGroundLinear, skyGroundR, skyGroundG, skyGroundB)
@@ -3384,6 +3647,10 @@ class GlSceneRenderer : GLSurfaceView.Renderer {
         GLES30.glUniform1f(u.uOpacity, material.opacity.coerceIn(0f, 1f))
         GLES30.glUniform1f(u.uSubsurface, material.subsurface.coerceIn(0f, 1f))
         GLES30.glUniform1f(u.uWetness, material.wetness.coerceIn(0f, 1f))
+        GLES30.glUniform1i(u.uToonSteps, material.toonSteps.coerceIn(2, 4))
+        GLES30.glUniform1f(u.uToonOutlineWidth, material.toonOutlineWidth.coerceIn(0f, 0.08f))
+        GLES30.glUniform1f(u.uToonRimStrength, material.toonRimStrength.coerceIn(0f, 1.5f))
+        GLES30.glUniform1i(u.uToonSmoothFace, if (material.smoothFaceNormals) 1 else 0)
         GLES30.glUniform1i(u.uObjectLightMask, rep.node.lightMask)
         GLES30.glUniform3f(
             u.uEmissionColor,

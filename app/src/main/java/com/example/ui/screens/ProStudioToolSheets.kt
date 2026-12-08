@@ -66,6 +66,9 @@ import androidx.compose.runtime.setValue
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import android.content.Intent
+import androidx.compose.material.icons.automirrored.rounded.Undo
+import androidx.compose.material.icons.rounded.Archive
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
@@ -74,8 +77,11 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.engine.io.SkillPackageExportResult
+import com.example.engine.scripting.AiPromptMode
 import com.example.engine.scripting.DpyApiRegistry
 import com.example.engine.scripting.DraftRigScriptTemplates
 import com.example.engine.model.AudioTrackData
@@ -920,11 +926,40 @@ fun PythonScriptStudioSheet(
     onRunScript: (String) -> Unit,
     onClearConsole: () -> Unit,
     onShowMessage: (String) -> Unit = {},
-    selectedNode: SceneNode? = null
+    selectedNode: SceneNode? = null,
+    isExportingSkillZip: Boolean = false,
+    skillExportProgress: String? = null,
+    canUndo: Boolean = false,
+    onUndoLastScript: () -> Unit = {},
+    onCopyAiPromptMode: (AiPromptMode) -> String = { DpyApiRegistry.buildDynamicAiStoryPrompt() },
+    onExportSkillZip: (AiPromptMode, (SkillPackageExportResult) -> Unit) -> Unit = { _, _ -> }
 ) {
     var scriptCode by remember { mutableStateOf(DraftRigScriptTemplates.ALL.first().code) }
     var activeTemplateId by remember { mutableStateOf<String?>(DraftRigScriptTemplates.ALL.first().id) }
     val context = LocalContext.current
+
+    fun copyToClipboard(label: String, text: String, toast: String) {
+        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+        cm?.setPrimaryClip(ClipData.newPlainText(label, text))
+        onShowMessage(toast)
+    }
+
+    fun triggerSkillExport(mode: AiPromptMode) {
+        onExportSkillZip(mode) { res ->
+            val shareUri = res.shareUri
+            if (res.ok && shareUri != null) {
+                val sendIntent = Intent(Intent.ACTION_SEND).apply {
+                    type = "application/zip"
+                    putExtra(Intent.EXTRA_STREAM, shareUri)
+                    putExtra(Intent.EXTRA_SUBJECT, mode.zipFileName)
+                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                }
+                val chooser = Intent.createChooser(sendIntent, "Save or Share ${mode.zipFileName}")
+                runCatching { context.startActivity(chooser) }
+                    .onFailure { onShowMessage("Saved ZIP in cache: ${res.zipFile?.name ?: mode.zipFileName}") }
+            }
+        }
+    }
 
     Column(
         modifier = Modifier
@@ -950,7 +985,7 @@ fun PythonScriptStudioSheet(
                 border = BorderStroke(1.dp, HairlineBorder)
             ) {
                 Text(
-                    "Sandbox • 500 ops",
+                    "${DpyApiRegistry.allCommands.size} APIs • 500 ops",
                     style = MaterialTheme.typography.labelSmall,
                     color = StudioCyan,
                     modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
@@ -958,59 +993,177 @@ fun PythonScriptStudioSheet(
             }
         }
 
-        OutlinedButton(
-            onClick = {
-                val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-                cm?.setPrimaryClip(
-                    ClipData.newPlainText(
-                        "DraftRig AI Prompt Helper",
-                        DpyApiRegistry.buildDynamicAiStoryPrompt()
-                    )
-                )
-                onShowMessage("Copied AI Prompt Helper (${DpyApiRegistry.allCommands.size} dpy APIs) — paste into Gemini/ChatGPT!")
-            },
-            border = BorderStroke(1.dp, StudioCyan.copy(alpha = 0.55f)),
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(48.dp)
-                .testTag("python_copy_ai_prompt_button")
+        Text(
+            "Quick Copy AI Prompts (Paste into any AI Assistant)",
+            style = MaterialTheme.typography.labelMedium,
+            color = TextSecondary
+        )
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            Icon(Icons.Rounded.ContentCopy, contentDescription = "Copy AI Prompt Helper", tint = StudioCyan)
-            Spacer(Modifier.width(8.dp))
-            Text("Copy AI Prompt Helper (Gemini / ChatGPT)", color = StudioCyan)
+            OutlinedButton(
+                onClick = {
+                    val prompt = onCopyAiPromptMode(AiPromptMode.NEW_PROJECT)
+                    copyToClipboard(
+                        label = "DraftRig New Project AI Prompt",
+                        text = prompt,
+                        toast = "Copied New Project AI Prompt (${DpyApiRegistry.allCommands.size} dpy APIs)!"
+                    )
+                },
+                border = BorderStroke(1.dp, StudioCyan.copy(alpha = 0.55f)),
+                modifier = Modifier
+                    .weight(1f)
+                    .height(48.dp)
+                    .testTag("python_copy_ai_prompt_button")
+            ) {
+                Icon(Icons.Rounded.ContentCopy, contentDescription = "Copy New Project AI Prompt", tint = StudioCyan, modifier = Modifier.size(16.dp))
+                Spacer(Modifier.width(6.dp))
+                Text("New Project AI", color = StudioCyan, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+
+            OutlinedButton(
+                onClick = {
+                    val prompt = onCopyAiPromptMode(AiPromptMode.EXISTING_PROJECT)
+                    copyToClipboard(
+                        label = "DraftRig Edit Current AI Prompt",
+                        text = prompt,
+                        toast = "Copied Edit Current AI Prompt (live A-to-Z telemetry)!"
+                    )
+                },
+                border = BorderStroke(1.dp, ElectricIndigo.copy(alpha = 0.7f)),
+                modifier = Modifier
+                    .weight(1f)
+                    .height(48.dp)
+                    .testTag("python_copy_edit_prompt_button")
+            ) {
+                Icon(Icons.Rounded.AutoFixHigh, contentDescription = "Copy Edit Current AI Prompt", tint = ElectricIndigo, modifier = Modifier.size(16.dp))
+                Spacer(Modifier.width(6.dp))
+                Text("Edit Current AI", color = TextPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
         }
 
-        OutlinedButton(
-            onClick = {
-                val boneMapText = if (selectedNode != null) {
-                    AutoRigEngine.buildBoneMapForAi(selectedNode)
-                } else {
-                    "No object selected. Select a rigged character or mesh in DraftRig 3D first, then copy its bone map."
-                }
-                val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-                cm?.setPrimaryClip(
-                    ClipData.newPlainText(
-                        "DraftRig Bone Map for AI",
-                        boneMapText
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            OutlinedButton(
+                onClick = {
+                    val prompt = onCopyAiPromptMode(AiPromptMode.CHARACTER_BUILDER)
+                    copyToClipboard(
+                        label = "DraftRig Character Builder AI Prompt",
+                        text = prompt,
+                        toast = "Copied Character & Asset Builder AI Prompt!"
                     )
-                )
-                val boneCount = selectedNode?.skeleton?.bones?.size ?: 0
-                if (selectedNode != null && boneCount > 0) {
-                    onShowMessage("Copied Bone Map for '${selectedNode.name}' ($boneCount bones)!")
-                } else {
-                    onShowMessage("Copied Bone Map note — select a rigged character for full bone list")
-                }
-            },
-            border = BorderStroke(1.dp, ElectricIndigo.copy(alpha = 0.7f)),
+                },
+                border = BorderStroke(1.dp, StudioCyan.copy(alpha = 0.45f)),
+                modifier = Modifier
+                    .weight(1f)
+                    .height(48.dp)
+                    .testTag("python_copy_character_prompt_button")
+            ) {
+                Icon(Icons.Rounded.Build, contentDescription = "Copy Character Builder AI Prompt", tint = StudioCyan, modifier = Modifier.size(16.dp))
+                Spacer(Modifier.width(6.dp))
+                Text("Character AI", color = TextPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+
+            OutlinedButton(
+                onClick = {
+                    val boneMapText = if (selectedNode != null) {
+                        AutoRigEngine.buildBoneMapForAi(selectedNode)
+                    } else {
+                        "No object selected. Select a rigged character or mesh in DraftRig 3D first, then copy its bone map."
+                    }
+                    val boneCount = selectedNode?.skeleton?.bones?.size ?: 0
+                    val toast = if (selectedNode != null && boneCount > 0) {
+                        "Copied Bone Map for '${selectedNode.name}' ($boneCount bones)!"
+                    } else {
+                        "Copied Bone Map note — select a rigged character for full bone list"
+                    }
+                    copyToClipboard("DraftRig Bone Map for AI", boneMapText, toast)
+                },
+                border = BorderStroke(1.dp, ElectricIndigo.copy(alpha = 0.55f)),
+                modifier = Modifier
+                    .weight(1f)
+                    .height(48.dp)
+                    .testTag("python_copy_bone_map_button")
+            ) {
+                Icon(Icons.Rounded.AccessibilityNew, contentDescription = "Copy Bone Map for AI", tint = ElectricIndigo, modifier = Modifier.size(16.dp))
+                Spacer(Modifier.width(6.dp))
+                val boneBadge = selectedNode?.skeleton?.bones?.size?.takeIf { it > 0 }?.let { " ($it)" } ?: ""
+                Text("Bone Map$boneBadge", color = TextPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+        }
+
+        Text(
+            "Download Agent Skill (.zip) — Works in any AI",
+            style = MaterialTheme.typography.labelMedium,
+            color = TextSecondary
+        )
+
+        Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(48.dp)
-                .testTag("python_copy_bone_map_button")
+                .horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            Icon(Icons.Rounded.AccessibilityNew, contentDescription = "Copy Bone Map for AI", tint = ElectricIndigo)
-            Spacer(Modifier.width(8.dp))
-            val boneBadge = selectedNode?.skeleton?.bones?.size?.takeIf { it > 0 }?.let { " ($it bones)" } ?: ""
-            Text("Copy Bone Map for AI$boneBadge", color = TextPrimary)
+            OutlinedButton(
+                onClick = { triggerSkillExport(AiPromptMode.NEW_PROJECT) },
+                enabled = !isExportingSkillZip,
+                border = BorderStroke(1.dp, StudioCyan.copy(alpha = 0.55f)),
+                modifier = Modifier
+                    .height(48.dp)
+                    .testTag("python_export_skill_new_button")
+            ) {
+                Icon(Icons.Rounded.Archive, contentDescription = "Export New Project Skill ZIP", tint = StudioCyan, modifier = Modifier.size(16.dp))
+                Spacer(Modifier.width(6.dp))
+                Text("New Skill .zip", color = StudioCyan, maxLines = 1)
+            }
+
+            OutlinedButton(
+                onClick = { triggerSkillExport(AiPromptMode.EXISTING_PROJECT) },
+                enabled = !isExportingSkillZip,
+                border = BorderStroke(1.dp, ElectricIndigo.copy(alpha = 0.7f)),
+                modifier = Modifier
+                    .height(48.dp)
+                    .testTag("python_export_skill_edit_button")
+            ) {
+                Icon(Icons.Rounded.Archive, contentDescription = "Export Edit Current Skill ZIP", tint = ElectricIndigo, modifier = Modifier.size(16.dp))
+                Spacer(Modifier.width(6.dp))
+                Text("Edit Skill .zip", color = TextPrimary, maxLines = 1)
+            }
+
+            OutlinedButton(
+                onClick = { triggerSkillExport(AiPromptMode.CHARACTER_BUILDER) },
+                enabled = !isExportingSkillZip,
+                border = BorderStroke(1.dp, StudioCyan.copy(alpha = 0.45f)),
+                modifier = Modifier
+                    .height(48.dp)
+                    .testTag("python_export_skill_char_button")
+            ) {
+                Icon(Icons.Rounded.Archive, contentDescription = "Export Character Skill ZIP", tint = StudioCyan, modifier = Modifier.size(16.dp))
+                Spacer(Modifier.width(6.dp))
+                Text("Character Skill .zip", color = TextPrimary, maxLines = 1)
+            }
+        }
+
+        if (isExportingSkillZip && skillExportProgress != null) {
+            Surface(
+                shape = RoundedCornerShape(8.dp),
+                color = SurfaceElevated,
+                border = BorderStroke(1.dp, StudioCyan.copy(alpha = 0.4f)),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("python_skill_export_progress")
+            ) {
+                Text(
+                    text = skillExportProgress,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = StudioCyan,
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)
+                )
+            }
         }
 
         Text(
@@ -1084,6 +1237,18 @@ fun PythonScriptStudioSheet(
                 Icon(Icons.Rounded.PlayArrow, contentDescription = null)
                 Spacer(Modifier.width(6.dp))
                 Text(if (isRunning) "Running..." else "Run Script")
+            }
+            OutlinedButton(
+                onClick = onUndoLastScript,
+                enabled = !isRunning && canUndo,
+                border = BorderStroke(1.dp, StudioCyan.copy(alpha = 0.5f)),
+                modifier = Modifier
+                    .height(48.dp)
+                    .testTag("python_undo_script_button")
+            ) {
+                Icon(Icons.AutoMirrored.Rounded.Undo, contentDescription = "Undo Last Script", tint = StudioCyan, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(4.dp))
+                Text("Undo", color = TextPrimary)
             }
             OutlinedButton(
                 onClick = {

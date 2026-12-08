@@ -883,6 +883,15 @@ uniform float uHeightFogDensity; // 0..1 vertical height mist density
 uniform float uHeightFogHeight;  // Vertical mist falloff height in meters
 uniform vec3 uHeightFogColor;    // Linear RGB height mist tint
 uniform float uBloomIntensity;   // 0..1 soft highlight & emissive bloom boost (0 = zero overhead)
+uniform int uToonSteps;          // 2, 3, or 4 quantized cel-shading bands
+uniform float uToonOutlineWidth; // 0..0.06 Fresnel ink silhouette thickness
+uniform float uToonRimStrength;  // 0..1 bright anime rim light boost
+uniform int uToonSmoothFace;     // 1 = subtle procedural blush/eye-shine warmth (0 MB texture RAM)
+uniform int uGradeEnabled;       // 1 = apply Pro Color Grading in live viewport (0 in export post pass & Green Screen)
+uniform float uGradeExposure;    // -2..2 EV stops
+uniform float uGradeContrast;    // 0.5..1.8
+uniform float uGradeSaturation;  // 0..2.0
+uniform float uGradeTemperature; // -1..1 warm/cool shift
 
 uniform int uLightCount;
 uniform vec3 uLightPos[4];
@@ -939,6 +948,35 @@ vec3 applySoftBloomLift(vec3 linearColor, vec3 emissionLin) {
     float lum = dot(linearColor, vec3(0.2126, 0.7152, 0.0722));
     float knee = smoothstep(0.72, 2.20, lum);
     return linearColor + linearColor * (knee * uBloomIntensity * 0.55) + emissionLin * (uBloomIntensity * 0.45);
+}
+
+vec3 applyViewportColorGrade(vec3 srgbColor) {
+    if (uGradeEnabled == 0) return srgbColor;
+    vec3 c = srgbColor * exp2(clamp(uGradeExposure, -2.0, 2.0));
+    c = (c - vec3(0.5)) * clamp(uGradeContrast, 0.5, 1.8) + vec3(0.5);
+    float lum = dot(c, vec3(0.2126, 0.7152, 0.0722));
+    c = mix(vec3(lum), c, clamp(uGradeSaturation, 0.0, 2.0));
+    float temp = clamp(uGradeTemperature, -1.0, 1.0);
+    c.r *= (1.0 + temp * 0.16);
+    c.g *= (1.0 + temp * 0.03);
+    c.b *= (1.0 - temp * 0.16);
+    return clamp(c, 0.0, 1.0);
+}
+
+float quantizeToonBand(float ndl, int steps) {
+    float t = clamp(ndl * 0.5 + 0.5, 0.0, 1.0);
+    if (steps <= 2) {
+        return mix(0.32, 1.04, smoothstep(0.46, 0.52, t));
+    } else if (steps == 3) {
+        float b1 = smoothstep(0.34, 0.40, t);
+        float b2 = smoothstep(0.68, 0.74, t);
+        return 0.28 + b1 * 0.38 + b2 * 0.40;
+    } else {
+        float b1 = smoothstep(0.26, 0.31, t);
+        float b2 = smoothstep(0.52, 0.57, t);
+        float b3 = smoothstep(0.76, 0.81, t);
+        return 0.24 + b1 * 0.26 + b2 * 0.28 + b3 * 0.28;
+    }
 }
 
 // Fast pure-ALU world-space 3D micro-grain noise (breaks glossy plastic look on procedural meshes)
@@ -1256,17 +1294,23 @@ void main() {
         rough = mix(rough, 0.08, wetMask);
     }
 
-    // 3. Pro Toon / Cel Shading Mode (uShadingMode == 3)
+    // 3. Pro Anime / Toon Cel Shading Mode (uShadingMode == 3)
     if (uShadingMode == 3) {
-        vec3 celAccum = albedo * vec3(0.20, 0.22, 0.26) * groundContactAo;
+        int steps = clamp(uToonSteps, 2, 4);
+        float outlineW = clamp(uToonOutlineWidth, 0.0, 0.08);
+        float rimAmt = clamp(uToonRimStrength, 0.0, 1.5);
+        // Cool-violet stylized shadow tint prevents muddy grey shadows on anime skin & clothing
+        vec3 shadowTint = mix(vec3(0.74, 0.76, 0.90), vec3(0.84, 0.76, 0.86), clamp(uSubsurface, 0.0, 1.0));
+        vec3 celAccum = albedo * shadowTint * 0.24 * groundContactAo;
         int count = clamp(uLightCount, 0, 4);
         if (count == 0) {
             vec3 L = normalize(uShadowLightDir);
             float ndl = dot(N, L) * shadowVis;
-            float band = (ndl > 0.50) ? 1.05 : ((ndl > 0.08) ? 0.65 : 0.28);
+            float band = quantizeToonBand(ndl, steps);
+            vec3 bandTint = mix(shadowTint, vec3(1.0), smoothstep(0.32, 0.68, band));
             vec3 H = normalize(L + V);
-            float toonSpec = smoothstep(0.91, 0.95, max(dot(N, H), 0.0)) * (1.0 - rough * 0.7) * 0.35;
-            celAccum += (albedo * band + vec3(toonSpec)) * 1.15;
+            float toonSpec = smoothstep(0.90, 0.94, max(dot(N, H), 0.0)) * (1.0 - rough * 0.72) * 0.42;
+            celAccum += (albedo * bandTint * band + vec3(toonSpec)) * 1.15;
         } else {
             for (int i = 0; i < count; i++) {
                 if ((uLightMask[i] & uObjectLightMask) == 0) continue;
@@ -1288,23 +1332,45 @@ void main() {
                 }
                 float sVis = (i == 0) ? shadowVis : 1.0;
                 float ndl = dot(N, L) * sVis;
-                float band = (ndl > 0.48) ? 1.05 : ((ndl > 0.08) ? 0.62 : 0.22);
+                float band = quantizeToonBand(ndl, steps);
+                vec3 bandTint = mix(shadowTint, vec3(1.0), smoothstep(0.32, 0.68, band));
                 vec3 H = normalize(L + V);
-                float toonSpec = smoothstep(0.90, 0.95, max(dot(N, H), 0.0)) * (1.0 - rough * 0.72) * 0.38;
+                float toonSpec = smoothstep(0.90, 0.945, max(dot(N, H), 0.0)) * (1.0 - rough * 0.72) * 0.42;
                 vec3 lCol = srgbToLinear(uLightColor[i]) * uLightIntensity[i] * atten;
-                vec3 specCol = mix(vec3(0.04), albedo, metal) + vec3(0.25) * (1.0 - metal);
-                celAccum += (albedo * (1.0 - metal * 0.5) * band + specCol * toonSpec) * lCol * groundContactAo;
+                vec3 specCol = mix(vec3(0.05), albedo, metal) + vec3(0.28) * (1.0 - metal);
+                celAccum += (albedo * (1.0 - metal * 0.45) * bandTint * band + specCol * toonSpec) * lCol * groundContactAo;
             }
         }
-        float ink = smoothstep(0.16, 0.28, NdotV);
-        vec3 celCol = (celAccum + emissionLinear) * mix(0.12, 1.0, ink);
-        celCol += uRimWarmColor * fresnelRim * uRimWarmStrength * 0.45;
+        // Procedural anime blush & eye-shine warmth (0 MB texture RAM)
+        if (uToonSmoothFace == 1) {
+            float cheekFacing = smoothstep(0.25, 0.85, NdotV) * smoothstep(-0.35, 0.55, N.y);
+            float microBlush = clamp(1.0 - abs(fract(tiledUv.y) - 0.52) * 3.8, 0.0, 1.0);
+            celAccum += vec3(0.24, 0.055, 0.065) * cheekFacing * microBlush * 0.22;
+            float eyeSparkle = smoothstep(0.955, 0.985, max(dot(N, normalize(normalize(uShadowLightDir) + V)), 0.0));
+            celAccum += vec3(0.85, 0.90, 1.0) * eyeSparkle * 0.35;
+        }
+        // Crisp Fresnel ink outline scaled by uToonOutlineWidth (0 = outline disabled)
+        float inkFactor = 1.0;
+        if (outlineW > 0.0005) {
+            float edgeLow = clamp(0.06 + outlineW * 8.5, 0.04, 0.58);
+            float edgeHigh = clamp(edgeLow + 0.075, edgeLow + 0.02, 0.70);
+            inkFactor = mix(0.08, 1.0, smoothstep(edgeLow, edgeHigh, NdotV));
+        }
+        vec3 celCol = (celAccum + emissionLinear) * inkFactor;
+        // Bright stepped anime rim light
+        if (rimAmt > 0.005) {
+            float steppedRim = smoothstep(0.45, 0.68, fresnelRim);
+            float sunRimMask = 0.45 + 0.55 * max(dot(N, normalize(uShadowLightDir)), 0.0);
+            vec3 rimColor = mix(vec3(0.86, 0.92, 1.0), max(uRimWarmColor, vec3(0.75, 0.80, 0.92)), 0.45);
+            celCol += rimColor * steppedRim * rimAmt * sunRimMask * 0.62;
+        }
         if (uIsSelected > 0) {
             float rimBoost = (uIsSelected == 2) ? (0.12 + pow(1.0 - NdotV, 2.0) * 1.50) : (0.05 + fresnelRim * 0.55);
             celCol += selectionOrange * rimBoost;
         }
         celCol = applyAtmosphericFog(applySoftBloomLift(celCol, emissionLinear));
-        fragColor = vec4(linearToSrgb(acesToneMap(celCol * exposure)), alpha);
+        vec3 celSrgb = applyViewportColorGrade(linearToSrgb(acesToneMap(celCol * exposure)));
+        fragColor = vec4(celSrgb, alpha);
         return;
     }
 
@@ -1424,10 +1490,10 @@ void main() {
         lit += selectionOrange * rimBoost;
     }
 
-    // Soft Bloom lift -> Atmospheric distance & height fog -> Exposure -> ACES Filmic -> sRGB + IGN dither
+    // Soft Bloom lift -> Atmospheric distance & height fog -> Exposure -> ACES Filmic -> sRGB -> Live Grade + IGN dither
     lit = applyAtmosphericFog(applySoftBloomLift(lit, emissionLinear));
     vec3 mapped = acesToneMap(lit * exposure);
-    vec3 srgbOut = linearToSrgb(mapped);
+    vec3 srgbOut = applyViewportColorGrade(linearToSrgb(mapped));
     if (uHighQualityExport == 0) {
         float d = (interleavedGradientNoise(gl_FragCoord.xy) - 0.5) * (0.75 / 255.0);
         srgbOut = clamp(srgbOut + vec3(d), 0.0, 1.0);
@@ -1512,6 +1578,11 @@ uniform float uDetailClarity;// 0.0..1.0 local micro-contrast detail punch
 uniform int uCinemaTone;     // 1 = ACES Filmic tone grade + subtle highlight glow + cinema edge vignette
 uniform int uGreenScreen;    // 1 = Pure #00FF00 chroma-key mode (bypass fog/vignette/ACES tint on green bg)
 uniform float uBloomIntensity; // 0..1 controllable multi-tap soft bloom glow (0 = zero overhead)
+uniform float uVignetteStrength; // 0..1 cinematic radial edge darkening (strictly bypassed in Green Screen)
+uniform float uGradeExposure;    // -2..2 EV stops (strictly bypassed in Green Screen)
+uniform float uGradeContrast;    // 0.5..1.8 (strictly bypassed in Green Screen)
+uniform float uGradeSaturation;  // 0..2.0 (strictly bypassed in Green Screen)
+uniform float uGradeTemperature; // -1..1 warm/cool shift (strictly bypassed in Green Screen)
 
 out vec4 fragColor;
 
@@ -1692,6 +1763,25 @@ void main() {
         outCol *= vig;
     }
 
+    // Stage 4c: Pro Color Grading (Exposure, Contrast, Saturation, Temperature; strictly bypassed in Green Screen via early return)
+    outCol *= exp2(clamp(uGradeExposure, -2.0, 2.0));
+    outCol = (outCol - vec3(0.5)) * clamp(uGradeContrast, 0.5, 1.8) + vec3(0.5);
+    float gradeLum = luma(outCol);
+    outCol = mix(vec3(gradeLum), outCol, clamp(uGradeSaturation, 0.0, 2.0));
+    float gradeTemp = clamp(uGradeTemperature, -1.0, 1.0);
+    outCol.r *= (1.0 + gradeTemp * 0.16);
+    outCol.g *= (1.0 + gradeTemp * 0.03);
+    outCol.b *= (1.0 - gradeTemp * 0.16);
+    outCol = clamp(outCol, 0.0, 1.0);
+
+    // Stage 4d: User Cinematic Vignette (0..1 radial edge darkening; strictly bypassed in Green Screen via early return)
+    float userVig = clamp(uVignetteStrength, 0.0, 1.0);
+    if (userVig > 0.004) {
+        vec2 vC = (vUv - vec2(0.5)) * vec2(1.12, 1.0);
+        float radial = smoothstep(0.32, 1.15, length(vC));
+        outCol *= clamp(1.0 - radial * userVig * 0.85, 0.08, 1.0);
+    }
+
     // Stage 5: Interleaved Gradient Noise Triangular Sub-LSB Dithering (zero 8-bit banding)
     float r1 = ign(gl_FragCoord.xy);
     float r2 = ign(gl_FragCoord.xy + vec2(5.588238, 7.123456));
@@ -1770,6 +1860,153 @@ void main() {
     }
     vec3 col = max(uBeamColor, vec3(0.0)) * (0.85 + 0.35 * (1.0 - vUv.y));
     fragColor = vec4(col, alpha);
+}
+"""
+
+    /**
+     * Phase 4B: Lightweight 60 FPS Live Viewport Cinematic Vignette Overlay shader.
+     * Pairs with [POST_CLARITY_VERTEX_SHADER]. Strictly skipped when Green Screen is active or strength <= 0.004.
+     */
+    const val VIGNETTE_OVERLAY_FRAGMENT_SHADER = """#version 300 es
+precision mediump float;
+
+in vec2 vUv;
+uniform float uVignetteStrength;
+
+out vec4 fragColor;
+
+void main() {
+    float s = clamp(uVignetteStrength, 0.0, 1.0);
+    vec2 vC = (vUv - vec2(0.5)) * vec2(1.12, 1.0);
+    float radial = smoothstep(0.32, 1.15, length(vC));
+    float alpha = clamp(radial * s * 0.85, 0.0, 0.92);
+    if (alpha <= 0.002) {
+        discard;
+    }
+    fragColor = vec4(0.0, 0.0, 0.0, alpha);
+}
+"""
+
+    /**
+     * Phase 4B: 60 FPS Procedural Animated Water Lake shader (0 MB extra textures, deterministic uTimeSeconds).
+     * Combines subtle dual-octave Gerstner-style wave displacement, scrolling dual-octave ripple normals,
+     * Fresnel sky/horizon reflection, deep-to-shallow water tint, and crisp directional sun specular sparkle.
+     */
+    const val WATER_LAKE_VERTEX_SHADER = """#version 300 es
+precision highp float;
+
+layout(location = 0) in vec3 aPosition;
+layout(location = 1) in vec3 aNormal;
+layout(location = 2) in vec2 aTexCoord;
+
+uniform mat4 uModel;
+uniform mat4 uView;
+uniform mat4 uProjection;
+uniform float uTimeSeconds;
+uniform float uWaveSpeed;
+uniform float uWaveHeight;
+
+out vec3 vWorldPos;
+out vec2 vUv;
+
+void main() {
+    vec4 wp = uModel * vec4(aPosition, 1.0);
+    float t = uTimeSeconds * max(uWaveSpeed, 0.0);
+    float h = clamp(uWaveHeight, 0.0, 0.5);
+    // Subtle deterministic dual-octave wave height undulation (100% Preview-to-MP4 parity)
+    float w1 = sin(wp.x * 1.15 + wp.z * 0.55 + t * 1.85);
+    float w2 = cos(wp.z * 1.65 - wp.x * 0.72 - t * 1.42);
+    wp.y += h * (w1 * 0.58 + w2 * 0.42);
+    vWorldPos = wp.xyz;
+    vUv = aTexCoord;
+    gl_Position = uProjection * uView * wp;
+}
+"""
+
+    const val WATER_LAKE_FRAGMENT_SHADER = """#version 300 es
+precision highp float;
+
+in vec3 vWorldPos;
+in vec2 vUv;
+
+uniform vec3 uCameraPos;
+uniform float uTimeSeconds;
+uniform float uWaveSpeed;
+uniform float uWaveHeight;
+uniform vec3 uDeepColor;
+uniform vec3 uShallowColor;
+uniform vec3 uSkyZenithColor;
+uniform vec3 uSkyHorizonColor;
+uniform vec3 uSunColor;
+uniform vec3 uSunDir;
+uniform int uFogEnabled;
+uniform vec3 uFogColor;
+uniform float uFogDistance;
+uniform float uFogOpacity;
+uniform int uSelected;
+
+out vec4 fragColor;
+
+void main() {
+    float t = uTimeSeconds * max(uWaveSpeed, 0.0);
+    float amp = clamp(uWaveHeight, 0.0, 0.5) * 1.85 + 0.045;
+    vec2 p = vWorldPos.xz;
+
+    // Dual-octave scrolling analytical sine/Gerstner ripple derivatives (zero texture fetches)
+    float ph1 = p.x * 1.45 + p.y * 0.65 + t * 1.95;
+    float ph2 = p.y * 2.15 - p.x * 0.95 - t * 1.55;
+    float ph3 = (p.x + p.y) * 3.85 + t * 2.75;
+    float ph4 = (p.x * 2.9 - p.y * 3.4) - t * 2.35;
+
+    float dHx = (cos(ph1) * 1.45 * 0.42 + sin(ph2) * 0.95 * 0.33 + cos(ph3) * 3.85 * 0.14 - sin(ph4) * 2.9 * 0.11) * amp;
+    float dHz = (cos(ph1) * 0.65 * 0.42 - sin(ph2) * 2.15 * 0.33 + cos(ph3) * 3.85 * 0.14 + sin(ph4) * 3.4 * 0.11) * amp;
+    vec3 N = normalize(vec3(-dHx, 1.0, -dHz));
+
+    vec3 V = normalize(uCameraPos - vWorldPos);
+    float ndotv = max(dot(N, V), 0.0);
+    // Fresnel sky/horizon reflection factor
+    float fresnel = clamp(0.06 + 0.94 * pow(1.0 - ndotv, 3.0), 0.0, 1.0);
+
+    // Shallow edge tint near lake perimeter + subtle sunlit crest variation
+    vec2 edgeD = min(vUv, vec2(1.0) - vUv);
+    float shoreFactor = 1.0 - smoothstep(0.02, 0.22, min(edgeD.x, edgeD.y));
+    float rippleCrest = clamp(0.5 + 0.5 * (sin(ph1) * 0.6 + cos(ph2) * 0.4), 0.0, 1.0);
+    vec3 waterBody = mix(uDeepColor, uShallowColor, clamp(shoreFactor * 0.68 + (1.0 - ndotv) * 0.22 + rippleCrest * 0.14, 0.0, 1.0));
+
+    // Sky reflection gradient sampled from reflected ray elevation
+    vec3 R = reflect(-V, N);
+    float reflElev = clamp(R.y * 1.35, 0.0, 1.0);
+    vec3 skyRefl = mix(uSkyHorizonColor, uSkyZenithColor, pow(reflElev, 0.72));
+
+    vec3 col = mix(waterBody, skyRefl, fresnel * 0.78);
+
+    // Crisp directional sun specular sparkle (tight sun glint + soft glisten halo)
+    vec3 L = normalize(uSunDir);
+    vec3 H = normalize(L + V);
+    float ndoth = max(dot(N, H), 0.0);
+    float sparkleCore = pow(ndoth, 180.0) * 1.65;
+    float sparkleSheen = pow(ndoth, 28.0) * 0.24;
+    float sunVis = smoothstep(-0.08, 0.18, L.y);
+    col += uSunColor * (sparkleCore + sparkleSheen) * sunVis;
+
+    // Gentle shoreline foam shimmer right along outer rim
+    float foam = shoreFactor * smoothstep(0.55, 0.95, rippleCrest) * 0.16;
+    col = mix(col, vec3(0.92, 0.97, 1.0), foam);
+
+    // Match scene atmospheric distance fog
+    if (uFogEnabled == 1) {
+        float dist = length(uCameraPos - vWorldPos);
+        float fogRange = max(uFogDistance, 4.0);
+        float fogFactor = clamp((dist / fogRange) * clamp(uFogOpacity, 0.0, 1.0), 0.0, 0.88);
+        col = mix(col, uFogColor, fogFactor);
+    }
+
+    if (uSelected == 1) {
+        col = mix(col, vec3(0.98, 0.62, 0.18), 0.16);
+    }
+
+    float alpha = clamp(mix(0.84, 0.97, fresnel) + shoreFactor * 0.06, 0.78, 0.98);
+    fragColor = vec4(clamp(col, 0.0, 1.0), alpha);
 }
 """
 
