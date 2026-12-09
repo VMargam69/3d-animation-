@@ -321,7 +321,7 @@ Java_com_example_engine_model_NativeMathBridge_nativeSkinAndTransformVerticesDqs
     const jsize paletteLen = (skinPaletteArr != nullptr) ? env->GetArrayLength(skinPaletteArr) : 0;
     const jsize jIdxLen    = (jointIndicesArr != nullptr) ? env->GetArrayLength(jointIndicesArr) : 0;
     const jsize jWgtLen    = (jointWeightsArr != nullptr) ? env->GetArrayLength(jointWeightsArr) : 0;
-    const int boneLimit    = std::min<int>(std::min<int>(maxBones, 32), static_cast<int>(paletteLen / 16));
+    const int boneLimit    = std::min<int>(std::min<int>(maxBones, 64), static_cast<int>(paletteLen / 16));
     const bool useSkinning =
         skinPaletteArr != nullptr &&
         jointIndicesArr != nullptr &&
@@ -346,8 +346,8 @@ Java_com_example_engine_model_NativeMathBridge_nativeSkinAndTransformVerticesDqs
     if (verts != nullptr && model != nullptr && out != nullptr) {
         const bool skinReady = useSkinning && jIdx != nullptr && jWgt != nullptr && palette != nullptr;
         if (skinReady) {
-            float dqR[32 * 4];
-            float dqD[32 * 4];
+            float dqR[64 * 4];
+            float dqD[64 * 4];
             for (int b = 0; b < boneLimit; ++b) {
                 const int q4 = b * 4;
                 mat4ToDualQuat(

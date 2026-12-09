@@ -150,6 +150,7 @@ import com.example.engine.model.PrimitiveKind
 import com.example.engine.model.ShadingMode
 import com.example.engine.model.Transform3D
 import com.example.engine.model.TransformTool
+import com.example.engine.model.Vec3
 import com.example.ui.components.AdaptiveViewportLayoutSpec
 import com.example.ui.components.FloatingGizmoAxisLabelsOverlay
 import com.example.ui.components.FloatingTransformCoordinatePill
@@ -294,8 +295,16 @@ fun EditorScreen(
         state.ikEnabled,
         state.selectedIkLimb,
         state.showOnionSkin,
-        state.showBodyColliders
+        state.showBodyColliders,
+        state.rigWizardStep,
+        state.weightPaintConfig.enabled,
+        state.texturePaintConfig.enabled,
+        state.scene.proportionalEdit
     ) {
+        val colorCodedPinsActive = state.inspectorOpen &&
+            state.inspectorTab == InspectorTab.RIG &&
+            (state.rigWizardStep == com.example.engine.model.RigWizardStep.RIG_BODY ||
+                state.rigWizardStep == com.example.engine.model.RigWizardStep.RIG_HAND)
         RenderConfig(
             scene = state.scene,
             selectedNodeId = state.selectedNodeId,
@@ -308,11 +317,15 @@ fun EditorScreen(
             transformAxis = state.transformAxis,
             showGrid = state.showGrid,
             showSkeleton = state.showSkeleton,
-            showGizmo = true,
+            showGizmo = !state.weightPaintConfig.enabled && !state.texturePaintConfig.enabled,
             ikEnabled = state.ikEnabled,
             selectedIkLimb = state.selectedIkLimb,
             showOnionSkin = state.showOnionSkin,
             showBodyColliders = state.showBodyColliders,
+            colorCodedPins = colorCodedPinsActive,
+            weightPaintEnabled = state.weightPaintConfig.enabled,
+            texturePaintEnabled = state.texturePaintConfig.enabled,
+            proportionalEdit = state.scene.proportionalEdit,
             onFpsSample = { fps ->
                 mainHandler.post {
                     if (viewportFpsState.intValue != fps) {
@@ -378,6 +391,23 @@ fun EditorScreen(
                 onDragGizmo = viewModel::applyGizmoDrag,
                 onActiveDragAxisChanged = { activeDragAxis = it },
                 onBeginGestureUndo = viewModel::beginGestureUndoSnapshot,
+                onPaintWeightStroke = { hitLocal, dragDir, strokeStart ->
+                    viewModel.paintBoneWeightOnSelected(
+                        centerLocal = hitLocal,
+                        dragDir = dragDir,
+                        strokeStartLocal = strokeStart,
+                        recordUndo = false
+                    )
+                },
+                onPaintTextureStroke = { hitLocal, triIdx, u, v, isStart ->
+                    viewModel.paintTextureStrokeOnSelected(
+                        localPos = hitLocal,
+                        triIndex = triIdx,
+                        u = u,
+                        v = v,
+                        isStrokeStart = isStart
+                    )
+                },
                 onDoubleTapFocus = viewModel::focusSelectedObject,
                 onGestureHintChanged = { hint -> gestureHintState.value = hint }
             )
@@ -1368,6 +1398,11 @@ fun EditorScreen(
             onBatchToggleVisibility = viewModel::toggleMultiSelectedVisibility,
             onBatchDeleteSelected = viewModel::deleteMultiSelectedNodes,
             onToggleLayerVisibility = viewModel::toggleLayerVisibility,
+            onToggleLayerRender = viewModel::toggleCollectionRenderEnabled,
+            onToggleNodeRender = viewModel::toggleNodeRenderEnabled,
+            onMoveNodeToCollection = viewModel::moveNodeToCollection,
+            onCreateCollection = viewModel::createNamedCollection,
+            customCollections = state.customCollections,
             onClearLayer = viewModel::clearLayer,
             onDuplicateSelectedLinked = { viewModel.duplicateSelectedNodeLinked() },
             onClose = { viewModel.toggleOutliner(false) },
@@ -1545,6 +1580,45 @@ fun EditorScreen(
             onSmoothWeights = viewModel::smoothSelectedSkinWeights,
             onToggleFacialRig = viewModel::toggleSelectedFacialRig,
             onSelectBoneFromPicker = viewModel::selectBoneFromTouchPicker,
+            onSelectRigWizardStep = viewModel::setRigWizardStep,
+            onSetRigJointPlacementMode = viewModel::setRigJointPlacementMode,
+            onSetRigWizardSymmetry = viewModel::setRigWizardSymmetry,
+            onSnapRigJoint = viewModel::snapRigJointOnSelected,
+            onMirrorRigBodyJoints = viewModel::mirrorRigBodyJointsOnSelected,
+            onRigHandFingers = viewModel::rigHandFingersOnSelected,
+            onApplyCalibratePreviewMotion = viewModel::applyCalibratePreviewMotion,
+            onSetPoseOffsetBodyPart = viewModel::setPoseOffsetBodyPart,
+            onSetPoseOffsetMirror = viewModel::setPoseOffsetMirror,
+            onCalibratePoseOffset = viewModel::calibratePoseOffsetOnSelected,
+            onResetPoseOffset = viewModel::resetPoseOffsetOnSelected,
+            onResetAllPoseOffsets = viewModel::resetAllPoseOffsetsOnSelected,
+            onUpdateWeightPaintConfig = viewModel::updateWeightPaintConfig,
+            onSetWeightHeatmapEnabled = viewModel::setWeightHeatmapModeOnSelected,
+            onApplyWeightBrushAtActiveJoint = {
+                val target = selectedNode ?: state.scene.nodes.firstOrNull { it.skeleton != null }
+                val skel = target?.skeleton
+                val bId = state.weightPaintConfig.activeBoneId ?: state.selectedBoneId ?: skel?.bones?.firstOrNull()?.id
+                val jointCenter = if (skel != null && bId != null) {
+                    skel.computeWorldJointPositions()[bId]?.let { (h, t) -> (h + t) * 0.5f } ?: Vec3.ZERO
+                } else Vec3.ZERO
+                viewModel.paintBoneWeightOnSelected(
+                    centerLocal = jointCenter,
+                    dragDir = Vec3(0f, 1f, 0f),
+                    strokeStartLocal = jointCenter - Vec3(0f, state.weightPaintConfig.radius, 0f),
+                    recordUndo = true
+                )
+            },
+            onToggleTexturePaint = viewModel::toggleTexturePaint,
+            onUpdateTexturePaintConfig = viewModel::updateTexturePaintConfig,
+            onUndoTexturePaintStroke = viewModel::undoTexturePaintStrokeOnSelected,
+            onClearTexturePaintMask = viewModel::clearTexturePaintMaskOnSelected,
+            onUpdateProportionalEdit = viewModel::updateProportionalEditConfig,
+            onSetPrecisionOrientation = viewModel::setPrecisionTransformOrientation,
+            onSetPrecisionRotateAxis = viewModel::setPrecisionRotateAxis,
+            onApplyPrecisionTransform = viewModel::applyPrecisionTransformOnSelected,
+            onAutoUvPack = viewModel::autoUvPackSelected,
+            onApplyMeshEditOp = viewModel::applyMeshEditOpOnSelected,
+            onBakeHighToLow = viewModel::bakeHighToLowOnSelected,
             panelStyle = panelStyle,
             isPortraitDocked = isPortraitDocked,
             isCompactHeight = compactPortraitPanel,

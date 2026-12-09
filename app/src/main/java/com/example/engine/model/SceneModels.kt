@@ -1188,7 +1188,7 @@ data class SkeletonData(
     val bones: List<BoneNode> = emptyList()
 ) {
     companion object {
-        const val MAX_BONES = 32
+        const val MAX_BONES = 64
         private val DOWNWARD_BONES = setOf(
             "l_upper_arm", "l_forearm", "r_upper_arm", "r_forearm",
             "l_thigh", "l_shin", "r_thigh", "r_shin"
@@ -1274,6 +1274,209 @@ data class SkeletonData(
         NativeMathBridge.packDualQuatPalette(computeSkinningPalette(poseOverrides), MAX_BONES)
 }
 
+enum class RigWizardStep(val stepNumber: Int, val label: String, val shortLabel: String) {
+    SELECT(1, "Select", "1. Select"),
+    RIG_BODY(2, "Rig Body", "2. Body"),
+    RIG_HAND(3, "Rig Hand", "3. Hand"),
+    CALIBRATE(4, "Calibrate", "4. Calibrate"),
+    WEIGHT_PAINT(5, "Weight Paint", "5. Paint"),
+    ANIMATE(6, "Animate", "6. Animate")
+}
+
+enum class JointPlacementMode(val label: String) {
+    MIDPOINT("Midpoint"),
+    FRONT_PART("Front Part");
+
+    companion object {
+        fun fromString(raw: String): JointPlacementMode {
+            val clean = raw.trim().uppercase().replace(" ", "_").replace("-", "_")
+            return when (clean) {
+                "FRONT", "FRONT_PART", "SURFACE", "FRONT_SURFACE" -> FRONT_PART
+                else -> MIDPOINT
+            }
+        }
+    }
+}
+
+enum class PoseOffsetBodyPart(
+    val label: String,
+    val leftBoneIds: List<String>,
+    val rightBoneIds: List<String>,
+    val centerBoneIds: List<String>
+) {
+    SHOULDERS("Shoulders", listOf("l_shoulder"), listOf("r_shoulder"), emptyList()),
+    UPPER_ARMS("UpperArms", listOf("l_upper_arm", "left_arm"), listOf("r_upper_arm", "right_arm"), emptyList()),
+    FOREARMS("Forearms", listOf("l_forearm", "left_forearm"), listOf("r_forearm", "right_forearm"), emptyList()),
+    HANDS("Hands", listOf("l_hand", "left_hand"), listOf("r_hand", "right_hand"), emptyList()),
+    HIPS("Hips", emptyList(), emptyList(), listOf("pelvis", "hips", "root")),
+    LEGS("Legs", listOf("l_thigh", "l_shin", "left_leg"), listOf("r_thigh", "r_shin", "right_leg"), emptyList()),
+    FEET("Feet", listOf("l_foot", "left_foot"), listOf("r_foot", "right_foot"), emptyList());
+
+    companion object {
+        fun fromString(raw: String): PoseOffsetBodyPart {
+            val clean = raw.trim().lowercase().replace("_", "").replace(" ", "").replace("-", "")
+            return when (clean) {
+                "shoulder", "shoulders", "clavicle", "clavicles" -> SHOULDERS
+                "upperarm", "upperarms", "arm", "arms" -> UPPER_ARMS
+                "forearm", "forearms", "lowerarm", "lowerarms", "elbow", "elbows" -> FOREARMS
+                "hand", "hands", "wrist", "wrists" -> HANDS
+                "hip", "hips", "pelvis", "root" -> HIPS
+                "leg", "legs", "thigh", "thighs", "knee", "knees" -> LEGS
+                "foot", "feet", "ankle", "ankles" -> FEET
+                else -> UPPER_ARMS
+            }
+        }
+    }
+}
+
+enum class CalibratePreviewMotion(val label: String, val presetId: String) {
+    IDLE("Idle", "idle_breathe"),
+    WALK("Walk", "walk_cycle"),
+    A_POSE("A-Pose", "a_pose"),
+    T_POSE("T-Pose", "t_pose"),
+    ACTION("Action", "hero_action")
+}
+
+enum class WeightPaintBrush(val label: String) {
+    DRAW("Draw"),
+    SUBTRACT("Subtract"),
+    BLUR("Blur"),
+    SMEAR("Smear"),
+    GRADIENT("Gradient");
+
+    companion object {
+        fun fromString(raw: String): WeightPaintBrush {
+            val clean = raw.trim().uppercase().replace(" ", "_").replace("-", "_")
+            return when (clean) {
+                "DRAW", "ADD", "PAINT", "SET" -> DRAW
+                "SUBTRACT", "ERASE", "REMOVE", "SUB" -> SUBTRACT
+                "BLUR", "SMOOTH", "AVERAGE" -> BLUR
+                "SMEAR", "SMUDGE", "DRAG" -> SMEAR
+                "GRADIENT", "RAMP", "BLEND" -> GRADIENT
+                else -> DRAW
+            }
+        }
+    }
+}
+
+data class WeightPaintConfig(
+    val enabled: Boolean = false,
+    val brush: WeightPaintBrush = WeightPaintBrush.DRAW,
+    val radius: Float = 0.16f,
+    val strength: Float = 0.55f,
+    val targetWeight: Float = 1.0f,
+    val autoNormalize: Boolean = true,
+    val symmetry: Boolean = true,
+    val activeBoneId: String? = null
+)
+
+enum class TexturePaintBrush(val label: String) {
+    BRUSH("Brush"),
+    BLUR("Blur"),
+    SMEAR("Smear"),
+    CLONE("Clone"),
+    FILL("Fill"),
+    MASK("Mask");
+
+    companion object {
+        fun fromString(raw: String): TexturePaintBrush = when (
+            raw.trim().uppercase().replace(" ", "_").replace("-", "_")
+        ) {
+            "BLUR", "SOFTEN", "SMOOTH" -> BLUR
+            "SMEAR", "SMUDGE", "DRAG" -> SMEAR
+            "CLONE", "STAMP" -> CLONE
+            "FILL", "BUCKET", "FLOOD" -> FILL
+            "MASK", "PROTECT", "STENCIL" -> MASK
+            else -> BRUSH
+        }
+    }
+}
+
+data class TexturePaintConfig(
+    val enabled: Boolean = false,
+    val brush: TexturePaintBrush = TexturePaintBrush.BRUSH,
+    val colorHex: Long = 0xFF38BDF8,
+    val radius: Float = 0.14f,
+    val strength: Float = 0.85f,
+    val hardness: Float = 0.65f,
+    val mirrorX: Boolean = true,
+    val resolution: Int = 512,
+    val cloneAnchorU: Float = 0.5f,
+    val cloneAnchorV: Float = 0.5f,
+    val hasCloneAnchor: Boolean = false
+)
+
+enum class ProportionalFalloff(val label: String) {
+    SMOOTH("Smooth"),
+    SPHERE("Sphere"),
+    SHARP("Sharp"),
+    LINEAR("Linear");
+
+    companion object {
+        fun fromString(raw: String): ProportionalFalloff = when (
+            raw.trim().uppercase().replace(" ", "_").replace("-", "_")
+        ) {
+            "SPHERE", "SPHERICAL", "DOME" -> SPHERE
+            "SHARP", "SPIKE", "PINCH" -> SHARP
+            "LINEAR", "CONE", "FLAT" -> LINEAR
+            else -> SMOOTH
+        }
+    }
+}
+
+data class ProportionalEditConfig(
+    val enabled: Boolean = false,
+    val radius: Float = 0.35f,
+    val falloff: ProportionalFalloff = ProportionalFalloff.SMOOTH,
+    val connectedOnly: Boolean = false,
+    val mirrorX: Boolean = false
+)
+
+enum class TransformOrientation(val label: String) {
+    GLOBAL("Global"),
+    LOCAL("Local"),
+    VIEW("View");
+
+    companion object {
+        fun fromString(raw: String): TransformOrientation = when (
+            raw.trim().uppercase().replace(" ", "_").replace("-", "_")
+        ) {
+            "LOCAL", "OBJECT" -> LOCAL
+            "VIEW", "CAMERA", "SCREEN" -> VIEW
+            else -> GLOBAL
+        }
+    }
+}
+
+enum class MeshEditOpKind(val label: String) {
+    EXTRUDE("Extrude"),
+    INSET("Inset"),
+    BEVEL("Bevel"),
+    LOOP_CUT("Loop Cut"),
+    SMOOTH("Smooth");
+
+    companion object {
+        fun fromString(raw: String): MeshEditOpKind = when (
+            raw.trim().uppercase().replace(" ", "_").replace("-", "_")
+        ) {
+            "INSET", "INSET_FACE" -> INSET
+            "BEVEL", "CHAMFER" -> BEVEL
+            "LOOP_CUT", "LOOPCUT", "CUT", "RING_CUT", "BISECT" -> LOOP_CUT
+            "SMOOTH", "RELAX", "TAUBIN", "LAPLACIAN" -> SMOOTH
+            else -> EXTRUDE
+        }
+    }
+}
+
+data class UvPackStats(
+    val coveragePercent: Float = 0f,
+    val chartCount: Int = 0,
+    val resolution: Int = 1024,
+    val paddingPx: Int = 8,
+    val preRotateDeg: Int = 90,
+    val elapsedMs: Float = 0f
+)
+
 data class LightData(
     val lightType: LightType = LightType.POINT,
     val color: Long = 0xFFFFFFFF,
@@ -1357,7 +1560,18 @@ data class SceneNode(
     val rigLandmarks: RigLandmarkSet? = null,
     val facialRig: FacialRigState = FacialRigState(),
     val referenceEditMode: Boolean = false,
-    val threeBoneIkInfluence: Float = 0.75f
+    val threeBoneIkInfluence: Float = 0.75f,
+    val handFingerCount: Int = 0,
+    val thumbAngleDeg: Float = 35f,
+    val poseOffsets: Map<String, Vec3> = emptyMap(),
+    val weightHeatmapEnabled: Boolean = false,
+    val weightHeatmapBoneId: String? = null,
+    val renderEnabled: Boolean = true,
+    val paintedTexturePath: String? = null,
+    val bakedNormalMapPath: String? = null,
+    val bakedAoMapPath: String? = null,
+    val bakedAlbedoMapPath: String? = null,
+    val uvPackStats: UvPackStats? = null
 )
 
 data class Keyframe(
@@ -1438,7 +1652,9 @@ data class SceneDocument(
     val ambientIntensity: Float = 0.35f,
     val updatedAt: Long = System.currentTimeMillis(),
     val hiddenLayers: Set<String> = emptySet(),
-    val aspectRatioPreset: AspectRatioPreset = AspectRatioPreset.RATIO_16_9
+    val aspectRatioPreset: AspectRatioPreset = AspectRatioPreset.RATIO_16_9,
+    val renderDisabledLayers: Set<String> = emptySet(),
+    val proportionalEdit: ProportionalEditConfig = ProportionalEditConfig()
 )
 
 data class ImportInspectionReport(

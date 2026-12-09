@@ -128,6 +128,15 @@ import com.example.engine.model.ShadingMode
 import com.example.engine.model.SkeletonData
 import com.example.engine.model.SkinPreset
 import com.example.engine.model.TreeStyle
+import com.example.engine.model.MeshEditOpKind
+import com.example.engine.model.NativeUvBakerBridge
+import com.example.engine.model.ProportionalAndMeshEditEngine
+import com.example.engine.model.ProportionalEditConfig
+import com.example.engine.model.TexturePaintBrush
+import com.example.engine.model.TexturePaintConfig
+import com.example.engine.model.TexturePaintEngine
+import com.example.engine.model.TransformOrientation
+import com.example.engine.model.UvPackStats
 import com.example.engine.model.UvProjectionMode
 import com.example.engine.io.SkillPackageExportResult
 import com.example.engine.io.SkillPackageExporter
@@ -1377,11 +1386,52 @@ class StudioAppViewModel(application: Application) : AndroidViewModel(applicatio
         val sub = _uiState.value.editSubMode
         val elemIdx = _uiState.value.selectedElementIndex
         mutateScene { doc ->
+            val propCfg = doc.proportionalEdit
             doc.copy(nodes = doc.nodes.map { n ->
                 if (n.id == selId && n.mesh != null) {
-                    n.copy(mesh = MeshEditingOps.translateSubElement(n.mesh, sub, elemIdx, delta))
+                    val updatedMesh = if (propCfg.enabled) {
+                        val seeds = resolveSubElementSeedVertices(n.mesh, sub, elemIdx)
+                        ProportionalAndMeshEditEngine.translateWithProportionalEdit(
+                            mesh = n.mesh,
+                            seedVertexIndices = seeds,
+                            delta = delta,
+                            config = propCfg
+                        )
+                    } else {
+                        MeshEditingOps.translateSubElement(n.mesh, sub, elemIdx, delta)
+                    }
+                    n.copy(mesh = updatedMesh)
                 } else n
             })
+        }
+    }
+
+    private fun resolveSubElementSeedVertices(
+        mesh: com.example.engine.model.MeshData,
+        sub: EditSubMode,
+        elemIdx: Int
+    ): Set<Int> {
+        val vCount = mesh.vertexCount
+        if (vCount <= 0) return emptySet()
+        return when (sub) {
+            EditSubMode.VERTEX -> setOf(elemIdx.coerceIn(0, vCount - 1))
+            EditSubMode.EDGE -> {
+                if (mesh.triangleCount <= 0) setOf(0)
+                else {
+                    val t = (elemIdx / 3).coerceIn(0, mesh.triangleCount - 1)
+                    val e = elemIdx.mod(3)
+                    val a = mesh.indices[t * 3 + e]
+                    val b = mesh.indices[t * 3 + ((e + 1) % 3)]
+                    setOf(a, b)
+                }
+            }
+            EditSubMode.FACE -> {
+                if (mesh.triangleCount <= 0) setOf(0)
+                else {
+                    val t = elemIdx.coerceIn(0, mesh.triangleCount - 1)
+                    setOf(mesh.indices[t * 3], mesh.indices[t * 3 + 1], mesh.indices[t * 3 + 2])
+                }
+            }
         }
     }
 
@@ -5667,10 +5717,613 @@ class StudioAppViewModel(application: Application) : AndroidViewModel(applicatio
         }
     }
 
+    // =========================================================================================
+    // PHASE D1 — GUIDED BODY + 5-FINGER HAND RIG WIZARD, CALIBRATE POSE OFFSET & WEIGHT PAINT
+    // =========================================================================================
+
+    fun setRigWizardStep(step: com.example.engine.model.RigWizardStep) {
+        val sel = resolveActiveRigTarget() ?: selectedNode()
+        val enteringWeightPaint = (step == com.example.engine.model.RigWizardStep.WEIGHT_PAINT)
+        val enteringBodyOrHand = (step == com.example.engine.model.RigWizardStep.RIG_BODY || step == com.example.engine.model.RigWizardStep.RIG_HAND)
+        val defaultBoneId = _uiState.value.selectedBoneId ?: sel?.skeleton?.bones?.firstOrNull()?.id
+        _uiState.update { st ->
+            st.copy(
+                rigWizardStep = step,
+                showSkeleton = if (enteringBodyOrHand || enteringWeightPaint) true else st.showSkeleton,
+                editorMode = if (step == com.example.engine.model.RigWizardStep.ANIMATE || enteringWeightPaint) EditorMode.POSE else st.editorMode,
+                selectedBoneId = defaultBoneId,
+                weightPaintConfig = st.weightPaintConfig.copy(
+                    enabled = enteringWeightPaint,
+                    activeBoneId = defaultBoneId ?: st.weightPaintConfig.activeBoneId
+                )
+            )
+        }
+        if (sel != null && sel.skeleton != null) {
+            mutateScene(recordUndo = false) { doc ->
+                doc.copy(
+                    nodes = doc.nodes.map { n ->
+                        if (n.id == sel.id) {
+                            n.copy(
+                                weightHeatmapEnabled = enteringWeightPaint,
+                                weightHeatmapBoneId = if (enteringWeightPaint) (defaultBoneId ?: n.weightHeatmapBoneId) else n.weightHeatmapBoneId
+                            )
+                        } else n
+                    }
+                )
+            }
+        }
+    }
+
+    fun setRigJointPlacementMode(mode: com.example.engine.model.JointPlacementMode) {
+        _uiState.update { it.copy(rigJointPlacementMode = mode) }
+    }
+
+    fun setRigWizardSymmetry(enabled: Boolean) {
+        _uiState.update { it.copy(rigWizardSymmetry = enabled) }
+    }
+
+    fun rigHandFingersOnSelected(
+        fingerCount: Int = 5,
+        mirror: Boolean = _uiState.value.rigWizardSymmetry,
+        thumbAngleDeg: Float = 35f
+    ) {
+        val sel = resolveActiveRigTarget() ?: selectedNode() ?: return
+        val res = com.example.engine.animation.GuidedRigAndWeightPaintEngine.rigHandFingers(
+            node = sel,
+            fingerCount = fingerCount,
+            mirror = mirror,
+            thumbAngleDeg = thumbAngleDeg
+        )
+        mutateScene(recordUndo = true) { doc ->
+            doc.copy(
+                nodes = doc.nodes.map { n -> if (n.id == sel.id) res.node else n }
+            )
+        }
+        notify("Rigged ${res.fingerCountPerHand}-finger hand (+${res.addedFingerBones} finger bones, total ${res.totalBones}/${SkeletonData.MAX_BONES})")
+    }
+
+    fun snapRigJointOnSelected(
+        jointName: String? = _uiState.value.selectedBoneId,
+        placement: com.example.engine.model.JointPlacementMode = _uiState.value.rigJointPlacementMode,
+        snapToCenter: Boolean = false,
+        mirror: Boolean = _uiState.value.rigWizardSymmetry
+    ) {
+        val sel = resolveActiveRigTarget() ?: return
+        val targetJoint = jointName?.takeIf { it.isNotBlank() } ?: sel.skeleton?.bones?.firstOrNull()?.id ?: return
+        val updated = com.example.engine.animation.GuidedRigAndWeightPaintEngine.snapRigJoint(
+            node = sel,
+            jointName = targetJoint,
+            placement = placement,
+            snapToCenter = snapToCenter,
+            mirror = mirror
+        )
+        mutateScene(recordUndo = true) { doc ->
+            doc.copy(nodes = doc.nodes.map { n -> if (n.id == sel.id) updated else n })
+        }
+        val modeLabel = if (snapToCenter) "Center X=0" else placement.label
+        notify("Snapped $targetJoint ($modeLabel${if (mirror && !snapToCenter) " • Mirrored" else ""})")
+    }
+
+    fun mirrorRigBodyJointsOnSelected(leftToRight: Boolean) {
+        val sel = resolveActiveRigTarget() ?: return
+        val updated = com.example.engine.animation.GuidedRigAndWeightPaintEngine.mirrorBodyJoints(sel, leftToRight)
+        mutateScene(recordUndo = true) { doc ->
+            doc.copy(nodes = doc.nodes.map { n -> if (n.id == sel.id) updated else n })
+        }
+        notify(if (leftToRight) "Mirrored Left joints → Right" else "Mirrored Right joints → Left")
+    }
+
+    fun setPoseOffsetBodyPart(part: com.example.engine.model.PoseOffsetBodyPart) {
+        _uiState.update { it.copy(poseOffsetBodyPart = part) }
+    }
+
+    fun setPoseOffsetMirror(mirror: Boolean) {
+        _uiState.update { it.copy(poseOffsetMirror = mirror) }
+    }
+
+    fun calibratePoseOffsetOnSelected(
+        bodyPart: com.example.engine.model.PoseOffsetBodyPart = _uiState.value.poseOffsetBodyPart,
+        offsetX: Float,
+        offsetY: Float,
+        offsetZ: Float,
+        mirror: Boolean = _uiState.value.poseOffsetMirror,
+        recordUndo: Boolean = false
+    ) {
+        val sel = resolveActiveRigTarget() ?: return
+        val updated = com.example.engine.animation.GuidedRigAndWeightPaintEngine.calibratePoseOffset(
+            node = sel,
+            bodyPart = bodyPart,
+            offsetX = offsetX,
+            offsetY = offsetY,
+            offsetZ = offsetZ,
+            mirror = mirror
+        )
+        mutateScene(recordUndo = recordUndo) { doc ->
+            doc.copy(nodes = doc.nodes.map { n -> if (n.id == sel.id) updated else n })
+        }
+    }
+
+    fun resetPoseOffsetOnSelected(
+        bodyPart: com.example.engine.model.PoseOffsetBodyPart = _uiState.value.poseOffsetBodyPart,
+        mirror: Boolean = _uiState.value.poseOffsetMirror
+    ) {
+        val sel = resolveActiveRigTarget() ?: return
+        val updated = com.example.engine.animation.GuidedRigAndWeightPaintEngine.resetPoseOffset(sel, bodyPart, mirror)
+        mutateScene(recordUndo = true) { doc ->
+            doc.copy(nodes = doc.nodes.map { n -> if (n.id == sel.id) updated else n })
+        }
+        notify("Reset ${bodyPart.label} Pose Offset")
+    }
+
+    fun resetAllPoseOffsetsOnSelected() {
+        val sel = resolveActiveRigTarget() ?: return
+        val updated = com.example.engine.animation.GuidedRigAndWeightPaintEngine.resetAllPoseOffsets(sel)
+        mutateScene(recordUndo = true) { doc ->
+            doc.copy(nodes = doc.nodes.map { n -> if (n.id == sel.id) updated else n })
+        }
+        notify("Reset all Pose Offsets on ${sel.name}")
+    }
+
+    fun applyCalibratePreviewMotion(motion: com.example.engine.model.CalibratePreviewMotion) {
+        val sel = resolveActiveRigTarget() ?: return
+        val updated = com.example.engine.animation.GuidedRigAndWeightPaintEngine.applyPreviewPoseToSkeleton(sel, motion)
+        mutateScene(recordUndo = true) { doc ->
+            doc.copy(nodes = doc.nodes.map { n -> if (n.id == sel.id) updated else n })
+        }
+        notify("Calibration preview: ${motion.label}")
+    }
+
+    fun updateWeightPaintConfig(transform: (com.example.engine.model.WeightPaintConfig) -> com.example.engine.model.WeightPaintConfig) {
+        val prev = _uiState.value.weightPaintConfig
+        val next = transform(prev)
+        _uiState.update { st ->
+            st.copy(
+                weightPaintConfig = next,
+                selectedBoneId = next.activeBoneId ?: st.selectedBoneId
+            )
+        }
+        if (prev.enabled != next.enabled || prev.activeBoneId != next.activeBoneId) {
+            val sel = resolveActiveRigTarget() ?: return
+            mutateScene(recordUndo = false) { doc ->
+                doc.copy(
+                    nodes = doc.nodes.map { n ->
+                        if (n.id == sel.id) {
+                            n.copy(
+                                weightHeatmapEnabled = next.enabled,
+                                weightHeatmapBoneId = next.activeBoneId ?: n.weightHeatmapBoneId
+                            )
+                        } else n
+                    }
+                )
+            }
+        }
+    }
+
+    fun setWeightHeatmapModeOnSelected(enabled: Boolean, boneName: String? = null) {
+        val sel = resolveActiveRigTarget() ?: return
+        val targetBoneId = boneName?.takeIf { it.isNotBlank() }?.let { sel.skeleton?.findBone(it)?.id }
+            ?: _uiState.value.selectedBoneId
+            ?: sel.skeleton?.bones?.firstOrNull()?.id
+        _uiState.update { st ->
+            st.copy(
+                selectedBoneId = targetBoneId ?: st.selectedBoneId,
+                showSkeleton = if (enabled) true else st.showSkeleton,
+                weightPaintConfig = st.weightPaintConfig.copy(
+                    enabled = enabled,
+                    activeBoneId = targetBoneId ?: st.weightPaintConfig.activeBoneId
+                )
+            )
+        }
+        mutateScene(recordUndo = false) { doc ->
+            doc.copy(
+                nodes = doc.nodes.map { n ->
+                    if (n.id == sel.id) {
+                        n.copy(
+                            weightHeatmapEnabled = enabled,
+                            weightHeatmapBoneId = targetBoneId ?: n.weightHeatmapBoneId
+                        )
+                    } else n
+                }
+            )
+        }
+        notify(if (enabled) "Weight Heatmap ON (${targetBoneId ?: "Active Bone"})" else "Weight Heatmap OFF")
+    }
+
+    fun paintBoneWeightOnSelected(
+        centerLocal: Vec3,
+        dragDir: Vec3 = Vec3(0f, 1f, 0f),
+        strokeStartLocal: Vec3? = null,
+        recordUndo: Boolean = false
+    ) {
+        val sel = resolveActiveRigTarget() ?: return
+        val mesh = sel.mesh ?: return
+        val skel = sel.skeleton ?: return
+        val cfg = _uiState.value.weightPaintConfig
+        val boneId = cfg.activeBoneId ?: _uiState.value.selectedBoneId ?: skel.bones.firstOrNull()?.id ?: return
+        val res = com.example.engine.animation.GuidedRigAndWeightPaintEngine.paintBoneWeight(
+            mesh = mesh,
+            skeleton = skel,
+            boneName = boneId,
+            brush = cfg.brush,
+            centerLocal = centerLocal,
+            radius = cfg.radius,
+            strength = cfg.strength,
+            targetWeight = cfg.targetWeight,
+            autoNormalize = cfg.autoNormalize,
+            mirror = cfg.symmetry,
+            dragDir = dragDir,
+            strokeStartLocal = strokeStartLocal
+        )
+        if (res.affectedVertices > 0 || res.mirroredVertices > 0) {
+            mutateScene(recordUndo = recordUndo) { doc ->
+                doc.copy(
+                    nodes = doc.nodes.map { n ->
+                        if (n.id == sel.id) {
+                            n.copy(
+                                mesh = res.mesh,
+                                weightHeatmapEnabled = true,
+                                weightHeatmapBoneId = boneId
+                            )
+                        } else n
+                    }
+                )
+            }
+        }
+    }
+
     private fun resolveActiveRigTarget(): SceneNode? {
         val sel = selectedNode()
         if (sel?.skeleton?.bones?.isNotEmpty() == true) return sel
         return _uiState.value.scene.nodes.firstOrNull { it.skeleton?.bones?.isNotEmpty() == true }
+    }
+
+    // --- Phase D2: Direct 3D Texture Paint, Proportional/Mesh Edit, Auto-UV, Map Baker & Collection Outliner ---
+
+    private var lastPaintStrokeUv: Pair<Float, Float>? = null
+    private var paintSaveJob: kotlinx.coroutines.Job? = null
+
+    fun toggleTexturePaint(enabled: Boolean) {
+        val sel = selectedNode()
+        if (enabled && sel?.mesh == null) {
+            notify("Select a 3D mesh first to enable 3D Texture Paint")
+            return
+        }
+        _uiState.update { st ->
+            st.copy(
+                texturePaintConfig = st.texturePaintConfig.copy(enabled = enabled),
+                weightPaintConfig = if (enabled) st.weightPaintConfig.copy(enabled = false) else st.weightPaintConfig
+            )
+        }
+        if (enabled && sel != null) {
+            val (_, autoUvMesh) = TexturePaintEngine.ensureCanvasForNode(sel, _uiState.value.texturePaintConfig.resolution)
+            if (autoUvMesh != null) {
+                mutateScene(recordUndo = true) { doc ->
+                    doc.copy(nodes = doc.nodes.map { n -> if (n.id == sel.id) n.copy(mesh = autoUvMesh) else n })
+                }
+                notify("3D Texture Paint ON (Auto-UV generated)")
+            } else {
+                notify("3D Texture Paint ON — drag on mesh to paint")
+            }
+        } else {
+            lastPaintStrokeUv = null
+            notify("3D Texture Paint OFF")
+        }
+    }
+
+    fun updateTexturePaintConfig(transform: (TexturePaintConfig) -> TexturePaintConfig) {
+        _uiState.update { st ->
+            st.copy(texturePaintConfig = transform(st.texturePaintConfig))
+        }
+    }
+
+    fun paintTextureStrokeOnSelected(
+        localPos: Vec3,
+        triIndex: Int,
+        u: Float,
+        v: Float,
+        isStrokeStart: Boolean
+    ) {
+        val sel = selectedNode() ?: return
+        if (sel.mesh == null) return
+        var cfg = _uiState.value.texturePaintConfig
+        if (!cfg.enabled) return
+
+        if (isStrokeStart) {
+            lastPaintStrokeUv = null
+            if (cfg.brush == TexturePaintBrush.CLONE && !cfg.hasCloneAnchor) {
+                cfg = cfg.copy(cloneAnchorU = u.coerceIn(0f, 1f), cloneAnchorV = v.coerceIn(0f, 1f), hasCloneAnchor = true)
+                _uiState.update { it.copy(texturePaintConfig = cfg) }
+                notify("Clone source anchor set — drag on mesh to stamp")
+                return
+            }
+        }
+
+        val outcome = TexturePaintEngine.paintAtSurfaceHit(
+            node = sel,
+            localPos = localPos,
+            hitTriIndex = triIndex,
+            hitU = u,
+            hitV = v,
+            config = cfg,
+            prevUv = lastPaintStrokeUv,
+            pushUndo = isStrokeStart
+        ) ?: return
+        lastPaintStrokeUv = outcome.hitUv
+
+        if (outcome.usedAutoUv && outcome.updatedMesh != null) {
+            mutateScene(recordUndo = false) { doc ->
+                doc.copy(nodes = doc.nodes.map { n -> if (n.id == sel.id) n.copy(mesh = outcome.updatedMesh) else n })
+            }
+        }
+
+        // Debounced app-private PNG persistence in filesDir (zero storage permission needed)
+        val nodeId = sel.id
+        paintSaveJob?.cancel()
+        paintSaveJob = viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+            kotlinx.coroutines.delay(240L)
+            val savedPath = TexturePaintEngine.saveCanvasToPrivatePng(getApplication(), nodeId)
+            if (savedPath != null) {
+                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
+                    mutateScene(recordUndo = false) { doc ->
+                        doc.copy(
+                            nodes = doc.nodes.map { n ->
+                                if (n.id == nodeId) {
+                                    n.copy(
+                                        paintedTexturePath = savedPath,
+                                        material = n.material.copy(texturePath = savedPath)
+                                    )
+                                } else n
+                            }
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    fun undoTexturePaintStrokeOnSelected() {
+        val sel = selectedNode() ?: return
+        val ok = TexturePaintEngine.undoLastStroke(sel.id)
+        if (ok) {
+            viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+                TexturePaintEngine.saveCanvasToPrivatePng(getApplication(), sel.id)
+            }
+            notify("Undid last 3D paint stroke")
+        } else {
+            notify("No paint stroke to undo")
+        }
+    }
+
+    fun clearTexturePaintMaskOnSelected() {
+        val sel = selectedNode() ?: return
+        if (TexturePaintEngine.clearMask(sel.id)) {
+            notify("Cleared 3D paint mask")
+        } else {
+            notify("No active paint mask on selected object")
+        }
+    }
+
+    fun autoUvPackSelected(resolution: Int = 1024, paddingPx: Int = 8, preRotateDeg: Int = 90) {
+        val sel = selectedNode()
+        val mesh = sel?.mesh
+        if (sel == null || mesh == null) {
+            notify("Select a 3D mesh to run Auto-UV Pack")
+            return
+        }
+        val res = NativeUvBakerBridge.autoUvUnwrapAndPack(
+            mesh = mesh,
+            resolution = resolution,
+            paddingPx = paddingPx,
+            preRotateDeg = preRotateDeg
+        )
+        val stats = UvPackStats(
+            resolution = resolution,
+            paddingPx = paddingPx,
+            preRotateDeg = preRotateDeg,
+            coveragePercent = res.coveragePercent,
+            chartCount = res.chartCount,
+            elapsedMs = res.elapsedMs
+        )
+        mutateScene(recordUndo = true) { doc ->
+            doc.copy(
+                nodes = doc.nodes.map { n ->
+                    if (n.id == sel.id) n.copy(mesh = res.mesh, uvPackStats = stats) else n
+                }
+            )
+        }
+        _uiState.update { it.copy(lastUvPackStats = stats) }
+        notify(
+            "Auto-UV Packed: ${res.chartCount} charts · ${String.format(java.util.Locale.US, "%.1f%%", res.coveragePercent)} coverage (${res.elapsedMs}ms)"
+        )
+    }
+
+    fun updateProportionalEditConfig(transform: (ProportionalEditConfig) -> ProportionalEditConfig) {
+        mutateScene(recordUndo = false) { doc ->
+            doc.copy(proportionalEdit = transform(doc.proportionalEdit))
+        }
+        val next = _uiState.value.scene.proportionalEdit
+        if (next.enabled && _uiState.value.editorMode != EditorMode.EDIT && selectedNode()?.mesh != null) {
+            _uiState.update { it.copy(editorMode = EditorMode.EDIT) }
+        }
+    }
+
+    fun setPrecisionTransformOrientation(orientation: TransformOrientation) {
+        _uiState.update { it.copy(precisionTransformOrientation = orientation) }
+    }
+
+    fun setPrecisionRotateAxis(axis: TransformAxis) {
+        _uiState.update { it.copy(precisionRotateAxis = axis) }
+    }
+
+    fun applyPrecisionTransformOnSelected(
+        moveDelta: Vec3,
+        rotateAxis: TransformAxis,
+        rotateAngleDeg: Float,
+        orientation: TransformOrientation
+    ) {
+        val sel = selectedNode() ?: return
+        if (isNodeLocked(sel.id)) {
+            notify("Layer is locked on timeline")
+            return
+        }
+        val cam = _uiState.value.scene.viewportCamera
+        val updatedTransform = ProportionalAndMeshEditEngine.applyPrecisionTransform(
+            node = sel,
+            moveDelta = moveDelta,
+            rotateAxis = rotateAxis,
+            rotateAngleDeg = rotateAngleDeg,
+            orientation = orientation,
+            cameraYawDeg = cam.yawDeg,
+            cameraPitchDeg = cam.pitchDeg
+        )
+        mutateScene(recordUndo = true) { doc ->
+            doc.copy(nodes = doc.nodes.map { n -> if (n.id == sel.id) n.copy(transform = updatedTransform) else n })
+        }
+        notify("Applied precision transform (${orientation.label})")
+    }
+
+    fun applyMeshEditOpOnSelected(op: MeshEditOpKind, amount: Float = 0.14f) {
+        val sel = selectedNode()
+        val mesh = sel?.mesh
+        if (sel == null || mesh == null) {
+            notify("Select a 3D mesh to apply ${op.label}")
+            return
+        }
+        if (isNodeLocked(sel.id)) {
+            notify("Layer is locked on timeline")
+            return
+        }
+        val faceIdx = _uiState.value.selectedElementIndex
+        val prop = _uiState.value.scene.proportionalEdit
+        val updated = ProportionalAndMeshEditEngine.applyMeshEditOp(
+            mesh = mesh,
+            op = op,
+            amount = amount,
+            selectedFaceIndex = faceIdx,
+            proportionalRadius = if (prop.enabled) prop.radius else 0f,
+            falloff = prop.falloff,
+            connectedOnly = prop.connectedOnly,
+            mirrorX = prop.mirrorX
+        )
+        mutateScene(recordUndo = true) { doc ->
+            doc.copy(nodes = doc.nodes.map { n -> if (n.id == sel.id) n.copy(mesh = updated) else n })
+        }
+        notify("${op.label} applied (${updated.vertexCount}v / ${updated.triangleCount}f)")
+    }
+
+    fun bakeHighToLowOnSelected(
+        highNodeId: String,
+        lowNodeId: String,
+        resolution: Int = 512,
+        bakeNormal: Boolean = true,
+        bakeAo: Boolean = true,
+        bakeAlbedo: Boolean = true
+    ) {
+        val docNow = _uiState.value.scene
+        val highNode = docNow.nodes.firstOrNull { it.id == highNodeId }
+        val lowNode = docNow.nodes.firstOrNull { it.id == lowNodeId }
+        val highMesh = highNode?.mesh
+        val lowMesh = lowNode?.mesh
+        if (highNode == null || lowNode == null || highMesh == null || lowMesh == null) {
+            notify("Select valid High-Poly and Low-Poly meshes to bake")
+            return
+        }
+        _uiState.update { it.copy(bakeInProgress = true, lastBakeSummary = null) }
+        viewModelScope.launch(kotlinx.coroutines.Dispatchers.Default) {
+            val safeLowMesh = if (NativeUvBakerBridge.hasValidUvs(lowMesh)) {
+                lowMesh
+            } else {
+                NativeUvBakerBridge.autoUvUnwrapAndPack(lowMesh, resolution = resolution, paddingPx = 6).mesh
+            }
+            val bake = NativeUvBakerBridge.bakeHighToLow(
+                highMesh = highMesh,
+                lowMesh = safeLowMesh,
+                highBaseColorArgb = highNode.material.baseColor.toInt() or (0xFF shl 24),
+                resolution = resolution,
+                bakeNormal = bakeNormal,
+                bakeAo = bakeAo,
+                bakeAlbedo = bakeAlbedo
+            )
+            val app = getApplication<Application>()
+            val normalPx = bake.normalPixels
+            val aoPx = bake.aoPixels
+            val albedoPx = bake.albedoPixels
+            val normalPath = if (bakeNormal && normalPx != null && normalPx.isNotEmpty()) {
+                TexturePaintEngine.savePixelsToPrivatePng(app, "baked_maps", "${lowNode.id}_normal_${resolution}", normalPx, bake.resolution)
+            } else null
+            val aoPath = if (bakeAo && aoPx != null && aoPx.isNotEmpty()) {
+                TexturePaintEngine.savePixelsToPrivatePng(app, "baked_maps", "${lowNode.id}_ao_${resolution}", aoPx, bake.resolution)
+            } else null
+            val albedoPath = if (bakeAlbedo && albedoPx != null && albedoPx.isNotEmpty()) {
+                TexturePaintEngine.savePixelsToPrivatePng(app, "baked_maps", "${lowNode.id}_albedo_${resolution}", albedoPx, bake.resolution)
+            } else null
+
+            val summary = "Baked ${bake.resolution}×${bake.resolution} (${bake.elapsedMs.toInt()}ms)"
+            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
+                mutateScene(recordUndo = true) { doc ->
+                    doc.copy(
+                        nodes = doc.nodes.map { n ->
+                            if (n.id == lowNode.id) {
+                                n.copy(
+                                    mesh = safeLowMesh,
+                                    bakedNormalMapPath = normalPath ?: n.bakedNormalMapPath,
+                                    bakedAoMapPath = aoPath ?: n.bakedAoMapPath,
+                                    bakedAlbedoMapPath = albedoPath ?: n.bakedAlbedoMapPath,
+                                    material = n.material.copy(
+                                        normalMapPath = normalPath ?: n.material.normalMapPath,
+                                        texturePath = albedoPath ?: n.material.texturePath
+                                    )
+                                )
+                            } else n
+                        }
+                    )
+                }
+                _uiState.update { it.copy(bakeInProgress = false, lastBakeSummary = summary) }
+                notify(summary)
+            }
+        }
+    }
+
+    fun toggleNodeRenderEnabled(nodeId: String) {
+        mutateScene(recordUndo = false) { doc ->
+            doc.copy(
+                nodes = doc.nodes.map { n ->
+                    if (n.id == nodeId) n.copy(renderEnabled = !n.renderEnabled) else n
+                }
+            )
+        }
+    }
+
+    fun toggleCollectionRenderEnabled(collectionName: String) {
+        mutateScene(recordUndo = false) { doc ->
+            val next = doc.renderDisabledLayers.toMutableSet()
+            if (!next.add(collectionName)) next.remove(collectionName)
+            doc.copy(renderDisabledLayers = next)
+        }
+    }
+
+    fun moveNodeToCollection(nodeId: String, collectionName: String) {
+        val clean = collectionName.trim().ifBlank { "Default" }
+        mutateScene(recordUndo = true) { doc ->
+            doc.copy(
+                nodes = doc.nodes.map { n ->
+                    if (n.id == nodeId) n.copy(layerName = clean) else n
+                }
+            )
+        }
+        _uiState.update { st ->
+            if (clean in st.customCollections) st else st.copy(customCollections = st.customCollections + clean)
+        }
+        notify("Moved object to collection '$clean'")
+    }
+
+    fun createNamedCollection(name: String) {
+        val clean = name.trim()
+        if (clean.isEmpty()) return
+        _uiState.update { st ->
+            if (clean in st.customCollections) st else st.copy(customCollections = st.customCollections + clean)
+        }
+        notify("Collection '$clean' created")
     }
 
     // --- Helpers ---

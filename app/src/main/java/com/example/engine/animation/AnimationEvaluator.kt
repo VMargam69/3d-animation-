@@ -555,6 +555,21 @@ object AnimationEvaluator {
                 }
             }
 
+            // Phase D1: Additive Calibrate Pose Offsets (rest/animation calibration for Shoulders, Arms, Hands, Hips, Legs, Feet)
+            val skelForOffset = node.skeleton
+            if (skelForOffset != null && node.poseOffsets.isNotEmpty()) {
+                for ((boneKey, offsetDeg) in node.poseOffsets) {
+                    if (offsetDeg.x == 0f && offsetDeg.y == 0f && offsetDeg.z == 0f) continue
+                    val targetBone = skelForOffset.findBone(boneKey) ?: continue
+                    val cur = boneRotations[targetBone.id] ?: targetBone.poseRotation
+                    boneRotations[targetBone.id] = Vec3(
+                        cur.x + offsetDeg.x,
+                        cur.y + offsetDeg.y,
+                        cur.z + offsetDeg.z
+                    )
+                }
+            }
+
             localTransforms[node.id] = Transform3D(pos, rot, scl)
             visibilities[node.id] = !layerHidden && kfVisible
             bonePoseMaps[node.id] = boneRotations

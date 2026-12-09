@@ -60,6 +60,8 @@ fun ViewportSurface(
     onDragGizmo: (axis: GizmoAxisHit, tool: TransformTool, worldDelta: Vec3, dpDx: Float, dpDy: Float, rotateAngleDeg: Float) -> Unit = { _, _, _, _, _, _ -> },
     onActiveDragAxisChanged: (GizmoAxisHit) -> Unit = {},
     onBeginGestureUndo: () -> Unit = {},
+    onPaintWeightStroke: (localHit: Vec3, dragDir: Vec3, strokeStart: Vec3) -> Unit = { _, _, _ -> },
+    onPaintTextureStroke: (localHit: Vec3, triIndex: Int, u: Float, v: Float, isStrokeStart: Boolean) -> Unit = { _, _, _, _, _ -> },
     onDoubleTapFocus: () -> Unit,
     onGestureHintChanged: (String?) -> Unit = {},
     modifier: Modifier = Modifier
@@ -74,6 +76,8 @@ fun ViewportSurface(
     val latestDragGizmo by rememberUpdatedState(onDragGizmo)
     val latestActiveAxis by rememberUpdatedState(onActiveDragAxisChanged)
     val latestBeginUndo by rememberUpdatedState(onBeginGestureUndo)
+    val latestPaintWeight by rememberUpdatedState(onPaintWeightStroke)
+    val latestPaintTexture by rememberUpdatedState(onPaintTextureStroke)
     val latestDoubleTap by rememberUpdatedState(onDoubleTapFocus)
     val latestGestureHint by rememberUpdatedState(onGestureHintChanged)
     val latestConfig by rememberUpdatedState(renderConfig)
@@ -165,6 +169,10 @@ fun ViewportSurface(
                         latestDragGizmo(axis, tool, wDelta, dpDx, dpDy, rotDeg)
                     },
                     onBeginUndo = { latestBeginUndo() },
+                    raycastSelectedMesh = { x, y -> glRenderer.raycastSelectedMeshLocalPoint(x, y) },
+                    raycastSelectedMeshSurface = { x, y -> glRenderer.raycastSelectedMeshSurfaceHit(x, y) },
+                    onPaintWeight = { hit, dir, start -> latestPaintWeight(hit, dir, start) },
+                    onPaintTexture = { hit, tri, u, v, isStart -> latestPaintTexture(hit, tri, u, v, isStart) },
                     onDoubleTap = { latestDoubleTap() },
                     onHint = { latestGestureHint(it) },
                     requestRender = { requestRender() }
@@ -272,6 +280,10 @@ private fun attachTouchController(
     onDragIk: (String, IkLimb, Vec3) -> Unit,
     onDragGizmo: (GizmoAxisHit, TransformTool, Vec3, Float, Float, Float) -> Unit,
     onBeginUndo: () -> Unit,
+    raycastSelectedMesh: (Float, Float) -> Vec3?,
+    raycastSelectedMeshSurface: (Float, Float) -> SceneViewportPicker.MeshSurfaceHit?,
+    onPaintWeight: (Vec3, Vec3, Vec3) -> Unit,
+    onPaintTexture: (Vec3, Int, Float, Float, Boolean) -> Unit,
     onDoubleTap: () -> Unit,
     onHint: (String?) -> Unit,
     requestRender: () -> Unit
@@ -378,6 +390,10 @@ private fun attachTouchController(
     var activeGizmoAxis: GizmoAxisHit = GizmoAxisHit.NONE
     var activeGizmoBasis: GizmoBasis? = null
     var activeGizmoAnchorWorld: Vec3? = null
+    var activeWeightPaintStroke = false
+    var activeTexturePaintStroke = false
+    var weightPaintStartLocal: Vec3? = null
+    var weightPaintLastLocal: Vec3? = null
 
     view.setOnTouchListener { _, ev ->
         val pointerCount = ev.pointerCount
@@ -400,41 +416,84 @@ private fun attachTouchController(
                 liveGestureCam = null
                 liveCameraDirty = false
                 setCameraGestureActive(false)
+                activeWeightPaintStroke = false
+                activeTexturePaintStroke = false
+                weightPaintStartLocal = null
+                weightPaintLastLocal = null
 
-                val ikHit = pickIk(ev.x, ev.y)
-                if (ikHit != null) {
-                    activeIkDragNodeId = ikHit.first
-                    activeIkDragLimb = ikHit.second
-                    activeIkAnchorWorld = getIkWorldPos(ikHit.first, ikHit.second)
-                    activeGizmoAxis = GizmoAxisHit.NONE
-                    activeGizmoBasis = null
-                    activeGizmoAnchorWorld = null
-                    onActiveAxisChanged(GizmoAxisHit.NONE)
-                } else {
-                    activeIkDragNodeId = null
-                    activeIkDragLimb = null
-                    activeIkAnchorWorld = null
-                    val gizmoHit = pickGizmoAxis(ev.x, ev.y)
-                    if (gizmoHit != GizmoAxisHit.NONE) {
-                        val basis = getGizmoBasis()
-                        activeGizmoAxis = gizmoHit
-                        activeGizmoBasis = basis
-                        activeGizmoAnchorWorld = if (gizmoHit == GizmoAxisHit.ROOT_RING) {
-                            val cfg = getConfig()
-                            val selId = cfg.selectedNodeId
-                            val evaluated = AnimationEvaluator.evaluate(cfg.scene, cfg.scene.timeline.currentFrame)
-                            val st = selId?.let { evaluated.nodeStates[it] }
-                            st?.let { Vec3(it.worldMatrix[12], it.worldMatrix[13], it.worldMatrix[14]) } ?: basis?.origin
-                        } else {
-                            basis?.origin
-                        }
-                        onActiveAxisChanged(gizmoHit)
-                        requestRender()
-                    } else {
+                val cfgNow = getConfig()
+                if (cfgNow.texturePaintEnabled && cfgNow.selectedNodeId != null) {
+                    val surfHit = raycastSelectedMeshSurface(ev.x, ev.y)
+                    if (surfHit != null) {
+                        activeTexturePaintStroke = true
+                        activeIkDragNodeId = null
+                        activeIkDragLimb = null
+                        activeIkAnchorWorld = null
                         activeGizmoAxis = GizmoAxisHit.NONE
                         activeGizmoBasis = null
                         activeGizmoAnchorWorld = null
                         onActiveAxisChanged(GizmoAxisHit.NONE)
+                        onPaintTexture(surfHit.localPos, surfHit.triIndex, surfHit.u, surfHit.v, true)
+                        emitHint("3D Texture Paint • Drag on Mesh")
+                        requestRender()
+                    }
+                } else if (cfgNow.weightPaintEnabled && cfgNow.selectedNodeId != null) {
+                    val localHit = raycastSelectedMesh(ev.x, ev.y)
+                    if (localHit != null) {
+                        activeWeightPaintStroke = true
+                        weightPaintStartLocal = localHit
+                        weightPaintLastLocal = localHit
+                        activeIkDragNodeId = null
+                        activeIkDragLimb = null
+                        activeIkAnchorWorld = null
+                        activeGizmoAxis = GizmoAxisHit.NONE
+                        activeGizmoBasis = null
+                        activeGizmoAnchorWorld = null
+                        onActiveAxisChanged(GizmoAxisHit.NONE)
+                        gestureUndoPushed = true
+                        onBeginUndo()
+                        onPaintWeight(localHit, Vec3(0f, 1f, 0f), localHit)
+                        emitHint("Weight Paint • Drag on Mesh")
+                        requestRender()
+                    }
+                }
+
+                if (!activeWeightPaintStroke && !activeTexturePaintStroke) {
+                    val ikHit = pickIk(ev.x, ev.y)
+                    if (ikHit != null) {
+                        activeIkDragNodeId = ikHit.first
+                        activeIkDragLimb = ikHit.second
+                        activeIkAnchorWorld = getIkWorldPos(ikHit.first, ikHit.second)
+                        activeGizmoAxis = GizmoAxisHit.NONE
+                        activeGizmoBasis = null
+                        activeGizmoAnchorWorld = null
+                        onActiveAxisChanged(GizmoAxisHit.NONE)
+                    } else {
+                        activeIkDragNodeId = null
+                        activeIkDragLimb = null
+                        activeIkAnchorWorld = null
+                        val gizmoHit = pickGizmoAxis(ev.x, ev.y)
+                        if (gizmoHit != GizmoAxisHit.NONE) {
+                            val basis = getGizmoBasis()
+                            activeGizmoAxis = gizmoHit
+                            activeGizmoBasis = basis
+                            activeGizmoAnchorWorld = if (gizmoHit == GizmoAxisHit.ROOT_RING) {
+                                val cfg = getConfig()
+                                val selId = cfg.selectedNodeId
+                                val evaluated = AnimationEvaluator.evaluate(cfg.scene, cfg.scene.timeline.currentFrame)
+                                val st = selId?.let { evaluated.nodeStates[it] }
+                                st?.let { Vec3(it.worldMatrix[12], it.worldMatrix[13], it.worldMatrix[14]) } ?: basis?.origin
+                            } else {
+                                basis?.origin
+                            }
+                            onActiveAxisChanged(gizmoHit)
+                            requestRender()
+                        } else {
+                            activeGizmoAxis = GizmoAxisHit.NONE
+                            activeGizmoBasis = null
+                            activeGizmoAnchorWorld = null
+                            onActiveAxisChanged(GizmoAxisHit.NONE)
+                        }
                     }
                 }
             }
@@ -442,6 +501,10 @@ private fun attachTouchController(
             MotionEvent.ACTION_POINTER_DOWN -> {
                 view.parent?.requestDisallowInterceptTouchEvent(true)
                 maxPointersInGesture = maxOf(maxPointersInGesture, pointerCount)
+                activeWeightPaintStroke = false
+                activeTexturePaintStroke = false
+                weightPaintStartLocal = null
+                weightPaintLastLocal = null
                 activeIkDragNodeId = null
                 activeIkDragLimb = null
                 activeIkAnchorWorld = null
@@ -556,6 +619,28 @@ private fun attachTouchController(
                     val gAnchor = activeGizmoAnchorWorld
 
                     when {
+                        activeTexturePaintStroke -> {
+                            val surfHit = raycastSelectedMeshSurface(ev.x, ev.y)
+                            if (surfHit != null) {
+                                onPaintTexture(surfHit.localPos, surfHit.triIndex, surfHit.u, surfHit.v, false)
+                                emitHint("3D Texture Paint • Painting")
+                                requestRender()
+                            }
+                            moved = true
+                        }
+                        activeWeightPaintStroke -> {
+                            val hitLocal = raycastSelectedMesh(ev.x, ev.y)
+                            if (hitLocal != null) {
+                                val start = weightPaintStartLocal ?: hitLocal
+                                val prev = weightPaintLastLocal ?: hitLocal
+                                val dir = (hitLocal - prev).let { d -> if (d.length() > 1e-4f) d.normalized() else Vec3(0f, 1f, 0f) }
+                                weightPaintLastLocal = hitLocal
+                                onPaintWeight(hitLocal, dir, start)
+                                emitHint("Weight Paint • Painting")
+                                requestRender()
+                            }
+                            moved = true
+                        }
                         ikNode != null && ikLimb != null && ikAnchor != null -> {
                             if (moved) {
                                 if (!gestureUndoPushed) {
@@ -650,6 +735,11 @@ private fun attachTouchController(
 
             MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
                 view.parent?.requestDisallowInterceptTouchEvent(false)
+                val wasPainting = activeWeightPaintStroke || activeTexturePaintStroke
+                activeWeightPaintStroke = false
+                activeTexturePaintStroke = false
+                weightPaintStartLocal = null
+                weightPaintLastLocal = null
                 val tappedIkNode = activeIkDragNodeId
                 val tappedIkLimb = activeIkDragLimb
                 val hadAxis = activeGizmoAxis != GizmoAxisHit.NONE
@@ -668,7 +758,7 @@ private fun attachTouchController(
                 pinchPointerId1 = -1
                 commitLiveCameraIfNeeded()
                 emitHint(null)
-                if (hadAxis) requestRender()
+                if (hadAxis || wasPainting) requestRender()
 
                 if (ev.actionMasked == MotionEvent.ACTION_UP && !moved && maxPointersInGesture == 1) {
                     if (tappedIkNode != null && tappedIkLimb != null) {

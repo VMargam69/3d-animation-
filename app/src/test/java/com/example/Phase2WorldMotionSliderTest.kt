@@ -299,8 +299,8 @@ class Phase2WorldMotionSliderTest {
 
     @Test
     fun dpy155CommandsAreIn4WaySyncAndExecuteEndToEnd() {
-        assertEquals(194, DpyApiRegistry.allCommands.size)
-        assertEquals(194, DpyApiRegistry.allOps.size)
+        assertEquals(205, DpyApiRegistry.allCommands.size)
+        assertEquals(205, DpyApiRegistry.allOps.size)
         assertEquals(DpyApiRegistry.allOps, DraftRigScriptEngine.SUPPORTED_OPS)
 
         // Verify C++ pocketpy_jni.cpp binds all 161 ops with < 244 char signatures and ZERO []/{} defaults

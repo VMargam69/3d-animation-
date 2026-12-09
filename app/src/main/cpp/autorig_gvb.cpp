@@ -185,7 +185,7 @@ Java_com_example_engine_model_NativeMathBridge_nativeComputeGeodesicVoxelWeights
     const int outWgtLen = static_cast<int>(env->GetArrayLength(outJointWeightsArr));
 
     const int vertexCount = std::min({vLen / 3, outIdxLen / 4, outWgtLen / 4});
-    const int boneCount = std::min({bhLen / 3, btLen / 3, 32});
+    const int boneCount = std::min({bhLen / 3, btLen / 3, 64});
     if (vertexCount <= 0 || boneCount <= 0) {
         return;
     }
@@ -929,7 +929,7 @@ Java_com_example_engine_model_NativeMathBridge_nativeComputeSmartSkinWeights(
     const int outWgtLen = static_cast<int>(env->GetArrayLength(outJointWeightsArr));
 
     const int vertexCount = std::min({vLen / 3, outIdxLen / 4, outWgtLen / 4});
-    const int boneCount = std::min({bhLen / 3, btLen / 3, 32});
+    const int boneCount = std::min({bhLen / 3, btLen / 3, 64});
     if (vertexCount <= 0 || boneCount <= 0) return;
 
     // Step 1: Compute base GVB weights first (proven geodesic body binding)
@@ -1182,7 +1182,7 @@ Java_com_example_engine_model_NativeMathBridge_nativeSmoothSkinWeights(
         static_cast<int>(env->GetArrayLength(inOutJointIndicesArr)) / 4,
         static_cast<int>(env->GetArrayLength(inOutJointWeightsArr)) / 4
     });
-    const int boneCount = std::clamp(static_cast<int>(boneCountParam), 1, 32);
+    const int boneCount = std::clamp(static_cast<int>(boneCountParam), 1, 64);
     const int iLen = static_cast<int>(env->GetArrayLength(indicesArr));
     if (vertexCount <= 0 || iLen < 3) return;
 

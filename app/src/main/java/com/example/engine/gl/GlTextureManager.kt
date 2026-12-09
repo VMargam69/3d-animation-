@@ -5,6 +5,7 @@ import android.graphics.BitmapFactory
 import android.opengl.GLES30
 import android.opengl.GLUtils
 import com.example.engine.model.MaterialData
+import com.example.engine.model.PaintCanvasBuffer
 import com.example.engine.model.SkinPreset
 import java.io.File
 import java.nio.ByteBuffer
@@ -33,6 +34,8 @@ internal class GlTextureManager {
     )
 
     private val textureCache = LinkedHashMap<String, Int>(MAX_CACHED_TEXTURES, 0.75f, true)
+    private data class PaintTexEntry(val texId: Int, val size: Int, var uploadedVersion: Long)
+    private val paintCanvasTextures = HashMap<String, PaintTexEntry>()
 
     var defaultWhiteTex: Int = 0
         private set
@@ -137,6 +140,84 @@ internal class GlTextureManager {
         }
         if (albedoTex == 0 || normalTex == 0 || roughTex == 0) return null
         return BakedGpuTextureTriplet(albedoTex, normalTex, roughTex)
+    }
+
+    /**
+     * Uploads or incrementally updates a 3D Texture Paint canvas on GPU using fast dirty-rect
+     * `glTexSubImage2D` so live 3D brush strokes stream to OpenGL ES 3.0 at 60 FPS with zero stutter.
+     */
+    fun getOrUpdatePaintCanvasTexture(canvas: PaintCanvasBuffer): Int {
+        val existing = paintCanvasTextures[canvas.nodeId]
+        val needsRecreate = existing == null || existing.size != canvas.size
+        if (needsRecreate) {
+            if (existing != null) {
+                GLES30.glDeleteTextures(1, intArrayOf(existing.texId), 0)
+            }
+            val ids = IntArray(1)
+            GLES30.glGenTextures(1, ids, 0)
+            val texId = ids[0]
+            if (texId == 0) return 0
+            val rgba = argbPixelsToRgbaBuffer(canvas.pixels, canvas.size, 0, 0, canvas.size, canvas.size)
+            GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, texId)
+            GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_MIN_FILTER, GLES30.GL_LINEAR)
+            GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_MAG_FILTER, GLES30.GL_LINEAR)
+            GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_WRAP_S, GLES30.GL_CLAMP_TO_EDGE)
+            GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_WRAP_T, GLES30.GL_CLAMP_TO_EDGE)
+            GLES30.glTexImage2D(
+                GLES30.GL_TEXTURE_2D, 0, GLES30.GL_RGBA, canvas.size, canvas.size, 0,
+                GLES30.GL_RGBA, GLES30.GL_UNSIGNED_BYTE, rgba
+            )
+            canvas.consumeDirtyRect()
+            paintCanvasTextures[canvas.nodeId] = PaintTexEntry(texId, canvas.size, canvas.version)
+            return texId
+        }
+
+        if (existing.uploadedVersion != canvas.version || canvas.dirtyRect != null) {
+            val dirty = canvas.consumeDirtyRect()
+            if (dirty != null) {
+                val w = dirty.width
+                val h = dirty.height
+                val subBuf = argbPixelsToRgbaBuffer(canvas.pixels, canvas.size, dirty.minX, dirty.minY, w, h)
+                GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, existing.texId)
+                GLES30.glPixelStorei(GLES30.GL_UNPACK_ALIGNMENT, 1)
+                GLES30.glTexSubImage2D(
+                    GLES30.GL_TEXTURE_2D, 0,
+                    dirty.minX, dirty.minY, w, h,
+                    GLES30.GL_RGBA, GLES30.GL_UNSIGNED_BYTE, subBuf
+                )
+            }
+            existing.uploadedVersion = canvas.version
+        }
+        return existing.texId
+    }
+
+    fun invalidateTextureKey(key: String) {
+        textureCache.remove(key)?.let { texId ->
+            if (texId != 0) GLES30.glDeleteTextures(1, intArrayOf(texId), 0)
+        }
+    }
+
+    private fun argbPixelsToRgbaBuffer(
+        pixels: IntArray,
+        stride: Int,
+        x0: Int,
+        y0: Int,
+        w: Int,
+        h: Int
+    ): ByteBuffer {
+        val buf = ByteBuffer.allocateDirect(w * h * 4).order(ByteOrder.nativeOrder())
+        for (row in 0 until h) {
+            val rowOff = (y0 + row) * stride + x0
+            for (col in 0 until w) {
+                val argb = pixels[rowOff + col]
+                buf.put(((argb ushr 16) and 0xFF).toByte())
+                buf.put(((argb ushr 8) and 0xFF).toByte())
+                buf.put((argb and 0xFF).toByte())
+                buf.put(((argb ushr 24) and 0xFF).toByte())
+            }
+        }
+        buf.position(0)
+        return buf
     }
 
     fun getOrLoadTextureFile(path: String, exportHighQuality: Boolean): Int {
@@ -261,6 +342,7 @@ internal class GlTextureManager {
      */
     fun resetOnContextLost() {
         textureCache.clear()
+        paintCanvasTextures.clear()
         defaultWhiteTex = 0
         maxAnisotropy = 1f
     }
@@ -277,6 +359,11 @@ internal class GlTextureManager {
             val ids = textureCache.values.toIntArray()
             GLES30.glDeleteTextures(ids.size, ids, 0)
             textureCache.clear()
+        }
+        if (paintCanvasTextures.isNotEmpty()) {
+            val ids = paintCanvasTextures.values.map { it.texId }.toIntArray()
+            GLES30.glDeleteTextures(ids.size, ids, 0)
+            paintCanvasTextures.clear()
         }
         maxAnisotropy = 1f
     }

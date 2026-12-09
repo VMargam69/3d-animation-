@@ -2438,6 +2438,101 @@ object NativePythonBridge {
                     .put("enabled", boolArg(1, "enabled", true))
                     .put("blink_value", numArg(2, "blink_value", 0.0))
             }
+            "rig_hand_fingers" -> {
+                val cVal = kw["character_name"] ?: kw["name"] ?: pos.getOrNull(0)
+                cmd.put("character_name", if (cVal != null) formatPythonValue(cVal) else "")
+                    .put("finger_count", numArg(1, "finger_count", 5.0).toInt())
+                    .put("mirror", boolArg(2, "mirror", true))
+                    .put("thumb_angle_deg", numArg(3, "thumb_angle_deg", 35.0))
+            }
+            "snap_rig_joint" -> {
+                val cVal = kw["character_name"] ?: kw["name"] ?: pos.getOrNull(0)
+                cmd.put("character_name", if (cVal != null) formatPythonValue(cVal) else "")
+                    .put("joint_name", strArg(1, "joint_name", "Pelvis"))
+                    .put("placement", strArg(2, "placement", "MIDPOINT"))
+                    .put("snap_to_center", boolArg(3, "snap_to_center", false))
+                    .put("mirror", boolArg(4, "mirror", true))
+            }
+            "calibrate_pose_offset" -> {
+                val cVal = kw["character_name"] ?: kw["name"] ?: pos.getOrNull(0)
+                cmd.put("character_name", if (cVal != null) formatPythonValue(cVal) else "")
+                    .put("body_part", strArg(1, "body_part", "UpperArms"))
+                    .put("offset_x", numArg(2, "offset_x", 0.0))
+                    .put("offset_y", numArg(3, "offset_y", 0.0))
+                    .put("offset_z", numArg(4, "offset_z", 0.0))
+                    .put("mirror", boolArg(5, "mirror", true))
+            }
+            "paint_bone_weight" -> {
+                val cVal = kw["character_name"] ?: kw["name"] ?: pos.getOrNull(0)
+                cmd.put("character_name", if (cVal != null) formatPythonValue(cVal) else "")
+                    .put("bone_name", strArg(1, "bone_name", "UpperArm_R"))
+                    .put("brush", strArg(2, "brush", "BLUR"))
+                    .put("center_x", numArg(3, "center_x", 0.0))
+                    .put("center_y", numArg(4, "center_y", 0.0))
+                    .put("center_z", numArg(5, "center_z", 0.0))
+                    .put("radius", numArg(6, "radius", 0.15))
+                    .put("strength", numArg(7, "strength", 0.5))
+                    .put("weight", numArg(8, "weight", 1.0))
+                    .put("auto_normalize", boolArg(9, "auto_normalize", true))
+                    .put("mirror", boolArg(10, "mirror", true))
+            }
+            "set_weight_heatmap_mode" -> {
+                val cVal = kw["character_name"] ?: kw["name"] ?: pos.getOrNull(0)
+                cmd.put("character_name", if (cVal != null) formatPythonValue(cVal) else "")
+                    .put("bone_name", strArg(1, "bone_name", ""))
+                    .put("enabled", boolArg(2, "enabled", true))
+            }
+            "auto_uv_pack" -> {
+                val objVal = kw["object_name"] ?: kw["name"] ?: pos.getOrNull(0)
+                cmd.put("object_name", if (objVal != null) formatPythonValue(objVal) else "")
+                    .put("resolution", intArg(1, "resolution", 1024))
+                    .put("padding", intArg(2, "padding", 8))
+                    .put("pre_rotate_deg", intArg(3, "pre_rotate_deg", 90))
+            }
+            "paint_texture_3d" -> {
+                val objVal = kw["object_name"] ?: kw["name"] ?: pos.getOrNull(0)
+                cmd.put("object_name", if (objVal != null) formatPythonValue(objVal) else "")
+                    .put("brush", strArg(1, "brush", "BRUSH"))
+                    .put("color_hex", strArg(2, "color_hex", "#FFFFFF"))
+                    .put("x", numArg(3, "x", 0.0))
+                    .put("y", numArg(4, "y", 0.0))
+                    .put("z", numArg(5, "z", 0.0))
+                    .put("radius", numArg(6, "radius", 0.15))
+                    .put("strength", numArg(7, "strength", 0.8))
+                    .put("mirror", boolArg(8, "mirror", true))
+            }
+            "mesh_edit_op" -> {
+                val objVal = kw["object_name"] ?: kw["name"] ?: pos.getOrNull(0)
+                cmd.put("object_name", if (objVal != null) formatPythonValue(objVal) else "")
+                    .put("edit_op", strArg(1, "op", "EXTRUDE"))
+                    .put("amount", numArg(2, "amount", 0.1))
+                    .put("proportional_radius", numArg(3, "proportional_radius", 0.0))
+                    .put("falloff", strArg(4, "falloff", "SMOOTH"))
+                    .put("mirror", boolArg(5, "mirror", false))
+            }
+            "bake_high_to_low" -> {
+                val hiVal = kw["high_mesh_name"] ?: pos.getOrNull(0)
+                val loVal = kw["low_mesh_name"] ?: pos.getOrNull(1)
+                cmd.put("high_mesh_name", if (hiVal != null) formatPythonValue(hiVal) else "")
+                    .put("low_mesh_name", if (loVal != null) formatPythonValue(loVal) else "")
+                    .put("resolution", intArg(2, "resolution", 512))
+                    .put("bake_normal", boolArg(3, "bake_normal", true))
+                    .put("bake_ao", boolArg(4, "bake_ao", true))
+                    .put("bake_albedo", boolArg(5, "bake_albedo", true))
+            }
+            "set_proportional_edit" -> {
+                cmd.put("enabled", boolArg(0, "enabled", true))
+                    .put("radius", numArg(1, "radius", 0.15))
+                    .put("falloff", strArg(2, "falloff", "SMOOTH"))
+                    .put("connected_only", boolArg(3, "connected_only", false))
+                    .put("mirror", boolArg(4, "mirror", false))
+            }
+            "organize_collection" -> {
+                cmd.put("collection_name", strArg(0, "collection_name", "Props"))
+                    .put("object_name", strArg(1, "object_name", ""))
+                    .put("visible", boolArg(2, "visible", true))
+                    .put("render_enabled", boolArg(3, "render_enabled", true))
+            }
             else -> {
                 val closest = findClosestDpyOp(op)
                 val hint = if (closest != null) " Did you mean dpy.$closest()?" else ""

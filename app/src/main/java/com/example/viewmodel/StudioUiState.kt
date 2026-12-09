@@ -10,15 +10,22 @@ import com.example.engine.model.ExportResolution
 import com.example.engine.model.IkLimb
 import com.example.engine.model.ImageSequenceCodec
 import com.example.engine.model.ImportInspectionReport
+import com.example.engine.model.JointPlacementMode
 import com.example.engine.model.Keyframe
 import com.example.engine.model.PbrChannelSlot
+import com.example.engine.model.PoseOffsetBodyPart
 import com.example.engine.model.RenderAlgorithmMode
 import com.example.engine.model.RenderQuality
+import com.example.engine.model.RigWizardStep
 import com.example.engine.model.SceneDocument
 import com.example.engine.model.ShadingMode
+import com.example.engine.model.TexturePaintConfig
 import com.example.engine.model.TransformAxis
+import com.example.engine.model.TransformOrientation
 import com.example.engine.model.TransformTool
+import com.example.engine.model.UvPackStats
 import com.example.engine.model.VideoCodec
+import com.example.engine.model.WeightPaintConfig
 
 enum class AppDestination {
     HUB,
@@ -276,5 +283,18 @@ data class StudioUiState(
     val referenceImageVisible: Boolean = true,
     val referenceImageMode: ReferencePinMode = ReferencePinMode.CORNER_PIP,
     val referenceImageOpacity: Float = 0.55f,
+    val rigWizardStep: RigWizardStep = RigWizardStep.SELECT,
+    val rigJointPlacementMode: JointPlacementMode = JointPlacementMode.MIDPOINT,
+    val rigWizardSymmetry: Boolean = true,
+    val poseOffsetBodyPart: PoseOffsetBodyPart = PoseOffsetBodyPart.UPPER_ARMS,
+    val poseOffsetMirror: Boolean = true,
+    val weightPaintConfig: WeightPaintConfig = WeightPaintConfig(),
+    val texturePaintConfig: TexturePaintConfig = TexturePaintConfig(),
+    val precisionTransformOrientation: TransformOrientation = TransformOrientation.GLOBAL,
+    val precisionRotateAxis: TransformAxis = TransformAxis.Y,
+    val bakeInProgress: Boolean = false,
+    val lastBakeSummary: String? = null,
+    val lastUvPackStats: UvPackStats? = null,
+    val customCollections: List<String> = listOf("Character", "Armor", "Weapons", "Props", "Environment"),
     val toastMessage: String? = null
 )

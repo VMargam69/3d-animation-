@@ -3,6 +3,7 @@ package com.example.engine.gl
 import android.opengl.GLES30
 import com.example.engine.animation.AnimationEvaluator
 import com.example.engine.animation.EvaluatedScene
+import com.example.engine.animation.GuidedRigAndWeightPaintEngine
 import com.example.engine.animation.IkSolver
 import com.example.engine.model.IkLimb
 import com.example.engine.model.LightType
@@ -55,7 +56,8 @@ internal class GlGizmoOverlayRenderer(
         bonePose: Map<String, Vec3>,
         selectedBoneId: String?,
         isNodeSelected: Boolean,
-        viewProj: FloatArray
+        viewProj: FloatArray,
+        colorCodedPins: Boolean = false
     ) {
         if (skeleton.bones.isEmpty()) return
         val joints = skeleton.computeWorldJointPositions(bonePose)
@@ -68,12 +70,26 @@ internal class GlGizmoOverlayRenderer(
             val h = Math3D.transformPoint(worldMatrix, lh)
             val t = Math3D.transformPoint(worldMatrix, lt)
             val isSel = bone.id == selectedBoneId
-            val r = if (isSel) 0.13f else if (isNodeSelected) 0.96f else 0.60f
-            val g = if (isSel) 0.83f else if (isNodeSelected) 0.62f else 0.65f
-            val b = if (isSel) 0.93f else if (isNodeSelected) 0.04f else 0.80f
+            val r: Float
+            val g: Float
+            val b: Float
+            if (colorCodedPins) {
+                when {
+                    isSel -> { r = 1.0f; g = 1.0f; b = 1.0f }
+                    else -> when (GuidedRigAndWeightPaintEngine.classifyJointSide(bone.id, bone.name)) {
+                        GuidedRigAndWeightPaintEngine.JointSide.CENTER -> { r = 0.98f; g = 0.76f; b = 0.14f }
+                        GuidedRigAndWeightPaintEngine.JointSide.RIGHT -> { r = 0.20f; g = 0.88f; b = 0.45f }
+                        GuidedRigAndWeightPaintEngine.JointSide.LEFT -> { r = 0.13f; g = 0.83f; b = 0.96f }
+                    }
+                }
+            } else {
+                r = if (isSel) 0.13f else if (isNodeSelected) 0.96f else 0.60f
+                g = if (isSel) 0.83f else if (isNodeSelected) 0.62f else 0.65f
+                b = if (isSel) 0.93f else if (isNodeSelected) 0.04f else 0.80f
+            }
 
-            val len = (t - h).length().coerceAtLeast(0.05f)
-            val side = Vec3(0.042f * (len / 0.4f).coerceIn(0.6f, 1.4f), 0f, 0f)
+            val len = (t - h).length().coerceAtLeast(0.03f)
+            val side = Vec3(0.042f * (len / 0.4f).coerceIn(0.45f, 1.4f), 0f, 0f)
             val mid = Vec3.lerp(h, t, 0.25f)
             val p1 = mid + side
             val p2 = mid - side
@@ -94,14 +110,28 @@ internal class GlGizmoOverlayRenderer(
             val (lh, _) = joints[bone.id] ?: continue
             val h = Math3D.transformPoint(worldMatrix, lh)
             val isSel = bone.id == selectedBoneId
-            val r = if (isSel) 0.13f else if (isNodeSelected) 0.96f else 0.60f
-            val g = if (isSel) 0.83f else if (isNodeSelected) 0.62f else 0.65f
-            val b = if (isSel) 0.93f else if (isNodeSelected) 0.04f else 0.80f
+            val r: Float
+            val g: Float
+            val b: Float
+            if (colorCodedPins) {
+                when {
+                    isSel -> { r = 1.0f; g = 1.0f; b = 1.0f }
+                    else -> when (GuidedRigAndWeightPaintEngine.classifyJointSide(bone.id, bone.name)) {
+                        GuidedRigAndWeightPaintEngine.JointSide.CENTER -> { r = 0.98f; g = 0.76f; b = 0.14f }
+                        GuidedRigAndWeightPaintEngine.JointSide.RIGHT -> { r = 0.20f; g = 0.88f; b = 0.45f }
+                        GuidedRigAndWeightPaintEngine.JointSide.LEFT -> { r = 0.13f; g = 0.83f; b = 0.96f }
+                    }
+                }
+            } else {
+                r = if (isSel) 0.13f else if (isNodeSelected) 0.96f else 0.60f
+                g = if (isSel) 0.83f else if (isNodeSelected) 0.62f else 0.65f
+                b = if (isSel) 0.93f else if (isNodeSelected) 0.04f else 0.80f
+            }
             ptBuf.put(h.x).put(h.y).put(h.z).put(r).put(g).put(b).put(1f)
             ptVerts++
         }
         ptBuf.position(0)
-        lineSink.drawDynamicLines(ptBuf, ptVerts, viewProj, GLES30.GL_POINTS, 12f)
+        lineSink.drawDynamicLines(ptBuf, ptVerts, viewProj, GLES30.GL_POINTS, if (colorCodedPins) 16f else 12f)
     }
 
     /**
@@ -693,6 +723,42 @@ internal class GlGizmoOverlayRenderer(
             buf.position(0)
             lineSink.drawDynamicLines(buf, verts, viewProj, GLES30.GL_LINES, 2.0f)
         }
+    }
+
+    /**
+     * Draws a crisp translucent cyan Proportional Editing Falloff Radius Circle facing the camera
+     * around the active Edit Mode pivot. Strictly skipped during video export (`forExport == true`).
+     */
+    fun drawProportionalFalloffCircle(
+        centerWorld: Vec3,
+        radius: Float,
+        camPos: Vec3,
+        viewProj: FloatArray
+    ) {
+        val safeR = radius.coerceIn(0.02f, 8.0f)
+        val segs = 48
+        val toCam = (camPos - centerWorld).normalized()
+        val worldUp = if (abs(toCam.y) > 0.94f) Vec3(0f, 0f, 1f) else Vec3(0f, 1f, 0f)
+        val right = worldUp.cross(toCam).normalized()
+        val up = toCam.cross(right).normalized()
+
+        val buf = lineSink.ensureDynamicBuffer((segs * 2 + 8) * 7)
+        var verts = 0
+        for (i in 0 until segs) {
+            val a0 = (i.toDouble() / segs.toDouble()) * 2.0 * PI
+            val a1 = ((i + 1).toDouble() / segs.toDouble()) * 2.0 * PI
+            val p0 = centerWorld + right * (cos(a0).toFloat() * safeR) + up * (sin(a0).toFloat() * safeR)
+            val p1 = centerWorld + right * (cos(a1).toFloat() * safeR) + up * (sin(a1).toFloat() * safeR)
+            putSeg(buf, p0, p1, 0.22f, 0.85f, 0.98f, 0.72f)
+            verts += 2
+        }
+        // Subtle dashed inner half-radius reference cross
+        val innerR = safeR * 0.5f
+        putSeg(buf, centerWorld - right * innerR, centerWorld + right * innerR, 0.22f, 0.85f, 0.98f, 0.24f)
+        putSeg(buf, centerWorld - up * innerR, centerWorld + up * innerR, 0.22f, 0.85f, 0.98f, 0.24f)
+        verts += 4
+        buf.position(0)
+        lineSink.drawDynamicLines(buf, verts, viewProj, GLES30.GL_LINES, 2.2f)
     }
 
     private fun extractForwardFromMatrix(m: FloatArray): Vec3 {

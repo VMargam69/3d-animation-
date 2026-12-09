@@ -51,6 +51,8 @@ import com.example.engine.model.ProceduralHdriConfig
 import com.example.engine.model.ProceduralHdriPreset
 import com.example.engine.model.ProceduralMotionConfig
 import com.example.engine.model.ProceduralPbrType
+import com.example.engine.model.ProportionalEditConfig
+import com.example.engine.model.ProportionalFalloff
 import com.example.engine.model.SceneDocument
 import com.example.engine.model.SceneNode
 import com.example.engine.model.SkeletonData
@@ -61,6 +63,7 @@ import com.example.engine.model.Text3DData
 import com.example.engine.model.TimelineState
 import com.example.engine.model.ToneMapMode
 import com.example.engine.model.Transform3D
+import com.example.engine.model.UvPackStats
 import com.example.engine.model.Vec3
 import com.example.engine.model.ViewportCameraState
 import org.json.JSONArray
@@ -156,6 +159,19 @@ object SceneSerializer {
             put("updatedAt", doc.updatedAt)
             if (doc.hiddenLayers.isNotEmpty()) {
                 put("hiddenLayers", JSONArray(doc.hiddenLayers.toList()))
+            }
+            if (doc.renderDisabledLayers.isNotEmpty()) {
+                put("renderDisabledLayers", JSONArray(doc.renderDisabledLayers.toList()))
+            }
+            val pe = doc.proportionalEdit
+            if (pe.enabled || pe.connectedOnly || pe.mirrorX || pe.falloff != ProportionalFalloff.SMOOTH) {
+                put("proportionalEdit", JSONObject().apply {
+                    put("enabled", pe.enabled)
+                    put("radius", safeDouble(pe.radius, 0.35))
+                    put("falloff", pe.falloff.name)
+                    put("connectedOnly", pe.connectedOnly)
+                    put("mirrorX", pe.mirrorX)
+                })
             }
             put("aspectRatioPreset", doc.aspectRatioPreset.name)
             put("viewportCamera", JSONObject().apply {
@@ -446,6 +462,22 @@ object SceneSerializer {
                 if (l.isNotEmpty()) hiddenLayers.add(l)
             }
         }
+        val renderDisabledLayers = mutableSetOf<String>()
+        root.optJSONArray("renderDisabledLayers")?.let { arr ->
+            for (i in 0 until arr.length()) {
+                val l = arr.optString(i)
+                if (l.isNotEmpty()) renderDisabledLayers.add(l)
+            }
+        }
+        val proportionalEdit = root.optJSONObject("proportionalEdit")?.let { peObj ->
+            ProportionalEditConfig(
+                enabled = peObj.optBoolean("enabled", false),
+                radius = peObj.optDouble("radius", 0.35).toFloat().coerceIn(0.02f, 5f),
+                falloff = ProportionalFalloff.fromString(peObj.optString("falloff", "SMOOTH")),
+                connectedOnly = peObj.optBoolean("connectedOnly", false),
+                mirrorX = peObj.optBoolean("mirrorX", false)
+            )
+        } ?: ProportionalEditConfig()
         val aspectRatioPreset = runCatching {
             AspectRatioPreset.valueOf(root.optString("aspectRatioPreset", AspectRatioPreset.RATIO_16_9.name))
         }.getOrDefault(AspectRatioPreset.RATIO_16_9)
@@ -463,7 +495,9 @@ object SceneSerializer {
             ambientIntensity = root.optDouble("ambientIntensity", 0.35).toFloat(),
             updatedAt = root.optLong("updatedAt", System.currentTimeMillis()),
             hiddenLayers = hiddenLayers,
-            aspectRatioPreset = aspectRatioPreset
+            aspectRatioPreset = aspectRatioPreset,
+            renderDisabledLayers = renderDisabledLayers,
+            proportionalEdit = proportionalEdit
         )
     }
 
@@ -806,6 +840,30 @@ object SceneSerializer {
         if (node.referenceEditMode) put("referenceEditMode", true)
         if (node.threeBoneIkInfluence != 0.75f) {
             put("threeBoneIkInfluence", safeDouble(node.threeBoneIkInfluence, 0.75))
+        }
+        if (node.handFingerCount > 0) put("handFingerCount", node.handFingerCount)
+        if (node.thumbAngleDeg != 35f) put("thumbAngleDeg", safeDouble(node.thumbAngleDeg, 35.0))
+        if (node.poseOffsets.isNotEmpty()) {
+            put("poseOffsets", JSONObject().apply {
+                node.poseOffsets.forEach { (k, v) -> put(k, vec3ToJson(v)) }
+            })
+        }
+        if (node.weightHeatmapEnabled) put("weightHeatmapEnabled", true)
+        if (node.weightHeatmapBoneId != null) put("weightHeatmapBoneId", node.weightHeatmapBoneId)
+        if (!node.renderEnabled) put("renderEnabled", false)
+        if (node.paintedTexturePath != null) put("paintedTexturePath", node.paintedTexturePath)
+        if (node.bakedNormalMapPath != null) put("bakedNormalMapPath", node.bakedNormalMapPath)
+        if (node.bakedAoMapPath != null) put("bakedAoMapPath", node.bakedAoMapPath)
+        if (node.bakedAlbedoMapPath != null) put("bakedAlbedoMapPath", node.bakedAlbedoMapPath)
+        node.uvPackStats?.let { uvs ->
+            put("uvPackStats", JSONObject().apply {
+                put("coveragePercent", safeDouble(uvs.coveragePercent, 0.0))
+                put("chartCount", uvs.chartCount)
+                put("resolution", uvs.resolution)
+                put("paddingPx", uvs.paddingPx)
+                put("preRotateDeg", uvs.preRotateDeg)
+                put("elapsedMs", safeDouble(uvs.elapsedMs, 0.0))
+            })
         }
     }
 
@@ -1227,7 +1285,35 @@ object SceneSerializer {
                 )
             } ?: FacialRigState(),
             referenceEditMode = o.optBoolean("referenceEditMode", false),
-            threeBoneIkInfluence = o.optDouble("threeBoneIkInfluence", 0.75).toFloat().coerceIn(0f, 1f)
+            threeBoneIkInfluence = o.optDouble("threeBoneIkInfluence", 0.75).toFloat().coerceIn(0f, 1f),
+            handFingerCount = o.optInt("handFingerCount", 0).coerceIn(0, 5),
+            thumbAngleDeg = o.optDouble("thumbAngleDeg", 35.0).toFloat().coerceIn(-75f, 75f),
+            poseOffsets = o.optJSONObject("poseOffsets")?.let { poObj ->
+                val map = LinkedHashMap<String, Vec3>()
+                val keys = poObj.keys()
+                while (keys.hasNext()) {
+                    val k = keys.next()
+                    map[k] = jsonToVec3(poObj.optJSONArray(k), Vec3.ZERO)
+                }
+                map
+            } ?: emptyMap(),
+            weightHeatmapEnabled = o.optBoolean("weightHeatmapEnabled", false),
+            weightHeatmapBoneId = optNullableString(o, "weightHeatmapBoneId"),
+            renderEnabled = o.optBoolean("renderEnabled", true),
+            paintedTexturePath = optNullableString(o, "paintedTexturePath"),
+            bakedNormalMapPath = optNullableString(o, "bakedNormalMapPath"),
+            bakedAoMapPath = optNullableString(o, "bakedAoMapPath"),
+            bakedAlbedoMapPath = optNullableString(o, "bakedAlbedoMapPath"),
+            uvPackStats = o.optJSONObject("uvPackStats")?.let { uObj ->
+                UvPackStats(
+                    coveragePercent = uObj.optDouble("coveragePercent", 0.0).toFloat(),
+                    chartCount = uObj.optInt("chartCount", 0),
+                    resolution = uObj.optInt("resolution", 1024),
+                    paddingPx = uObj.optInt("paddingPx", 8),
+                    preRotateDeg = uObj.optInt("preRotateDeg", 90),
+                    elapsedMs = uObj.optDouble("elapsedMs", 0.0).toFloat()
+                )
+            }
         )
     }
 

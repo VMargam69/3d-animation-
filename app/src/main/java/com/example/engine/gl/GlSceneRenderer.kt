@@ -7,6 +7,7 @@ import com.example.engine.animation.AnimationEvaluator
 import com.example.engine.animation.CinematicCameraEngine
 import com.example.engine.animation.EvaluatedNodeState
 import com.example.engine.animation.EvaluatedScene
+import com.example.engine.animation.GuidedRigAndWeightPaintEngine
 import com.example.engine.model.AmbientParticlePreset
 import com.example.engine.model.AmbientParticleSystem
 import com.example.engine.model.BackdropPreset
@@ -74,6 +75,10 @@ data class RenderConfig(
     val selectedIkLimb: IkLimb? = null,
     val showOnionSkin: Boolean = false,
     val showBodyColliders: Boolean = false,
+    val colorCodedPins: Boolean = false,
+    val weightPaintEnabled: Boolean = false,
+    val texturePaintEnabled: Boolean = false,
+    val proportionalEdit: com.example.engine.model.ProportionalEditConfig = com.example.engine.model.ProportionalEditConfig(),
     val onFpsSample: ((Int) -> Unit)? = null,
     val onGizmoLabelsUpdated: ((GizmoScreenLabels) -> Unit)? = null
 )
@@ -198,6 +203,24 @@ class GlSceneRenderer : GLSurfaceView.Renderer {
 
     companion object {
         private const val MAX_EXPORT_FBO_DIM = 4096
+
+        /**
+         * Determines whether a node should be rendered in the current pass.
+         * Viewport Eye (`visible` / `hiddenLayers`) controls viewport visibility;
+         * Render Camera (`renderEnabled` / `renderDisabledLayers`) strictly controls MP4 export (`forExport == true`).
+         */
+        fun shouldRenderNodeInPass(node: SceneNode, scene: SceneDocument, forExport: Boolean): Boolean {
+            if (!node.visible || node.layerName in scene.hiddenLayers) return false
+            if (forExport && (!node.renderEnabled || node.layerName in scene.renderDisabledLayers)) return false
+            return true
+        }
+
+        /**
+         * Returns true ONLY when Proportional Editing Falloff Circle overlay should be drawn
+         * (strictly false during video export `forExport == true`).
+         */
+        fun shouldDrawProportionalFalloffCircle(cfg: RenderConfig, forExport: Boolean): Boolean =
+            !forExport && cfg.editorMode == EditorMode.EDIT && cfg.proportionalEdit.enabled
 
         /**
          * Computes the internal supersampled offscreen render resolution (up to 4K 3840x2160 / 4096px)
@@ -357,6 +380,8 @@ class GlSceneRenderer : GLSurfaceView.Renderer {
             bonePose: Map<String, Vec3>,
             useDualQuaternion: Boolean
         ): FloatArray = this@GlSceneRenderer.getOrComputeSkinningPalette(cacheKey, skeleton, bonePose, useDualQuaternion)
+        override fun uploadBonePalette(palette: FloatArray) =
+            this@GlSceneRenderer.uploadBonePalette(palette)
     }
     private val gizmoOverlayRenderer = GlGizmoOverlayRenderer(
         object : DynamicOverlayLineSink {
@@ -480,7 +505,6 @@ class GlSceneRenderer : GLSurfaceView.Renderer {
     private var uOutlineView = -1
     private var uOutlineProj = -1
     private var uOutlineUseSkinning = -1
-    private var uOutlineBoneMatrices = -1
     private var uOutlineViewportSize = -1
     private var uOutlinePx = -1
     private var uOutlineColor = -1
@@ -489,7 +513,6 @@ class GlSceneRenderer : GLSurfaceView.Renderer {
     private var uShadowModel = -1
     private var uShadowLightSpace = -1
     private var uShadowUseSkinning = -1
-    private var uShadowBoneMatrices = -1
     private var uInstShadowLightSpace = -1
     private var instMeshUniforms: InstancedMeshUniforms? = null
 
@@ -559,7 +582,12 @@ class GlSceneRenderer : GLSurfaceView.Renderer {
     private var uGradeSaturation = -1
     private var uGradeTemperature = -1
     private var uUseSkinning = -1
-    private var uBoneMatrices = -1
+    private var uWeightHeatmapBone = -1
+    private var bonePaletteUbo = 0
+    private val bonePaletteUploadBuffer: FloatBuffer = ByteBuffer
+        .allocateDirect(SkeletonData.MAX_BONES * 16 * 4)
+        .order(ByteOrder.nativeOrder())
+        .asFloatBuffer()
     private var uLightCount = -1
     private var uLightPos = -1
     private var uLightDir = -1
@@ -814,7 +842,6 @@ class GlSceneRenderer : GLSurfaceView.Renderer {
         uOutlineView = GLES30.glGetUniformLocation(outlineProgram, "uView")
         uOutlineProj = GLES30.glGetUniformLocation(outlineProgram, "uProjection")
         uOutlineUseSkinning = GLES30.glGetUniformLocation(outlineProgram, "uUseSkinning")
-        uOutlineBoneMatrices = GLES30.glGetUniformLocation(outlineProgram, "uBoneMatrices")
         uOutlineViewportSize = GLES30.glGetUniformLocation(outlineProgram, "uViewportSize")
         uOutlinePx = GLES30.glGetUniformLocation(outlineProgram, "uOutlinePx")
         uOutlineColor = GLES30.glGetUniformLocation(outlineProgram, "uOutlineColor")
@@ -823,7 +850,6 @@ class GlSceneRenderer : GLSurfaceView.Renderer {
         uShadowModel = GLES30.glGetUniformLocation(shadowProgram, "uModel")
         uShadowLightSpace = GLES30.glGetUniformLocation(shadowProgram, "uLightSpaceMatrix")
         uShadowUseSkinning = GLES30.glGetUniformLocation(shadowProgram, "uUseSkinning")
-        uShadowBoneMatrices = GLES30.glGetUniformLocation(shadowProgram, "uBoneMatrices")
         uInstShadowLightSpace = if (instancedShadowProgram != 0) {
             GLES30.glGetUniformLocation(instancedShadowProgram, "uLightSpaceMatrix")
         } else {
@@ -897,7 +923,7 @@ class GlSceneRenderer : GLSurfaceView.Renderer {
         uGradeSaturation = GLES30.glGetUniformLocation(meshProgram, "uGradeSaturation")
         uGradeTemperature = GLES30.glGetUniformLocation(meshProgram, "uGradeTemperature")
         uUseSkinning = GLES30.glGetUniformLocation(meshProgram, "uUseSkinning")
-        uBoneMatrices = GLES30.glGetUniformLocation(meshProgram, "uBoneMatrices")
+        uWeightHeatmapBone = GLES30.glGetUniformLocation(meshProgram, "uWeightHeatmapBone")
         uLightCount = GLES30.glGetUniformLocation(meshProgram, "uLightCount")
         uLightPos = GLES30.glGetUniformLocation(meshProgram, "uLightPos")
         uLightDir = GLES30.glGetUniformLocation(meshProgram, "uLightDir")
@@ -998,11 +1024,33 @@ class GlSceneRenderer : GLSurfaceView.Renderer {
         initStaticGridVao()
         shadowPass.initShadowMapFbo(exportHighQuality, exportShadowMapTarget, isLowRamDevice)
 
-        val dynBuf = IntArray(2)
-        GLES30.glGenBuffers(2, dynBuf, 0)
+        val dynBuf = IntArray(3)
+        GLES30.glGenBuffers(3, dynBuf, 0)
         dynamicLineVbo = dynBuf[0]
         instanceMatrixVbo = dynBuf[1]
+        bonePaletteUbo = dynBuf[2]
         instanceMatrixVboCapacityBytes = 0
+
+        // Bind 64-bone std140 UBO block ("BonePalette") to binding point 0 across all skinned shaders
+        if (bonePaletteUbo != 0) {
+            GLES30.glBindBuffer(GLES30.GL_UNIFORM_BUFFER, bonePaletteUbo)
+            GLES30.glBufferData(
+                GLES30.GL_UNIFORM_BUFFER,
+                SkeletonData.MAX_BONES * 16 * 4,
+                null,
+                GLES30.GL_DYNAMIC_DRAW
+            )
+            GLES30.glBindBufferBase(GLES30.GL_UNIFORM_BUFFER, 0, bonePaletteUbo)
+            GLES30.glBindBuffer(GLES30.GL_UNIFORM_BUFFER, 0)
+        }
+        for (prog in intArrayOf(meshProgram, shadowProgram, outlineProgram)) {
+            if (prog != 0) {
+                val blockIdx = GLES30.glGetUniformBlockIndex(prog, "BonePalette")
+                if (blockIdx != GLES30.GL_INVALID_INDEX) {
+                    GLES30.glUniformBlockBinding(prog, blockIdx, 0)
+                }
+            }
+        }
 
         GLES30.glEnable(GLES30.GL_DEPTH_TEST)
         GLES30.glDepthFunc(GLES30.GL_LEQUAL)
@@ -1260,6 +1308,7 @@ class GlSceneRenderer : GLSurfaceView.Renderer {
         if (gridVao != 0) GLES30.glDeleteVertexArrays(1, intArrayOf(gridVao), 0)
         if (dynamicLineVbo != 0) GLES30.glDeleteBuffers(1, intArrayOf(dynamicLineVbo), 0)
         if (instanceMatrixVbo != 0) GLES30.glDeleteBuffers(1, intArrayOf(instanceMatrixVbo), 0)
+        if (bonePaletteUbo != 0) GLES30.glDeleteBuffers(1, intArrayOf(bonePaletteUbo), 0)
         shadowPass.release()
         textureManager.release()
         if (skyProgram != 0) GLES30.glDeleteProgram(skyProgram)
@@ -1282,6 +1331,7 @@ class GlSceneRenderer : GLSurfaceView.Renderer {
         dynamicLineVboCapacityBytes = 0
         instanceMatrixVbo = 0
         instanceMatrixVboCapacityBytes = 0
+        bonePaletteUbo = 0
         meshSignatureCache.clear()
         localSphereCache.clear()
         cachedEvalSnapshot = null
@@ -1545,6 +1595,7 @@ class GlSceneRenderer : GLSurfaceView.Renderer {
         for (node in cfg.scene.nodes) {
             val state = evaluated.nodeStates[node.id] ?: continue
             if (!state.visible) continue
+            if (!shouldRenderNodeInPass(node, cfg.scene, forExport)) continue
             if (node.ambientParticles != null) {
                 particleDraws.add(node to state)
                 continue
@@ -1697,7 +1748,6 @@ class GlSceneRenderer : GLSurfaceView.Renderer {
                 uShadowModel = uShadowModel,
                 uShadowLightSpace = uShadowLightSpace,
                 uShadowUseSkinning = uShadowUseSkinning,
-                uShadowBoneMatrices = uShadowBoneMatrices,
                 instancedShadowProgram = instancedShadowProgram,
                 uInstShadowLightSpace = uInstShadowLightSpace,
                 instanceMatrixVbo = instanceMatrixVbo,
@@ -1922,7 +1972,10 @@ class GlSceneRenderer : GLSurfaceView.Renderer {
                         meshCacheKey = getCachedMeshSignature(entry.mesh),
                         materialSignature = MaterialRenderSignature.from(entry.node.material),
                         worldMatrix = entry.state.worldMatrix,
-                        isStaticNonSkinned = entry.node.skeleton == null && entry.node.cloth == null,
+                        isStaticNonSkinned = entry.node.skeleton == null &&
+                            entry.node.cloth == null &&
+                            !entry.node.weightHeatmapEnabled &&
+                            com.example.engine.model.TexturePaintEngine.getCanvas(entry.node.id) == null,
                         isSelected = isSelected,
                         isOpaque = entry.node.material.opacity >= 0.995f,
                         isMediaPlane = entry.node.mediaPlane != null,
@@ -1966,6 +2019,13 @@ class GlSceneRenderer : GLSurfaceView.Renderer {
             if (shadingInt != 2) {
                 val nodeShading = resolveNodeShadingMode(shadingInt, entry.node.material)
                 GLES30.glUniform1i(uShadingMode, nodeShading)
+                val heatmapBoneIdx = GuidedRigAndWeightPaintEngine.resolveHeatmapBoneIndex(
+                    node = entry.node,
+                    selectedBoneId = cfg.selectedBoneId,
+                    globalWeightPaintEnabled = cfg.weightPaintEnabled,
+                    isSelectedNode = isSelected,
+                    isExporting = forExport
+                )
                 drawMeshSolidCached(
                     cacheKey = entry.node.sharedMeshId ?: entry.node.id,
                     mesh = entry.mesh,
@@ -1980,7 +2040,8 @@ class GlSceneRenderer : GLSurfaceView.Renderer {
                     ghostB = 0f,
                     mediaPlane = entry.node.mediaPlane,
                     objectLightMask = entry.node.lightMask,
-                    useDualQuaternion = entry.node.useDualQuaternionSkinning
+                    useDualQuaternion = entry.node.useDualQuaternionSkinning,
+                    weightHeatmapBoneIndex = heatmapBoneIdx
                 )
             }
             if (shadingInt == 2 || (!forExport && isSelected && cfg.editorMode == EditorMode.EDIT)) {
@@ -2078,6 +2139,13 @@ class GlSceneRenderer : GLSurfaceView.Renderer {
                 if (shadingInt != 2) {
                     val nodeShading = resolveNodeShadingMode(shadingInt, entry.node.material)
                     GLES30.glUniform1i(uShadingMode, nodeShading)
+                    val heatmapBoneIdx = GuidedRigAndWeightPaintEngine.resolveHeatmapBoneIndex(
+                        node = entry.node,
+                        selectedBoneId = cfg.selectedBoneId,
+                        globalWeightPaintEnabled = cfg.weightPaintEnabled,
+                        isSelectedNode = isSelected,
+                        isExporting = forExport
+                    )
                     drawMeshSolidCached(
                         cacheKey = entry.node.sharedMeshId ?: entry.node.id,
                         mesh = entry.mesh,
@@ -2092,7 +2160,8 @@ class GlSceneRenderer : GLSurfaceView.Renderer {
                         ghostB = 0f,
                         mediaPlane = entry.node.mediaPlane,
                         objectLightMask = entry.node.lightMask,
-                        useDualQuaternion = entry.node.useDualQuaternionSkinning
+                        useDualQuaternion = entry.node.useDualQuaternionSkinning,
+                        weightHeatmapBoneIndex = heatmapBoneIdx
                     )
                 }
                 if (shadingInt == 2 || (!forExport && isSelected && cfg.editorMode == EditorMode.EDIT)) {
@@ -2240,9 +2309,20 @@ class GlSceneRenderer : GLSurfaceView.Renderer {
                         viewProj = tempViewProj
                     )
                 }
-                if (cfg.editorMode == EditorMode.POSE || (cfg.ikEnabled && highlightAll)) {
-                    gizmoOverlayRenderer.drawSkeletonOverlay(skel, state.worldMatrix, state.boneRotations, cfg.selectedBoneId, highlightAll, tempViewProj)
-                    if (cfg.ikEnabled && highlightAll) {
+                val showXraySkel = cfg.editorMode == EditorMode.POSE ||
+                    (cfg.ikEnabled && highlightAll) ||
+                    (highlightAll && (cfg.colorCodedPins || cfg.weightPaintEnabled || node.weightHeatmapEnabled))
+                if (showXraySkel) {
+                    gizmoOverlayRenderer.drawSkeletonOverlay(
+                        skeleton = skel,
+                        worldMatrix = state.worldMatrix,
+                        bonePose = state.boneRotations,
+                        selectedBoneId = cfg.selectedBoneId,
+                        isNodeSelected = highlightAll,
+                        viewProj = tempViewProj,
+                        colorCodedPins = highlightAll && cfg.colorCodedPins
+                    )
+                    if (cfg.ikEnabled && highlightAll && !cfg.weightPaintEnabled) {
                         gizmoOverlayRenderer.drawIkHandlesOverlay(
                             skeleton = skel,
                             worldMatrix = state.worldMatrix,
@@ -2264,6 +2344,20 @@ class GlSceneRenderer : GLSurfaceView.Renderer {
             // 5b. 3D Motion Trajectory Spline Curve + Keyframe Waypoint Dots for selected animated object
             if (cfg.selectedNodeId != null && cfg.scene.timeline.keyframes.isNotEmpty()) {
                 gizmoOverlayRenderer.drawMotionTrajectoryPath(cfg.scene, cfg.selectedNodeId, tempViewProj)
+            }
+
+            // 5c. Proportional Editing Falloff Radius Circle (strictly live viewport only, NEVER rendered on export!)
+            if (shouldDrawProportionalFalloffCircle(cfg, forExport = false) && cfg.selectedNodeId != null) {
+                val selState = evaluated.nodeStates[cfg.selectedNodeId]
+                if (selState != null && selState.visible) {
+                    val pivotW = Vec3(selState.worldMatrix[12], selState.worldMatrix[13], selState.worldMatrix[14])
+                    gizmoOverlayRenderer.drawProportionalFalloffCircle(
+                        centerWorld = pivotW,
+                        radius = cfg.proportionalEdit.radius,
+                        camPos = camPos,
+                        viewProj = tempViewProj
+                    )
+                }
             }
 
             // 6. Interactive 3D Transform Gizmo (Move cones / Rotate character-synced double-arcs / Scale solid cubes)
@@ -2601,7 +2695,7 @@ class GlSceneRenderer : GLSurfaceView.Renderer {
         GLES30.glUniform1i(uOutlineUseSkinning, if (!useSkinning) 0 else if (useDqs) 2 else 1)
         if (useSkinning) {
             val palette = getOrComputeSkinningPalette(cacheKey, skeleton, bonePose, useDqs)
-            GLES30.glUniformMatrix4fv(uOutlineBoneMatrices, SkeletonData.MAX_BONES, false, palette, 0)
+            uploadBonePalette(palette)
         }
 
         GLES30.glEnable(GLES30.GL_DEPTH_TEST)
@@ -2938,6 +3032,38 @@ class GlSceneRenderer : GLSurfaceView.Renderer {
         picker.pickAtScreenPoint(effectiveConfigForPicking(), touchX, touchY)
 
     /**
+     * Raycasts a 2D viewport touch against the currently selected node's 3D triangle mesh
+     * and returns the local-space surface hit point for live 3D Weight Paint strokes.
+     */
+    fun raycastSelectedMeshLocalPoint(touchX: Float, touchY: Float): Vec3? {
+        val cfg = effectiveConfigForPicking()
+        val selId = cfg.selectedNodeId ?: return null
+        return picker.raycastMeshLocalHit(cfg, touchX, touchY, selId)
+    }
+
+    /**
+     * Raycasts a 2D viewport touch against the currently selected node's 3D triangle mesh
+     * and returns local hit position + triangle index + barycentric UV for live 3D Texture Painting.
+     */
+    fun raycastSelectedMeshSurfaceHit(touchX: Float, touchY: Float): SceneViewportPicker.MeshSurfaceHit? {
+        val cfg = effectiveConfigForPicking()
+        val selId = cfg.selectedNodeId ?: return null
+        return picker.raycastMeshSurfaceHit(cfg, touchX, touchY, selId)
+    }
+
+    private fun uploadBonePalette(palette: FloatArray) {
+        if (bonePaletteUbo == 0) return
+        val count = minOf(palette.size, SkeletonData.MAX_BONES * 16)
+        bonePaletteUploadBuffer.clear()
+        bonePaletteUploadBuffer.put(palette, 0, count)
+        bonePaletteUploadBuffer.flip()
+        GLES30.glBindBuffer(GLES30.GL_UNIFORM_BUFFER, bonePaletteUbo)
+        GLES30.glBufferSubData(GLES30.GL_UNIFORM_BUFFER, 0, count * 4, bonePaletteUploadBuffer)
+        GLES30.glBindBufferBase(GLES30.GL_UNIFORM_BUFFER, 0, bonePaletteUbo)
+        GLES30.glBindBuffer(GLES30.GL_UNIFORM_BUFFER, 0)
+    }
+
+    /**
      * Computes view and projection matrices.
      * For an active Scene Camera (CAMERA_VIEW or export), uses the camera's own world position and
      * rotation (looking along local -Z with local +Y up) rather than forcing it to stare at orbit cam.target.
@@ -3207,7 +3333,8 @@ class GlSceneRenderer : GLSurfaceView.Renderer {
         ghostB: Float,
         mediaPlane: MediaPlaneData? = null,
         objectLightMask: Int = LightMasks.ALL,
-        useDualQuaternion: Boolean = true
+        useDualQuaternion: Boolean = true,
+        weightHeatmapBoneIndex: Int = -1
     ) {
         GLES30.glUseProgram(meshProgram)
         GLES30.glUniformMatrix4fv(uModel, 1, false, worldMatrix, 0)
@@ -3315,8 +3442,15 @@ class GlSceneRenderer : GLSurfaceView.Renderer {
         GLES30.glUniform1i(uHasReflectionMap, 0)
 
         if (ghostAlpha <= 0.001f) {
+            val livePaintCanvas = com.example.engine.model.TexturePaintEngine.getCanvas(cacheKey)
+            val livePaintTexId = if (livePaintCanvas != null) {
+                textureManager.getOrUpdatePaintCanvasTexture(livePaintCanvas)
+            } else {
+                0
+            }
             val mediaTexId = mediaPlane?.localCachePath?.takeIf { it.isNotBlank() }?.let { textureManager.getOrLoadTextureFile(it, exportHighQuality) } ?: 0
             val bakedTriplet = if (
+                livePaintTexId == 0 &&
                 mediaTexId == 0 &&
                 material.usesBakedPbrMaps &&
                 material.texturePath.isNullOrBlank() &&
@@ -3356,8 +3490,12 @@ class GlSceneRenderer : GLSurfaceView.Renderer {
                 GLES30.glUniform1i(uNormalMap, 3)
                 GLES30.glUniform1i(uHasNormalMap, 1)
             } else {
-                // Standard UV Albedo / Media / Skin Preset texture path (0 texture taps for plain primitives)
-                val texId = if (mediaTexId != 0) mediaTexId else textureManager.getOrLoadMaterialTexture(material, exportHighQuality)
+                // Standard UV Albedo / Live 3D Texture Paint / Media / Skin Preset texture path
+                val texId = when {
+                    livePaintTexId != 0 -> livePaintTexId
+                    mediaTexId != 0 -> mediaTexId
+                    else -> textureManager.getOrLoadMaterialTexture(material, exportHighQuality)
+                }
                 if (texId != 0) {
                     GLES30.glActiveTexture(GLES30.GL_TEXTURE0)
                     GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, texId)
@@ -3422,9 +3560,12 @@ class GlSceneRenderer : GLSurfaceView.Renderer {
         val useSkinning = skeleton != null && skeleton.bones.isNotEmpty()
         val useDqs = useSkinning && useDualQuaternion
         GLES30.glUniform1i(uUseSkinning, if (!useSkinning) 0 else if (useDqs) 2 else 1)
+        if (uWeightHeatmapBone >= 0) {
+            GLES30.glUniform1i(uWeightHeatmapBone, if (useSkinning) weightHeatmapBoneIndex else -1)
+        }
         if (useSkinning) {
             val palette = getOrComputeSkinningPalette(cacheKey, skeleton, bonePose, useDqs)
-            GLES30.glUniformMatrix4fv(uBoneMatrices, SkeletonData.MAX_BONES, false, palette, 0)
+            uploadBonePalette(palette)
         }
 
         val gpuMesh = getOrUploadGpuMesh(cacheKey, mesh)

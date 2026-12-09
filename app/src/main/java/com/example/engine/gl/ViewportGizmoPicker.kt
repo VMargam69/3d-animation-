@@ -680,6 +680,171 @@ class SceneViewportPicker {
         }
     }
 
+    /**
+     * Raycasts a 2D viewport touch against a node's triangle mesh in local space using
+     * Möller-Trumbore intersection so Weight Paint strokes paint exact 3D mesh surfaces.
+     */
+    fun raycastMeshLocalHit(
+        cfg: RenderConfig,
+        touchX: Float,
+        touchY: Float,
+        nodeId: String
+    ): Vec3? {
+        val node = cfg.scene.nodes.firstOrNull { it.id == nodeId } ?: return null
+        val mesh = node.mesh ?: return null
+        if (mesh.vertexCount <= 0 || mesh.indices.size < 3) return null
+        val evaluated = AnimationEvaluator.evaluate(cfg.scene, cfg.scene.timeline.currentFrame)
+        val state = evaluated.nodeStates[nodeId] ?: return null
+        if (!state.visible) return null
+
+        val worldRay = Math3D.unprojectRay(touchX, touchY, viewportW, viewportH, lastViewMatrix, lastProjMatrix)
+        val invWorld = Math3D.invert(state.worldMatrix)
+        val localOrigin = Math3D.transformPoint(invWorld, worldRay.origin)
+        val localEnd = Math3D.transformPoint(invWorld, worldRay.origin + worldRay.direction)
+        val localDir = (localEnd - localOrigin).normalized()
+
+        val bounds = mesh.computeLocalBounds()
+        val pad = 0.08f
+        val paddedBounds = Aabb3D(
+            bounds.min - Vec3(pad, pad, pad),
+            bounds.max + Vec3(pad, pad, pad)
+        )
+        if (Math3D.rayAabbHitDistance(com.example.engine.model.Ray3D(localOrigin, localDir), paddedBounds) == null) {
+            return null
+        }
+
+        val verts = mesh.vertices
+        val indices = mesh.indices
+        val triCount = indices.size / 3
+        var bestT = Float.POSITIVE_INFINITY
+        val eps = 1e-6f
+
+        for (tIdx in 0 until triCount) {
+            val i0 = indices[tIdx * 3]
+            val i1 = indices[tIdx * 3 + 1]
+            val i2 = indices[tIdx * 3 + 2]
+            if (i0 < 0 || i1 < 0 || i2 < 0 || i0 >= mesh.vertexCount || i1 >= mesh.vertexCount || i2 >= mesh.vertexCount) continue
+            val v0 = Vec3(verts[i0 * 3], verts[i0 * 3 + 1], verts[i0 * 3 + 2])
+            val v1 = Vec3(verts[i1 * 3], verts[i1 * 3 + 1], verts[i1 * 3 + 2])
+            val v2 = Vec3(verts[i2 * 3], verts[i2 * 3 + 1], verts[i2 * 3 + 2])
+
+            val e1 = v1 - v0
+            val e2 = v2 - v0
+            val pVec = localDir.cross(e2)
+            val det = e1.dot(pVec)
+            if (abs(det) < eps) continue
+            val invDet = 1f / det
+            val tVec = localOrigin - v0
+            val u = tVec.dot(pVec) * invDet
+            if (u < 0f || u > 1f) continue
+            val qVec = tVec.cross(e1)
+            val v = localDir.dot(qVec) * invDet
+            if (v < 0f || u + v > 1f) continue
+            val tHit = e2.dot(qVec) * invDet
+            if (tHit > 1e-4f && tHit < bestT) {
+                bestT = tHit
+            }
+        }
+
+        if (bestT.isFinite()) {
+            return localOrigin + localDir * bestT
+        }
+        return null
+    }
+
+    data class MeshSurfaceHit(
+        val localPos: Vec3,
+        val triIndex: Int,
+        val u: Float,
+        val v: Float
+    )
+
+    /**
+     * Raycasts a 2D viewport touch against a node's triangle mesh and returns local position,
+     * hit triangle index, and interpolated barycentric `(u, v)` for live 3D Texture Painting.
+     */
+    fun raycastMeshSurfaceHit(
+        cfg: RenderConfig,
+        touchX: Float,
+        touchY: Float,
+        nodeId: String
+    ): MeshSurfaceHit? {
+        val node = cfg.scene.nodes.firstOrNull { it.id == nodeId } ?: return null
+        val mesh = node.mesh ?: return null
+        if (mesh.vertexCount <= 0 || mesh.indices.size < 3) return null
+        val evaluated = AnimationEvaluator.evaluate(cfg.scene, cfg.scene.timeline.currentFrame)
+        val state = evaluated.nodeStates[nodeId] ?: return null
+        if (!state.visible) return null
+
+        val worldRay = Math3D.unprojectRay(touchX, touchY, viewportW, viewportH, lastViewMatrix, lastProjMatrix)
+        val invWorld = Math3D.invert(state.worldMatrix)
+        val localOrigin = Math3D.transformPoint(invWorld, worldRay.origin)
+        val localEnd = Math3D.transformPoint(invWorld, worldRay.origin + worldRay.direction)
+        val localDir = (localEnd - localOrigin).normalized()
+
+        val bounds = mesh.computeLocalBounds()
+        val pad = 0.08f
+        val paddedBounds = Aabb3D(bounds.min - Vec3(pad, pad, pad), bounds.max + Vec3(pad, pad, pad))
+        if (Math3D.rayAabbHitDistance(com.example.engine.model.Ray3D(localOrigin, localDir), paddedBounds) == null) {
+            return null
+        }
+
+        val verts = mesh.vertices
+        val indices = mesh.indices
+        val uvs = mesh.uvs
+        val hasUvs = uvs.size >= mesh.vertexCount * 2
+        val triCount = indices.size / 3
+        var bestT = Float.POSITIVE_INFINITY
+        var bestTri = -1
+        var bestBu = 0f
+        var bestBv = 0f
+        val eps = 1e-6f
+
+        for (tIdx in 0 until triCount) {
+            val i0 = indices[tIdx * 3]
+            val i1 = indices[tIdx * 3 + 1]
+            val i2 = indices[tIdx * 3 + 2]
+            if (i0 < 0 || i1 < 0 || i2 < 0 || i0 >= mesh.vertexCount || i1 >= mesh.vertexCount || i2 >= mesh.vertexCount) continue
+            val v0 = Vec3(verts[i0 * 3], verts[i0 * 3 + 1], verts[i0 * 3 + 2])
+            val v1 = Vec3(verts[i1 * 3], verts[i1 * 3 + 1], verts[i1 * 3 + 2])
+            val v2 = Vec3(verts[i2 * 3], verts[i2 * 3 + 1], verts[i2 * 3 + 2])
+
+            val e1 = v1 - v0
+            val e2 = v2 - v0
+            val pVec = localDir.cross(e2)
+            val det = e1.dot(pVec)
+            if (abs(det) < eps) continue
+            val invDet = 1f / det
+            val tVec = localOrigin - v0
+            val bu = tVec.dot(pVec) * invDet
+            if (bu < 0f || bu > 1f) continue
+            val qVec = tVec.cross(e1)
+            val bv = localDir.dot(qVec) * invDet
+            if (bv < 0f || bu + bv > 1f) continue
+            val tHit = e2.dot(qVec) * invDet
+            if (tHit > 1e-4f && tHit < bestT) {
+                bestT = tHit
+                bestTri = tIdx
+                bestBu = bu
+                bestBv = bv
+            }
+        }
+
+        if (!bestT.isFinite() || bestTri < 0) return null
+        val hitPos = localOrigin + localDir * bestT
+        var outU = 0.5f
+        var outV = 0.5f
+        if (hasUvs) {
+            val i0 = indices[bestTri * 3]
+            val i1 = indices[bestTri * 3 + 1]
+            val i2 = indices[bestTri * 3 + 2]
+            val bw0 = (1f - bestBu - bestBv).coerceIn(0f, 1f)
+            outU = (uvs[i0 * 2] * bw0 + uvs[i1 * 2] * bestBu + uvs[i2 * 2] * bestBv).coerceIn(0f, 1f)
+            outV = (uvs[i0 * 2 + 1] * bw0 + uvs[i1 * 2 + 1] * bestBu + uvs[i2 * 2 + 1] * bestBv).coerceIn(0f, 1f)
+        }
+        return MeshSurfaceHit(hitPos, bestTri, outU, outV)
+    }
+
     companion object {
         const val MIN_CAMERA_DISTANCE = 0.25f
         const val MAX_CAMERA_DISTANCE = 200f

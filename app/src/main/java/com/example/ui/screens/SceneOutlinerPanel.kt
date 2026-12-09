@@ -34,8 +34,12 @@ import androidx.compose.material.icons.rounded.Lightbulb
 import androidx.compose.material.icons.rounded.Link
 import androidx.compose.material.icons.rounded.LinkOff
 import androidx.compose.material.icons.rounded.MovieFilter
+import androidx.compose.material.icons.rounded.CreateNewFolder
+import androidx.compose.material.icons.automirrored.rounded.DriveFileMove
+import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Title
 import androidx.compose.material.icons.rounded.Videocam
+import androidx.compose.material.icons.rounded.VideocamOff
 import androidx.compose.material.icons.rounded.ViewInAr
 import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material.icons.rounded.VisibilityOff
@@ -49,6 +53,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -108,6 +113,11 @@ fun SceneOutlinerPanel(
     onBatchToggleVisibility: () -> Unit = {},
     onBatchDeleteSelected: () -> Unit = {},
     onToggleLayerVisibility: (String) -> Unit = {},
+    onToggleLayerRender: (String) -> Unit = {},
+    onToggleNodeRender: (String) -> Unit = {},
+    onMoveNodeToCollection: (nodeId: String, collectionName: String) -> Unit = { _, _ -> },
+    onCreateCollection: (String) -> Unit = {},
+    customCollections: List<String> = emptyList(),
     onClearLayer: (String) -> Unit = {},
     onDuplicateSelectedLinked: () -> Unit = {},
     onClose: () -> Unit,
@@ -120,14 +130,26 @@ fun SceneOutlinerPanel(
     val allVisibleNodes = remember(scene.nodes) {
         scene.nodes.filter { it.categoryTag != Environment3DFactory.ENV_NODE_TAG }
     }
-    val layerNames = remember(allVisibleNodes) {
-        allVisibleNodes.map { it.layerName.ifBlank { "Default" } }.distinct()
+    var searchQuery by remember { mutableStateOf("") }
+    var showCreateGroupDialog by remember { mutableStateOf(false) }
+    var newGroupNameDraft by remember { mutableStateOf("") }
+
+    val layerNames = remember(allVisibleNodes, customCollections) {
+        (allVisibleNodes.map { it.layerName.ifBlank { "Default" } } + customCollections)
+            .distinct()
+    }
+    val allAssignableCollections = remember(layerNames) {
+        (listOf("Character", "Armor", "Weapons", "Props", "Environment", "Default") + layerNames).distinct()
     }
     var activeLayerFilter by remember { mutableStateOf<String?>(null) }
     val effectiveLayerFilter = activeLayerFilter?.takeIf { it in layerNames }
-    val visibleNodes = remember(allVisibleNodes, effectiveLayerFilter) {
-        if (effectiveLayerFilter == null) allVisibleNodes
-        else allVisibleNodes.filter { it.layerName.ifBlank { "Default" } == effectiveLayerFilter }
+    val visibleNodes = remember(allVisibleNodes, effectiveLayerFilter, searchQuery) {
+        val q = searchQuery.trim().lowercase()
+        allVisibleNodes.filter { n ->
+            val layerOk = effectiveLayerFilter == null || n.layerName.ifBlank { "Default" } == effectiveLayerFilter
+            val searchOk = q.isEmpty() || n.name.lowercase().contains(q) || n.layerName.lowercase().contains(q)
+            layerOk && searchOk
+        }
     }
     val selectedNode = remember(allVisibleNodes, selectedNodeId) {
         allVisibleNodes.firstOrNull { it.id == selectedNodeId }
@@ -139,6 +161,7 @@ fun SceneOutlinerPanel(
         visibleNodes.groupBy { it.parentId }
     }
     val expandedMap = remember { mutableStateMapOf<String, Boolean>() }
+    val collectionExpandedMap = remember { mutableStateMapOf<String, Boolean>() }
     var renameTarget by remember { mutableStateOf<SceneNode?>(null) }
     var renameDraft by remember { mutableStateOf("") }
 
@@ -418,12 +441,63 @@ fun SceneOutlinerPanel(
                 }
             }
 
+            // Search filter + New Collection Group button
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 8.dp, vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                OutlinedTextField(
+                    value = searchQuery,
+                    onValueChange = { searchQuery = it },
+                    placeholder = { Text("Search objects or groups…", style = MaterialTheme.typography.labelSmall, color = TextMuted) },
+                    leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null, tint = TextMuted, modifier = Modifier.size(16.dp)) },
+                    singleLine = true,
+                    textStyle = MaterialTheme.typography.labelSmall,
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedBorderColor = StudioCyan,
+                        unfocusedBorderColor = HairlineBorder,
+                        focusedTextColor = TextPrimary,
+                        unfocusedTextColor = TextPrimary,
+                        focusedContainerColor = SurfaceElevated,
+                        unfocusedContainerColor = SurfaceElevated
+                    ),
+                    modifier = Modifier.weight(1f).height(44.dp).testTag("outliner_search_input")
+                )
+                IconButton(
+                    onClick = {
+                        newGroupNameDraft = ""
+                        showCreateGroupDialog = true
+                    },
+                    modifier = Modifier.size(44.dp).testTag("outliner_add_collection_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.CreateNewFolder,
+                        contentDescription = "New collection group",
+                        tint = StudioCyan,
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
+            }
+
             HorizontalDivider(color = HairlineBorder)
 
-            // Hierarchical Tree List
+            // Hierarchical Grouped Collection Tree List
             val visibleIds = remember(visibleNodes) { visibleNodes.map { it.id }.toSet() }
             val rootNodes = remember(visibleNodes, visibleIds) {
                 visibleNodes.filter { it.parentId == null || it.parentId !in visibleIds }
+            }
+            val groupedRoots = remember(rootNodes, layerNames, effectiveLayerFilter) {
+                val map = linkedMapOf<String, MutableList<SceneNode>>()
+                val targetCollections = if (effectiveLayerFilter != null) listOf(effectiveLayerFilter) else layerNames
+                targetCollections.forEach { col -> map[col] = mutableListOf() }
+                rootNodes.forEach { n ->
+                    val col = n.layerName.ifBlank { "Default" }
+                    map.getOrPut(col) { mutableListOf() }.add(n)
+                }
+                map
             }
             LazyColumn(
                 modifier = Modifier
@@ -448,10 +522,13 @@ fun SceneOutlinerPanel(
                                 hasChildren = hasChildren,
                                 isExpanded = isExpanded,
                                 characters = characters,
+                                collections = allAssignableCollections,
                                 onToggleExpand = { expandedMap[node.id] = !isExpanded },
                                 onSelect = { onSelectNode(node.id, null) },
                                 onToggleMulti = { onToggleMultiSelect(node.id) },
                                 onToggleVisibility = { onToggleVisibility(node.id) },
+                                onToggleRender = { onToggleNodeRender(node.id) },
+                                onMoveToCollection = { col -> onMoveNodeToCollection(node.id, col) },
                                 onStartRename = {
                                     renameTarget = node
                                     renameDraft = node.name
@@ -495,10 +572,105 @@ fun SceneOutlinerPanel(
                         }
                     }
                 }
-                emitTree(rootNodes, 0, HashSet())
+
+                val visited = HashSet<String>()
+                groupedRoots.forEach { (collectionName, colNodes) ->
+                    val colExpanded = collectionExpandedMap[collectionName] ?: true
+                    val colHidden = collectionName in scene.hiddenLayers
+                    val colRenderOff = collectionName in scene.renderDisabledLayers
+                    item(key = "collection_$collectionName") {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(36.dp)
+                                .background(Color.White.copy(alpha = 0.04f))
+                                .clickable { collectionExpandedMap[collectionName] = !colExpanded }
+                                .padding(horizontal = 8.dp)
+                                .testTag("outliner_collection_${collectionName.lowercase().replace(' ', '_')}"),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(
+                                imageVector = if (colExpanded) Icons.Rounded.KeyboardArrowDown else Icons.Rounded.ChevronRight,
+                                contentDescription = "Toggle collection $collectionName",
+                                tint = TextSecondary,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(Modifier.width(4.dp))
+                            Icon(
+                                imageVector = Icons.Rounded.FolderOpen,
+                                contentDescription = null,
+                                tint = if (colHidden) TextMuted else KeyframeAmber,
+                                modifier = Modifier.size(15.dp)
+                            )
+                            Spacer(Modifier.width(6.dp))
+                            Text(
+                                text = "$collectionName (${colNodes.size})",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (colHidden) TextMuted else TextPrimary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f)
+                            )
+                            IconButton(
+                                onClick = { onToggleLayerVisibility(collectionName) },
+                                modifier = Modifier.size(28.dp).testTag("outliner_col_eye_${collectionName.lowercase().replace(' ', '_')}")
+                            ) {
+                                Icon(
+                                    imageVector = if (colHidden) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
+                                    contentDescription = "Toggle viewport visibility for $collectionName",
+                                    tint = if (colHidden) TextMuted else StudioCyan,
+                                    modifier = Modifier.size(15.dp)
+                                )
+                            }
+                            IconButton(
+                                onClick = { onToggleLayerRender(collectionName) },
+                                modifier = Modifier.size(28.dp).testTag("outliner_col_render_${collectionName.lowercase().replace(' ', '_')}")
+                            ) {
+                                Icon(
+                                    imageVector = if (colRenderOff) Icons.Rounded.VideocamOff else Icons.Rounded.Videocam,
+                                    contentDescription = "Toggle render export visibility for $collectionName",
+                                    tint = if (colRenderOff) DangerRed else KeyframeAmber,
+                                    modifier = Modifier.size(15.dp)
+                                )
+                            }
+                        }
+                    }
+                    if (colExpanded) {
+                        emitTree(colNodes, 1, visited)
+                    }
+                }
             }
         }
         }
+    }
+
+    if (showCreateGroupDialog) {
+        AlertDialog(
+            onDismissRequest = { showCreateGroupDialog = false },
+            containerColor = SurfaceElevated,
+            title = { Text("New Collection Group", color = TextPrimary) },
+            text = {
+                OutlinedTextField(
+                    value = newGroupNameDraft,
+                    onValueChange = { newGroupNameDraft = it },
+                    singleLine = true,
+                    label = { Text("Group name (e.g., Armor, Weapons)") }
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        onCreateCollection(newGroupNameDraft)
+                        showCreateGroupDialog = false
+                    }
+                ) { Text("Create", color = StudioCyan) }
+            },
+            dismissButton = {
+                TextButton(onClick = { showCreateGroupDialog = false }) {
+                    Text("Cancel", color = TextSecondary)
+                }
+            }
+        )
     }
 
     renameTarget?.let { target ->
@@ -538,15 +710,19 @@ private fun OutlinerNodeRow(
     hasChildren: Boolean,
     isExpanded: Boolean,
     characters: List<SceneNode>,
+    collections: List<String>,
     onToggleExpand: () -> Unit,
     onSelect: () -> Unit,
     onToggleMulti: () -> Unit,
     onToggleVisibility: () -> Unit,
+    onToggleRender: () -> Unit,
+    onMoveToCollection: (String) -> Unit,
     onStartRename: () -> Unit,
     onAttachToBone: (charId: String, boneId: String) -> Unit,
     onDetach: () -> Unit
 ) {
     var attachMenuOpen by remember { mutableStateOf(false) }
+    var collectionMenuOpen by remember { mutableStateOf(false) }
 
     val icon = when (node.nodeType) {
         NodeType.CHARACTER -> Icons.Rounded.AccessibilityNew
@@ -564,12 +740,12 @@ private fun OutlinerNodeRow(
             .height(44.dp)
             .background(if (isSelected) ElectricIndigo.copy(alpha = 0.24f) else Color.Transparent)
             .clickable(onClick = onSelect)
-            .padding(start = (depth * 14 + 4).dp, end = 4.dp)
+            .padding(start = (depth * 12 + 4).dp, end = 4.dp)
             .testTag("outliner_row_${node.id}"),
         verticalAlignment = Alignment.CenterVertically
     ) {
         if (hasChildren) {
-            IconButton(onClick = onToggleExpand, modifier = Modifier.size(28.dp)) {
+            IconButton(onClick = onToggleExpand, modifier = Modifier.size(26.dp)) {
                 Icon(
                     imageVector = if (isExpanded) Icons.Rounded.KeyboardArrowDown else Icons.Rounded.ChevronRight,
                     contentDescription = "Expand or collapse",
@@ -578,16 +754,16 @@ private fun OutlinerNodeRow(
                 )
             }
         } else {
-            Spacer(Modifier.width(24.dp))
+            Spacer(Modifier.width(20.dp))
         }
 
         Icon(
             imageVector = icon,
             contentDescription = null,
             tint = if (isSelected) StudioCyan else TextSecondary,
-            modifier = Modifier.size(16.dp)
+            modifier = Modifier.size(15.dp)
         )
-        Spacer(Modifier.width(6.dp))
+        Spacer(Modifier.width(5.dp))
 
         Column(modifier = Modifier.weight(1f)) {
             Text(
@@ -607,6 +783,36 @@ private fun OutlinerNodeRow(
             }
         }
 
+        // Move to Collection menu
+        Box {
+            IconButton(
+                onClick = { collectionMenuOpen = true },
+                modifier = Modifier.size(26.dp).testTag("outliner_move_col_${node.id}")
+            ) {
+                Icon(
+                    imageVector = Icons.AutoMirrored.Rounded.DriveFileMove,
+                    contentDescription = "Move to collection",
+                    tint = TextMuted,
+                    modifier = Modifier.size(14.dp)
+                )
+            }
+            DropdownMenu(
+                expanded = collectionMenuOpen,
+                onDismissRequest = { collectionMenuOpen = false },
+                containerColor = SurfaceCard
+            ) {
+                collections.forEach { col ->
+                    DropdownMenuItem(
+                        text = { Text("Move to $col", color = TextPrimary) },
+                        onClick = {
+                            collectionMenuOpen = false
+                            onMoveToCollection(col)
+                        }
+                    )
+                }
+            }
+        }
+
         // Attach / Detach to Character Bone
         val attachTargets = characters.filter { it.id != node.id }
         val canAttach = node.nodeType != NodeType.CHARACTER && attachTargets.isNotEmpty()
@@ -616,13 +822,13 @@ private fun OutlinerNodeRow(
                     onClick = {
                         if (node.parentBoneId != null) onDetach() else attachMenuOpen = true
                     },
-                    modifier = Modifier.size(30.dp).testTag("outliner_attach_${node.id}")
+                    modifier = Modifier.size(26.dp).testTag("outliner_attach_${node.id}")
                 ) {
                     Icon(
                         imageVector = if (node.parentBoneId != null) Icons.Rounded.LinkOff else Icons.Rounded.Link,
                         contentDescription = if (node.parentBoneId != null) "Detach from bone" else "Attach to character bone",
                         tint = if (node.parentBoneId != null) KeyframeAmber else TextMuted,
-                        modifier = Modifier.size(15.dp)
+                        modifier = Modifier.size(14.dp)
                     )
                 }
                 DropdownMenu(
@@ -652,17 +858,27 @@ private fun OutlinerNodeRow(
         }
 
         // Inline Rename
-        IconButton(onClick = onStartRename, modifier = Modifier.size(28.dp)) {
+        IconButton(onClick = onStartRename, modifier = Modifier.size(26.dp)) {
             Icon(Icons.Rounded.Edit, contentDescription = "Rename", tint = TextMuted, modifier = Modifier.size(14.dp))
         }
 
-        // Visibility Eye
-        IconButton(onClick = onToggleVisibility, modifier = Modifier.size(28.dp)) {
+        // Viewport Visibility Eye
+        IconButton(onClick = onToggleVisibility, modifier = Modifier.size(26.dp).testTag("outliner_vis_${node.id}")) {
             Icon(
                 imageVector = if (node.visible) Icons.Rounded.Visibility else Icons.Rounded.VisibilityOff,
-                contentDescription = "Toggle visibility",
+                contentDescription = "Toggle viewport visibility",
                 tint = if (node.visible) StudioCyan else TextMuted,
-                modifier = Modifier.size(15.dp)
+                modifier = Modifier.size(14.dp)
+            )
+        }
+
+        // Export Render Camera Toggle
+        IconButton(onClick = onToggleRender, modifier = Modifier.size(26.dp).testTag("outliner_render_${node.id}")) {
+            Icon(
+                imageVector = if (node.renderEnabled) Icons.Rounded.Videocam else Icons.Rounded.VideocamOff,
+                contentDescription = "Toggle render export visibility",
+                tint = if (node.renderEnabled) KeyframeAmber else DangerRed,
+                modifier = Modifier.size(14.dp)
             )
         }
 
@@ -674,7 +890,7 @@ private fun OutlinerNodeRow(
                 checkedColor = ElectricIndigo,
                 uncheckedColor = TextMuted
             ),
-            modifier = Modifier.size(30.dp)
+            modifier = Modifier.size(28.dp)
         )
     }
 }

@@ -18,6 +18,7 @@ import com.example.engine.model.EasingCurve
 import com.example.engine.model.EmotionIconKind
 import com.example.engine.model.FacialExpressionPreset
 import com.example.engine.model.HairPreset
+import com.example.engine.model.JointPlacementMode
 import com.example.engine.model.LandscapeNoiseType
 import com.example.engine.model.LandscapePreset
 import com.example.engine.model.LathePreset
@@ -26,6 +27,7 @@ import com.example.engine.model.LocomotionStyle
 import com.example.engine.model.MaterialCondition
 import com.example.engine.model.ModifierAxis
 import com.example.engine.model.ParticlePreset
+import com.example.engine.model.PoseOffsetBodyPart
 import com.example.engine.model.ProceduralHdriPreset
 import com.example.engine.model.ProceduralPbrType
 import com.example.engine.model.SculptBrush
@@ -36,6 +38,7 @@ import com.example.engine.model.ToneMapMode
 import com.example.engine.model.TreeStyle
 import com.example.engine.model.WeaponKind
 import com.example.engine.model.WeatherPreset
+import com.example.engine.model.WeightPaintBrush
 import com.example.engine.physics.ClothMaterialPreset
 import com.example.engine.physics.ClothPreset
 
@@ -182,7 +185,9 @@ dpy.verify_assembly(prefix='Mech_')
   * Offline Studio Material Vault (64 seamless PBR mats across 13 categories): browse via `dpy.list_vault_materials(category=..., condition=..., search=...)`, apply via `dpy.apply_vault_material(object_name, material_id='crimson_woven_cotton'|'warm_oak_planks'|'polished_white_marble'|'brushed_stainless_steel'|'woven_carbon_fiber'|..., scale=1.0, wear=0.0, tint_hex='')`, and fine-tune with `dpy.customize_vault_material(...)`.
 - Character Cloth (VBD + DAT) & Helper Bone Chains: `build_body_colliders(character_name, padding=0.015)` -> `attach_character_cloth(garment, char, preset='SILK'|'COTTON'|'HEAVY_LEATHER'|'RUBBER', pin_ratio=0.25, layer_index=0|1|2)` -> `set_cloth_material(..., self_collision=True, tear_threshold=0.0)` -> `extrude_physics_chain(char, parent_bone='Head', chain_name='Ribbon', bone_count=3, mirror=True, strip_parent_weights=True)` -> `tune_physics_chain(...)` -> `bake_character_physics(char, start_frame=0, end_frame=60)`.
 - Modular Pro Auto-Rig & 3-Bone Animal IK: `place_rig_landmarks(char, chin_y, neck_y, shoulder_xyz, wrist_xyz, hip_y, ankle_y, mirror=True)` -> `add_rig_limb(char, limb_type='ARM'|'LEG_2BONE'|'LEG_3BONE'|'WING'|'NECK'|'TAIL'|'EAR_CHAIN'|'HEAD', parent_bone='Spine', bone_count=3, mirror=True)` -> `match_rebuild_rig(char, keep_animation=True)` -> `smart_bind_rig(char, split_parts=True, lock_eyeballs=True, smooth_passes=2)` -> `toggle_facial_rig(char, enabled=True, blink_value=0.0)` -> `solve_3bone_ik(char, limb_name='L_HIND_LEG', x, y, z, influence=0.75, frame=-1)`.
-- UI-Only Studio Features (NOT scriptable — guide user to viewport UI): X-Mirror Sculpt Brush (${SculptBrush.entries.joinToString(", ") { it.name }}), Reference Image Pin Overlay, 2D Silhouette Touch Bone Picker, Interactive Viewport Gizmo, Full-Page Render/Export, Studio Settings & Material Vault Browser.
+- Guided 5-Finger Hand Rig, Calibrate Pose Offset & 3D Weight Paint: `snap_rig_joint(char, joint_name='Pelvis', placement='MIDPOINT'|'FRONT_PART', snap_to_center=True, mirror=True)` -> `rig_hand_fingers(char, finger_count=5, mirror=True, thumb_angle_deg=35.0)` (up to 64 bones) -> `calibrate_pose_offset(char, body_part='UpperArms', offset_x, offset_y, offset_z, mirror=True)` -> `set_weight_heatmap_mode(char, bone_name='UpperArm_R', enabled=True)` -> `paint_bone_weight(char, bone_name='UpperArm_R', brush='DRAW'|'SUBTRACT'|'BLUR'|'SMEAR'|'GRADIENT', center_x, center_y, center_z, radius=0.15, strength=0.5, weight=1.0, auto_normalize=True, mirror=True)`.
+- Auto-UV Packing, 3D Texture Paint, Proportional/Mesh Edit, Map Baking & Collections: `auto_uv_pack(obj, resolution=1024, padding=8, pre_rotate_deg=90)` -> `paint_texture_3d(obj, brush='BRUSH'|'BLUR'|'SMEAR'|'CLONE'|'FILL'|'MASK', color_hex='#FFFFFF', x, y, z, radius=0.15, strength=0.8, mirror=True)` -> `set_proportional_edit(enabled=True, radius=0.15, falloff='SMOOTH'|'SPHERE'|'SHARP'|'LINEAR', connected_only=False, mirror=False)` -> `mesh_edit_op(obj, op='EXTRUDE'|'INSET'|'BEVEL'|'LOOP_CUT'|'SMOOTH', amount=0.1)` -> `bake_high_to_low(high, low, resolution=512, bake_normal=True, bake_ao=True, bake_albedo=True)` -> `organize_collection(collection_name='Props', object_name=obj, visible=True, render_enabled=True)`.
+- UI-Only Studio Features (NOT scriptable — guide user to viewport UI): X-Mirror Sculpt Brush (${SculptBrush.entries.joinToString(", ") { it.name }}), Reference Image Pin Overlay, 2D Silhouette Touch Bone Picker, 2D UV Map Preview, Precision Transform Adjuster, Interactive Viewport Gizmo, Full-Page Render/Export, Studio Settings & Material Vault Browser.
 </A_TO_Z_WORKFLOW_RECIPES>
     """.trimIndent()
 
@@ -226,6 +231,7 @@ Before outputting your Python script, verify every item:
             appendLine("- Weapon kinds: ${WeaponKind.entries.joinToString(", ") { it.name }} | Emotion icons: ${EmotionIconKind.entries.joinToString(", ") { it.name }}")
             appendLine("- Aspect ratios: ${AspectRatioPreset.entries.joinToString(", ") { it.shortLabel }} | Light masks: ALL, SCENE, SKY_BACKDROP | Pivot modes: CENTER, BOTTOM_CENTER, CUSTOM")
             appendLine("- Auto-Rig species templates: ${AutoRigTemplate.entries.joinToString(", ") { it.name }} | Modular presets: ${ModularRigPreset.entries.joinToString(", ") { it.name }} | Modular limbs: ${ModularLimbType.entries.joinToString(", ") { it.name }}")
+            appendLine("- Joint placement: ${JointPlacementMode.entries.joinToString(", ") { it.name }} | Pose Offset parts: ${PoseOffsetBodyPart.entries.joinToString(", ") { it.label }} | Weight Paint brushes: ${WeightPaintBrush.entries.joinToString(", ") { it.name }}")
             appendLine("- IK chains: ${IkChainKind.entries.filter { it != IkChainKind.CUSTOM }.joinToString(", ") { it.name }} | In-between styles: ${InbetweenStyle.entries.joinToString(", ") { it.name }}")
             appendLine("- Surface Foliage scatter modes: ${SurfaceScatterMode.entries.joinToString(", ") { it.name }}")
             appendLine("- Locomotion styles (${LocomotionStyle.entries.size}): ${LocomotionStyle.entries.joinToString(", ") { it.name }}")
@@ -234,6 +240,7 @@ Before outputting your Python script, verify every item:
             appendLine("- Procedural HDRI presets: ${ProceduralHdriPreset.entries.joinToString(", ") { it.name }} | ToneMap modes: ${ToneMapMode.entries.joinToString(", ") { it.name }}")
             appendLine("- Procedural PBR types (13): ${ProceduralPbrType.entries.filter { it != ProceduralPbrType.NONE }.joinToString(", ") { it.name }} | Auto-Fit categories: ${AutoFitCategory.entries.joinToString(", ") { it.name }}")
             appendLine("- Studio Material Vault (64 mats, 13 categories): ${StudioMaterialCategory.entries.joinToString(", ") { it.name }} | Conditions: ${MaterialCondition.entries.joinToString(", ") { it.name }}")
+            appendLine("- 3D Paint brushes: ${com.example.engine.model.TexturePaintBrush.entries.joinToString(", ") { it.name }} | Proportional falloffs: ${com.example.engine.model.ProportionalFalloff.entries.joinToString(", ") { it.name }} | Mesh Edit ops: ${com.example.engine.model.MeshEditOpKind.entries.joinToString(", ") { it.name }}")
             appendLine("- Sculpt brushes (UI-only viewport tool): ${SculptBrush.entries.joinToString(", ") { it.name }}")
             appendLine("- Full-Body Animation Presets (${FullBodyAnimationCatalog.allAnimations.size} total, sample IDs): $sampledPresets")
             append("</LIVE_ENUMS>")

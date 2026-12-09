@@ -3924,6 +3924,254 @@ static bool dpy_toggle_facial_rig(int /*argc*/, py_StackRef argv) {
     return true;
 }
 
+static bool dpy_rig_hand_fingers(int /*argc*/, py_StackRef argv) {
+    std::string characterName;
+    int64_t fingerCount = 5;
+    bool mirror = true;
+    double thumbAngleDeg = 35.0;
+    if (!readStringArg(py_arg(0), &characterName)) return false;
+    if (!readIntArg(py_arg(1), &fingerCount)) return false;
+    if (!readBoolArg(py_arg(2), &mirror)) return false;
+    if (!readFloatArg(py_arg(3), &thumbAngleDeg)) return false;
+
+    std::ostringstream oss;
+    oss << "{\"op\":\"rig_hand_fingers\",\"character_name\":" << jsonQuoted(characterName)
+        << ",\"finger_count\":" << fingerCount
+        << ",\"mirror\":" << (mirror ? "true" : "false")
+        << ",\"thumb_angle_deg\":" << jsonNum(thumbAngleDeg) << "}";
+    if (!checkGuardsAndPush(activeCtx(), oss.str())) return false;
+    py_newnone(py_retval());
+    return true;
+}
+
+static bool dpy_snap_rig_joint(int /*argc*/, py_StackRef argv) {
+    std::string characterName, jointName, placement;
+    bool snapToCenter = false, mirror = true;
+    if (!readStringArg(py_arg(0), &characterName)) return false;
+    if (!readStringArg(py_arg(1), &jointName)) return false;
+    if (!readStringArg(py_arg(2), &placement)) return false;
+    if (!readBoolArg(py_arg(3), &snapToCenter)) return false;
+    if (!readBoolArg(py_arg(4), &mirror)) return false;
+
+    std::ostringstream oss;
+    oss << "{\"op\":\"snap_rig_joint\",\"character_name\":" << jsonQuoted(characterName)
+        << ",\"joint_name\":" << jsonQuoted(jointName)
+        << ",\"placement\":" << jsonQuoted(placement)
+        << ",\"snap_to_center\":" << (snapToCenter ? "true" : "false")
+        << ",\"mirror\":" << (mirror ? "true" : "false") << "}";
+    if (!checkGuardsAndPush(activeCtx(), oss.str())) return false;
+    py_newnone(py_retval());
+    return true;
+}
+
+static bool dpy_calibrate_pose_offset(int /*argc*/, py_StackRef argv) {
+    std::string characterName, bodyPart;
+    double offsetX = 0.0, offsetY = 0.0, offsetZ = 0.0;
+    bool mirror = true;
+    if (!readStringArg(py_arg(0), &characterName)) return false;
+    if (!readStringArg(py_arg(1), &bodyPart)) return false;
+    if (!readFloatArg(py_arg(2), &offsetX)) return false;
+    if (!readFloatArg(py_arg(3), &offsetY)) return false;
+    if (!readFloatArg(py_arg(4), &offsetZ)) return false;
+    if (!readBoolArg(py_arg(5), &mirror)) return false;
+
+    std::ostringstream oss;
+    oss << "{\"op\":\"calibrate_pose_offset\",\"character_name\":" << jsonQuoted(characterName)
+        << ",\"body_part\":" << jsonQuoted(bodyPart)
+        << ",\"offset_x\":" << jsonNum(offsetX)
+        << ",\"offset_y\":" << jsonNum(offsetY)
+        << ",\"offset_z\":" << jsonNum(offsetZ)
+        << ",\"mirror\":" << (mirror ? "true" : "false") << "}";
+    if (!checkGuardsAndPush(activeCtx(), oss.str())) return false;
+    py_newnone(py_retval());
+    return true;
+}
+
+static bool dpy_paint_bone_weight(int /*argc*/, py_StackRef argv) {
+    std::string characterName, boneName, brush;
+    double cx = 0.0, cy = 0.0, cz = 0.0;
+    double radius = 0.15, strength = 0.5, weight = 1.0;
+    bool autoNormalize = true, mirror = true;
+    if (!readStringArg(py_arg(0), &characterName)) return false;
+    if (!readStringArg(py_arg(1), &boneName)) return false;
+    if (!readStringArg(py_arg(2), &brush)) return false;
+    if (!readFloatArg(py_arg(3), &cx)) return false;
+    if (!readFloatArg(py_arg(4), &cy)) return false;
+    if (!readFloatArg(py_arg(5), &cz)) return false;
+    if (!readFloatArg(py_arg(6), &radius)) return false;
+    if (!readFloatArg(py_arg(7), &strength)) return false;
+    if (!readFloatArg(py_arg(8), &weight)) return false;
+    if (!readBoolArg(py_arg(9), &autoNormalize)) return false;
+    if (!readBoolArg(py_arg(10), &mirror)) return false;
+
+    std::ostringstream oss;
+    oss << "{\"op\":\"paint_bone_weight\",\"character_name\":" << jsonQuoted(characterName)
+        << ",\"bone_name\":" << jsonQuoted(boneName)
+        << ",\"brush\":" << jsonQuoted(brush)
+        << ",\"center_x\":" << jsonNum(cx)
+        << ",\"center_y\":" << jsonNum(cy)
+        << ",\"center_z\":" << jsonNum(cz)
+        << ",\"radius\":" << jsonNum(radius)
+        << ",\"strength\":" << jsonNum(strength)
+        << ",\"weight\":" << jsonNum(weight)
+        << ",\"auto_normalize\":" << (autoNormalize ? "true" : "false")
+        << ",\"mirror\":" << (mirror ? "true" : "false") << "}";
+    if (!checkGuardsAndPush(activeCtx(), oss.str())) return false;
+    py_newnone(py_retval());
+    return true;
+}
+
+static bool dpy_set_weight_heatmap_mode(int /*argc*/, py_StackRef argv) {
+    std::string characterName, boneName;
+    bool enabled = true;
+    if (!readStringArg(py_arg(0), &characterName)) return false;
+    if (!readStringArg(py_arg(1), &boneName)) return false;
+    if (!readBoolArg(py_arg(2), &enabled)) return false;
+
+    std::ostringstream oss;
+    oss << "{\"op\":\"set_weight_heatmap_mode\",\"character_name\":" << jsonQuoted(characterName)
+        << ",\"bone_name\":" << jsonQuoted(boneName)
+        << ",\"enabled\":" << (enabled ? "true" : "false") << "}";
+    if (!checkGuardsAndPush(activeCtx(), oss.str())) return false;
+    py_newnone(py_retval());
+    return true;
+}
+
+// Phase D2: Auto-UV Packer, 3D Texture Paint, Mesh Edit Ops, High-to-Low Map Baker, Proportional Edit & Collection Outliner (6 new; 199 -> 205)
+static bool dpy_auto_uv_pack(int /*argc*/, py_StackRef argv) {
+    std::string objectName;
+    int64_t resolution = 1024;
+    int64_t padding = 8;
+    int64_t preRotateDeg = 90;
+    if (!readStringArg(py_arg(0), &objectName)) return false;
+    if (!readIntArg(py_arg(1), &resolution)) return false;
+    if (!readIntArg(py_arg(2), &padding)) return false;
+    if (!readIntArg(py_arg(3), &preRotateDeg)) return false;
+
+    std::ostringstream oss;
+    oss << "{\"op\":\"auto_uv_pack\",\"object_name\":" << jsonQuoted(objectName)
+        << ",\"resolution\":" << resolution
+        << ",\"padding\":" << padding
+        << ",\"pre_rotate_deg\":" << preRotateDeg << "}";
+    if (!checkGuardsAndPush(activeCtx(), oss.str())) return false;
+    py_newnone(py_retval());
+    return true;
+}
+
+static bool dpy_paint_texture_3d(int /*argc*/, py_StackRef argv) {
+    std::string objectName, brush, colorHex;
+    double x = 0.0, y = 0.0, z = 0.0, radius = 0.15, strength = 0.8;
+    bool mirror = true;
+    if (!readStringArg(py_arg(0), &objectName)) return false;
+    if (!readStringArg(py_arg(1), &brush)) return false;
+    if (!readStringArg(py_arg(2), &colorHex)) return false;
+    if (!readFloatArg(py_arg(3), &x)) return false;
+    if (!readFloatArg(py_arg(4), &y)) return false;
+    if (!readFloatArg(py_arg(5), &z)) return false;
+    if (!readFloatArg(py_arg(6), &radius)) return false;
+    if (!readFloatArg(py_arg(7), &strength)) return false;
+    if (!readBoolArg(py_arg(8), &mirror)) return false;
+
+    std::ostringstream oss;
+    oss << "{\"op\":\"paint_texture_3d\",\"object_name\":" << jsonQuoted(objectName)
+        << ",\"brush\":" << jsonQuoted(brush)
+        << ",\"color_hex\":" << jsonQuoted(colorHex)
+        << ",\"x\":" << jsonNum(x)
+        << ",\"y\":" << jsonNum(y)
+        << ",\"z\":" << jsonNum(z)
+        << ",\"radius\":" << jsonNum(radius)
+        << ",\"strength\":" << jsonNum(strength)
+        << ",\"mirror\":" << (mirror ? "true" : "false") << "}";
+    if (!checkGuardsAndPush(activeCtx(), oss.str())) return false;
+    py_newnone(py_retval());
+    return true;
+}
+
+static bool dpy_mesh_edit_op(int /*argc*/, py_StackRef argv) {
+    std::string objectName, opKind, falloff;
+    double amount = 0.1, proportionalRadius = 0.0;
+    bool mirror = false;
+    if (!readStringArg(py_arg(0), &objectName)) return false;
+    if (!readStringArg(py_arg(1), &opKind)) return false;
+    if (!readFloatArg(py_arg(2), &amount)) return false;
+    if (!readFloatArg(py_arg(3), &proportionalRadius)) return false;
+    if (!readStringArg(py_arg(4), &falloff)) return false;
+    if (!readBoolArg(py_arg(5), &mirror)) return false;
+
+    std::ostringstream oss;
+    oss << "{\"op\":\"mesh_edit_op\",\"object_name\":" << jsonQuoted(objectName)
+        << ",\"edit_op\":" << jsonQuoted(opKind)
+        << ",\"amount\":" << jsonNum(amount)
+        << ",\"proportional_radius\":" << jsonNum(proportionalRadius)
+        << ",\"falloff\":" << jsonQuoted(falloff)
+        << ",\"mirror\":" << (mirror ? "true" : "false") << "}";
+    if (!checkGuardsAndPush(activeCtx(), oss.str())) return false;
+    py_newnone(py_retval());
+    return true;
+}
+
+static bool dpy_bake_high_to_low(int /*argc*/, py_StackRef argv) {
+    std::string highMeshName, lowMeshName;
+    int64_t resolution = 512;
+    bool bakeNormal = true, bakeAo = true, bakeAlbedo = true;
+    if (!readStringArg(py_arg(0), &highMeshName)) return false;
+    if (!readStringArg(py_arg(1), &lowMeshName)) return false;
+    if (!readIntArg(py_arg(2), &resolution)) return false;
+    if (!readBoolArg(py_arg(3), &bakeNormal)) return false;
+    if (!readBoolArg(py_arg(4), &bakeAo)) return false;
+    if (!readBoolArg(py_arg(5), &bakeAlbedo)) return false;
+
+    std::ostringstream oss;
+    oss << "{\"op\":\"bake_high_to_low\",\"high_mesh_name\":" << jsonQuoted(highMeshName)
+        << ",\"low_mesh_name\":" << jsonQuoted(lowMeshName)
+        << ",\"resolution\":" << resolution
+        << ",\"bake_normal\":" << (bakeNormal ? "true" : "false")
+        << ",\"bake_ao\":" << (bakeAo ? "true" : "false")
+        << ",\"bake_albedo\":" << (bakeAlbedo ? "true" : "false") << "}";
+    if (!checkGuardsAndPush(activeCtx(), oss.str())) return false;
+    py_newnone(py_retval());
+    return true;
+}
+
+static bool dpy_set_proportional_edit(int /*argc*/, py_StackRef argv) {
+    bool enabled = true, connectedOnly = false, mirror = false;
+    double radius = 0.15;
+    std::string falloff;
+    if (!readBoolArg(py_arg(0), &enabled)) return false;
+    if (!readFloatArg(py_arg(1), &radius)) return false;
+    if (!readStringArg(py_arg(2), &falloff)) return false;
+    if (!readBoolArg(py_arg(3), &connectedOnly)) return false;
+    if (!readBoolArg(py_arg(4), &mirror)) return false;
+
+    std::ostringstream oss;
+    oss << "{\"op\":\"set_proportional_edit\",\"enabled\":" << (enabled ? "true" : "false")
+        << ",\"radius\":" << jsonNum(radius)
+        << ",\"falloff\":" << jsonQuoted(falloff)
+        << ",\"connected_only\":" << (connectedOnly ? "true" : "false")
+        << ",\"mirror\":" << (mirror ? "true" : "false") << "}";
+    if (!checkGuardsAndPush(activeCtx(), oss.str())) return false;
+    py_newnone(py_retval());
+    return true;
+}
+
+static bool dpy_organize_collection(int /*argc*/, py_StackRef argv) {
+    std::string collectionName, objectName;
+    bool visible = true, renderEnabled = true;
+    if (!readStringArg(py_arg(0), &collectionName)) return false;
+    if (!readStringArg(py_arg(1), &objectName)) return false;
+    if (!readBoolArg(py_arg(2), &visible)) return false;
+    if (!readBoolArg(py_arg(3), &renderEnabled)) return false;
+
+    std::ostringstream oss;
+    oss << "{\"op\":\"organize_collection\",\"collection_name\":" << jsonQuoted(collectionName)
+        << ",\"object_name\":" << jsonQuoted(objectName)
+        << ",\"visible\":" << (visible ? "true" : "false")
+        << ",\"render_enabled\":" << (renderEnabled ? "true" : "false") << "}";
+    if (!checkGuardsAndPush(activeCtx(), oss.str())) return false;
+    py_newnone(py_retval());
+    return true;
+}
+
 static int levenshteinDist(const std::string& a, const std::string& b) {
     const size_t n = a.size();
     const size_t m = b.size();
@@ -4274,6 +4522,21 @@ void hardenSandboxAndRegisterDpy() {
     py_bind(dpy, "smart_bind_rig(character_name='', split_parts=True, lock_eyeballs=True, smooth_passes=2)", dpy_smart_bind_rig);
     py_bind(dpy, "toggle_facial_rig(character_name='', enabled=True, blink_value=0.0)", dpy_toggle_facial_rig);
 
+    // Phase D1: Guided Body + 5-Finger Hand Rig, Calibrate Pose Offset & 3D Weight Paint (5 new; 194 -> 199)
+    py_bind(dpy, "rig_hand_fingers(character_name='', finger_count=5, mirror=True, thumb_angle_deg=35.0)", dpy_rig_hand_fingers);
+    py_bind(dpy, "snap_rig_joint(character_name='', joint_name='Pelvis', placement='MIDPOINT', snap_to_center=False, mirror=True)", dpy_snap_rig_joint);
+    py_bind(dpy, "calibrate_pose_offset(character_name='', body_part='UpperArms', offset_x=0.0, offset_y=0.0, offset_z=0.0, mirror=True)", dpy_calibrate_pose_offset);
+    py_bind(dpy, "paint_bone_weight(character_name='', bone_name='UpperArm_R', brush='BLUR', center_x=0.0, center_y=0.0, center_z=0.0, radius=0.15, strength=0.5, weight=1.0, auto_normalize=True, mirror=True)", dpy_paint_bone_weight);
+    py_bind(dpy, "set_weight_heatmap_mode(character_name='', bone_name='', enabled=True)", dpy_set_weight_heatmap_mode);
+
+    // Phase D2: Auto-UV Packer, 3D Texture Paint, Mesh Edit Ops, High-to-Low Baker, Proportional Edit & Collection Outliner (6 new; 199 -> 205)
+    py_bind(dpy, "auto_uv_pack(object_name='', resolution=1024, padding=8, pre_rotate_deg=90)", dpy_auto_uv_pack);
+    py_bind(dpy, "paint_texture_3d(object_name='', brush='BRUSH', color_hex='#FFFFFF', x=0.0, y=0.0, z=0.0, radius=0.15, strength=0.8, mirror=True)", dpy_paint_texture_3d);
+    py_bind(dpy, "mesh_edit_op(object_name='', op='EXTRUDE', amount=0.1, proportional_radius=0.0, falloff='SMOOTH', mirror=False)", dpy_mesh_edit_op);
+    py_bind(dpy, "bake_high_to_low(high_mesh_name='', low_mesh_name='', resolution=512, bake_normal=True, bake_ao=True, bake_albedo=True)", dpy_bake_high_to_low);
+    py_bind(dpy, "set_proportional_edit(enabled=True, radius=0.15, falloff='SMOOTH', connected_only=False, mirror=False)", dpy_set_proportional_edit);
+    py_bind(dpy, "organize_collection(collection_name='Props', object_name='', visible=True, render_enabled=True)", dpy_organize_collection);
+
     // Attach Pythonic _DpyHandle, dpy.get(name), and dpy.active() helpers inside `dpy`
     if (!py_exec(kDpyPythonHelpers, "<dpy_helpers>", EXEC_MODE, dpy)) {
         py_clearexc(nullptr);
@@ -4380,6 +4643,10 @@ std::string executeDraftRigPythonUtf8(
                             "extrude_physics_chain", "tune_physics_chain", "bake_character_physics",
                             "place_rig_landmarks", "add_rig_limb", "match_rebuild_rig",
                             "solve_3bone_ik", "smart_bind_rig", "toggle_facial_rig",
+                            "rig_hand_fingers", "snap_rig_joint", "calibrate_pose_offset",
+                            "paint_bone_weight", "set_weight_heatmap_mode",
+                            "auto_uv_pack", "paint_texture_3d", "mesh_edit_op",
+                            "bake_high_to_low", "set_proportional_edit", "organize_collection",
                             "add_water_lake", "add_landscape", "set_weather_preset", "clear_scene"
                         };
                         std::string best = "add_primitive";

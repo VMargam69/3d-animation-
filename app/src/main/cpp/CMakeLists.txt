@@ -90,6 +90,7 @@ add_library(
     pbr_baker.cpp
     cloth_vbd_dat.cpp
     physics_chain.cpp
+    uv_baker.cpp
 )
 
 set_source_files_properties(
@@ -99,6 +100,7 @@ set_source_files_properties(
     pbr_baker.cpp
     cloth_vbd_dat.cpp
     physics_chain.cpp
+    uv_baker.cpp
     PROPERTIES
     COMPILE_OPTIONS "-fno-fast-math;-ffunction-sections;-fdata-sections"
 )

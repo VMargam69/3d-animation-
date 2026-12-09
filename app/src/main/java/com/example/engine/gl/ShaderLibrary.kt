@@ -667,7 +667,9 @@ uniform mat3 uNormalMatrix;
 uniform mat4 uView;
 uniform mat4 uProjection;
 uniform int uUseSkinning;
-uniform mat4 uBoneMatrices[32];
+layout(std140) uniform BonePalette {
+    mat4 uBoneMatrices[64];
+};
 uniform vec2 uViewportSize;
 uniform float uOutlinePx;
 
@@ -681,19 +683,19 @@ void main() {
         if (wSum > 0.0001) {
             vec4 w = aJointWeights / wSum;
             skinMat =
-                w.x * uBoneMatrices[clamp(jIdx.x, 0, 31)] +
-                w.y * uBoneMatrices[clamp(jIdx.y, 0, 31)] +
-                w.z * uBoneMatrices[clamp(jIdx.z, 0, 31)] +
-                w.w * uBoneMatrices[clamp(jIdx.w, 0, 31)];
+                w.x * uBoneMatrices[clamp(jIdx.x, 0, 63)] +
+                w.y * uBoneMatrices[clamp(jIdx.y, 0, 63)] +
+                w.z * uBoneMatrices[clamp(jIdx.z, 0, 63)] +
+                w.w * uBoneMatrices[clamp(jIdx.w, 0, 63)];
         } else {
-            skinMat = uBoneMatrices[clamp(jIdx.x, 0, 31)];
+            skinMat = uBoneMatrices[clamp(jIdx.x, 0, 63)];
         }
         localPos = skinMat * localPos;
         vec3 sn = mat3(skinMat) * localNorm;
         float sl = length(sn);
         localNorm = (sl > 0.0001) ? (sn / sl) : localNorm;
     } else if (uUseSkinning == 2) {
-        ivec4 jIdx = clamp(ivec4(aJointIndices), ivec4(0), ivec4(31));
+        ivec4 jIdx = clamp(ivec4(aJointIndices), ivec4(0), ivec4(63));
         vec4 w = aJointWeights;
         float wSum = w.x + w.y + w.z + w.w;
         w = (wSum > 0.0001) ? (w / wSum) : vec4(1.0, 0.0, 0.0, 0.0);
@@ -756,7 +758,9 @@ layout(location = 4) in vec4 aJointWeights;
 uniform mat4 uModel;
 uniform mat4 uLightSpaceMatrix;
 uniform int uUseSkinning;
-uniform mat4 uBoneMatrices[32];
+layout(std140) uniform BonePalette {
+    mat4 uBoneMatrices[64];
+};
 
 void main() {
     vec4 localPos = vec4(aPosition, 1.0);
@@ -767,16 +771,16 @@ void main() {
         if (wSum > 0.0001) {
             vec4 w = aJointWeights / wSum;
             skinMat =
-                w.x * uBoneMatrices[clamp(jIdx.x, 0, 31)] +
-                w.y * uBoneMatrices[clamp(jIdx.y, 0, 31)] +
-                w.z * uBoneMatrices[clamp(jIdx.z, 0, 31)] +
-                w.w * uBoneMatrices[clamp(jIdx.w, 0, 31)];
+                w.x * uBoneMatrices[clamp(jIdx.x, 0, 63)] +
+                w.y * uBoneMatrices[clamp(jIdx.y, 0, 63)] +
+                w.z * uBoneMatrices[clamp(jIdx.z, 0, 63)] +
+                w.w * uBoneMatrices[clamp(jIdx.w, 0, 63)];
         } else {
-            skinMat = uBoneMatrices[clamp(jIdx.x, 0, 31)];
+            skinMat = uBoneMatrices[clamp(jIdx.x, 0, 63)];
         }
         localPos = skinMat * localPos;
     } else if (uUseSkinning == 2) {
-        ivec4 jIdx = clamp(ivec4(aJointIndices), ivec4(0), ivec4(31));
+        ivec4 jIdx = clamp(ivec4(aJointIndices), ivec4(0), ivec4(63));
         vec4 w = aJointWeights;
         float wSum = w.x + w.y + w.z + w.w;
         w = (wSum > 0.0001) ? (w / wSum) : vec4(1.0, 0.0, 0.0, 0.0);
@@ -846,7 +850,10 @@ uniform mat4 uView;
 uniform mat4 uProjection;
 uniform mat4 uLightSpaceMatrix;
 uniform int uUseSkinning;
-uniform mat4 uBoneMatrices[32];
+uniform int uWeightHeatmapBone;
+layout(std140) uniform BonePalette {
+    mat4 uBoneMatrices[64];
+};
 
 out vec3 vWorldPos;
 out vec3 vWorldNormal;
@@ -854,6 +861,7 @@ out vec2 vTexCoord;
 out vec3 vVertexColor;
 out float vLocalHeight;
 out vec4 vLightSpacePos;
+out float vWeightHeatmap;
 
 void main() {
     vec4 localPos = vec4(aPosition, 1.0);
@@ -866,19 +874,19 @@ void main() {
         if (wSum > 0.0001) {
             vec4 w = aJointWeights / wSum;
             skinMat =
-                w.x * uBoneMatrices[clamp(jIdx.x, 0, 31)] +
-                w.y * uBoneMatrices[clamp(jIdx.y, 0, 31)] +
-                w.z * uBoneMatrices[clamp(jIdx.z, 0, 31)] +
-                w.w * uBoneMatrices[clamp(jIdx.w, 0, 31)];
+                w.x * uBoneMatrices[clamp(jIdx.x, 0, 63)] +
+                w.y * uBoneMatrices[clamp(jIdx.y, 0, 63)] +
+                w.z * uBoneMatrices[clamp(jIdx.z, 0, 63)] +
+                w.w * uBoneMatrices[clamp(jIdx.w, 0, 63)];
         } else {
-            skinMat = uBoneMatrices[clamp(jIdx.x, 0, 31)];
+            skinMat = uBoneMatrices[clamp(jIdx.x, 0, 63)];
         }
         localPos = skinMat * localPos;
         vec3 skinnedN = mat3(skinMat) * localNorm;
         float sLen = length(skinnedN);
         localNorm = (sLen > 0.0001) ? (skinnedN / sLen) : localNorm;
     } else if (uUseSkinning == 2) {
-        ivec4 jIdx = clamp(ivec4(aJointIndices), ivec4(0), ivec4(31));
+        ivec4 jIdx = clamp(ivec4(aJointIndices), ivec4(0), ivec4(63));
         vec4 w = aJointWeights;
         float wSum = w.x + w.y + w.z + w.w;
         w = (wSum > 0.0001) ? (w / wSum) : vec4(1.0, 0.0, 0.0, 0.0);
@@ -901,6 +909,18 @@ void main() {
         vec3 nRot = localNorm + 2.0 * cross(qr.xyz, cross(qr.xyz, localNorm) + qr.w * localNorm);
         float sLen = length(nRot);
         localNorm = (sLen > 0.0001) ? (nRot / sLen) : localNorm;
+    }
+
+    if (uWeightHeatmapBone >= 0) {
+        ivec4 jIdxHeat = ivec4(aJointIndices + vec4(0.5));
+        float hw = 0.0;
+        if (jIdxHeat.x == uWeightHeatmapBone) hw += aJointWeights.x;
+        if (jIdxHeat.y == uWeightHeatmapBone) hw += aJointWeights.y;
+        if (jIdxHeat.z == uWeightHeatmapBone) hw += aJointWeights.z;
+        if (jIdxHeat.w == uWeightHeatmapBone) hw += aJointWeights.w;
+        vWeightHeatmap = clamp(hw, 0.0, 1.0);
+    } else {
+        vWeightHeatmap = -1.0;
     }
 
     vec4 worldPos = uModel * localPos;
@@ -942,6 +962,7 @@ out vec2 vTexCoord;
 out vec3 vVertexColor;
 out float vLocalHeight;
 out vec4 vLightSpacePos;
+out float vWeightHeatmap;
 
 void main() {
     mat4 instModel = mat4(aInstCol0, aInstCol1, aInstCol2, aInstCol3);
@@ -960,6 +981,7 @@ void main() {
     vVertexColor = aColor;
     vLocalHeight = localPos.y;
     vLightSpacePos = uLightSpaceMatrix * worldPos;
+    vWeightHeatmap = -1.0;
     gl_Position = uProjection * uView * worldPos;
 }
 """
@@ -973,6 +995,7 @@ in vec2 vTexCoord;
 in vec3 vVertexColor;
 in float vLocalHeight;
 in vec4 vLightSpacePos;
+in float vWeightHeatmap;
 
 uniform vec3 uCameraPos;
 uniform vec3 uBaseColor;
@@ -1397,6 +1420,31 @@ void main() {
         float rim = pow(1.0 - max(dot(N, V), 0.0), 1.6);
         vec3 ghostCol = mix(uGhostColor * 0.65, uGhostColor * 1.25, rim);
         fragColor = vec4(ghostCol, uGhostAlpha * (0.45 + 0.55 * rim));
+        return;
+    }
+
+    // Phase D1: Live 3D Weight Paint Heatmap (Blue 0.0 -> Cyan 0.25 -> Green 0.50 -> Yellow 0.75 -> Red 1.0)
+    // Strictly disabled (vWeightHeatmap == -1.0) during MP4/Video/Green-Screen export.
+    if (vWeightHeatmap >= -0.01) {
+        float hw = clamp(vWeightHeatmap, 0.0, 1.0);
+        vec3 cBlue   = vec3(0.00, 0.15, 1.00);
+        vec3 cCyan   = vec3(0.00, 0.90, 1.00);
+        vec3 cGreen  = vec3(0.10, 0.92, 0.25);
+        vec3 cYellow = vec3(1.00, 0.92, 0.08);
+        vec3 cRed    = vec3(1.00, 0.12, 0.06);
+        vec3 heatRgb;
+        if (hw <= 0.25) {
+            heatRgb = mix(cBlue, cCyan, hw / 0.25);
+        } else if (hw <= 0.50) {
+            heatRgb = mix(cCyan, cGreen, (hw - 0.25) / 0.25);
+        } else if (hw <= 0.75) {
+            heatRgb = mix(cGreen, cYellow, (hw - 0.50) / 0.25);
+        } else {
+            heatRgb = mix(cYellow, cRed, (hw - 0.75) / 0.25);
+        }
+        float shade = 0.56 + 0.44 * max(dot(N, normalize(uShadowLightDir)), 0.0);
+        vec3 litHeat = heatRgb * shade + vec3(0.08) * fresnelRim;
+        fragColor = vec4(clamp(litHeat, 0.0, 1.0), alpha);
         return;
     }
 

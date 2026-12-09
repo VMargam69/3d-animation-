@@ -278,6 +278,32 @@ fun StudioInspectorPanel(
     onSmoothWeights: (Int) -> Unit = {},
     onToggleFacialRig: (enabled: Boolean, blinkValue: Float, recordUndo: Boolean) -> Unit = { _, _, _ -> },
     onSelectBoneFromPicker: (boneId: String, ikLimb: IkLimb?) -> Unit = { _, _ -> },
+    onSelectRigWizardStep: (com.example.engine.model.RigWizardStep) -> Unit = {},
+    onSetRigJointPlacementMode: (com.example.engine.model.JointPlacementMode) -> Unit = {},
+    onSetRigWizardSymmetry: (Boolean) -> Unit = {},
+    onSnapRigJoint: (jointName: String?, placement: com.example.engine.model.JointPlacementMode, snapToCenter: Boolean, mirror: Boolean) -> Unit = { _, _, _, _ -> },
+    onMirrorRigBodyJoints: (leftToRight: Boolean) -> Unit = {},
+    onRigHandFingers: (fingerCount: Int, mirror: Boolean, thumbAngleDeg: Float) -> Unit = { _, _, _ -> },
+    onApplyCalibratePreviewMotion: (com.example.engine.model.CalibratePreviewMotion) -> Unit = {},
+    onSetPoseOffsetBodyPart: (com.example.engine.model.PoseOffsetBodyPart) -> Unit = {},
+    onSetPoseOffsetMirror: (Boolean) -> Unit = {},
+    onCalibratePoseOffset: (bodyPart: com.example.engine.model.PoseOffsetBodyPart, x: Float, y: Float, z: Float, mirror: Boolean, recordUndo: Boolean) -> Unit = { _, _, _, _, _, _ -> },
+    onResetPoseOffset: (bodyPart: com.example.engine.model.PoseOffsetBodyPart, mirror: Boolean) -> Unit = { _, _ -> },
+    onResetAllPoseOffsets: () -> Unit = {},
+    onUpdateWeightPaintConfig: ((com.example.engine.model.WeightPaintConfig) -> com.example.engine.model.WeightPaintConfig) -> Unit = {},
+    onSetWeightHeatmapEnabled: (Boolean, String?) -> Unit = { _, _ -> },
+    onApplyWeightBrushAtActiveJoint: () -> Unit = {},
+    onToggleTexturePaint: (Boolean) -> Unit = {},
+    onUpdateTexturePaintConfig: ((com.example.engine.model.TexturePaintConfig) -> com.example.engine.model.TexturePaintConfig) -> Unit = {},
+    onUndoTexturePaintStroke: () -> Unit = {},
+    onClearTexturePaintMask: () -> Unit = {},
+    onUpdateProportionalEdit: ((com.example.engine.model.ProportionalEditConfig) -> com.example.engine.model.ProportionalEditConfig) -> Unit = {},
+    onSetPrecisionOrientation: (com.example.engine.model.TransformOrientation) -> Unit = {},
+    onSetPrecisionRotateAxis: (com.example.engine.model.TransformAxis) -> Unit = {},
+    onApplyPrecisionTransform: (Vec3, com.example.engine.model.TransformAxis, Float, com.example.engine.model.TransformOrientation) -> Unit = { _, _, _, _ -> },
+    onAutoUvPack: (Int, Int, Int) -> Unit = { _, _, _ -> },
+    onApplyMeshEditOp: (com.example.engine.model.MeshEditOpKind, Float) -> Unit = { _, _ -> },
+    onBakeHighToLow: (String, String, Int, Boolean, Boolean, Boolean) -> Unit = { _, _, _, _, _, _ -> },
     panelStyle: PanelStyle = PanelStyle.SOLID,
     isPortraitDocked: Boolean = false,
     isCompactHeight: Boolean = false,
@@ -475,7 +501,14 @@ fun StudioInspectorPanel(
                         onUpdateLightBeam = onUpdateLightBeam,
                         onUpdateAmbientParticles = onUpdateAmbientParticles,
                         onUpdateProceduralMotion = onUpdateProceduralMotion,
-                        onUpdateWater = onUpdateWater
+                        onUpdateWater = onUpdateWater,
+                        proportionalConfig = state.scene.proportionalEdit,
+                        precisionOrientation = state.precisionTransformOrientation,
+                        precisionRotateAxis = state.precisionRotateAxis,
+                        onUpdateProportional = onUpdateProportionalEdit,
+                        onSetPrecisionOrientation = onSetPrecisionOrientation,
+                        onSetPrecisionRotateAxis = onSetPrecisionRotateAxis,
+                        onApplyPrecisionTransform = onApplyPrecisionTransform
                     )
                     InspectorTab.MODEL -> ModelingInspectorContent(
                         node = selectedNode,
@@ -499,7 +532,13 @@ fun StudioInspectorPanel(
                         onAddHangingVines = onAddHangingVines,
                         onUpdateWater = onUpdateWater,
                         onApplySculptStroke = onApplySculptStroke,
-                        onAutoFitNode = onAutoFitNode
+                        onAutoFitNode = onAutoFitNode,
+                        lastUvStats = state.lastUvPackStats,
+                        bakeInProgress = state.bakeInProgress,
+                        lastBakeSummary = state.lastBakeSummary,
+                        onAutoUvPack = onAutoUvPack,
+                        onApplyMeshEditOp = onApplyMeshEditOp,
+                        onBakeHighToLow = onBakeHighToLow
                     )
                     InspectorTab.MATERIAL -> MaterialInspectorContent(
                         node = selectedNode,
@@ -511,7 +550,12 @@ fun StudioInspectorPanel(
                         onSetCastShadow = onSetCastShadow,
                         onSetWetness = onSetWetness,
                         onSetLightMask = onSetLightMask,
-                        onUpdateToonShader = onUpdateToonShader
+                        onUpdateToonShader = onUpdateToonShader,
+                        texturePaintConfig = state.texturePaintConfig,
+                        onToggleTexturePaint = onToggleTexturePaint,
+                        onUpdateTexturePaintConfig = onUpdateTexturePaintConfig,
+                        onUndoTexturePaintStroke = onUndoTexturePaintStroke,
+                        onClearTexturePaintMask = onClearTexturePaintMask
                     )
                     InspectorTab.LIGHT_CAM -> LightCameraInspectorContent(
                         node = selectedNode,
@@ -585,7 +629,28 @@ fun StudioInspectorPanel(
                         onSmartBindRig = onSmartBindRig,
                         onSmoothWeights = onSmoothWeights,
                         onToggleFacialRig = onToggleFacialRig,
-                        onSelectBoneFromPicker = onSelectBoneFromPicker
+                        onSelectBoneFromPicker = onSelectBoneFromPicker,
+                        rigWizardStep = state.rigWizardStep,
+                        rigJointPlacementMode = state.rigJointPlacementMode,
+                        rigWizardSymmetry = state.rigWizardSymmetry,
+                        poseOffsetBodyPart = state.poseOffsetBodyPart,
+                        poseOffsetMirror = state.poseOffsetMirror,
+                        weightPaintConfig = state.weightPaintConfig,
+                        onSelectRigWizardStep = onSelectRigWizardStep,
+                        onSetRigJointPlacementMode = onSetRigJointPlacementMode,
+                        onSetRigWizardSymmetry = onSetRigWizardSymmetry,
+                        onSnapRigJoint = onSnapRigJoint,
+                        onMirrorRigBodyJoints = onMirrorRigBodyJoints,
+                        onRigHandFingers = onRigHandFingers,
+                        onApplyCalibratePreviewMotion = onApplyCalibratePreviewMotion,
+                        onSetPoseOffsetBodyPart = onSetPoseOffsetBodyPart,
+                        onSetPoseOffsetMirror = onSetPoseOffsetMirror,
+                        onCalibratePoseOffset = onCalibratePoseOffset,
+                        onResetPoseOffset = onResetPoseOffset,
+                        onResetAllPoseOffsets = onResetAllPoseOffsets,
+                        onUpdateWeightPaintConfig = onUpdateWeightPaintConfig,
+                        onSetWeightHeatmapEnabled = onSetWeightHeatmapEnabled,
+                        onApplyWeightBrushAtActiveJoint = onApplyWeightBrushAtActiveJoint
                     )
                 }
             }
@@ -1009,7 +1074,14 @@ private fun TransformInspectorContent(
     onUpdateLightBeam: (LightBeamData) -> Unit = {},
     onUpdateAmbientParticles: (AmbientParticleData) -> Unit = {},
     onUpdateProceduralMotion: (ProceduralMotionConfig) -> Unit = {},
-    onUpdateWater: (waveSpeed: Float, waveHeight: Float) -> Unit = { _, _ -> }
+    onUpdateWater: (waveSpeed: Float, waveHeight: Float) -> Unit = { _, _ -> },
+    proportionalConfig: com.example.engine.model.ProportionalEditConfig = com.example.engine.model.ProportionalEditConfig(),
+    precisionOrientation: com.example.engine.model.TransformOrientation = com.example.engine.model.TransformOrientation.GLOBAL,
+    precisionRotateAxis: com.example.engine.model.TransformAxis = com.example.engine.model.TransformAxis.Y,
+    onUpdateProportional: ((com.example.engine.model.ProportionalEditConfig) -> com.example.engine.model.ProportionalEditConfig) -> Unit = {},
+    onSetPrecisionOrientation: (com.example.engine.model.TransformOrientation) -> Unit = {},
+    onSetPrecisionRotateAxis: (com.example.engine.model.TransformAxis) -> Unit = {},
+    onApplyPrecisionTransform: (Vec3, com.example.engine.model.TransformAxis, Float, com.example.engine.model.TransformOrientation) -> Unit = { _, _, _, _ -> }
 ) {
     if (node == null) {
         Text("Tap any 3D object in the viewport to edit its X, Y, Z transform.", style = MaterialTheme.typography.bodySmall, color = TextSecondary)
@@ -1130,6 +1202,16 @@ private fun TransformInspectorContent(
             onUpdateWater = onUpdateWater
         )
     }
+    PhaseD2ProportionalAndPrecisionCard(
+        node = node,
+        proportionalConfig = proportionalConfig,
+        orientation = precisionOrientation,
+        rotateAxis = precisionRotateAxis,
+        onUpdateProportional = onUpdateProportional,
+        onSetOrientation = onSetPrecisionOrientation,
+        onSetRotateAxis = onSetPrecisionRotateAxis,
+        onApplyPrecisionTransform = onApplyPrecisionTransform
+    )
 }
 
 @Composable
@@ -1155,7 +1237,13 @@ private fun ModelingInspectorContent(
     onAddHangingVines: (count: Int) -> Unit = {},
     onUpdateWater: (waveSpeed: Float, waveHeight: Float) -> Unit = { _, _ -> },
     onApplySculptStroke: (brush: SculptBrush, radius: Float, strength: Float, mirrorX: Boolean) -> Unit = { _, _, _, _ -> },
-    onAutoFitNode: (category: AutoFitCategory, avoidOverlap: Boolean) -> Unit = { _, _ -> }
+    onAutoFitNode: (category: AutoFitCategory, avoidOverlap: Boolean) -> Unit = { _, _ -> },
+    lastUvStats: com.example.engine.model.UvPackStats? = null,
+    bakeInProgress: Boolean = false,
+    lastBakeSummary: String? = null,
+    onAutoUvPack: (Int, Int, Int) -> Unit = { _, _, _ -> },
+    onApplyMeshEditOp: (com.example.engine.model.MeshEditOpKind, Float) -> Unit = { _, _ -> },
+    onBakeHighToLow: (String, String, Int, Boolean, Boolean, Boolean) -> Unit = { _, _, _, _, _, _ -> }
 ) {
     Text("Add 3D Primitive", style = MaterialTheme.typography.titleSmall, color = TextPrimary)
     val prims = PrimitiveKind.entries.filter { it != PrimitiveKind.CUSTOM }
@@ -1271,6 +1359,16 @@ private fun ModelingInspectorContent(
         node = node,
         onApplySculptStroke = onApplySculptStroke
     )
+    PhaseD2AutoUvAndMeshEditCard(
+        node = node,
+        allNodes = allNodes,
+        lastUvStats = lastUvStats,
+        bakeInProgress = bakeInProgress,
+        lastBakeSummary = lastBakeSummary,
+        onAutoUvPack = onAutoUvPack,
+        onApplyMeshEditOp = onApplyMeshEditOp,
+        onBakeHighToLow = onBakeHighToLow
+    )
 }
 
 @Composable
@@ -1284,7 +1382,12 @@ private fun MaterialInspectorContent(
     onSetCastShadow: (Boolean) -> Unit = {},
     onSetWetness: (Float) -> Unit = {},
     onSetLightMask: (Int) -> Unit = {},
-    onUpdateToonShader: (enabled: Boolean, steps: Int, outlineWidth: Float, rimStrength: Float, smoothFaceNormals: Boolean, recordUndo: Boolean) -> Unit = { _, _, _, _, _, _ -> }
+    onUpdateToonShader: (enabled: Boolean, steps: Int, outlineWidth: Float, rimStrength: Float, smoothFaceNormals: Boolean, recordUndo: Boolean) -> Unit = { _, _, _, _, _, _ -> },
+    texturePaintConfig: com.example.engine.model.TexturePaintConfig = com.example.engine.model.TexturePaintConfig(),
+    onToggleTexturePaint: (Boolean) -> Unit = {},
+    onUpdateTexturePaintConfig: ((com.example.engine.model.TexturePaintConfig) -> com.example.engine.model.TexturePaintConfig) -> Unit = {},
+    onUndoTexturePaintStroke: () -> Unit = {},
+    onClearTexturePaintMask: () -> Unit = {}
 ) {
     Button(
         onClick = onOpenMaterialLibrary,
@@ -1467,6 +1570,14 @@ private fun MaterialInspectorContent(
             }
         }
     }
+    PhaseD2TexturePaintCard(
+        node = node,
+        config = texturePaintConfig,
+        onTogglePaint = onToggleTexturePaint,
+        onUpdateConfig = onUpdateTexturePaintConfig,
+        onUndoStroke = onUndoTexturePaintStroke,
+        onClearMask = onClearTexturePaintMask
+    )
 }
 
 @Composable
@@ -1893,7 +2004,28 @@ private fun RiggingInspectorContent(
     onSmartBindRig: (splitParts: Boolean, lockEyeballs: Boolean, smoothPasses: Int) -> Unit = { _, _, _ -> },
     onSmoothWeights: (Int) -> Unit = {},
     onToggleFacialRig: (enabled: Boolean, blinkValue: Float, recordUndo: Boolean) -> Unit = { _, _, _ -> },
-    onSelectBoneFromPicker: (boneId: String, ikLimb: IkLimb?) -> Unit = { _, _ -> }
+    onSelectBoneFromPicker: (boneId: String, ikLimb: IkLimb?) -> Unit = { _, _ -> },
+    rigWizardStep: com.example.engine.model.RigWizardStep = com.example.engine.model.RigWizardStep.SELECT,
+    rigJointPlacementMode: com.example.engine.model.JointPlacementMode = com.example.engine.model.JointPlacementMode.MIDPOINT,
+    rigWizardSymmetry: Boolean = true,
+    poseOffsetBodyPart: com.example.engine.model.PoseOffsetBodyPart = com.example.engine.model.PoseOffsetBodyPart.UPPER_ARMS,
+    poseOffsetMirror: Boolean = true,
+    weightPaintConfig: com.example.engine.model.WeightPaintConfig = com.example.engine.model.WeightPaintConfig(),
+    onSelectRigWizardStep: (com.example.engine.model.RigWizardStep) -> Unit = {},
+    onSetRigJointPlacementMode: (com.example.engine.model.JointPlacementMode) -> Unit = {},
+    onSetRigWizardSymmetry: (Boolean) -> Unit = {},
+    onSnapRigJoint: (String?, com.example.engine.model.JointPlacementMode, Boolean, Boolean) -> Unit = { _, _, _, _ -> },
+    onMirrorRigBodyJoints: (Boolean) -> Unit = {},
+    onRigHandFingers: (Int, Boolean, Float) -> Unit = { _, _, _ -> },
+    onApplyCalibratePreviewMotion: (com.example.engine.model.CalibratePreviewMotion) -> Unit = {},
+    onSetPoseOffsetBodyPart: (com.example.engine.model.PoseOffsetBodyPart) -> Unit = {},
+    onSetPoseOffsetMirror: (Boolean) -> Unit = {},
+    onCalibratePoseOffset: (com.example.engine.model.PoseOffsetBodyPart, Float, Float, Float, Boolean, Boolean) -> Unit = { _, _, _, _, _, _ -> },
+    onResetPoseOffset: (com.example.engine.model.PoseOffsetBodyPart, Boolean) -> Unit = { _, _ -> },
+    onResetAllPoseOffsets: () -> Unit = {},
+    onUpdateWeightPaintConfig: ((com.example.engine.model.WeightPaintConfig) -> com.example.engine.model.WeightPaintConfig) -> Unit = {},
+    onSetWeightHeatmapEnabled: (Boolean, String?) -> Unit = { _, _ -> },
+    onApplyWeightBrushAtActiveJoint: () -> Unit = {}
 ) {
     val activeRiggedNode = if (node?.skeleton?.bones?.isNotEmpty() == true) {
         node
@@ -1947,6 +2079,36 @@ private fun RiggingInspectorContent(
 
     val characterCardNode = activeRiggedNode ?: node!!
     val meshCardNode = unriggedNode ?: characterCardNode
+
+    // Phase D1: Guided 6-Step Body + 5-Finger Hand Rig Wizard, Visual Joint Guide, Calibrate Pose Offset & 3D Weight Paint
+    PhaseD1GuidedRigWizardCard(
+        node = meshCardNode,
+        selectedBoneId = selectedBoneId,
+        currentStep = rigWizardStep,
+        jointPlacementMode = rigJointPlacementMode,
+        symmetryEnabled = rigWizardSymmetry,
+        poseOffsetBodyPart = poseOffsetBodyPart,
+        poseOffsetMirror = poseOffsetMirror,
+        weightPaintConfig = weightPaintConfig,
+        onSelectStep = onSelectRigWizardStep,
+        onAttachHumanoidRig = onAttachHumanoidRig,
+        onSelectBone = onSelectBone,
+        onSetJointPlacementMode = onSetRigJointPlacementMode,
+        onSetSymmetry = onSetRigWizardSymmetry,
+        onSnapJoint = onSnapRigJoint,
+        onMirrorBodyJoints = onMirrorRigBodyJoints,
+        onRigHandFingers = onRigHandFingers,
+        onApplyPreviewMotion = onApplyCalibratePreviewMotion,
+        onSetPoseOffsetBodyPart = onSetPoseOffsetBodyPart,
+        onSetPoseOffsetMirror = onSetPoseOffsetMirror,
+        onCalibratePoseOffset = onCalibratePoseOffset,
+        onResetPoseOffset = onResetPoseOffset,
+        onResetAllPoseOffsets = onResetAllPoseOffsets,
+        onUpdateWeightPaintConfig = onUpdateWeightPaintConfig,
+        onSetWeightHeatmapEnabled = onSetWeightHeatmapEnabled,
+        onApplyBrushAtActiveJoint = onApplyWeightBrushAtActiveJoint,
+        onOpenPoseLibrary = onOpenPoseLibrary
+    )
 
     // Phase C: Interactive 2D Silhouette Touch Bone Picker (mobile ergonomic posing)
     if (activeRiggedNode != null) {

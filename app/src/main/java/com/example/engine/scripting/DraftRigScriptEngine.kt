@@ -8,6 +8,7 @@ import com.example.engine.animation.CreatureMotionEngine
 import com.example.engine.animation.DuelStyle
 import com.example.engine.animation.FacialExpressionEngine
 import com.example.engine.animation.FullBodyAnimationCatalog
+import com.example.engine.animation.GuidedRigAndWeightPaintEngine
 import com.example.engine.animation.IkSolverEngine
 import com.example.engine.animation.InbetweenStyle
 import com.example.engine.animation.InteractionAction
@@ -20,7 +21,10 @@ import com.example.engine.animation.ModularPresetCatalog
 import com.example.engine.animation.MotionInbetweenEngine
 import com.example.engine.animation.OutfitWeightTransferEngine
 import com.example.engine.animation.SpeakingMode
+import com.example.engine.model.JointPlacementMode
 import com.example.engine.model.ModularLimbType
+import com.example.engine.model.PoseOffsetBodyPart
+import com.example.engine.model.WeightPaintBrush
 import com.example.engine.gl.SkyEnvironmentManager
 import com.example.engine.model.AnimationClipTrack
 import com.example.engine.model.AspectRatioPreset
@@ -439,7 +443,13 @@ object DraftRigScriptEngine {
         "extrude_physics_chain", "tune_physics_chain", "bake_character_physics",
         // Phase C: Modular Pro Auto-Rig, 6-Pin Smart Landmarks, 3-Bone Animal IK & Split-Part Smart Bind (6 new; 188 -> 194)
         "place_rig_landmarks", "add_rig_limb", "match_rebuild_rig",
-        "solve_3bone_ik", "smart_bind_rig", "toggle_facial_rig"
+        "solve_3bone_ik", "smart_bind_rig", "toggle_facial_rig",
+        // Phase D1: Guided Body + 5-Finger Hand Rig, Calibrate Pose Offset & 3D Weight Paint (5 new; 194 -> 199)
+        "rig_hand_fingers", "snap_rig_joint", "calibrate_pose_offset",
+        "paint_bone_weight", "set_weight_heatmap_mode",
+        // Phase D2: Auto-UV Packer, 3D Texture Paint, Mesh Edit Ops, High-to-Low Baker, Proportional Edit & Collection Outliner (6 new; 199 -> 205)
+        "auto_uv_pack", "paint_texture_3d", "mesh_edit_op",
+        "bake_high_to_low", "set_proportional_edit", "organize_collection"
     )
 
     fun runScript(
@@ -582,6 +592,8 @@ object DraftRigScriptEngine {
         var skyConfig = scene.skyConfig
         var audioTrack = scene.audioTrack
         val hiddenLayers = scene.hiddenLayers.toMutableSet()
+        val renderDisabledLayers = scene.renderDisabledLayers.toMutableSet()
+        var proportionalEdit = scene.proportionalEdit
         var aspectRatioPreset = scene.aspectRatioPreset
         var activeLayer = "Default"
         var createdNodes = 0
@@ -4292,354 +4304,34 @@ object DraftRigScriptEngine {
                         }
                     }
 
-                    "build_body_colliders" -> {
-                        val charName = j.optString("character_name", "").ifBlank { j.optString("name", "") }
-                        val pad = j.optDouble("padding", 0.015).toFloat()
-                            .coerceIn(CharacterBodyColliderBuilder.MIN_PADDING, CharacterBodyColliderBuilder.MAX_PADDING)
-                        val charIdx = if (charName.isNotBlank()) findNodeIndex(charName) else nodes.indexOfFirst { it.skeleton?.bones?.isNotEmpty() == true }
-                        if (charIdx >= 0 && nodes[charIdx].skeleton != null) {
-                            val cur = nodes[charIdx]
-                            val caps = CharacterBodyColliderBuilder.buildBodyColliders(cur, pad)
-                            nodes[charIdx] = cur.copy(bodyColliders = caps, bodyColliderPadding = pad)
-                            commandLogs.add("BODY_COLLIDERS[${cur.name}]: ${caps.size} capsules (pad=${"%.3f".format(pad)}m)")
-                        } else {
-                            commandLogs.add("BODY_COLLIDERS[$charName]: rigged character not found.")
-                        }
-                    }
-
-                    "attach_character_cloth" -> {
-                        val garmentName = j.optString("garment_name", "").ifBlank { j.optString("name", "") }
-                        val charName = j.optString("character_name", "")
-                        val preset = ClothMaterialPreset.fromString(j.optString("preset", "COTTON"))
-                        val pinRatio = j.optDouble("pin_ratio", 0.25).toFloat().coerceIn(0.05f, 0.85f)
-                        val layerIdx = j.optInt("layer_index", 0).coerceIn(0, 2)
-                        val gIdx = findNodeIndex(garmentName)
-                        val cIdx = if (charName.isNotBlank()) findNodeIndex(charName) else nodes.indexOfFirst { it.skeleton?.bones?.isNotEmpty() == true }
-                        if (gIdx >= 0 && cIdx >= 0) {
-                            val charNode = nodes[cIdx]
-                            if (charNode.bodyColliders.isEmpty() && charNode.skeleton != null) {
-                                nodes[cIdx] = charNode.copy(
-                                    bodyColliders = CharacterBodyColliderBuilder.buildBodyColliders(charNode, charNode.bodyColliderPadding)
-                                )
-                            }
-                            val gNode = nodes[gIdx]
-                            val newCloth = (gNode.cloth ?: ClothSimConfig()).copy(
-                                attachedCharacterNodeId = charNode.id,
-                                materialPreset = preset,
-                                pinTopRatio = pinRatio,
-                                layerIndex = layerIdx,
-                                selfCollision = true,
-                                bakedStartFrame = -1,
-                                bakedEndFrame = -1
-                            )
-                            CharacterClothVbdEngine.clearGarmentState(gNode.id)
-                            nodes[gIdx] = gNode.copy(
-                                cloth = newCloth,
-                                material = gNode.material.copy(cullMode = CullMode.NONE)
-                            )
-                            commandLogs.add("ATTACH_CLOTH[${gNode.name} -> ${charNode.name}]: preset=${preset.name} pin=${"%.2f".format(pinRatio)} layer=$layerIdx")
-                        } else {
-                            commandLogs.add("ATTACH_CLOTH[$garmentName -> $charName]: garment or character not found.")
-                        }
-                    }
-
-                    "set_cloth_material" -> {
-                        val garmentName = j.optString("garment_name", "").ifBlank { j.optString("name", "") }
-                        val preset = ClothMaterialPreset.fromString(j.optString("preset", "SILK"))
-                        val thickness = j.optDouble("thickness", 0.012).toFloat().coerceIn(0.004f, 0.06f)
-                        val selfCol = j.optBoolean("self_collision", true)
-                        val tearThresh = j.optDouble("tear_threshold", 0.0).toFloat().coerceIn(0f, 10f)
-                        val gIdx = findNodeIndex(garmentName)
-                        if (gIdx >= 0) {
-                            val cur = nodes[gIdx]
-                            val updatedCloth = (cur.cloth ?: ClothSimConfig()).copy(
-                                materialPreset = preset,
-                                collisionThickness = thickness,
-                                selfCollision = selfCol,
-                                tearThreshold = tearThresh,
-                                bakedStartFrame = -1,
-                                bakedEndFrame = -1
-                            )
-                            CharacterClothVbdEngine.clearGarmentState(cur.id)
-                            nodes[gIdx] = cur.copy(cloth = updatedCloth)
-                            commandLogs.add("CLOTH_MAT[${cur.name}]: ${preset.name} thick=${"%.3f".format(thickness)} selfCol=$selfCol tear=${"%.2f".format(tearThresh)}")
-                        } else {
-                            commandLogs.add("CLOTH_MAT[$garmentName]: garment node not found.")
-                        }
-                    }
-
-                    "extrude_physics_chain" -> {
-                        val charName = j.optString("character_name", "").ifBlank { j.optString("name", "") }
-                        val parentBone = j.optString("parent_bone", "Head")
-                        val chainName = j.optString("chain_name", "HairRibbon")
-                        val boneCount = j.optInt("bone_count", 3).coerceIn(2, 6)
-                        val mirror = j.optBoolean("mirror", true)
-                        val stripParent = j.optBoolean("strip_parent_weights", true)
-                        val cIdx = if (charName.isNotBlank()) findNodeIndex(charName) else nodes.indexOfFirst { it.skeleton?.bones?.isNotEmpty() == true }
-                        if (cIdx >= 0 && nodes[cIdx].skeleton != null) {
-                            val res = HelperBoneChainExtruder.extrudePhysicsChain(
-                                characterNode = nodes[cIdx],
-                                parentBoneNameOrId = parentBone,
-                                chainNameRaw = chainName,
-                                boneCount = boneCount,
-                                mirror = mirror,
-                                stripParentWeights = stripParent
-                            )
-                            if (res != null) {
-                                nodes[cIdx] = res.updatedNode
-                                commandLogs.add("EXTRUDE_CHAIN[${nodes[cIdx].name}]: ${res.summary}")
-                            } else {
-                                commandLogs.add("EXTRUDE_CHAIN[$charName]: skeleton reached 32-bone limit.")
-                            }
-                        } else {
-                            commandLogs.add("EXTRUDE_CHAIN[$charName]: rigged character not found.")
-                        }
-                    }
-
-                    "tune_physics_chain" -> {
-                        val charName = j.optString("character_name", "").ifBlank { j.optString("name", "") }
-                        val chainName = j.optString("chain_name", "").trim().lowercase()
-                        val swingDeg = j.optDouble("swing_limit_deg", 45.0).toFloat().coerceIn(5f, 150f)
-                        val twistDeg = j.optDouble("twist_limit_deg", 25.0).toFloat().coerceIn(0f, 120f)
-                        val rootMass = j.optDouble("root_mass", 3.0).toFloat().coerceIn(0.2f, 20f)
-                        val tipMass = j.optDouble("tip_mass", 1.0).toFloat().coerceIn(0.1f, 20f)
-                        val damping = j.optDouble("damping", 0.35).toFloat().coerceIn(0.01f, 0.98f)
-                        val returnStr = j.optDouble("return_strength", 0.45).toFloat().coerceIn(0f, 1f)
-                        val cIdx = if (charName.isNotBlank()) findNodeIndex(charName) else nodes.indexOfFirst { it.skeleton?.bones?.isNotEmpty() == true }
-                        if (cIdx >= 0) {
-                            val cur = nodes[cIdx]
-                            var matched = 0
-                            val updatedChains = cur.physicsChains.map { ch ->
-                                val cn = ch.chainName.lowercase()
-                                if (chainName.isEmpty() || cn == chainName || cn == "${chainName}_l" || cn == "${chainName}_r") {
-                                    matched++
-                                    ch.copy(
-                                        swingLimitDeg = swingDeg,
-                                        twistLimitDeg = twistDeg,
-                                        rootMass = rootMass,
-                                        tipMass = tipMass,
-                                        damping = damping,
-                                        returnStrength = returnStr
-                                    )
-                                } else ch
-                            }
-                            nodes[cIdx] = cur.copy(physicsChains = updatedChains)
-                            commandLogs.add("TUNE_CHAIN[${cur.name}]: tuned $matched chain(s) swing=${swingDeg.toInt()}deg twist=${twistDeg.toInt()}deg mass=${"%.1f".format(rootMass)}->${"%.1f".format(tipMass)}")
-                        } else {
-                            commandLogs.add("TUNE_CHAIN[$charName]: character not found.")
-                        }
-                    }
-
-                    "bake_character_physics" -> {
-                        val charName = j.optString("character_name", "").ifBlank { j.optString("name", "") }
-                        val sF = j.optInt("start_frame", 0).coerceAtLeast(0)
-                        val eF = j.optInt("end_frame", 60).coerceAtLeast(sF + 1)
-                        val cIdx = if (charName.isNotBlank()) findNodeIndex(charName) else nodes.indexOfFirst { it.skeleton?.bones?.isNotEmpty() == true }
-                        if (cIdx >= 0) {
-                            val tmpScene = scene.copy(
-                                nodes = nodes.toList(),
-                                timeline = scene.timeline.copy(
-                                    fps = fps,
-                                    totalFrames = max(totalFrames, eF),
-                                    keyframes = keyframes.toList(),
-                                    clips = clips.toList(),
-                                    cameraCuts = cameraCuts.toList()
-                                )
-                            )
-                            val bakeRes = CharacterClothVbdEngine.bakeCharacterPhysics(
-                                scene = tmpScene,
-                                characterNodeId = nodes[cIdx].id,
-                                startFrame = sF,
-                                endFrame = eF
-                            )
-                            nodes.clear()
-                            nodes.addAll(bakeRes.updatedScene.nodes)
-                            keyframes.clear()
-                            keyframes.addAll(bakeRes.updatedScene.timeline.keyframes)
-                            totalFrames = max(totalFrames, bakeRes.updatedScene.timeline.totalFrames)
-                            commandLogs.add("BAKE_CHAR_PHYSICS[${nodes[cIdx].name}]: ${bakeRes.summary}")
-                        } else {
-                            commandLogs.add("BAKE_CHAR_PHYSICS[$charName]: character not found.")
-                        }
-                    }
-
-                    "place_rig_landmarks" -> {
-                        val charName = j.optString("character_name", "").ifBlank { j.optString("name", "") }
-                        val chinY = j.optDouble("chin_y", 0.0).toFloat()
-                        val neckY = j.optDouble("neck_y", 0.0).toFloat()
-                        val shoulderXyz = j.optString("shoulder_xyz", "")
-                        val wristXyz = j.optString("wrist_xyz", "")
-                        val hipY = j.optDouble("hip_y", 0.0).toFloat()
-                        val ankleY = j.optDouble("ankle_y", 0.0).toFloat()
-                        val mirror = j.optBoolean("mirror", true)
-                        val cIdx = if (charName.isNotBlank()) findNodeIndex(charName)
-                        else nodes.indexOfFirst { it.mesh != null && it.nodeType != NodeType.CAMERA && it.nodeType != NodeType.LIGHT }
-                        if (cIdx >= 0 && nodes[cIdx].mesh != null) {
-                            val cur = nodes[cIdx]
-                            val (skel, landmarks) = ModularAutoRigEngine.fitSkeletonFromLandmarks(
-                                mesh = cur.mesh!!,
-                                chinY = chinY,
-                                neckY = neckY,
-                                shoulderXyz = shoulderXyz,
-                                wristXyz = wristXyz,
-                                hipY = hipY,
-                                ankleY = ankleY,
-                                mirror = mirror,
-                                existingLandmarks = cur.rigLandmarks
-                            )
-                            nodes[cIdx] = cur.copy(
-                                skeleton = skel,
-                                rigLandmarks = landmarks,
-                                useDualQuaternionSkinning = true
-                            )
-                            commandLogs.add("PLACE_RIG_LANDMARKS[${cur.name}]: fitted ${skel.bones.size} bones (mirror=$mirror)")
-                        } else {
-                            commandLogs.add("PLACE_RIG_LANDMARKS[$charName]: mesh character not found.")
-                        }
-                    }
-
-                    "add_rig_limb" -> {
-                        val charName = j.optString("character_name", "").ifBlank { j.optString("name", "") }
-                        val limbTypeRaw = j.optString("limb_type", "ARM")
-                        val parentBone = j.optString("parent_bone", "Spine")
-                        val boneCount = j.optInt("bone_count", 3).coerceIn(1, 8)
-                        val mirror = j.optBoolean("mirror", true)
-                        val limbType = ModularLimbType.fromString(limbTypeRaw)
-                        val cIdx = if (charName.isNotBlank()) findNodeIndex(charName)
-                        else nodes.indexOfFirst { it.skeleton?.bones?.isNotEmpty() == true }
-                        if (cIdx >= 0) {
-                            val cur = nodes[cIdx]
-                            val baseSkel = cur.skeleton ?: SkeletonData(emptyList())
-                            val (updatedSkel, addedIds) = ModularAutoRigEngine.addRigLimb(
-                                skeleton = baseSkel,
-                                mesh = cur.mesh,
-                                limbType = limbType,
-                                parentBoneName = parentBone,
-                                boneCount = boneCount,
-                                mirror = mirror
-                            )
-                            nodes[cIdx] = cur.copy(skeleton = updatedSkel, useDualQuaternionSkinning = true)
-                            commandLogs.add("ADD_RIG_LIMB[${cur.name}]: +${addedIds.size} ${limbType.name} bones under $parentBone (total=${updatedSkel.bones.size})")
-                        } else {
-                            commandLogs.add("ADD_RIG_LIMB[$charName]: character not found.")
-                        }
-                    }
-
-                    "match_rebuild_rig" -> {
-                        val charName = j.optString("character_name", "").ifBlank { j.optString("name", "") }
-                        val keepAnim = j.optBoolean("keep_animation", true)
-                        val cIdx = if (charName.isNotBlank()) findNodeIndex(charName)
-                        else nodes.indexOfFirst { it.skeleton?.bones?.isNotEmpty() == true }
-                        if (cIdx >= 0 && nodes[cIdx].skeleton?.bones?.isNotEmpty() == true) {
-                            val cur = nodes[cIdx]
-                            val curTimeline = scene.timeline.copy(
-                                fps = fps,
-                                totalFrames = totalFrames,
-                                keyframes = keyframes.toList(),
-                                clips = clips.toList(),
-                                cameraCuts = cameraCuts.toList()
-                            )
-                            val (rebuiltNode, rebuiltTimeline) = ModularAutoRigEngine.matchAndRebuildRig(
-                                node = cur,
-                                timeline = curTimeline,
-                                keepAnimation = keepAnim,
-                                rebindSmart = true
-                            )
-                            nodes[cIdx] = rebuiltNode
-                            keyframes.clear()
-                            keyframes.addAll(rebuiltTimeline.keyframes)
-                            commandLogs.add("MATCH_REBUILD_RIG[${cur.name}]: rebuilt ${rebuiltNode.skeleton?.bones?.size ?: 0} bones (keep_animation=$keepAnim)")
-                        } else {
-                            commandLogs.add("MATCH_REBUILD_RIG[$charName]: rigged character not found.")
-                        }
-                    }
-
-                    "solve_3bone_ik" -> {
-                        val charName = j.optString("character_name", "").ifBlank { j.optString("name", "") }
-                        val limbName = j.optString("limb_name", "L_HIND_LEG")
-                        val tx = j.optDouble("x", 0.0).toFloat()
-                        val ty = j.optDouble("y", 0.0).toFloat()
-                        val tz = j.optDouble("z", 0.0).toFloat()
-                        val influence = j.optDouble("influence", 0.75).toFloat().coerceIn(0f, 1f)
-                        val frame = j.optInt("frame", -1)
-                        val cIdx = if (charName.isNotBlank()) findNodeIndex(charName)
-                        else nodes.indexOfFirst { it.skeleton?.bones?.isNotEmpty() == true }
-                        if (cIdx >= 0) {
-                            val cur = nodes[cIdx]
-                            val tmpScene = scene.copy(
-                                nodes = nodes.toList(),
-                                timeline = scene.timeline.copy(
-                                    fps = fps,
-                                    totalFrames = max(totalFrames, max(0, frame)),
-                                    keyframes = keyframes.toList(),
-                                    clips = clips.toList(),
-                                    cameraCuts = cameraCuts.toList()
-                                )
-                            )
-                            val (nextDoc, res) = IkSolverEngine.applySolve3BoneIkToScene(
-                                scene = tmpScene,
-                                nodeId = cur.id,
-                                limbName = limbName,
-                                targetWorld = Vec3(tx, ty, tz),
-                                influence = influence,
-                                frame = frame
-                            )
-                            nodes.clear()
-                            nodes.addAll(nextDoc.nodes)
-                            keyframes.clear()
-                            keyframes.addAll(nextDoc.timeline.keyframes)
-                            totalFrames = max(totalFrames, nextDoc.timeline.totalFrames)
-                            if (res != null) {
-                                commandLogs.add("SOLVE_3BONE_IK[${cur.name}]: $limbName err=${"%.2f".format(res.errorMeters * 100f)}cm infl=${"%.2f".format(influence)} frame=$frame")
-                            } else {
-                                commandLogs.add("SOLVE_3BONE_IK[${cur.name}]: 3-bone chain '$limbName' not found.")
-                            }
-                        } else {
-                            commandLogs.add("SOLVE_3BONE_IK[$charName]: rigged character not found.")
-                        }
-                    }
-
-                    "smart_bind_rig" -> {
-                        val charName = j.optString("character_name", "").ifBlank { j.optString("name", "") }
-                        val splitParts = j.optBoolean("split_parts", true)
-                        val lockEyeballs = j.optBoolean("lock_eyeballs", true)
-                        val smoothPasses = j.optInt("smooth_passes", 2).coerceIn(0, 4)
-                        val cIdx = if (charName.isNotBlank()) findNodeIndex(charName)
-                        else nodes.indexOfFirst { it.skeleton?.bones?.isNotEmpty() == true && it.mesh != null }
-                        if (cIdx >= 0 && nodes[cIdx].mesh != null && nodes[cIdx].skeleton != null) {
-                            val cur = nodes[cIdx]
-                            val boundMesh = ModularAutoRigEngine.smartBindSkin(
-                                mesh = cur.mesh!!,
-                                skeleton = cur.skeleton!!,
-                                splitParts = splitParts,
-                                lockEyeballs = lockEyeballs,
-                                smoothPasses = smoothPasses
-                            )
-                            nodes[cIdx] = cur.copy(mesh = boundMesh, useDualQuaternionSkinning = true)
-                            commandLogs.add("SMART_BIND_RIG[${cur.name}]: bound ${boundMesh.vertices.size}v (split=$splitParts, eyeballs=$lockEyeballs, smooth=$smoothPasses)")
-                        } else {
-                            commandLogs.add("SMART_BIND_RIG[$charName]: mesh+skeleton character not found.")
-                        }
-                    }
-
-                    "toggle_facial_rig" -> {
-                        val charName = j.optString("character_name", "").ifBlank { j.optString("name", "") }
-                        val enabled = j.optBoolean("enabled", true)
-                        val blinkValue = j.optDouble("blink_value", 0.0).toFloat().coerceIn(0f, 1f)
-                        val cIdx = if (charName.isNotBlank()) findNodeIndex(charName)
-                        else nodes.indexOfFirst { it.skeleton?.bones?.isNotEmpty() == true }
-                        if (cIdx >= 0 && nodes[cIdx].skeleton != null) {
-                            val cur = nodes[cIdx]
-                            val updated = ModularAutoRigEngine.toggleFacialRig(cur, enabled = enabled, blinkValue = blinkValue)
-                            nodes[cIdx] = updated
-                            commandLogs.add("TOGGLE_FACIAL_RIG[${cur.name}]: enabled=$enabled blink=${"%.2f".format(blinkValue)} bones=${updated.skeleton?.bones?.size ?: 0}")
-                        } else {
-                            commandLogs.add("TOGGLE_FACIAL_RIG[$charName]: rigged character not found.")
-                        }
-                    }
-
                     else -> {
-                        throw IllegalArgumentException("Unsupported dpy command: '${cmd.op}'")
+                        val handled = handlePhaseBcdCommand(
+                            op = cmd.op,
+                            j = j,
+                            scene = scene,
+                            nodes = nodes,
+                            keyframes = keyframes,
+                            clips = clips,
+                            cameraCuts = cameraCuts,
+                            fps = fps,
+                            totalFrames = totalFrames,
+                            onUpdateTotalFrames = { nextTotal -> totalFrames = max(totalFrames, nextTotal) },
+                            findNodeIndex = ::findNodeIndex,
+                            commandLogs = commandLogs
+                        ) || handlePhaseD2Command(
+                            op = cmd.op,
+                            j = j,
+                            nodes = nodes,
+                            hiddenLayers = hiddenLayers,
+                            renderDisabledLayers = renderDisabledLayers,
+                            getProportionalEdit = { proportionalEdit },
+                            setProportionalEdit = { proportionalEdit = it },
+                            findNodeIndex = ::findNodeIndex,
+                            commandLogs = commandLogs
+                        )
+                        if (!handled) {
+                            throw IllegalArgumentException("Unsupported dpy command: '${cmd.op}'")
+                        }
                     }
                 }
                 // Stamp activeLayer onto newly spawned nodes when `dpy.begin_layer(...)` is active
@@ -4665,6 +4357,8 @@ object DraftRigScriptEngine {
                 skyConfig = skyConfig,
                 audioTrack = audioTrack,
                 hiddenLayers = hiddenLayers.toSet(),
+                renderDisabledLayers = renderDisabledLayers.toSet(),
+                proportionalEdit = proportionalEdit,
                 aspectRatioPreset = aspectRatioPreset,
                 updatedAt = System.currentTimeMillis()
             )
@@ -4684,6 +4378,707 @@ object DraftRigScriptEngine {
                 error = t.message ?: "Failed to apply script commands."
             )
         }
+    }
+
+    private fun handlePhaseBcdCommand(
+        op: String,
+        j: JSONObject,
+        scene: SceneDocument,
+        nodes: MutableList<SceneNode>,
+        keyframes: MutableList<Keyframe>,
+        clips: MutableList<AnimationClipTrack>,
+        cameraCuts: MutableList<CameraCutMarker>,
+        fps: Int,
+        totalFrames: Int,
+        onUpdateTotalFrames: (Int) -> Unit,
+        findNodeIndex: (String) -> Int,
+        commandLogs: MutableList<String>
+    ): Boolean {
+        when (op) {
+            "build_body_colliders" -> {
+                val charName = j.optString("character_name", "").ifBlank { j.optString("name", "") }
+                val pad = j.optDouble("padding", 0.015).toFloat()
+                    .coerceIn(CharacterBodyColliderBuilder.MIN_PADDING, CharacterBodyColliderBuilder.MAX_PADDING)
+                val charIdx = if (charName.isNotBlank()) findNodeIndex(charName) else nodes.indexOfFirst { it.skeleton?.bones?.isNotEmpty() == true }
+                if (charIdx >= 0 && nodes[charIdx].skeleton != null) {
+                    val cur = nodes[charIdx]
+                    val caps = CharacterBodyColliderBuilder.buildBodyColliders(cur, pad)
+                    nodes[charIdx] = cur.copy(bodyColliders = caps, bodyColliderPadding = pad)
+                    commandLogs.add("BODY_COLLIDERS[${cur.name}]: ${caps.size} capsules (pad=${"%.3f".format(pad)}m)")
+                } else {
+                    commandLogs.add("BODY_COLLIDERS[$charName]: rigged character not found.")
+                }
+            }
+
+            "attach_character_cloth" -> {
+                val garmentName = j.optString("garment_name", "").ifBlank { j.optString("name", "") }
+                val charName = j.optString("character_name", "")
+                val preset = ClothMaterialPreset.fromString(j.optString("preset", "COTTON"))
+                val pinRatio = j.optDouble("pin_ratio", 0.25).toFloat().coerceIn(0.05f, 0.85f)
+                val layerIdx = j.optInt("layer_index", 0).coerceIn(0, 2)
+                val gIdx = findNodeIndex(garmentName)
+                val cIdx = if (charName.isNotBlank()) findNodeIndex(charName) else nodes.indexOfFirst { it.skeleton?.bones?.isNotEmpty() == true }
+                if (gIdx >= 0 && cIdx >= 0) {
+                    val charNode = nodes[cIdx]
+                    if (charNode.bodyColliders.isEmpty() && charNode.skeleton != null) {
+                        nodes[cIdx] = charNode.copy(
+                            bodyColliders = CharacterBodyColliderBuilder.buildBodyColliders(charNode, charNode.bodyColliderPadding)
+                        )
+                    }
+                    val gNode = nodes[gIdx]
+                    val newCloth = (gNode.cloth ?: ClothSimConfig()).copy(
+                        attachedCharacterNodeId = charNode.id,
+                        materialPreset = preset,
+                        pinTopRatio = pinRatio,
+                        layerIndex = layerIdx,
+                        selfCollision = true,
+                        bakedStartFrame = -1,
+                        bakedEndFrame = -1
+                    )
+                    CharacterClothVbdEngine.clearGarmentState(gNode.id)
+                    nodes[gIdx] = gNode.copy(
+                        cloth = newCloth,
+                        material = gNode.material.copy(cullMode = CullMode.NONE)
+                    )
+                    commandLogs.add("ATTACH_CLOTH[${gNode.name} -> ${charNode.name}]: preset=${preset.name} pin=${"%.2f".format(pinRatio)} layer=$layerIdx")
+                } else {
+                    commandLogs.add("ATTACH_CLOTH[$garmentName -> $charName]: garment or character not found.")
+                }
+            }
+
+            "set_cloth_material" -> {
+                val garmentName = j.optString("garment_name", "").ifBlank { j.optString("name", "") }
+                val preset = ClothMaterialPreset.fromString(j.optString("preset", "SILK"))
+                val thickness = j.optDouble("thickness", 0.012).toFloat().coerceIn(0.004f, 0.06f)
+                val selfCol = j.optBoolean("self_collision", true)
+                val tearThresh = j.optDouble("tear_threshold", 0.0).toFloat().coerceIn(0f, 10f)
+                val gIdx = findNodeIndex(garmentName)
+                if (gIdx >= 0) {
+                    val cur = nodes[gIdx]
+                    val updatedCloth = (cur.cloth ?: ClothSimConfig()).copy(
+                        materialPreset = preset,
+                        collisionThickness = thickness,
+                        selfCollision = selfCol,
+                        tearThreshold = tearThresh,
+                        bakedStartFrame = -1,
+                        bakedEndFrame = -1
+                    )
+                    CharacterClothVbdEngine.clearGarmentState(cur.id)
+                    nodes[gIdx] = cur.copy(cloth = updatedCloth)
+                    commandLogs.add("CLOTH_MAT[${cur.name}]: ${preset.name} thick=${"%.3f".format(thickness)} selfCol=$selfCol tear=${"%.2f".format(tearThresh)}")
+                } else {
+                    commandLogs.add("CLOTH_MAT[$garmentName]: garment node not found.")
+                }
+            }
+
+            "extrude_physics_chain" -> {
+                val charName = j.optString("character_name", "").ifBlank { j.optString("name", "") }
+                val parentBone = j.optString("parent_bone", "Head")
+                val chainName = j.optString("chain_name", "HairRibbon")
+                val boneCount = j.optInt("bone_count", 3).coerceIn(2, 6)
+                val mirror = j.optBoolean("mirror", true)
+                val stripParent = j.optBoolean("strip_parent_weights", true)
+                val cIdx = if (charName.isNotBlank()) findNodeIndex(charName) else nodes.indexOfFirst { it.skeleton?.bones?.isNotEmpty() == true }
+                if (cIdx >= 0 && nodes[cIdx].skeleton != null) {
+                    val res = HelperBoneChainExtruder.extrudePhysicsChain(
+                        characterNode = nodes[cIdx],
+                        parentBoneNameOrId = parentBone,
+                        chainNameRaw = chainName,
+                        boneCount = boneCount,
+                        mirror = mirror,
+                        stripParentWeights = stripParent
+                    )
+                    if (res != null) {
+                        nodes[cIdx] = res.updatedNode
+                        commandLogs.add("EXTRUDE_CHAIN[${nodes[cIdx].name}]: ${res.summary}")
+                    } else {
+                        commandLogs.add("EXTRUDE_CHAIN[$charName]: skeleton reached 64-bone limit.")
+                    }
+                } else {
+                    commandLogs.add("EXTRUDE_CHAIN[$charName]: rigged character not found.")
+                }
+            }
+
+            "tune_physics_chain" -> {
+                val charName = j.optString("character_name", "").ifBlank { j.optString("name", "") }
+                val chainName = j.optString("chain_name", "").trim().lowercase()
+                val swingDeg = j.optDouble("swing_limit_deg", 45.0).toFloat().coerceIn(5f, 150f)
+                val twistDeg = j.optDouble("twist_limit_deg", 25.0).toFloat().coerceIn(0f, 120f)
+                val rootMass = j.optDouble("root_mass", 3.0).toFloat().coerceIn(0.2f, 20f)
+                val tipMass = j.optDouble("tip_mass", 1.0).toFloat().coerceIn(0.1f, 20f)
+                val damping = j.optDouble("damping", 0.35).toFloat().coerceIn(0.01f, 0.98f)
+                val returnStr = j.optDouble("return_strength", 0.45).toFloat().coerceIn(0f, 1f)
+                val cIdx = if (charName.isNotBlank()) findNodeIndex(charName) else nodes.indexOfFirst { it.skeleton?.bones?.isNotEmpty() == true }
+                if (cIdx >= 0) {
+                    val cur = nodes[cIdx]
+                    var matched = 0
+                    val updatedChains = cur.physicsChains.map { ch ->
+                        val cn = ch.chainName.lowercase()
+                        if (chainName.isEmpty() || cn == chainName || cn == "${chainName}_l" || cn == "${chainName}_r") {
+                            matched++
+                            ch.copy(
+                                swingLimitDeg = swingDeg,
+                                twistLimitDeg = twistDeg,
+                                rootMass = rootMass,
+                                tipMass = tipMass,
+                                damping = damping,
+                                returnStrength = returnStr
+                            )
+                        } else ch
+                    }
+                    nodes[cIdx] = cur.copy(physicsChains = updatedChains)
+                    commandLogs.add("TUNE_CHAIN[${cur.name}]: tuned $matched chain(s) swing=${swingDeg.toInt()}deg twist=${twistDeg.toInt()}deg mass=${"%.1f".format(rootMass)}->${"%.1f".format(tipMass)}")
+                } else {
+                    commandLogs.add("TUNE_CHAIN[$charName]: character not found.")
+                }
+            }
+
+            "bake_character_physics" -> {
+                val charName = j.optString("character_name", "").ifBlank { j.optString("name", "") }
+                val sF = j.optInt("start_frame", 0).coerceAtLeast(0)
+                val eF = j.optInt("end_frame", 60).coerceAtLeast(sF + 1)
+                val cIdx = if (charName.isNotBlank()) findNodeIndex(charName) else nodes.indexOfFirst { it.skeleton?.bones?.isNotEmpty() == true }
+                if (cIdx >= 0) {
+                    val tmpScene = scene.copy(
+                        nodes = nodes.toList(),
+                        timeline = scene.timeline.copy(
+                            fps = fps,
+                            totalFrames = max(totalFrames, eF),
+                            keyframes = keyframes.toList(),
+                            clips = clips.toList(),
+                            cameraCuts = cameraCuts.toList()
+                        )
+                    )
+                    val bakeRes = CharacterClothVbdEngine.bakeCharacterPhysics(
+                        scene = tmpScene,
+                        characterNodeId = nodes[cIdx].id,
+                        startFrame = sF,
+                        endFrame = eF
+                    )
+                    nodes.clear()
+                    nodes.addAll(bakeRes.updatedScene.nodes)
+                    keyframes.clear()
+                    keyframes.addAll(bakeRes.updatedScene.timeline.keyframes)
+                    onUpdateTotalFrames(bakeRes.updatedScene.timeline.totalFrames)
+                    commandLogs.add("BAKE_CHAR_PHYSICS[${nodes[cIdx].name}]: ${bakeRes.summary}")
+                } else {
+                    commandLogs.add("BAKE_CHAR_PHYSICS[$charName]: character not found.")
+                }
+            }
+
+            "place_rig_landmarks" -> {
+                val charName = j.optString("character_name", "").ifBlank { j.optString("name", "") }
+                val chinY = j.optDouble("chin_y", 0.0).toFloat()
+                val neckY = j.optDouble("neck_y", 0.0).toFloat()
+                val shoulderXyz = j.optString("shoulder_xyz", "")
+                val wristXyz = j.optString("wrist_xyz", "")
+                val hipY = j.optDouble("hip_y", 0.0).toFloat()
+                val ankleY = j.optDouble("ankle_y", 0.0).toFloat()
+                val mirror = j.optBoolean("mirror", true)
+                val cIdx = if (charName.isNotBlank()) findNodeIndex(charName)
+                else nodes.indexOfFirst { it.mesh != null && it.nodeType != NodeType.CAMERA && it.nodeType != NodeType.LIGHT }
+                if (cIdx >= 0 && nodes[cIdx].mesh != null) {
+                    val cur = nodes[cIdx]
+                    val (skel, landmarks) = ModularAutoRigEngine.fitSkeletonFromLandmarks(
+                        mesh = cur.mesh!!,
+                        chinY = chinY,
+                        neckY = neckY,
+                        shoulderXyz = shoulderXyz,
+                        wristXyz = wristXyz,
+                        hipY = hipY,
+                        ankleY = ankleY,
+                        mirror = mirror,
+                        existingLandmarks = cur.rigLandmarks
+                    )
+                    nodes[cIdx] = cur.copy(
+                        skeleton = skel,
+                        rigLandmarks = landmarks,
+                        useDualQuaternionSkinning = true
+                    )
+                    commandLogs.add("PLACE_RIG_LANDMARKS[${cur.name}]: fitted ${skel.bones.size} bones (mirror=$mirror)")
+                } else {
+                    commandLogs.add("PLACE_RIG_LANDMARKS[$charName]: mesh character not found.")
+                }
+            }
+
+            "add_rig_limb" -> {
+                val charName = j.optString("character_name", "").ifBlank { j.optString("name", "") }
+                val limbTypeRaw = j.optString("limb_type", "ARM")
+                val parentBone = j.optString("parent_bone", "Spine")
+                val boneCount = j.optInt("bone_count", 3).coerceIn(1, 8)
+                val mirror = j.optBoolean("mirror", true)
+                val limbType = ModularLimbType.fromString(limbTypeRaw)
+                val cIdx = if (charName.isNotBlank()) findNodeIndex(charName)
+                else nodes.indexOfFirst { it.skeleton?.bones?.isNotEmpty() == true }
+                if (cIdx >= 0) {
+                    val cur = nodes[cIdx]
+                    val baseSkel = cur.skeleton ?: SkeletonData(emptyList())
+                    val (updatedSkel, addedIds) = ModularAutoRigEngine.addRigLimb(
+                        skeleton = baseSkel,
+                        mesh = cur.mesh,
+                        limbType = limbType,
+                        parentBoneName = parentBone,
+                        boneCount = boneCount,
+                        mirror = mirror
+                    )
+                    nodes[cIdx] = cur.copy(skeleton = updatedSkel, useDualQuaternionSkinning = true)
+                    commandLogs.add("ADD_RIG_LIMB[${cur.name}]: +${addedIds.size} ${limbType.name} bones under $parentBone (total=${updatedSkel.bones.size})")
+                } else {
+                    commandLogs.add("ADD_RIG_LIMB[$charName]: character not found.")
+                }
+            }
+
+            "match_rebuild_rig" -> {
+                val charName = j.optString("character_name", "").ifBlank { j.optString("name", "") }
+                val keepAnim = j.optBoolean("keep_animation", true)
+                val cIdx = if (charName.isNotBlank()) findNodeIndex(charName)
+                else nodes.indexOfFirst { it.skeleton?.bones?.isNotEmpty() == true }
+                if (cIdx >= 0 && nodes[cIdx].skeleton?.bones?.isNotEmpty() == true) {
+                    val cur = nodes[cIdx]
+                    val curTimeline = scene.timeline.copy(
+                        fps = fps,
+                        totalFrames = totalFrames,
+                        keyframes = keyframes.toList(),
+                        clips = clips.toList(),
+                        cameraCuts = cameraCuts.toList()
+                    )
+                    val (rebuiltNode, rebuiltTimeline) = ModularAutoRigEngine.matchAndRebuildRig(
+                        node = cur,
+                        timeline = curTimeline,
+                        keepAnimation = keepAnim,
+                        rebindSmart = true
+                    )
+                    nodes[cIdx] = rebuiltNode
+                    keyframes.clear()
+                    keyframes.addAll(rebuiltTimeline.keyframes)
+                    commandLogs.add("MATCH_REBUILD_RIG[${cur.name}]: rebuilt ${rebuiltNode.skeleton?.bones?.size ?: 0} bones (keep_animation=$keepAnim)")
+                } else {
+                    commandLogs.add("MATCH_REBUILD_RIG[$charName]: rigged character not found.")
+                }
+            }
+
+            "solve_3bone_ik" -> {
+                val charName = j.optString("character_name", "").ifBlank { j.optString("name", "") }
+                val limbName = j.optString("limb_name", "L_HIND_LEG")
+                val tx = j.optDouble("x", 0.0).toFloat()
+                val ty = j.optDouble("y", 0.0).toFloat()
+                val tz = j.optDouble("z", 0.0).toFloat()
+                val influence = j.optDouble("influence", 0.75).toFloat().coerceIn(0f, 1f)
+                val frame = j.optInt("frame", -1)
+                val cIdx = if (charName.isNotBlank()) findNodeIndex(charName)
+                else nodes.indexOfFirst { it.skeleton?.bones?.isNotEmpty() == true }
+                if (cIdx >= 0) {
+                    val cur = nodes[cIdx]
+                    val tmpScene = scene.copy(
+                        nodes = nodes.toList(),
+                        timeline = scene.timeline.copy(
+                            fps = fps,
+                            totalFrames = max(totalFrames, max(0, frame)),
+                            keyframes = keyframes.toList(),
+                            clips = clips.toList(),
+                            cameraCuts = cameraCuts.toList()
+                        )
+                    )
+                    val (nextDoc, res) = IkSolverEngine.applySolve3BoneIkToScene(
+                        scene = tmpScene,
+                        nodeId = cur.id,
+                        limbName = limbName,
+                        targetWorld = Vec3(tx, ty, tz),
+                        influence = influence,
+                        frame = frame
+                    )
+                    nodes.clear()
+                    nodes.addAll(nextDoc.nodes)
+                    keyframes.clear()
+                    keyframes.addAll(nextDoc.timeline.keyframes)
+                    onUpdateTotalFrames(nextDoc.timeline.totalFrames)
+                    if (res != null) {
+                        commandLogs.add("SOLVE_3BONE_IK[${cur.name}]: $limbName err=${"%.2f".format(res.errorMeters * 100f)}cm infl=${"%.2f".format(influence)} frame=$frame")
+                    } else {
+                        commandLogs.add("SOLVE_3BONE_IK[${cur.name}]: 3-bone chain '$limbName' not found.")
+                    }
+                } else {
+                    commandLogs.add("SOLVE_3BONE_IK[$charName]: rigged character not found.")
+                }
+            }
+
+            "smart_bind_rig" -> {
+                val charName = j.optString("character_name", "").ifBlank { j.optString("name", "") }
+                val splitParts = j.optBoolean("split_parts", true)
+                val lockEyeballs = j.optBoolean("lock_eyeballs", true)
+                val smoothPasses = j.optInt("smooth_passes", 2).coerceIn(0, 4)
+                val cIdx = if (charName.isNotBlank()) findNodeIndex(charName)
+                else nodes.indexOfFirst { it.skeleton?.bones?.isNotEmpty() == true && it.mesh != null }
+                if (cIdx >= 0 && nodes[cIdx].mesh != null && nodes[cIdx].skeleton != null) {
+                    val cur = nodes[cIdx]
+                    val boundMesh = ModularAutoRigEngine.smartBindSkin(
+                        mesh = cur.mesh!!,
+                        skeleton = cur.skeleton!!,
+                        splitParts = splitParts,
+                        lockEyeballs = lockEyeballs,
+                        smoothPasses = smoothPasses
+                    )
+                    nodes[cIdx] = cur.copy(mesh = boundMesh, useDualQuaternionSkinning = true)
+                    commandLogs.add("SMART_BIND_RIG[${cur.name}]: bound ${boundMesh.vertices.size}v (split=$splitParts, eyeballs=$lockEyeballs, smooth=$smoothPasses)")
+                } else {
+                    commandLogs.add("SMART_BIND_RIG[$charName]: mesh+skeleton character not found.")
+                }
+            }
+
+            "toggle_facial_rig" -> {
+                val charName = j.optString("character_name", "").ifBlank { j.optString("name", "") }
+                val enabled = j.optBoolean("enabled", true)
+                val blinkValue = j.optDouble("blink_value", 0.0).toFloat().coerceIn(0f, 1f)
+                val cIdx = if (charName.isNotBlank()) findNodeIndex(charName)
+                else nodes.indexOfFirst { it.skeleton?.bones?.isNotEmpty() == true }
+                if (cIdx >= 0 && nodes[cIdx].skeleton != null) {
+                    val cur = nodes[cIdx]
+                    val updated = ModularAutoRigEngine.toggleFacialRig(cur, enabled = enabled, blinkValue = blinkValue)
+                    nodes[cIdx] = updated
+                    commandLogs.add("TOGGLE_FACIAL_RIG[${cur.name}]: enabled=$enabled blink=${"%.2f".format(blinkValue)} bones=${updated.skeleton?.bones?.size ?: 0}")
+                } else {
+                    commandLogs.add("TOGGLE_FACIAL_RIG[$charName]: rigged character not found.")
+                }
+            }
+
+            "rig_hand_fingers" -> {
+                val charName = j.optString("character_name", "").ifBlank { j.optString("name", "") }
+                val fingerCount = j.optInt("finger_count", 5).coerceIn(2, 5)
+                val mirror = j.optBoolean("mirror", true)
+                val thumbAngleDeg = j.optDouble("thumb_angle_deg", 35.0).toFloat().coerceIn(-75f, 75f)
+                val cIdx = if (charName.isNotBlank()) findNodeIndex(charName)
+                else nodes.indexOfFirst { it.skeleton?.bones?.isNotEmpty() == true || it.mesh != null }
+                if (cIdx >= 0) {
+                    val cur = nodes[cIdx]
+                    val result = GuidedRigAndWeightPaintEngine.rigHandFingers(
+                        node = cur,
+                        fingerCount = fingerCount,
+                        mirror = mirror,
+                        thumbAngleDeg = thumbAngleDeg
+                    )
+                    nodes[cIdx] = result.node
+                    commandLogs.add("RIG_HAND_FINGERS[${cur.name}]: fingers=${result.fingerCountPerHand} added=${result.addedFingerBones} totalBones=${result.totalBones} mirror=$mirror thumb=${"%.1f".format(thumbAngleDeg)}deg")
+                } else {
+                    commandLogs.add("RIG_HAND_FINGERS[$charName]: character not found.")
+                }
+            }
+
+            "snap_rig_joint" -> {
+                val charName = j.optString("character_name", "").ifBlank { j.optString("name", "") }
+                val jointName = j.optString("joint_name", "Pelvis").ifBlank { "Pelvis" }
+                val placementRaw = j.optString("placement", "MIDPOINT").trim().uppercase()
+                val placement = when (placementRaw) {
+                    "FRONT_PART", "FRONT", "SURFACE" -> JointPlacementMode.FRONT_PART
+                    else -> JointPlacementMode.MIDPOINT
+                }
+                val snapToCenter = j.optBoolean("snap_to_center", false)
+                val mirror = j.optBoolean("mirror", true)
+                val cIdx = if (charName.isNotBlank()) findNodeIndex(charName)
+                else nodes.indexOfFirst { it.skeleton?.bones?.isNotEmpty() == true }
+                if (cIdx >= 0 && nodes[cIdx].skeleton != null) {
+                    val cur = nodes[cIdx]
+                    val updated = GuidedRigAndWeightPaintEngine.snapRigJoint(
+                        node = cur,
+                        jointName = jointName,
+                        placement = placement,
+                        snapToCenter = snapToCenter,
+                        mirror = mirror
+                    )
+                    nodes[cIdx] = updated
+                    commandLogs.add("SNAP_RIG_JOINT[${cur.name}]: joint=$jointName mode=${placement.name} center=$snapToCenter mirror=$mirror")
+                } else {
+                    commandLogs.add("SNAP_RIG_JOINT[$charName]: rigged character not found.")
+                }
+            }
+
+            "calibrate_pose_offset" -> {
+                val charName = j.optString("character_name", "").ifBlank { j.optString("name", "") }
+                val bodyPartRaw = j.optString("body_part", "UpperArms")
+                val bodyPart = PoseOffsetBodyPart.fromString(bodyPartRaw)
+                val ox = j.optDouble("offset_x", 0.0).toFloat()
+                val oy = j.optDouble("offset_y", 0.0).toFloat()
+                val oz = j.optDouble("offset_z", 0.0).toFloat()
+                val mirror = j.optBoolean("mirror", true)
+                val cIdx = if (charName.isNotBlank()) findNodeIndex(charName)
+                else nodes.indexOfFirst { it.skeleton?.bones?.isNotEmpty() == true }
+                if (cIdx >= 0 && nodes[cIdx].skeleton != null) {
+                    val cur = nodes[cIdx]
+                    val updated = GuidedRigAndWeightPaintEngine.calibratePoseOffset(
+                        node = cur,
+                        bodyPart = bodyPart,
+                        offsetX = ox,
+                        offsetY = oy,
+                        offsetZ = oz,
+                        mirror = mirror
+                    )
+                    nodes[cIdx] = updated
+                    commandLogs.add("CALIBRATE_POSE_OFFSET[${cur.name}]: part=${bodyPart.label} offset=(${"%.1f".format(ox)},${"%.1f".format(oy)},${"%.1f".format(oz)}) mirror=$mirror")
+                } else {
+                    commandLogs.add("CALIBRATE_POSE_OFFSET[$charName]: rigged character not found.")
+                }
+            }
+
+            "paint_bone_weight" -> {
+                val charName = j.optString("character_name", "").ifBlank { j.optString("name", "") }
+                val boneName = j.optString("bone_name", "UpperArm_R").ifBlank { "UpperArm_R" }
+                val brushRaw = j.optString("brush", "BLUR").trim().uppercase()
+                val brush = WeightPaintBrush.entries.firstOrNull { it.name == brushRaw } ?: WeightPaintBrush.BLUR
+                val cx = j.optDouble("center_x", 0.0).toFloat()
+                val cy = j.optDouble("center_y", 0.0).toFloat()
+                val cz = j.optDouble("center_z", 0.0).toFloat()
+                val radius = j.optDouble("radius", 0.15).toFloat().coerceIn(0.02f, 2.0f)
+                val strength = j.optDouble("strength", 0.5).toFloat().coerceIn(0.01f, 1.0f)
+                val weight = j.optDouble("weight", 1.0).toFloat().coerceIn(0f, 1f)
+                val autoNormalize = j.optBoolean("auto_normalize", true)
+                val mirror = j.optBoolean("mirror", true)
+                val cIdx = if (charName.isNotBlank()) findNodeIndex(charName)
+                else nodes.indexOfFirst { it.mesh != null && it.skeleton?.bones?.isNotEmpty() == true }
+                if (cIdx >= 0 && nodes[cIdx].mesh != null && nodes[cIdx].skeleton != null) {
+                    val cur = nodes[cIdx]
+                    val painted = GuidedRigAndWeightPaintEngine.paintBoneWeight(
+                        mesh = cur.mesh!!,
+                        skeleton = cur.skeleton!!,
+                        boneName = boneName,
+                        brush = brush,
+                        centerLocal = Vec3(cx, cy, cz),
+                        radius = radius,
+                        strength = strength,
+                        targetWeight = weight,
+                        autoNormalize = autoNormalize,
+                        mirror = mirror
+                    )
+                    nodes[cIdx] = cur.copy(mesh = painted.mesh, useDualQuaternionSkinning = true)
+                    commandLogs.add("PAINT_BONE_WEIGHT[${cur.name}]: bone=$boneName brush=${brush.name} affected=${painted.affectedVertices} mirrored=${painted.mirroredVertices}")
+                } else {
+                    commandLogs.add("PAINT_BONE_WEIGHT[$charName]: mesh+skeleton character not found.")
+                }
+            }
+
+            "set_weight_heatmap_mode" -> {
+                val charName = j.optString("character_name", "").ifBlank { j.optString("name", "") }
+                val boneName = j.optString("bone_name", "")
+                val enabled = j.optBoolean("enabled", true)
+                val cIdx = if (charName.isNotBlank()) findNodeIndex(charName)
+                else nodes.indexOfFirst { it.skeleton?.bones?.isNotEmpty() == true }
+                if (cIdx >= 0 && nodes[cIdx].skeleton != null) {
+                    val cur = nodes[cIdx]
+                    val skel = cur.skeleton!!
+                    val resolvedBoneId = if (boneName.isNotBlank()) {
+                        skel.findBone(boneName)?.id ?: skel.bones.firstOrNull()?.id
+                    } else {
+                        cur.weightHeatmapBoneId ?: skel.bones.firstOrNull()?.id
+                    }
+                    nodes[cIdx] = cur.copy(
+                        weightHeatmapEnabled = enabled,
+                        weightHeatmapBoneId = if (enabled) resolvedBoneId else cur.weightHeatmapBoneId
+                    )
+                    commandLogs.add("SET_WEIGHT_HEATMAP_MODE[${cur.name}]: enabled=$enabled bone=${resolvedBoneId ?: "none"}")
+                } else {
+                    commandLogs.add("SET_WEIGHT_HEATMAP_MODE[$charName]: rigged character not found.")
+                }
+            }
+
+            else -> return false
+        }
+        return true
+    }
+
+    private fun handlePhaseD2Command(
+        op: String,
+        j: JSONObject,
+        nodes: MutableList<SceneNode>,
+        hiddenLayers: MutableSet<String>,
+        renderDisabledLayers: MutableSet<String>,
+        getProportionalEdit: () -> com.example.engine.model.ProportionalEditConfig,
+        setProportionalEdit: (com.example.engine.model.ProportionalEditConfig) -> Unit,
+        findNodeIndex: (String) -> Int,
+        commandLogs: MutableList<String>
+    ): Boolean {
+        when (op) {
+            "auto_uv_pack" -> {
+                val objName = j.optString("object_name", "").ifBlank { j.optString("name", "") }
+                val resolution = j.optInt("resolution", 1024).coerceIn(256, 2048)
+                val padding = j.optInt("padding", 8).coerceIn(2, 16)
+                val preRotateDeg = j.optInt("pre_rotate_deg", 90)
+                val idx = if (objName.isNotBlank()) findNodeIndex(objName) else nodes.indexOfFirst { it.mesh != null }
+                if (idx >= 0 && nodes[idx].mesh != null) {
+                    val cur = nodes[idx]
+                    val res = com.example.engine.model.NativeUvBakerBridge.autoUvUnwrapAndPack(
+                        mesh = cur.mesh!!,
+                        resolution = resolution,
+                        paddingPx = padding,
+                        preRotateDeg = preRotateDeg
+                    )
+                    val stats = com.example.engine.model.UvPackStats(
+                        resolution = resolution,
+                        paddingPx = padding,
+                        preRotateDeg = preRotateDeg,
+                        coveragePercent = res.coveragePercent,
+                        chartCount = res.chartCount,
+                        elapsedMs = res.elapsedMs
+                    )
+                    nodes[idx] = cur.copy(mesh = res.mesh, uvPackStats = stats)
+                    commandLogs.add("AUTO_UV_PACK[${cur.name}]: charts=${res.chartCount} coverage=${"%.1f".format(res.coveragePercent)}% (${res.elapsedMs}ms)")
+                } else {
+                    commandLogs.add("AUTO_UV_PACK[$objName]: mesh object not found.")
+                }
+            }
+
+            "paint_texture_3d" -> {
+                val objName = j.optString("object_name", "").ifBlank { j.optString("name", "") }
+                val brushStr = j.optString("brush", "BRUSH").trim().uppercase()
+                val brush = com.example.engine.model.TexturePaintBrush.entries.firstOrNull { it.name == brushStr }
+                    ?: com.example.engine.model.TexturePaintBrush.BRUSH
+                val colorHex = j.optString("color_hex", "#FFFFFF")
+                val x = j.optDouble("x", 0.0).toFloat()
+                val y = j.optDouble("y", 0.0).toFloat()
+                val z = j.optDouble("z", 0.0).toFloat()
+                val radius = j.optDouble("radius", 0.15).toFloat().coerceIn(0.02f, 2.0f)
+                val strength = j.optDouble("strength", 0.8).toFloat().coerceIn(0.05f, 1.0f)
+                val mirror = j.optBoolean("mirror", true)
+                val idx = if (objName.isNotBlank()) findNodeIndex(objName) else nodes.indexOfFirst { it.mesh != null }
+                if (idx >= 0 && nodes[idx].mesh != null) {
+                    val cur = nodes[idx]
+                    val colorArgb = parseColorHex(colorHex)
+                    val cfg = com.example.engine.model.TexturePaintConfig(
+                        enabled = true,
+                        brush = brush,
+                        colorHex = colorArgb,
+                        radius = radius,
+                        strength = strength,
+                        mirrorX = mirror
+                    )
+                    val outcome = com.example.engine.model.TexturePaintEngine.paintAtLocalPosition(
+                        node = cur,
+                        localPos = Vec3(x, y, z),
+                        config = cfg,
+                        pushUndo = true
+                    )
+                    if (outcome != null) {
+                        val nextMesh = outcome.updatedMesh ?: cur.mesh
+                        nodes[idx] = cur.copy(mesh = nextMesh)
+                        commandLogs.add("PAINT_TEXTURE_3D[${cur.name}]: brush=${brush.name} pixels=${outcome.paintedPixels} mirror=$mirror")
+                    }
+                } else {
+                    commandLogs.add("PAINT_TEXTURE_3D[$objName]: mesh object not found.")
+                }
+            }
+
+            "mesh_edit_op" -> {
+                val objName = j.optString("object_name", "").ifBlank { j.optString("name", "") }
+                val opStr = j.optString("edit_op", j.optString("op", "EXTRUDE")).trim().uppercase()
+                val editOp = com.example.engine.model.MeshEditOpKind.entries.firstOrNull { it.name == opStr }
+                    ?: com.example.engine.model.MeshEditOpKind.EXTRUDE
+                val amount = j.optDouble("amount", 0.1).toFloat()
+                val propRad = j.optDouble("proportional_radius", 0.0).toFloat()
+                val falloffStr = j.optString("falloff", "SMOOTH").trim().uppercase()
+                val falloff = com.example.engine.model.ProportionalFalloff.entries.firstOrNull { it.name == falloffStr }
+                    ?: com.example.engine.model.ProportionalFalloff.SMOOTH
+                val mirror = j.optBoolean("mirror", false)
+                val idx = if (objName.isNotBlank()) findNodeIndex(objName) else nodes.indexOfFirst { it.mesh != null }
+                if (idx >= 0 && nodes[idx].mesh != null) {
+                    val cur = nodes[idx]
+                    val propCfg = getProportionalEdit()
+                    val effRadius = if (propRad > 0f) propRad else if (propCfg.enabled) propCfg.radius else 0f
+                    val updatedMesh = com.example.engine.model.ProportionalAndMeshEditEngine.applyMeshEditOp(
+                        mesh = cur.mesh!!,
+                        op = editOp,
+                        amount = amount,
+                        selectedFaceIndex = 0,
+                        proportionalRadius = effRadius,
+                        falloff = falloff,
+                        connectedOnly = propCfg.connectedOnly,
+                        mirrorX = mirror || propCfg.mirrorX
+                    )
+                    nodes[idx] = cur.copy(mesh = updatedMesh)
+                    commandLogs.add("MESH_EDIT_OP[${cur.name}]: op=${editOp.name} verts=${updatedMesh.vertexCount} tris=${updatedMesh.triangleCount}")
+                } else {
+                    commandLogs.add("MESH_EDIT_OP[$objName]: mesh object not found.")
+                }
+            }
+
+            "bake_high_to_low" -> {
+                val highName = j.optString("high_mesh_name", "")
+                val lowName = j.optString("low_mesh_name", "")
+                val resolution = j.optInt("resolution", 512).coerceIn(256, 1024)
+                val bakeNormal = j.optBoolean("bake_normal", true)
+                val bakeAo = j.optBoolean("bake_ao", true)
+                val bakeAlbedo = j.optBoolean("bake_albedo", true)
+                val hiIdx = if (highName.isNotBlank()) findNodeIndex(highName) else nodes.indexOfFirst { it.mesh != null }
+                val loIdx = if (lowName.isNotBlank()) findNodeIndex(lowName) else nodes.indexOfLast { it.mesh != null }
+                if (hiIdx >= 0 && loIdx >= 0 && nodes[hiIdx].mesh != null && nodes[loIdx].mesh != null) {
+                    val hi = nodes[hiIdx]
+                    val lo = nodes[loIdx]
+                    val loMesh = if (com.example.engine.model.NativeUvBakerBridge.hasValidUvs(lo.mesh!!)) {
+                        lo.mesh
+                    } else {
+                        com.example.engine.model.NativeUvBakerBridge.autoUvUnwrapAndPack(lo.mesh, resolution = resolution).mesh
+                    }
+                    val baked = com.example.engine.model.NativeUvBakerBridge.bakeHighToLow(
+                        highMesh = hi.mesh!!,
+                        lowMesh = loMesh,
+                        highBaseColorArgb = hi.material.baseColor.toInt() or (0xFF shl 24),
+                        resolution = resolution,
+                        bakeNormal = bakeNormal,
+                        bakeAo = bakeAo,
+                        bakeAlbedo = bakeAlbedo
+                    )
+                    nodes[loIdx] = lo.copy(
+                        mesh = loMesh,
+                        bakedNormalMapPath = if (bakeNormal) "baked://${lo.id}_normal_${baked.resolution}.png" else lo.bakedNormalMapPath,
+                        bakedAoMapPath = if (bakeAo) "baked://${lo.id}_ao_${baked.resolution}.png" else lo.bakedAoMapPath,
+                        bakedAlbedoMapPath = if (bakeAlbedo) "baked://${lo.id}_albedo_${baked.resolution}.png" else lo.bakedAlbedoMapPath
+                    )
+                    commandLogs.add("BAKE_HIGH_TO_LOW[${hi.name}->${lo.name}]: res=${baked.resolution} (${baked.elapsedMs.toInt()}ms)")
+                } else {
+                    commandLogs.add("BAKE_HIGH_TO_LOW[$highName->$lowName]: mesh pair not found.")
+                }
+            }
+
+            "set_proportional_edit" -> {
+                val enabled = j.optBoolean("enabled", true)
+                val radius = j.optDouble("radius", 0.15).toFloat().coerceIn(0.02f, 5.0f)
+                val falloffStr = j.optString("falloff", "SMOOTH").trim().uppercase()
+                val falloff = com.example.engine.model.ProportionalFalloff.entries.firstOrNull { it.name == falloffStr }
+                    ?: com.example.engine.model.ProportionalFalloff.SMOOTH
+                val connectedOnly = j.optBoolean("connected_only", false)
+                val mirror = j.optBoolean("mirror", false)
+                setProportionalEdit(
+                    com.example.engine.model.ProportionalEditConfig(
+                        enabled = enabled,
+                        radius = radius,
+                        falloff = falloff,
+                        connectedOnly = connectedOnly,
+                        mirrorX = mirror
+                    )
+                )
+                commandLogs.add("SET_PROPORTIONAL_EDIT: enabled=$enabled radius=${"%.2f".format(radius)} falloff=${falloff.name} connected=$connectedOnly mirror=$mirror")
+            }
+
+            "organize_collection" -> {
+                val colName = j.optString("collection_name", "Props").trim().ifBlank { "Props" }
+                val objName = j.optString("object_name", "").trim()
+                val visible = j.optBoolean("visible", true)
+                val renderEnabled = j.optBoolean("render_enabled", true)
+                if (objName.isNotBlank()) {
+                    val idx = findNodeIndex(objName)
+                    if (idx >= 0) {
+                        nodes[idx] = nodes[idx].copy(
+                            layerName = colName,
+                            visible = visible,
+                            renderEnabled = renderEnabled
+                        )
+                    }
+                } else {
+                    if (visible) hiddenLayers.remove(colName) else hiddenLayers.add(colName)
+                    if (renderEnabled) renderDisabledLayers.remove(colName) else renderDisabledLayers.add(colName)
+                }
+                commandLogs.add("ORGANIZE_COLLECTION[$colName]: object=${objName.ifBlank { "<group>" }} visible=$visible render=$renderEnabled")
+            }
+
+            else -> return false
+        }
+        return true
     }
 
     /**
