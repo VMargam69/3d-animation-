@@ -20,6 +20,32 @@ enum class ClothPreset(
     DUPATTA("Dupatta", 0xFFEC4899, 1.75f, 0.85f, 3.4f)
 }
 
+enum class ClothMaterialPreset(
+    val label: String,
+    val massPerVertex: Float,
+    val stretchStiffness: Float,
+    val bendStiffness: Float,
+    val dampingRatio: Float,
+    val windResponse: Float,
+    val defaultColorHex: Long
+) {
+    SILK("Silk", 0.12f, 2400f, 16f, 0.08f, 1.85f, 0xFFE11D48),
+    COTTON("Cotton", 0.30f, 3800f, 65f, 0.18f, 1.0f, 0xFF2563EB),
+    HEAVY_LEATHER("Heavy Leather", 0.85f, 9500f, 340f, 0.35f, 0.32f, 0xFF78350F),
+    RUBBER("Rubber", 0.60f, 950f, 120f, 0.42f, 0.45f, 0xFF334155);
+
+    companion object {
+        fun fromString(raw: String): ClothMaterialPreset = when (
+            raw.trim().uppercase().replace('-', '_').replace(' ', '_')
+        ) {
+            "SILK", "SATIN", "CHIFFON" -> SILK
+            "HEAVY_LEATHER", "LEATHER", "ARMOR", "DENIM" -> HEAVY_LEATHER
+            "RUBBER", "LATEX", "ELASTIC" -> RUBBER
+            else -> COTTON
+        }
+    }
+}
+
 data class ClothSimConfig(
     val preset: ClothPreset = ClothPreset.FLAG,
     val windDirection: Vec3 = Vec3(1f, 0.1f, 0.25f),
@@ -29,8 +55,22 @@ data class ClothSimConfig(
     val damping: Float = 0.985f,
     val iterations: Int = 4,
     val cols: Int = 12,
-    val rows: Int = 10
-)
+    val rows: Int = 10,
+    // Phase B: VBD + DAT Character Garment Cloth Engine fields
+    val attachedCharacterNodeId: String? = null,
+    val materialPreset: ClothMaterialPreset = ClothMaterialPreset.COTTON,
+    val pinTopRatio: Float = 0.25f,
+    val collisionThickness: Float = 0.012f,
+    val layerIndex: Int = 0,
+    val selfCollision: Boolean = true,
+    val tearThreshold: Float = 0.0f,
+    val subSteps: Int = 3,
+    val vbdIterations: Int = 4,
+    val bakedStartFrame: Int = -1,
+    val bakedEndFrame: Int = -1
+) {
+    val isCharacterGarment: Boolean get() = !attachedCharacterNodeId.isNullOrBlank()
+}
 
 /**
  * Lightweight 100% offline pure-Kotlin Verlet Cloth & Wind Solver for DraftRig 3D.

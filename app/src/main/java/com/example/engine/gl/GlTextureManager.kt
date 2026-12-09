@@ -21,10 +21,16 @@ import java.nio.ByteOrder
 internal class GlTextureManager {
 
     companion object {
-        private const val MAX_CACHED_TEXTURES = 24
+        private const val MAX_CACHED_TEXTURES = 36
         private const val GL_TEXTURE_MAX_ANISOTROPY_EXT = 0x84FE
         private const val GL_MAX_TEXTURE_MAX_ANISOTROPY_EXT = 0x84FF
     }
+
+    data class BakedGpuTextureTriplet(
+        val albedoTex: Int,
+        val normalTex: Int,
+        val roughAoHeightTex: Int
+    )
 
     private val textureCache = LinkedHashMap<String, Int>(MAX_CACHED_TEXTURES, 0.75f, true)
 
@@ -103,6 +109,34 @@ internal class GlTextureManager {
         textureCache[cacheKey]?.let { return it }
         val bmp = SkinTextureGenerator.generateNormalBitmap(preset) ?: return 0
         return uploadBitmapTexture(cacheKey, bmp)
+    }
+
+    /**
+     * Bakes (via C++ NDK `pbr_baker.cpp`) and uploads 512x512 seamless tileable Albedo,
+     * Tangent-Space Normal, and packed Roughness/AO/Height maps for Studio Material Vault
+     * and procedural PBR materials so the OpenGL ES 3.0 viewport matches thumbnails 1:1.
+     */
+    fun getOrUploadBakedVaultMaps(material: MaterialData): BakedGpuTextureTriplet? {
+        if (!material.usesBakedPbrMaps) return null
+        val baked = StudioPbrTextureBaker.bakeForMaterialData(material, size = 512)
+        val albedoKey = "${baked.cacheKey}:albedo"
+        val normalKey = "${baked.cacheKey}:normal"
+        val roughKey = "${baked.cacheKey}:rah"
+
+        val albedoTex = textureCache[albedoKey] ?: run {
+            val bmp = Bitmap.createBitmap(baked.albedoPixels, baked.size, baked.size, Bitmap.Config.ARGB_8888)
+            uploadBitmapTexture(albedoKey, bmp)
+        }
+        val normalTex = textureCache[normalKey] ?: run {
+            val bmp = Bitmap.createBitmap(baked.normalPixels, baked.size, baked.size, Bitmap.Config.ARGB_8888)
+            uploadBitmapTexture(normalKey, bmp)
+        }
+        val roughTex = textureCache[roughKey] ?: run {
+            val bmp = Bitmap.createBitmap(baked.roughAoHeightPixels, baked.size, baked.size, Bitmap.Config.ARGB_8888)
+            uploadBitmapTexture(roughKey, bmp)
+        }
+        if (albedoTex == 0 || normalTex == 0 || roughTex == 0) return null
+        return BakedGpuTextureTriplet(albedoTex, normalTex, roughTex)
     }
 
     fun getOrLoadTextureFile(path: String, exportHighQuality: Boolean): Int {

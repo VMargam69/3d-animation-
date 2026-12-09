@@ -2343,6 +2343,101 @@ object NativePythonBridge {
                     .put("clearcoat", numArg(4, "clearcoat", -1.0))
                     .put("sss", numArg(5, "sss", -1.0))
             }
+            "build_body_colliders" -> {
+                val cVal = kw["character_name"] ?: kw["name"] ?: kw["node_name"] ?: pos.getOrNull(0)
+                cmd.put("character_name", if (cVal != null) formatPythonValue(cVal) else "")
+                    .put("padding", numArg(1, "padding", 0.015))
+            }
+            "attach_character_cloth" -> {
+                val gVal = kw["garment_name"] ?: kw["name"] ?: pos.getOrNull(0)
+                val cVal = kw["character_name"] ?: kw["character"] ?: pos.getOrNull(1)
+                cmd.put("garment_name", if (gVal != null) formatPythonValue(gVal) else "")
+                    .put("character_name", if (cVal != null) formatPythonValue(cVal) else "")
+                    .put("preset", strArg(2, "preset", "COTTON"))
+                    .put("pin_ratio", numArg(3, "pin_ratio", 0.25))
+                    .put("layer_index", numArg(4, "layer_index", 0.0).toInt())
+            }
+            "set_cloth_material" -> {
+                val gVal = kw["garment_name"] ?: kw["name"] ?: pos.getOrNull(0)
+                cmd.put("garment_name", if (gVal != null) formatPythonValue(gVal) else "")
+                    .put("preset", strArg(1, "preset", "SILK"))
+                    .put("thickness", numArg(2, "thickness", 0.012))
+                    .put("self_collision", boolArg(3, "self_collision", true))
+                    .put("tear_threshold", numArg(4, "tear_threshold", 0.0))
+            }
+            "extrude_physics_chain" -> {
+                val cVal = kw["character_name"] ?: kw["name"] ?: pos.getOrNull(0)
+                cmd.put("character_name", if (cVal != null) formatPythonValue(cVal) else "")
+                    .put("parent_bone", strArg(1, "parent_bone", "Head"))
+                    .put("chain_name", strArg(2, "chain_name", "HairRibbon"))
+                    .put("bone_count", numArg(3, "bone_count", 3.0).toInt())
+                    .put("mirror", boolArg(4, "mirror", true))
+                    .put("strip_parent_weights", boolArg(5, "strip_parent_weights", true))
+            }
+            "tune_physics_chain" -> {
+                val cVal = kw["character_name"] ?: kw["name"] ?: pos.getOrNull(0)
+                cmd.put("character_name", if (cVal != null) formatPythonValue(cVal) else "")
+                    .put("chain_name", strArg(1, "chain_name", ""))
+                    .put("swing_limit_deg", numArg(2, "swing_limit_deg", 45.0))
+                    .put("twist_limit_deg", numArg(3, "twist_limit_deg", 25.0))
+                    .put("root_mass", numArg(4, "root_mass", 3.0))
+                    .put("tip_mass", numArg(5, "tip_mass", 1.0))
+                    .put("damping", numArg(6, "damping", 0.35))
+                    .put("return_strength", numArg(7, "return_strength", 0.45))
+            }
+            "bake_character_physics" -> {
+                val cVal = kw["character_name"] ?: kw["name"] ?: pos.getOrNull(0)
+                cmd.put("character_name", if (cVal != null) formatPythonValue(cVal) else "")
+                    .put("start_frame", numArg(1, "start_frame", 0.0).toInt())
+                    .put("end_frame", numArg(2, "end_frame", 60.0).toInt())
+            }
+            "place_rig_landmarks" -> {
+                val cVal = kw["character_name"] ?: kw["name"] ?: pos.getOrNull(0)
+                cmd.put("character_name", if (cVal != null) formatPythonValue(cVal) else "")
+                    .put("chin_y", numArg(1, "chin_y", 0.0))
+                    .put("neck_y", numArg(2, "neck_y", 0.0))
+                    .put("shoulder_xyz", strArg(3, "shoulder_xyz", ""))
+                    .put("wrist_xyz", strArg(4, "wrist_xyz", ""))
+                    .put("hip_y", numArg(5, "hip_y", 0.0))
+                    .put("ankle_y", numArg(6, "ankle_y", 0.0))
+                    .put("mirror", boolArg(7, "mirror", true))
+            }
+            "add_rig_limb" -> {
+                val cVal = kw["character_name"] ?: kw["name"] ?: pos.getOrNull(0)
+                cmd.put("character_name", if (cVal != null) formatPythonValue(cVal) else "")
+                    .put("limb_type", strArg(1, "limb_type", "ARM"))
+                    .put("parent_bone", strArg(2, "parent_bone", "Spine"))
+                    .put("bone_count", numArg(3, "bone_count", 3.0).toInt())
+                    .put("mirror", boolArg(4, "mirror", true))
+            }
+            "match_rebuild_rig" -> {
+                val cVal = kw["character_name"] ?: kw["name"] ?: pos.getOrNull(0)
+                cmd.put("character_name", if (cVal != null) formatPythonValue(cVal) else "")
+                    .put("keep_animation", boolArg(1, "keep_animation", true))
+            }
+            "solve_3bone_ik" -> {
+                val cVal = kw["character_name"] ?: kw["name"] ?: pos.getOrNull(0)
+                cmd.put("character_name", if (cVal != null) formatPythonValue(cVal) else "")
+                    .put("limb_name", strArg(1, "limb_name", "L_HIND_LEG"))
+                    .put("x", numArg(2, "x", 0.0))
+                    .put("y", numArg(3, "y", 0.0))
+                    .put("z", numArg(4, "z", 0.0))
+                    .put("influence", numArg(5, "influence", 0.75))
+                    .put("frame", numArg(6, "frame", -1.0).toInt())
+            }
+            "smart_bind_rig" -> {
+                val cVal = kw["character_name"] ?: kw["name"] ?: pos.getOrNull(0)
+                cmd.put("character_name", if (cVal != null) formatPythonValue(cVal) else "")
+                    .put("split_parts", boolArg(1, "split_parts", true))
+                    .put("lock_eyeballs", boolArg(2, "lock_eyeballs", true))
+                    .put("smooth_passes", numArg(3, "smooth_passes", 2.0).toInt())
+            }
+            "toggle_facial_rig" -> {
+                val cVal = kw["character_name"] ?: kw["name"] ?: pos.getOrNull(0)
+                cmd.put("character_name", if (cVal != null) formatPythonValue(cVal) else "")
+                    .put("enabled", boolArg(1, "enabled", true))
+                    .put("blink_value", numArg(2, "blink_value", 0.0))
+            }
             else -> {
                 val closest = findClosestDpyOp(op)
                 val hint = if (closest != null) " Did you mean dpy.$closest()?" else ""

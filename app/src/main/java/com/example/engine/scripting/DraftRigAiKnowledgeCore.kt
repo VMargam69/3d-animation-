@@ -6,7 +6,9 @@ import com.example.engine.animation.FullBodyAnimationCatalog
 import com.example.engine.animation.IkChainKind
 import com.example.engine.animation.InbetweenStyle
 import com.example.engine.animation.InteractionAction
+import com.example.engine.animation.ModularRigPreset
 import com.example.engine.model.AmbientParticlePreset
+import com.example.engine.model.ModularLimbType
 import com.example.engine.model.AspectRatioPreset
 import com.example.engine.model.AutoFitCategory
 import com.example.engine.model.CameraShakePreset
@@ -34,6 +36,7 @@ import com.example.engine.model.ToneMapMode
 import com.example.engine.model.TreeStyle
 import com.example.engine.model.WeaponKind
 import com.example.engine.model.WeatherPreset
+import com.example.engine.physics.ClothMaterialPreset
 import com.example.engine.physics.ClothPreset
 
 /**
@@ -177,7 +180,9 @@ dpy.verify_assembly(prefix='Mech_')
   * Upgrade characters and vehicles with `dpy.set_advanced_skin_mat(name, sss_strength=0.35, sss_color='#FF6B4A', clearcoat=0.0, clearcoat_roughness=0.1, ao_strength=0.35)` (use `clearcoat=0.85` for glossy vehicle paint).
   * After importing or spawning assets, call `dpy.auto_fit_asset(name, category='HUMAN'|'VEHICLE'|'HOUSE'|'TREE'|'PROP', target_surface='AUTO', avoid_overlap=True)` for real-world scale, flush ground snap, and >=0.5m clearance.
   * Offline Studio Material Vault (64 seamless PBR mats across 13 categories): browse via `dpy.list_vault_materials(category=..., condition=..., search=...)`, apply via `dpy.apply_vault_material(object_name, material_id='crimson_woven_cotton'|'warm_oak_planks'|'polished_white_marble'|'brushed_stainless_steel'|'woven_carbon_fiber'|..., scale=1.0, wear=0.0, tint_hex='')`, and fine-tune with `dpy.customize_vault_material(...)`.
-- UI-Only Studio Features (NOT scriptable — guide user to viewport UI): X-Mirror Sculpt Brush (${SculptBrush.entries.joinToString(", ") { it.name }}), Reference Image Pin Overlay, Interactive Viewport Gizmo, Full-Page Render/Export, Studio Settings & Material Vault Browser.
+- Character Cloth (VBD + DAT) & Helper Bone Chains: `build_body_colliders(character_name, padding=0.015)` -> `attach_character_cloth(garment, char, preset='SILK'|'COTTON'|'HEAVY_LEATHER'|'RUBBER', pin_ratio=0.25, layer_index=0|1|2)` -> `set_cloth_material(..., self_collision=True, tear_threshold=0.0)` -> `extrude_physics_chain(char, parent_bone='Head', chain_name='Ribbon', bone_count=3, mirror=True, strip_parent_weights=True)` -> `tune_physics_chain(...)` -> `bake_character_physics(char, start_frame=0, end_frame=60)`.
+- Modular Pro Auto-Rig & 3-Bone Animal IK: `place_rig_landmarks(char, chin_y, neck_y, shoulder_xyz, wrist_xyz, hip_y, ankle_y, mirror=True)` -> `add_rig_limb(char, limb_type='ARM'|'LEG_2BONE'|'LEG_3BONE'|'WING'|'NECK'|'TAIL'|'EAR_CHAIN'|'HEAD', parent_bone='Spine', bone_count=3, mirror=True)` -> `match_rebuild_rig(char, keep_animation=True)` -> `smart_bind_rig(char, split_parts=True, lock_eyeballs=True, smooth_passes=2)` -> `toggle_facial_rig(char, enabled=True, blink_value=0.0)` -> `solve_3bone_ik(char, limb_name='L_HIND_LEG', x, y, z, influence=0.75, frame=-1)`.
+- UI-Only Studio Features (NOT scriptable — guide user to viewport UI): X-Mirror Sculpt Brush (${SculptBrush.entries.joinToString(", ") { it.name }}), Reference Image Pin Overlay, 2D Silhouette Touch Bone Picker, Interactive Viewport Gizmo, Full-Page Render/Export, Studio Settings & Material Vault Browser.
 </A_TO_Z_WORKFLOW_RECIPES>
     """.trimIndent()
 
@@ -209,7 +214,7 @@ Before outputting your Python script, verify every item:
             appendLine("<LIVE_ENUMS>")
             appendLine("- Sky presets: ${SkyEnvironmentPreset.entries.joinToString(", ") { it.name }}")
             appendLine("- Light kinds: ${LightType.entries.joinToString(", ") { it.name }}")
-            appendLine("- Cloth presets: ${ClothPreset.entries.joinToString(", ") { it.name }}")
+            appendLine("- Cloth presets: ${ClothPreset.entries.joinToString(", ") { it.name }} | Cloth materials: ${ClothMaterialPreset.entries.joinToString(", ") { it.name }}")
             appendLine("- Particle presets: ${ParticlePreset.entries.joinToString(", ") { it.name }} | Ambient particles: ${AmbientParticlePreset.entries.joinToString(", ") { it.name }}")
             appendLine("- Landscape presets: ${LandscapePreset.entries.joinToString(", ") { it.name }} | Noise types: ${LandscapeNoiseType.entries.joinToString(", ") { it.name }}")
             appendLine("- Weather presets: ${WeatherPreset.entries.joinToString(", ") { it.name }}")
@@ -220,7 +225,7 @@ Before outputting your Python script, verify every item:
             appendLine("- Deform modes: ${DeformMode.entries.joinToString(", ") { it.name }} | Axes: ${ModifierAxis.entries.joinToString(", ") { it.name }}")
             appendLine("- Weapon kinds: ${WeaponKind.entries.joinToString(", ") { it.name }} | Emotion icons: ${EmotionIconKind.entries.joinToString(", ") { it.name }}")
             appendLine("- Aspect ratios: ${AspectRatioPreset.entries.joinToString(", ") { it.shortLabel }} | Light masks: ALL, SCENE, SKY_BACKDROP | Pivot modes: CENTER, BOTTOM_CENTER, CUSTOM")
-            appendLine("- Auto-Rig species templates: ${AutoRigTemplate.entries.joinToString(", ") { it.name }}")
+            appendLine("- Auto-Rig species templates: ${AutoRigTemplate.entries.joinToString(", ") { it.name }} | Modular presets: ${ModularRigPreset.entries.joinToString(", ") { it.name }} | Modular limbs: ${ModularLimbType.entries.joinToString(", ") { it.name }}")
             appendLine("- IK chains: ${IkChainKind.entries.filter { it != IkChainKind.CUSTOM }.joinToString(", ") { it.name }} | In-between styles: ${InbetweenStyle.entries.joinToString(", ") { it.name }}")
             appendLine("- Surface Foliage scatter modes: ${SurfaceScatterMode.entries.joinToString(", ") { it.name }}")
             appendLine("- Locomotion styles (${LocomotionStyle.entries.size}): ${LocomotionStyle.entries.joinToString(", ") { it.name }}")

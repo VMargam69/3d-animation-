@@ -1193,289 +1193,44 @@ float valueNoise3D(vec3 p) {
     return mix(mix(nx00, nx10, u.y), mix(nx01, nx11, u.y), u.z);
 }
 
-float proceduralMicroDetail(vec3 wp) {
-    float coarse = valueNoise3D(wp * 2.6);
-    float fine = valueNoise3D(wp * 11.5 + vec3(7.1, 3.3, 5.9));
-    return (coarse * 0.62 + fine * 0.38) - 0.5;
-}
-
-// 0-MB procedural micro-bump height field (woven cloth for matte fabrics >= 0.75, wood/stone grain for 0.42..0.74)
-float proceduralBumpHeight(vec3 wp, float rough) {
-    if (rough >= 0.75) {
-        float weave = sin(wp.x * 92.0) * sin((wp.y + wp.z) * 92.0) * 0.35;
-        float fiber = (valueNoise3D(wp * 32.0) - 0.5) * 0.65;
-        return weave + fiber;
-    }
-    float grain = (valueNoise3D(vec3(wp.x * 16.0, wp.y * 8.5, wp.z * 16.0)) - 0.5) * 0.68;
-    float pores = (valueNoise3D(wp * 38.0 + vec3(4.2, 1.7, 9.1)) - 0.5) * 0.32;
-    return grain + pores;
-}
-
-float hash21Pbr(vec2 p) {
-    p = fract(p * vec2(127.1, 311.7));
-    p += dot(p, p + 34.53);
-    return fract(p.x * p.y);
-}
-
-float valueNoise2DPbr(vec2 p) {
-    vec2 i = floor(p);
-    vec2 f = fract(p);
-    vec2 u = f * f * (3.0 - 2.0 * f);
-    return mix(
-        mix(hash21Pbr(i), hash21Pbr(i + vec2(1.0, 0.0)), u.x),
-        mix(hash21Pbr(i + vec2(0.0, 1.0)), hash21Pbr(i + vec2(1.0, 1.0)), u.x),
-        u.y
-    );
-}
-
-// Fast 2-octave 2D fBm for 60 FPS mobile Triplanar procedural PBR materials
-float fbm2Pbr(vec2 p) {
-    return valueNoise2DPbr(p) * 0.65 + valueNoise2DPbr(p * 2.13 + vec2(5.7, 9.2)) * 0.35;
-}
-
-// Evaluates 1 of 13 seamless procedural PBR patterns on a single 2D projection plane.
-// Returns vec4(albedoR, albedoG, albedoB, height), and writes roughnessMod to outRoughDelta.
-vec4 samplePbrPlane(int matType, vec2 p, float wear, out float outRoughDelta) {
-    outRoughDelta = 0.0;
-    if (matType == 1) {
-        // WOOD_PLANK: staggered planks + elongated wood grain rings
-        float row = floor(p.y * 2.4);
-        vec2 pl = vec2(p.x * 0.85 + row * 0.37, p.y * 2.4);
-        vec2 f = fract(pl);
-        float seam = smoothstep(0.0, 0.04, f.x) * smoothstep(0.0, 0.04, 1.0 - f.x)
-                   * smoothstep(0.0, 0.06, f.y) * smoothstep(0.0, 0.06, 1.0 - f.y);
-        float grain = sin(p.x * 4.0 + fbm2Pbr(vec2(p.x * 1.4, p.y * 8.5)) * 7.5) * 0.5 + 0.5;
-        float plankTone = 0.84 + 0.28 * hash21Pbr(vec2(floor(pl.x), row));
-        vec3 col = mix(vec3(0.20, 0.11, 0.05), vec3(0.46, 0.27, 0.13), grain) * plankTone;
-        col = mix(col * 0.45, col, seam);
-        col = mix(col, vec3(0.32, 0.26, 0.21), wear * 0.35 * (1.0 - grain));
-        outRoughDelta = mix(0.22, -0.08, grain) + wear * 0.18;
-        return vec4(col, seam * (0.35 + 0.65 * grain));
-    } else if (matType == 2) {
-        // BRICK_WALL: running-bond bricks + sandy mortar recessed grooves
-        float row = floor(p.y * 4.0);
-        vec2 br = vec2(p.x * 2.0 + mod(row, 2.0) * 0.5, p.y * 4.0);
-        vec2 f = fract(br);
-        float mortar = smoothstep(0.05, 0.10, f.x) * smoothstep(0.05, 0.10, 1.0 - f.x)
-                     * smoothstep(0.08, 0.15, f.y) * smoothstep(0.08, 0.15, 1.0 - f.y);
-        float bVar = hash21Pbr(floor(br));
-        float roughN = fbm2Pbr(p * 6.5);
-        vec3 brickCol = mix(vec3(0.44, 0.14, 0.09), vec3(0.62, 0.24, 0.14), bVar) * (0.85 + 0.30 * roughN);
-        vec3 mortarCol = vec3(0.56, 0.53, 0.48) * (0.88 + 0.24 * roughN);
-        vec3 col = mix(mortarCol, brickCol, mortar);
-        col = mix(col, vec3(0.24, 0.22, 0.19), wear * roughN * 0.55);
-        outRoughDelta = mix(0.32, 0.12, mortar) + wear * 0.14;
-        return vec4(col, mortar * (0.65 + 0.35 * roughN));
-    } else if (matType == 3) {
-        // STONE_COBBLE: rounded multi-tone cobblestones with recessed crevices
-        vec2 cell = floor(p * 2.8);
-        vec2 f = fract(p * 2.8) - vec2(0.5);
-        float jitter = (hash21Pbr(cell) - 0.5) * 0.22;
-        float d = length(f + vec2(jitter, -jitter * 0.7));
-        float stone = 1.0 - smoothstep(0.32, 0.48, d);
-        float n = fbm2Pbr(p * 5.2);
-        vec3 stoneCol = mix(vec3(0.26, 0.25, 0.24), vec3(0.46, 0.43, 0.39), hash21Pbr(cell + 3.1)) * (0.82 + 0.34 * n);
-        vec3 gapCol = mix(vec3(0.14, 0.13, 0.11), vec3(0.16, 0.24, 0.10), wear * 0.85);
-        outRoughDelta = mix(0.30, 0.08, stone);
-        return vec4(mix(gapCol, stoneCol, stone), stone * (0.6 + 0.4 * n));
-    } else if (matType == 4) {
-        // CONCRETE_WORN: architectural concrete aggregate + blotchy weathering
-        float n1 = fbm2Pbr(p * 1.9);
-        float n2 = fbm2Pbr(p * 9.5);
-        vec3 col = mix(vec3(0.36, 0.37, 0.38), vec3(0.54, 0.54, 0.52), n1 * 0.65 + n2 * 0.35);
-        col = mix(col, vec3(0.21, 0.20, 0.18), wear * smoothstep(0.35, 0.82, n1) * 0.65);
-        outRoughDelta = 0.20 + (n2 - 0.5) * 0.16 + wear * 0.15;
-        return vec4(col, n1 * 0.55 + n2 * 0.45);
-    } else if (matType == 5) {
-        // BRUSHED_METAL: anisotropic fine horizontal brush streaks + micro edge wear
-        float streak = fbm2Pbr(vec2(p.x * 2.2, p.y * 34.0));
-        float micro = valueNoise2DPbr(vec2(p.x * 6.0, p.y * 70.0));
-        vec3 col = mix(vec3(0.62, 0.65, 0.69), vec3(0.84, 0.87, 0.90), streak * 0.7 + micro * 0.3);
-        col = mix(col, vec3(0.42, 0.43, 0.45), wear * (1.0 - streak) * 0.45);
-        outRoughDelta = -0.18 + streak * 0.12 + wear * 0.22;
-        return vec4(col, streak * 0.5 + micro * 0.5);
-    } else if (matType == 6) {
-        // RUSTED_IRON: dark steel base with pitted orange-ochre corrosion patches
-        float baseN = fbm2Pbr(p * 2.6);
-        float pitN = fbm2Pbr(p * 11.0);
-        float rustMask = smoothstep(0.56 - wear * 0.42, 0.74 - wear * 0.30, baseN * 0.7 + pitN * 0.3);
-        vec3 ironCol = vec3(0.24, 0.25, 0.27) * (0.85 + 0.3 * pitN);
-        vec3 rustCol = mix(vec3(0.42, 0.16, 0.06), vec3(0.68, 0.28, 0.08), pitN);
-        outRoughDelta = mix(-0.10, 0.42, rustMask);
-        return vec4(mix(ironCol, rustCol, rustMask), mix(0.65, 0.35 + pitN * 0.4, rustMask));
-    } else if (matType == 7) {
-        // MARBLE_VEIN: polished stone with organic diagonal mineral veins
-        float warp = fbm2Pbr(p * 2.4) * 3.8;
-        float vein = pow(1.0 - abs(sin((p.x + p.y * 0.65) * 3.2 + warp)), 5.0);
-        vec3 baseCol = mix(vec3(0.84, 0.83, 0.80), vec3(0.76, 0.75, 0.73), fbm2Pbr(p * 4.0));
-        vec3 veinCol = mix(vec3(0.32, 0.34, 0.38), vec3(0.58, 0.48, 0.32), wear);
-        outRoughDelta = -0.26 + vein * 0.18 + wear * 0.16;
-        return vec4(mix(baseCol, veinCol, vein * 0.78), 1.0 - vein * 0.35);
-    } else if (matType == 8) {
-        // FABRIC_WEAVE: crisp cross-hatch warp & weft textile threads
-        float wx = sin(p.x * 46.0) * 0.5 + 0.5;
-        float wy = sin(p.y * 46.0) * 0.5 + 0.5;
-        float checker = step(0.5, fract((floor(p.x * 7.3) + floor(p.y * 7.3)) * 0.5));
-        float weave = mix(wx, wy, checker);
-        float lint = fbm2Pbr(p * 12.0);
-        vec3 col = mix(vec3(0.58, 0.58, 0.60), vec3(0.92, 0.92, 0.94), weave * 0.65 + lint * 0.35);
-        col = mix(col, col * 0.72, wear * lint * 0.5);
-        outRoughDelta = 0.28 + (1.0 - weave) * 0.10;
-        return vec4(col, weave * 0.75 + lint * 0.25);
-    } else if (matType == 9) {
-        // TERRACOTTA_ROOF: scalloped overlapping clay roof tiles
-        vec2 sc = vec2(p.x * 3.2, p.y * 2.6);
-        float row = floor(sc.y);
-        vec2 f = fract(vec2(sc.x + mod(row, 2.0) * 0.5, sc.y));
-        float arch = sin(f.x * 3.14159265);
-        float lip = smoothstep(0.0, 0.14, f.y);
-        float tileH = clamp(arch * 0.65 + lip * 0.35, 0.0, 1.0);
-        float n = fbm2Pbr(p * 5.0);
-        vec3 clay = mix(vec3(0.52, 0.21, 0.11), vec3(0.72, 0.32, 0.16), hash21Pbr(floor(sc)) * 0.6 + n * 0.4);
-        clay = mix(clay, vec3(0.22, 0.24, 0.14), wear * (1.0 - lip) * 0.65);
-        outRoughDelta = 0.18 + wear * 0.14;
-        return vec4(clay * (0.72 + 0.28 * lip), tileH);
-    } else if (matType == 10) {
-        // ASPHALT_ROAD: dark fine pebble aggregate + subtle tar cracks
-        float agg = valueNoise2DPbr(p * 26.0);
-        float macro = fbm2Pbr(p * 2.2);
-        float crack = smoothstep(0.47, 0.50, abs(fbm2Pbr(p * 3.8) - 0.5));
-        vec3 col = mix(vec3(0.11, 0.11, 0.12), vec3(0.24, 0.24, 0.26), agg * 0.65 + macro * 0.35);
-        col *= mix(0.55, 1.0, mix(1.0, crack, wear));
-        outRoughDelta = 0.26 - macro * 0.12;
-        return vec4(col, agg * 0.6 + macro * 0.4);
-    } else if (matType == 11) {
-        // BARK_TREE: deep vertical bark fissures + moss/weathering in cracks
-        float ridge = fbm2Pbr(vec2(p.x * 8.5, p.y * 1.4));
-        float fine = valueNoise2DPbr(vec2(p.x * 22.0, p.y * 4.0));
-        float furrow = smoothstep(0.28, 0.72, ridge);
-        vec3 bark = mix(vec3(0.15, 0.09, 0.05), vec3(0.34, 0.22, 0.13), furrow * 0.75 + fine * 0.25);
-        bark = mix(bark, vec3(0.16, 0.26, 0.10), wear * (1.0 - furrow) * 0.75);
-        outRoughDelta = 0.32;
-        return vec4(bark, furrow * 0.75 + fine * 0.25);
-    } else if (matType == 12) {
-        // SAND_RIPPLE: wind-blown undulating desert sand ripples + micro sparkle
-        float warp = fbm2Pbr(p * 1.5) * 2.2;
-        float ripple = sin(p.y * 14.0 + warp) * 0.5 + 0.5;
-        float grain = valueNoise2DPbr(p * 36.0);
-        vec3 sand = mix(vec3(0.62, 0.48, 0.30), vec3(0.84, 0.70, 0.46), ripple * 0.75 + grain * 0.25);
-        sand = mix(sand, vec3(0.46, 0.36, 0.24), wear * (1.0 - ripple) * 0.35);
-        outRoughDelta = 0.20 - grain * 0.08;
-        return vec4(sand, ripple * 0.8 + grain * 0.2);
-    } else if (matType == 13) {
-        // SKIN_MICRO_PORES (13): ultra-fine organic dermal pore micro-relief
-        float pore = valueNoise2DPbr(p * 42.0);
-        float micro = fbm2Pbr(p * 14.0);
-        vec3 tint = mix(vec3(0.92, 0.88, 0.86), vec3(1.0, 0.99, 0.98), micro * 0.6 + pore * 0.4);
-        tint = mix(tint, vec3(0.95, 0.82, 0.78), wear * 0.22);
-        outRoughDelta = (0.5 - pore) * 0.12;
-        return vec4(tint, pore * 0.55 + micro * 0.45);
-    } else if (matType == 14) {
-        // PLAID_TARTAN (14): woven tartan & windowpane linen stripes
-        float wf = max(uProcPbrSecondary.a, 0.5);
-        vec2 pf = fract(p * wf * 1.15);
-        float bandU = 1.0 - smoothstep(0.18, 0.22, abs(pf.x - 0.5));
-        float bandV = 1.0 - smoothstep(0.18, 0.22, abs(pf.y - 0.5));
-        float weave = (sin(p.x * wf * 24.0) * sin(p.y * wf * 24.0)) * 0.5 + 0.5;
-        float stripe = clamp(bandU * 0.55 + bandV * 0.55 + weave * 0.14, 0.0, 1.0);
-        vec3 col = mix(uProcPbrTint.rgb, uProcPbrSecondary.rgb, stripe);
-        outRoughDelta = (0.5 - weave) * 0.12 + wear * 0.10;
-        return vec4(col, 0.35 + weave * 0.45 + stripe * 0.15);
-    } else if (matType == 15) {
-        // WAFFLE_KNIT (15): deep waffle knit / wool / boucle loops
-        float wf = max(uProcPbrSecondary.a, 0.5);
-        vec2 kf = fract(p * wf * 2.4);
-        float cellD = max(abs(kf.x - 0.5), abs(kf.y - 0.5)) * 2.0;
-        float ridge = smoothstep(0.45, 0.92, cellD);
-        float fuzz = valueNoise2DPbr(p * wf * 10.0) * 0.22;
-        vec3 col = mix(uProcPbrSecondary.rgb, uProcPbrTint.rgb, clamp(ridge * 0.75 + fuzz, 0.0, 1.0));
-        outRoughDelta = (1.0 - ridge) * 0.14;
-        return vec4(col, 0.20 + ridge * 0.68 + fuzz * 0.12);
-    } else if (matType == 16) {
-        // LEATHER_PEBBLE (16): organic pebbled leather / suede / hammered metal dimples
-        float wf = max(uProcPbrSecondary.a, 0.5);
-        vec2 cell = floor(p * wf * 3.0);
-        vec2 f = fract(p * wf * 3.0) - vec2(0.5);
-        float j = (hash21Pbr(cell) - 0.5) * 0.24;
-        float dome = 1.0 - smoothstep(0.26, 0.48, length(f + vec2(j, -j * 0.8)));
-        float grain = fbm2Pbr(p * wf * 4.5);
-        vec3 col = mix(uProcPbrSecondary.rgb, uProcPbrTint.rgb, clamp(dome * 0.72 + grain * 0.28, 0.0, 1.0));
-        col = mix(col, uProcPbrSecondary.rgb, wear * grain * 0.42);
-        outRoughDelta = (1.0 - dome) * 0.18 + wear * 0.12;
-        return vec4(col, 0.22 + dome * 0.65 + grain * 0.13);
-    } else if (matType == 17) {
-        // VORONOI_CRACK_EARTH (17): cracked dry earth, rocky ground, cracked sidewalk/bitumen
-        float wf = max(uProcPbrSecondary.a, 0.5);
-        vec2 cell = floor(p * wf * 2.2);
-        vec2 f = fract(p * wf * 2.2) - vec2(0.5);
-        float j = (hash21Pbr(cell) - 0.5) * 0.28;
-        float crack = smoothstep(0.36, 0.48, length(f + vec2(j, -j * 0.6)));
-        float grit = fbm2Pbr(p * wf * 6.0);
-        vec3 col = mix(uProcPbrTint.rgb * (0.85 + 0.30 * grit), uProcPbrSecondary.rgb, clamp(crack + wear * 0.22 * grit, 0.0, 1.0));
-        outRoughDelta = crack * 0.22 + wear * 0.12;
-        return vec4(col, (1.0 - crack) * (0.72 + 0.28 * grit));
-    } else if (matType == 18) {
-        // ORGANIC_LOAM_MOSS (18): forest loam, mossy grass turf, snow powder, wet mud
-        float wf = max(uProcPbrSecondary.a, 0.5);
-        float n1 = fbm2Pbr(p * wf * 2.4);
-        float n2 = fbm2Pbr(p * wf * 7.5 + vec2(3.7, -2.1));
-        float m = clamp(n1 * 0.65 + n2 * 0.35 + wear * 0.18, 0.0, 1.0);
-        vec3 col = mix(uProcPbrTint.rgb, uProcPbrSecondary.rgb, m);
-        outRoughDelta = (0.5 - n2) * 0.18;
-        return vec4(col, 0.18 + n1 * 0.54 + n2 * 0.28);
-    } else if (matType == 19) {
-        // TILE_MOSAIC (19): porcelain mosaic, herringbone paver, parquet tiles
-        float wf = max(uProcPbrSecondary.a, 0.5);
-        vec2 tf = fract(p * wf * 2.4);
-        float grout = smoothstep(0.04, 0.09, tf.x) * smoothstep(0.04, 0.09, 1.0 - tf.x)
-                    * smoothstep(0.04, 0.09, tf.y) * smoothstep(0.04, 0.09, 1.0 - tf.y);
-        float idV = hash21Pbr(floor(p * wf * 2.4));
-        vec3 tileC = mix(uProcPbrTint.rgb * 0.88, uProcPbrTint.rgb * 1.10, idV);
-        vec3 col = mix(uProcPbrSecondary.rgb, tileC, grout);
-        outRoughDelta = (1.0 - grout) * 0.30 + wear * 0.10;
-        return vec4(col, 0.16 + grout * (0.72 + 0.12 * idV));
-    } else if (matType == 20) {
-        // REPTILE_SCALE_FUR (20): overlapping organic reptile scales & wool fur tufts
-        float wf = max(uProcPbrSecondary.a, 0.5);
-        float row = floor(p.y * wf * 3.4);
-        vec2 sf = fract(vec2(p.x * wf * 3.0 + mod(row, 2.0) * 0.5, p.y * wf * 3.4)) - vec2(0.5);
-        float sc = 1.0 - smoothstep(0.20, 0.48, length(sf * vec2(1.15, 1.0)));
-        vec3 col = mix(uProcPbrSecondary.rgb, uProcPbrTint.rgb, sc);
-        outRoughDelta = (1.0 - sc) * 0.20;
-        return vec4(col, 0.15 + sc * 0.78);
-    } else {
-        // CARBON_TWILL (21): anisotropic 2x2 diagonal twill carbon fiber & tire tread
-        float wf = max(uProcPbrSecondary.a, 0.5);
-        float diag = fract((p.x + p.y) * wf * 3.0);
-        float band = (diag < 0.5) ? sin(fract(p.x * wf * 6.0) * PI) : sin(fract(p.y * wf * 6.0) * PI);
-        float tone = (diag < 0.5) ? 0.25 : 0.78;
-        vec3 col = mix(uProcPbrSecondary.rgb, uProcPbrTint.rgb, clamp(tone * 0.65 + band * 0.35, 0.0, 1.0));
-        outRoughDelta = (0.5 - band) * 0.14;
-        return vec4(col, 0.28 + band * 0.58);
-    }
-}
-
-// Seamless World-Space Triplanar Procedural PBR sampler (zero UV seams, division-by-zero safe)
-void evaluateTriplanarPbr(
-    int matType,
-    vec3 worldPos,
-    vec3 worldN,
-    float scale,
-    float wear,
-    out vec3 outColorSrgb,
-    out float outHeight,
-    out float outRoughDelta
-) {
-    vec3 w = pow(abs(worldN), vec3(4.0));
-    w /= max(w.x + w.y + w.z, 1e-4);
+// Fast World-Space Triplanar GL_TEXTURE_2D samplers for C++-baked 512x512 seamless PBR maps.
+// Uses a 1-tap fast path for horizontal Ground/Floor planes (abs(N.y) > 0.92) and smooth 3-plane blend on curved meshes.
+vec3 sampleTriplanarRgb(sampler2D tex, vec3 worldPos, vec3 worldN, float scale, float lodBias) {
     vec3 p = worldPos * max(scale, 0.05);
-    float rx = 0.0, ry = 0.0, rz = 0.0;
-    vec4 sx = samplePbrPlane(matType, p.zy, wear, rx);
-    vec4 sy = samplePbrPlane(matType, p.xz, wear, ry);
-    vec4 sz = samplePbrPlane(matType, p.xy, wear, rz);
-    outColorSrgb = sx.rgb * w.x + sy.rgb * w.y + sz.rgb * w.z;
-    outHeight = sx.a * w.x + sy.a * w.y + sz.a * w.z;
-    outRoughDelta = rx * w.x + ry * w.y + rz * w.z;
+    vec3 nAbs = abs(worldN);
+    if (nAbs.y > 0.92) {
+        return texture(tex, p.xz, lodBias).rgb;
+    }
+    vec3 w = pow(nAbs, vec3(4.0));
+    w /= max(w.x + w.y + w.z, 1e-4);
+    vec3 cx = texture(tex, p.zy, lodBias).rgb;
+    vec3 cy = texture(tex, p.xz, lodBias).rgb;
+    vec3 cz = texture(tex, p.xy, lodBias).rgb;
+    return cx * w.x + cy * w.y + cz * w.z;
+}
+
+vec3 sampleTriplanarNormal(sampler2D normalTex, vec3 worldPos, vec3 worldN, float scale, float strength, float lodBias) {
+    vec3 p = worldPos * max(scale, 0.05);
+    vec3 nAbs = abs(worldN);
+    float effStrength = clamp(strength, 0.0, 1.5);
+    if (nAbs.y > 0.92) {
+        vec3 tn = texture(normalTex, p.xz, lodBias).rgb * 2.0 - 1.0;
+        tn.xy *= effStrength;
+        float sy = (worldN.y >= 0.0) ? 1.0 : -1.0;
+        return normalize(vec3(tn.x + worldN.x, sy * max(tn.z, 0.05), tn.y + worldN.z));
+    }
+    vec3 w = pow(nAbs, vec3(4.0));
+    w /= max(w.x + w.y + w.z, 1e-4);
+    vec3 tx = texture(normalTex, p.zy, lodBias).rgb * 2.0 - 1.0;
+    vec3 ty = texture(normalTex, p.xz, lodBias).rgb * 2.0 - 1.0;
+    vec3 tz = texture(normalTex, p.xy, lodBias).rgb * 2.0 - 1.0;
+    tx.xy *= effStrength;
+    ty.xy *= effStrength;
+    tz.xy *= effStrength;
+    vec3 nx = vec3(worldN.x, tx.y + worldN.y, tx.x + worldN.z);
+    vec3 ny = vec3(ty.x + worldN.x, worldN.y, ty.y + worldN.z);
+    vec3 nz = vec3(tz.x + worldN.x, tz.y + worldN.y, worldN.z);
+    return normalize(nx * w.x + ny * w.y + nz * w.z);
 }
 
 // Real-Time Procedural HDRI IBL Reflection Sampler for Metallic & Clearcoat Surfaces
@@ -1653,8 +1408,9 @@ void main() {
 
     // Sample albedo / media plane texture & evaluate BLACK / GREEN chroma-key transparency
     float lodBias = (uHighQualityExport == 1) ? uTextureLodBias : 0.0;
+    bool isBakedTriplanar = (uShadingMode != 0 && uProcPbrParams.x > 0.5 && uHasTexture == 1);
     vec3 albedo = baseLinear;
-    if (uHasTexture == 1) {
+    if (uHasTexture == 1 && !isBakedTriplanar) {
         vec4 texSample = texture(uTexture, tiledUv, lodBias);
         alpha *= texSample.a;
         if (uChromaKeyMode == 1) {
@@ -1688,79 +1444,45 @@ void main() {
         return;
     }
 
-    // 64 Studio Material Vault Triplanar PBR Materials (21 synthesis families, fast-path skip when procMatType == 0)
-    int procMatType = int(uProcPbrParams.x + 0.5);
-    float procRoughDelta = 0.0;
-    float procHeight = 0.0;
-    bool hasProcPbr = (uShadingMode != 0 && procMatType > 0 && procMatType <= 21);
-    if (hasProcPbr) {
-        vec3 procSrgb = vec3(1.0);
-        float procScale = clamp(uProcPbrParams.y, 0.1, 20.0);
-        float procWear = clamp(uProcPbrParams.w, 0.0, 1.0);
-        // Subtle geometric curvature boosts edge wear on bevels/corners
-        float edgeCurv = clamp((length(dFdx(N)) + length(dFdy(N))) * 2.2, 0.0, 0.45);
-        float effWear = clamp(procWear + edgeCurv * procWear, 0.0, 1.0);
-        evaluateTriplanarPbr(procMatType, vWorldPos, N, procScale, effWear, procSrgb, procHeight, procRoughDelta);
-        // Families 14..21 already blend uProcPbrTint & uProcPbrSecondary directly; families 1..13 multiply by uProcPbrTint
-        vec3 procLin = (procMatType >= 14)
-            ? srgbToLinear(procSrgb)
-            : (srgbToLinear(procSrgb) * srgbToLinear(uProcPbrTint.rgb));
-        // For Skin Micro-Pores preserve the character's base skin albedo while modulating dermal detail
-        albedo = (procMatType == 13) ? (albedo * procLin) : mix(albedo, procLin, 0.88);
-    }
-
-    // Normal map / Procedural Triplanar derivative bump perturbation (active in Material and Toon modes)
-    if (uShadingMode != 0 && uHasNormalMap == 1 && uNormalStrength > 0.001) {
+    // C++-Baked 512x512 Seamless World-Space Triplanar PBR Maps (1:1 Ground/Viewport/Thumbnail Parity)
+    float bakedRoughness = clamp(uRoughness, 0.04, 1.0);
+    float bakedAo = 1.0;
+    if (isBakedTriplanar) {
+        float triScale = clamp(uProcPbrParams.y, 0.05, 16.0);
+        vec3 bakedAlbedoSrgb = sampleTriplanarRgb(uTexture, vWorldPos, N, triScale, lodBias);
+        albedo = srgbToLinear(bakedAlbedoSrgb);
+        if (uHasRoughnessMap == 1) {
+            vec3 rah = sampleTriplanarRgb(uRoughnessMap, vWorldPos, N, triScale, lodBias);
+            bakedRoughness = clamp(rah.r, 0.04, 0.98);
+            bakedAo = clamp(rah.g, 0.15, 1.0);
+        }
+        if (uHasNormalMap == 1 && uProcPbrParams.z > 0.005) {
+            N = sampleTriplanarNormal(uNormalMap, vWorldPos, N, triScale, uProcPbrParams.z, lodBias);
+            NdotV = max(dot(N, V), 0.001);
+            fresnelRim = pow(1.0 - NdotV, 2.8);
+        }
+    } else if (uShadingMode != 0 && uHasNormalMap == 1 && uNormalStrength > 0.001) {
+        // Standard UV Normal Map perturbation (custom imported textures / skin presets)
         vec3 normalSample = texture(uNormalMap, tiledUv, lodBias).rgb;
         N = perturbNormal(N, vWorldPos, tiledUv, normalSample, uNormalStrength);
         NdotV = max(dot(N, V), 0.001);
         fresnelRim = pow(1.0 - NdotV, 2.8);
-    } else if (hasProcPbr && uProcPbrParams.z > 0.005) {
-        vec3 dPosX = dFdx(vWorldPos);
-        vec3 dPosY = dFdy(vWorldPos);
-        vec3 bumpGrad = dFdx(procHeight) * dPosX + dFdy(procHeight) * dPosY;
-        float gradMag = length(bumpGrad);
-        if (gradMag > 1e-6) {
-            float bScale = clamp(uProcPbrParams.z, 0.0, 1.5) * 0.22;
-            float safeFactor = min(bScale, 0.42 / max(gradMag, 1e-5));
-            N = normalize(N - bumpGrad * safeFactor);
-            NdotV = max(dot(N, V), 0.001);
-            fresnelRim = pow(1.0 - NdotV, 2.8);
-        }
-    } else if (uShadingMode != 0 && uHasNormalMap == 0 && uRoughness >= 0.42) {
-        // 0-MB screen-space procedural micro-bump (dFdx/dFdy) for matte cloth, wood & stone
-        float hBump = proceduralBumpHeight(vWorldPos, uRoughness);
-        vec3 bumpGrad = dFdx(hBump) * dFdx(vWorldPos) + dFdy(hBump) * dFdy(vWorldPos);
-        float bumpScale = (uRoughness >= 0.75) ? 0.052 : 0.040;
-        float gradMag = length(bumpGrad);
-        if (gradMag > 1e-6) {
-            float safeFactor = min(bumpScale, 0.25 / max(gradMag, 1e-5));
-            N = normalize(N - bumpGrad * safeFactor);
-            NdotV = max(dot(N, V), 0.001);
-            fresnelRim = pow(1.0 - NdotV, 2.8);
-        }
     }
 
-    // Ground Contact AO + Screen-Space Cavity Depth driven by uSkinCoatParams.z (aoStrength)
+    // Ground Contact AO + Baked Cavity AO (untouched clean clay on untextured primitives)
     float aoStrength = clamp(uSkinCoatParams.z, 0.0, 1.0);
     float worldContact = smoothstep(0.0, 0.35, max(vWorldPos.y, 0.0));
     float localContact = smoothstep(0.0, 0.36, max(vLocalHeight, 0.0));
     float contactHeight = min(worldContact, mix(localContact, 1.0, 0.35));
     float downWeight = 0.62 + 0.38 * clamp(-N.y * 0.5 + 0.5, 0.0, 1.0);
     float groundContactAo = mix(1.0 - (0.20 + 0.42 * aoStrength) * downWeight, 1.0, contactHeight);
-    if (aoStrength > 0.02 || uHighQualityExport == 1) {
+    groundContactAo *= mix(1.0, bakedAo, 0.85);
+    if (aoStrength > 0.02 && (isBakedTriplanar || uHighQualityExport == 1)) {
         vec3 dNx = dFdx(N);
         vec3 dNy = dFdy(N);
         float curv = clamp(length(dNx) + length(dNy), 0.0, 1.0);
-        float cavityAmt = clamp(aoStrength * 0.32 + (uHighQualityExport == 1 ? 0.08 : 0.0), 0.0, 0.45);
+        float cavityAmt = clamp(aoStrength * 0.24 + (uHighQualityExport == 1 ? 0.08 : 0.0), 0.0, 0.40);
         groundContactAo *= mix(1.0, 1.0 - cavityAmt, curv);
-    }
-
-    // Procedural world-space micro-surface grain breaks flat plastic look on untextured procedural meshes
-    float microGrain = 0.0;
-    if (uHasTexture == 0 && !hasProcPbr && uShadingMode != 0) {
-        microGrain = proceduralMicroDetail(vWorldPos);
-        albedo *= clamp(1.0 + microGrain * 0.10, 0.94, 1.06);
     }
 
     float shadowVis = computeShadowFactor(vLightSpacePos, N, normalize(uShadowLightDir));
@@ -1788,14 +1510,11 @@ void main() {
 
     // Sample PBR Roughness & Metallic channel maps (stored linearly)
     float rough = clamp(uRoughness, 0.04, 1.0);
-    if (uHasRoughnessMap == 1) {
+    if (isBakedTriplanar) {
+        rough = bakedRoughness;
+    } else if (uHasRoughnessMap == 1) {
         float rSample = texture(uRoughnessMap, tiledUv, lodBias).g;
         rough = clamp(rSample * rough, 0.04, 1.0);
-    } else if (hasProcPbr) {
-        rough = clamp(rough + procRoughDelta, 0.06, 0.98);
-    } else if (uHasTexture == 0 && uMetallic < 0.25) {
-        // Subtle tactile roughness modulation so clay/wood/stone/foliage stay matte instead of glossy plastic
-        rough = clamp(max(rough, 0.52) + microGrain * 0.11, 0.22, 0.98);
     }
     // Geometric Specular Anti-Aliasing (Kaplanyan/Tokuyoshi): prevents shimmering specular pixels in 720p/1080p/4K video
     if (uHighQualityExport == 1) {
@@ -1808,10 +1527,6 @@ void main() {
     if (uHasMetallicMap == 1) {
         float mSample = texture(uMetallicMap, tiledUv, lodBias).b;
         metal = clamp(mSample * max(metal, 0.25), 0.0, 1.0);
-    } else if (procMatType == 5) {
-        metal = max(metal, 0.85);
-    } else if (procMatType == 6) {
-        metal = mix(max(metal, 0.65), 0.08, clamp(uProcPbrParams.w + 0.25, 0.0, 1.0));
     }
     float sss = clamp(uSubsurface, 0.0, 1.0);
     // Surface Wetness PBR (darkens wet porous albedo and lowers roughness to mirror-slick puddles)

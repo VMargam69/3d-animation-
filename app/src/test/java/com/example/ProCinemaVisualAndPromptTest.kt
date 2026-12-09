@@ -56,10 +56,10 @@ class ProCinemaVisualAndPromptTest {
         assertTrue("Mesh shader must apply ground contact AO near Y=0", fs.contains("smoothstep(0.0, 0.35, max(vWorldPos.y, 0.0))"))
         assertTrue(fs.contains("groundContactAo"))
 
-        // Procedural world-space micro-surface detail (breaks plastic look)
-        assertTrue(fs.contains("proceduralMicroDetail"))
+        // Fast world-space triplanar baked PBR sampling (clean untextured primitives + 1:1 baked PBR realism)
+        assertTrue(fs.contains("sampleTriplanarRgb"))
         assertTrue(fs.contains("valueNoise3D"))
-        assertTrue(fs.contains("uHasTexture == 0"))
+        assertTrue(fs.contains("uHasTexture == 1"))
 
         // Hemisphere fill + Fresnel sunset/moonlight rim + exponential fog + ACES Filmic
         assertTrue(fs.contains("uSkyZenithLinear"))
@@ -144,7 +144,7 @@ class ProCinemaVisualAndPromptTest {
 
     @Test
     fun dynamicAiStoryPromptIncludesKeywordSpatialAndBlueprintRulesWith108Sync() {
-        assertEquals("Must preserve all 182 dpy commands", 182, DpyApiRegistry.allOps.size)
+        assertEquals("Must preserve all 194 dpy commands", 194, DpyApiRegistry.allOps.size)
         assertEquals("4-way sync with DraftRigScriptEngine must remain exact", DpyApiRegistry.allOps, DraftRigScriptEngine.SUPPORTED_OPS)
 
         val prompt = DpyApiRegistry.buildDynamicAiStoryPrompt()

@@ -105,7 +105,9 @@ import com.example.engine.model.StoryGeneratorPreset
 import com.example.engine.model.Text3DData
 import com.example.engine.model.TreeStyle
 import com.example.engine.model.UvProjectionMode
+import com.example.engine.physics.ClothMaterialPreset
 import com.example.engine.physics.ClothPreset
+import com.example.engine.physics.ClothSimConfig
 import com.example.ui.components.StudioProSlider
 import com.example.ui.components.StudioSliderAccents
 import com.example.ui.theme.CharcoalCanvas
@@ -766,11 +768,21 @@ fun GroupAndPivotSheet(
 @Composable
 fun PhysicsToolSheet(
     selectedNode: SceneNode?,
+    activeRiggedCharacter: SceneNode? = selectedNode?.takeIf { it.skeleton?.bones?.isNotEmpty() == true },
+    showBodyColliders: Boolean = false,
     onUpdatePhysics: (PhysicsBodyData) -> Unit,
     onBakePhysics: () -> Unit,
     onBakeRagdoll: () -> Unit = {},
     onAddCloth: (ClothPreset) -> Unit = {},
-    onUpdateClothWind: (Float) -> Unit = {}
+    onUpdateClothWind: (Float) -> Unit = {},
+    onToggleShowBodyColliders: () -> Unit = {},
+    onBuildBodyColliders: (Float) -> Unit = {},
+    onUpdateColliderPadding: (Float) -> Unit = {},
+    onAttachCharacterCloth: (ClothMaterialPreset, Float, Int) -> Unit = { _, _, _ -> },
+    onUpdateCharacterCloth: (Boolean, (ClothSimConfig) -> ClothSimConfig) -> Unit = { _, _ -> },
+    onExtrudePhysicsChain: (String, String, Int, Boolean, Boolean) -> Unit = { _, _, _, _, _ -> },
+    onTunePhysicsChain: (String, Float, Float, Float, Float, Float, Float) -> Unit = { _, _, _, _, _, _, _ -> },
+    onBakeCharacterPhysics: () -> Unit = {}
 ) {
     val cur = selectedNode?.physics ?: PhysicsBodyData()
     val hasRiggedCharacter = selectedNode?.skeleton?.bones?.isNotEmpty() == true
@@ -913,6 +925,22 @@ fun PhysicsToolSheet(
                 modifier = Modifier.testTag("cloth_wind_slider")
             )
         }
+
+        HorizontalDivider(color = HairlineBorder)
+
+        CharacterClothAndChainsSection(
+            selectedNode = selectedNode,
+            activeRiggedCharacter = activeRiggedCharacter,
+            showBodyColliders = showBodyColliders,
+            onToggleShowBodyColliders = onToggleShowBodyColliders,
+            onBuildBodyColliders = onBuildBodyColliders,
+            onUpdateColliderPadding = onUpdateColliderPadding,
+            onAttachCharacterCloth = onAttachCharacterCloth,
+            onUpdateCharacterCloth = onUpdateCharacterCloth,
+            onExtrudePhysicsChain = onExtrudePhysicsChain,
+            onTunePhysicsChain = onTunePhysicsChain,
+            onBakeCharacterPhysics = onBakeCharacterPhysics
+        )
         Spacer(Modifier.height(10.dp))
     }
 }

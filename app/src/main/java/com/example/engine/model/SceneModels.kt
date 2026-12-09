@@ -988,8 +988,8 @@ data class MaterialData(
     val smoothFaceNormals: Boolean = false,
     val proceduralPbrType: ProceduralPbrType = ProceduralPbrType.NONE,
     val proceduralPbrScale: Float = 1.0f,
-    val proceduralBumpStrength: Float = 0.45f,
-    val proceduralWear: Float = 0.2f,
+    val proceduralBumpStrength: Float = 0.0f,
+    val proceduralWear: Float = 0.0f,
     val proceduralTintColor: Long = 0xFFFFFFFF,
     val sssColor: Long = 0xFFFF6B4A,
     val clearcoat: Float = 0.0f,
@@ -1003,6 +1003,11 @@ data class MaterialData(
 ) {
     fun effectiveProceduralPatternId(): Int =
         if (proceduralPatternId > 0) proceduralPatternId else proceduralPbrType.shaderId
+
+    val usesBakedPbrMaps: Boolean
+        get() = !vaultMaterialId.isNullOrBlank() ||
+            proceduralPatternId > 0 ||
+            proceduralPbrType != ProceduralPbrType.NONE
 }
 
 data class SpringBoneConfig(
@@ -1010,6 +1015,91 @@ data class SpringBoneConfig(
     val stiffness: Float = 0.45f,
     val damping: Float = 0.25f,
     val gravity: Float = 0.3f
+)
+
+/**
+ * Lightweight analytical capsule body collider tightly fitted to a character skeleton bone
+ * for penetration-free VBD+DAT character cloth and dynamic helper bone chain collision.
+ */
+data class BodyColliderCapsule(
+    val boneId: String,
+    val localStart: Vec3 = Vec3.ZERO,
+    val localEnd: Vec3 = Vec3(0f, 0.3f, 0f),
+    val radius: Float = 0.08f,
+    val padding: Float = 0.015f
+)
+
+/**
+ * Per-bone dynamic helper chain configuration (e.g., hair ribbons, scarf tails, straps, bows)
+ * with Swing/Twist cone limits, root-to-tip mass taper, damping, and return strength.
+ * The parent attachment bone remains strictly Kinematic while child chain bones simulate.
+ */
+data class PhysicsBoneChainConfig(
+    val chainName: String,
+    val parentBoneId: String,
+    val boneIds: List<String> = emptyList(),
+    val swingLimitDeg: Float = 45.0f,
+    val twistLimitDeg: Float = 25.0f,
+    val rootMass: Float = 3.0f,
+    val tipMass: Float = 1.0f,
+    val damping: Float = 0.35f,
+    val returnStrength: Float = 0.45f,
+    val gravityScale: Float = 1.0f,
+    val enabled: Boolean = true
+)
+
+/**
+ * Modular limb assembly types supported by the offline Modular Rig Builder.
+ */
+enum class ModularLimbType(val label: String, val shortLabel: String) {
+    ARM("Arm (4-Seg)", "+Arm"),
+    LEG_2BONE("2-Bone Leg", "+2B Leg"),
+    LEG_3BONE("3-Bone Animal Leg", "+3B Leg"),
+    WING("Wing + Feathers", "+Wing"),
+    NECK("Multi-Bone Neck", "+Neck"),
+    TAIL("Tail Chain", "+Tail"),
+    EAR_CHAIN("Ear / Ribbon Chain", "+Ear"),
+    HEAD("Extra Head", "+Head");
+
+    companion object {
+        fun fromString(raw: String): ModularLimbType {
+            val clean = raw.trim().uppercase().replace(" ", "_").replace("-", "_")
+            return when (clean) {
+                "ARM", "ARMS", "HAND" -> ARM
+                "LEG_2BONE", "LEG2", "LEG", "BIPED_LEG", "HUMAN_LEG" -> LEG_2BONE
+                "LEG_3BONE", "LEG3", "QUADRUPED_LEG", "ANIMAL_LEG", "HIND_LEG", "PAW_LEG" -> LEG_3BONE
+                "WING", "WINGS", "FEATHER_WING" -> WING
+                "NECK", "LONG_NECK", "SPINE_NECK" -> NECK
+                "TAIL", "TAIL_CHAIN" -> TAIL
+                "EAR_CHAIN", "EAR", "EARS", "HORN", "ANTENNA", "RIBBON" -> EAR_CHAIN
+                "HEAD", "EXTRA_HEAD" -> HEAD
+                else -> entries.firstOrNull { it.name.equals(clean, ignoreCase = true) } ?: ARM
+            }
+        }
+    }
+}
+
+/**
+ * 6-Pin Smart Anatomical Landmark set stored in mesh-local coordinates for repeatable
+ * mirrored skeleton fitting and non-destructive Reference Edit -> Match & Rebuild Rig.
+ */
+data class RigLandmarkSet(
+    val chin: Vec3 = Vec3(0f, 1.50f, 0f),
+    val neck: Vec3 = Vec3(0f, 1.42f, 0f),
+    val shoulder: Vec3 = Vec3(-0.22f, 1.38f, 0f),
+    val wrist: Vec3 = Vec3(-0.62f, 0.96f, 0f),
+    val hip: Vec3 = Vec3(0f, 0.90f, 0f),
+    val ankle: Vec3 = Vec3(-0.14f, 0.10f, 0f),
+    val mirror: Boolean = true,
+    val active: Boolean = false
+)
+
+/**
+ * Toggleable lightweight facial sub-rig configuration with calibrated Smart Blink (0.0..1.0).
+ */
+data class FacialRigState(
+    val enabled: Boolean = false,
+    val blinkValue: Float = 0.0f
 )
 
 enum class FacialExpressionPreset(val label: String) {
@@ -1260,7 +1350,14 @@ data class SceneNode(
     val waterShallowColor: Int = 0xFF2FA4B8.toInt(),
     val locomotionConfig: LocomotionConfig? = null,
     val springBones: List<SpringBoneConfig> = emptyList(),
-    val facialExpression: FacialExpressionConfig? = null
+    val facialExpression: FacialExpressionConfig? = null,
+    val bodyColliders: List<BodyColliderCapsule> = emptyList(),
+    val bodyColliderPadding: Float = 0.015f,
+    val physicsChains: List<PhysicsBoneChainConfig> = emptyList(),
+    val rigLandmarks: RigLandmarkSet? = null,
+    val facialRig: FacialRigState = FacialRigState(),
+    val referenceEditMode: Boolean = false,
+    val threeBoneIkInfluence: Float = 0.75f
 )
 
 data class Keyframe(

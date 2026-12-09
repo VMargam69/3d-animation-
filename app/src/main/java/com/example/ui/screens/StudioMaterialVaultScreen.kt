@@ -82,7 +82,9 @@ import com.example.engine.gl.PbrChannelPreview
 import com.example.engine.model.MaterialCondition
 import com.example.engine.model.MaterialData
 import com.example.engine.model.MaterialUsage
+import com.example.engine.model.NodeType
 import com.example.engine.model.PbrChannelSlot
+import com.example.engine.model.SceneNode
 import com.example.engine.model.StudioMaterialCategory
 import com.example.engine.model.StudioMaterialVaultCatalog
 import com.example.engine.model.StudioVaultMaterial
@@ -127,6 +129,18 @@ private val InspectorChannelSwatches = listOf(
 )
 
 /**
+ * Resolves a valid renderable 3D mesh target for Studio Material Vault.
+ * Never targets LIGHT or CAMERA nodes; falls back to the first renderable mesh in the scene.
+ */
+fun resolveVaultTargetMeshNode(selectedNode: SceneNode?, allNodes: List<SceneNode>): SceneNode? {
+    fun isRenderableMesh(n: SceneNode): Boolean =
+        n.mesh != null && n.nodeType != NodeType.LIGHT && n.nodeType != NodeType.CAMERA
+
+    if (selectedNode != null && isRenderableMesh(selectedNode)) return selectedNode
+    return allNodes.firstOrNull(::isRenderableMesh)
+}
+
+/**
  * Lag-free Full-Page Offline Studio Material Vault (64 seamless procedural PBR materials
  * with cached 3D Draped Cloth & 3D Lit Sphere thumbnails, 5-channel PBR Detail Inspector,
  * Custom Offline Texture Import via zero-permission Android Photo Picker, and Saved Library).
@@ -143,11 +157,26 @@ fun StudioMaterialVaultScreen(
     onDeleteSavedMaterial: (String) -> Unit,
     onPickPbrTexture: (PbrChannelSlot) -> Unit,
     onDismiss: () -> Unit,
+    meshNodes: List<SceneNode> = emptyList(),
+    onSelectTargetNode: (String) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     var activeTab by remember { mutableStateOf(VaultTopTab.VAULT) }
     var inspectedMaterial by remember { mutableStateOf<StudioVaultMaterial?>(null) }
     var showImportPbrDialog by remember { mutableStateOf(false) }
+    var showTargetPickerDialog by remember { mutableStateOf(false) }
+
+    val renderableMeshes = remember(meshNodes) {
+        meshNodes.filter { it.mesh != null && it.nodeType != NodeType.LIGHT && it.nodeType != NodeType.CAMERA }
+    }
+    val resolvedTargetNode = remember(selectedNodeName, renderableMeshes) {
+        resolveVaultTargetMeshNode(
+            selectedNode = renderableMeshes.firstOrNull { it.name == selectedNodeName },
+            allNodes = renderableMeshes
+        )
+    }
+    val effectiveTargetName = resolvedTargetNode?.name ?: selectedNodeName
+    val effectiveTargetMaterial = resolvedTargetNode?.material ?: selectedNodeMaterial
 
     var searchQuery by remember { mutableStateOf("") }
     var selectedCategory by remember { mutableStateOf<StudioMaterialCategory?>(null) }
@@ -246,17 +275,41 @@ fun StudioMaterialVaultScreen(
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
                                 )
-                                Text(
-                                    text = if (selectedNodeName != null) {
-                                        "Target: $selectedNodeName • ${StudioMaterialVaultCatalog.materials.size} offline PBR"
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    if (renderableMeshes.isNotEmpty() && effectiveTargetName != null) {
+                                        Surface(
+                                            onClick = { showTargetPickerDialog = true },
+                                            color = StudioCyan.copy(alpha = 0.14f),
+                                            shape = RoundedCornerShape(6.dp),
+                                            border = BorderStroke(0.75.dp, StudioCyan.copy(alpha = 0.5f)),
+                                            modifier = Modifier.testTag("vault_target_mesh_selector")
+                                        ) {
+                                            Text(
+                                                text = "Target: $effectiveTargetName ▾",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = StudioCyan,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                            )
+                                        }
                                     } else {
-                                        "Select a 3D object to apply • ${StudioMaterialVaultCatalog.materials.size} offline PBR"
-                                    },
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = TextSecondary,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
+                                        Text(
+                                            text = if (effectiveTargetName != null) {
+                                                "Target: $effectiveTargetName"
+                                            } else {
+                                                "Add a 3D mesh to apply PBR"
+                                            },
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = TextSecondary,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                }
                             }
 
                             OutlinedButton(
@@ -327,14 +380,16 @@ fun StudioMaterialVaultScreen(
                     activeDetail != null -> {
                         MaterialVaultDetailInspector(
                             material = activeDetail,
-                            selectedNodeName = selectedNodeName,
-                            existingMaterial = selectedNodeMaterial ?: MaterialData(),
+                            selectedNodeName = effectiveTargetName,
+                            existingMaterial = effectiveTargetMaterial ?: MaterialData(),
                             onSelectSimilar = { inspectedMaterial = it },
                             onApply = { builtMat, label ->
+                                resolvedTargetNode?.let { onSelectTargetNode(it.id) }
                                 onApplyVaultMaterial(builtMat, label)
                                 onDismiss()
                             },
                             onSaveCopy = { builtMat, label ->
+                                resolvedTargetNode?.let { onSelectTargetNode(it.id) }
                                 onApplyVaultMaterial(builtMat, label)
                                 onSaveCurrentMaterial(label, activeDetail.category.shortName)
                             },
@@ -346,8 +401,9 @@ fun StudioMaterialVaultScreen(
                     activeTab == VaultTopTab.SAVED -> {
                         MaterialLibrarySheet(
                             materials = savedMaterials,
-                            selectedNodeName = selectedNodeName,
+                            selectedNodeName = effectiveTargetName,
                             onApplyMaterial = { entity ->
+                                resolvedTargetNode?.let { onSelectTargetNode(it.id) }
                                 onApplySavedMaterial(entity)
                                 onDismiss()
                             },
@@ -379,7 +435,8 @@ fun StudioMaterialVaultScreen(
                             },
                             onInspect = { inspectedMaterial = it },
                             onQuickApply = { item ->
-                                val built = item.toMaterialData(existing = selectedNodeMaterial ?: MaterialData())
+                                resolvedTargetNode?.let { onSelectTargetNode(it.id) }
+                                val built = item.toMaterialData(existing = effectiveTargetMaterial ?: MaterialData())
                                 onApplyVaultMaterial(built, item.displayName)
                                 onDismiss()
                             },
@@ -395,12 +452,72 @@ fun StudioMaterialVaultScreen(
 
     if (showImportPbrDialog) {
         CustomOfflinePbrImportDialog(
-            selectedNodeName = selectedNodeName,
+            selectedNodeName = effectiveTargetName,
             onPickSlot = { slot ->
                 showImportPbrDialog = false
                 onPickPbrTexture(slot)
             },
             onDismiss = { showImportPbrDialog = false }
+        )
+    }
+
+    if (showTargetPickerDialog && renderableMeshes.isNotEmpty()) {
+        AlertDialog(
+            onDismissRequest = { showTargetPickerDialog = false },
+            containerColor = PanelNearBlack,
+            title = {
+                Text("Select Target 3D Mesh", color = TextPrimary, style = MaterialTheme.typography.titleMedium)
+            },
+            text = {
+                LazyColumn(
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier.heightIn(max = 280.dp)
+                ) {
+                    items(renderableMeshes, key = { it.id }) { meshNode ->
+                        val isActive = meshNode.id == resolvedTargetNode?.id
+                        Surface(
+                            onClick = {
+                                onSelectTargetNode(meshNode.id)
+                                showTargetPickerDialog = false
+                            },
+                            color = if (isActive) ElectricIndigo.copy(alpha = 0.25f) else SurfaceCard,
+                            shape = RoundedCornerShape(10.dp),
+                            border = BorderStroke(1.dp, if (isActive) StudioCyan else HairlineBorder),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("vault_pick_mesh_${meshNode.id}")
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Text(
+                                    text = meshNode.name,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = TextPrimary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                if (isActive) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Check,
+                                        contentDescription = "Active target",
+                                        tint = StudioCyan,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showTargetPickerDialog = false }) {
+                    Text("Close", color = StudioCyan)
+                }
+            }
         )
     }
 }
@@ -570,21 +687,26 @@ private fun MaterialVaultBrowseView(
             }
         }
 
-        // Result Summary Line
+        // Result Summary Line (strictly non-overlapping across compact mobile widths)
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             Text(
-                text = "Showing ${materials.size} of ${StudioMaterialVaultCatalog.materials.size} procedural PBR materials",
+                text = "${materials.size} / ${StudioMaterialVaultCatalog.materials.size} PBR materials",
                 style = MaterialTheme.typography.labelSmall.copy(fontFamily = MonoFontFamily),
-                color = TextMuted
+                color = TextMuted,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f)
             )
             Text(
-                text = "Tap card to inspect • 1-Tap Apply",
+                text = "Tap to inspect • 1-Tap Apply",
                 style = MaterialTheme.typography.labelSmall,
-                color = TextSecondary
+                color = TextSecondary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
             )
         }
 
@@ -649,7 +771,7 @@ private fun VaultMaterialGridCard(
         thumbBitmap = MaterialThumbnailRenderer.getOrRenderThumbnail(
             material = material,
             channel = PbrChannelPreview.SWATCH_3D,
-            sizePx = 128,
+            sizePx = 160,
             context = context,
             useDiskCache = true
         )

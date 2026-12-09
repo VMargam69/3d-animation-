@@ -68,7 +68,10 @@ private val QUICK_IK_CHAINS = listOf(
 fun Phase5IkAndPinCard(
     node: SceneNode,
     onSolveIkTarget: (chain: IkChainKind, targetWorld: Vec3) -> Unit,
+    onLiveSolveIkTarget: (chain: IkChainKind, targetWorld: Vec3) -> Unit = onSolveIkTarget,
     onPinLimb: (chain: IkChainKind, pinWorld: Vec3) -> Unit,
+    onClearLimbPin: (chain: IkChainKind) -> Unit = {},
+    onResetPose: () -> Unit = {},
     onGenerateInbetween: (style: InbetweenStyle, arcHeight: Float) -> Unit,
     onVerifyRig: () -> Unit,
     modifier: Modifier = Modifier
@@ -85,12 +88,12 @@ fun Phase5IkAndPinCard(
     var lastAuditText by remember(node.id, boneCount) { mutableStateOf<String?>(null) }
 
     StudioControlCard(
-        title = "IK Target & Limb Pin",
+        title = "IK Target & Limb Pin (${node.name})",
         accentColor = StudioCyan,
         modifier = modifier.testTag("phase5_ik_pin_card")
     ) {
         Text(
-            text = "2-Bone Analytical + FABRIK Chain IK, Foot-Lock & In-Between",
+            text = "2-Bone Analytical + FABRIK Chain IK • Live 3D Skinning",
             style = MaterialTheme.typography.labelSmall,
             color = TextSecondary
         )
@@ -144,7 +147,10 @@ fun Phase5IkAndPinCard(
             defaultValue = 0.0f,
             unit = "m",
             accentColor = DangerRed,
-            onValueChange = { targetX = it }
+            onValueChange = {
+                targetX = it
+                onLiveSolveIkTarget(selectedChain, Vec3(targetX, targetY, targetZ))
+            }
         )
         StudioProSlider(
             label = "Target Y",
@@ -153,7 +159,10 @@ fun Phase5IkAndPinCard(
             defaultValue = 1.15f,
             unit = "m",
             accentColor = KeyframeAmber,
-            onValueChange = { targetY = it }
+            onValueChange = {
+                targetY = it
+                onLiveSolveIkTarget(selectedChain, Vec3(targetX, targetY, targetZ))
+            }
         )
         StudioProSlider(
             label = "Target Z",
@@ -162,7 +171,10 @@ fun Phase5IkAndPinCard(
             defaultValue = 0.45f,
             unit = "m",
             accentColor = StudioCyan,
-            onValueChange = { targetZ = it }
+            onValueChange = {
+                targetZ = it
+                onLiveSolveIkTarget(selectedChain, Vec3(targetX, targetY, targetZ))
+            }
         )
 
         Row(
@@ -195,6 +207,35 @@ fun Phase5IkAndPinCard(
                 Icon(Icons.Rounded.PushPin, contentDescription = null, tint = StudioCyan, modifier = Modifier.size(15.dp))
                 Spacer(Modifier.width(4.dp))
                 Text("Pin Foot/Hand", style = MaterialTheme.typography.labelSmall, color = StudioCyan)
+            }
+        }
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            OutlinedButton(
+                onClick = { onClearLimbPin(selectedChain) },
+                modifier = Modifier
+                    .weight(1f)
+                    .height(38.dp)
+                    .testTag("phase5_clear_pin_button"),
+                contentPadding = PaddingValues(horizontal = 8.dp),
+                border = BorderStroke(1.dp, HairlineBorder)
+            ) {
+                Text("Clear Pin", style = MaterialTheme.typography.labelSmall, color = TextPrimary)
+            }
+
+            OutlinedButton(
+                onClick = onResetPose,
+                modifier = Modifier
+                    .weight(1f)
+                    .height(38.dp)
+                    .testTag("phase5_reset_pose_button"),
+                contentPadding = PaddingValues(horizontal = 8.dp),
+                border = BorderStroke(1.dp, DangerRed.copy(alpha = 0.65f))
+            ) {
+                Text("Reset Pose", style = MaterialTheme.typography.labelSmall, color = DangerRed)
             }
         }
 

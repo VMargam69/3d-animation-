@@ -74,7 +74,9 @@ import com.example.engine.animation.DuelStyle
 import com.example.engine.animation.IkChainKind
 import com.example.engine.animation.InbetweenStyle
 import com.example.engine.animation.InteractionAction
+import com.example.engine.animation.ModularRigPreset
 import com.example.engine.model.AutoFitCategory
+import com.example.engine.model.ModularLimbType
 import com.example.engine.model.BackdropPreset
 import com.example.engine.model.CameraData
 import com.example.engine.model.CameraShakePreset
@@ -256,12 +258,26 @@ fun StudioInspectorPanel(
     onApplySculptStroke: (brush: SculptBrush, radius: Float, strength: Float, mirrorX: Boolean) -> Unit = { _, _, _, _ -> },
     onUpdateColorGrading: (ColorGradingConfig) -> Unit = {},
     onSolveIkTarget: (chain: IkChainKind, targetWorld: Vec3) -> Unit = { _, _ -> },
+    onLiveSolveIkTarget: (chain: IkChainKind, targetWorld: Vec3) -> Unit = onSolveIkTarget,
     onPinLimb: (chain: IkChainKind, pinWorld: Vec3) -> Unit = { _, _ -> },
+    onClearLimbPin: (chain: IkChainKind) -> Unit = {},
     onGenerateInbetween: (style: InbetweenStyle, arcHeight: Float) -> Unit = { _, _ -> },
     onVerifyRig: () -> Unit = {},
     onUpdateProceduralHdri: (ProceduralHdriConfig) -> Unit = {},
     onApplyStudioLookdev: (ProceduralHdriPreset) -> Unit = {},
     onAutoFitNode: (category: AutoFitCategory, avoidOverlap: Boolean) -> Unit = { _, _ -> },
+    onApplyModularPreset: (ModularRigPreset) -> Unit = {},
+    onPlaceRigLandmarks: (chinY: Float, neckY: Float, hipY: Float, ankleY: Float, mirror: Boolean) -> Unit = { _, _, _, _, _ -> },
+    onToggleReferenceEdit: (Boolean) -> Unit = {},
+    onNudgeReferenceBone: (Vec3, Boolean) -> Unit = { _, _ -> },
+    onMatchRebuildRig: (keepAnimation: Boolean) -> Unit = {},
+    onAddModularLimb: (limbType: ModularLimbType, parentBone: String, boneCount: Int, mirror: Boolean) -> Unit = { _, _, _, _ -> },
+    onSetThreeBoneIkInfluence: (Float) -> Unit = {},
+    onSolveThreeBoneIk: (limbName: String, targetWorld: Vec3, influence: Float) -> Unit = { _, _, _ -> },
+    onSmartBindRig: (splitParts: Boolean, lockEyeballs: Boolean, smoothPasses: Int) -> Unit = { _, _, _ -> },
+    onSmoothWeights: (Int) -> Unit = {},
+    onToggleFacialRig: (enabled: Boolean, blinkValue: Float, recordUndo: Boolean) -> Unit = { _, _, _ -> },
+    onSelectBoneFromPicker: (boneId: String, ikLimb: IkLimb?) -> Unit = { _, _ -> },
     panelStyle: PanelStyle = PanelStyle.SOLID,
     isPortraitDocked: Boolean = false,
     isCompactHeight: Boolean = false,
@@ -553,9 +569,23 @@ fun StudioInspectorPanel(
                         onRemoveSpringBone = onRemoveSpringBone,
                         onSetFacialExpression = onSetFacialExpression,
                         onSolveIkTarget = onSolveIkTarget,
+                        onLiveSolveIkTarget = onLiveSolveIkTarget,
                         onPinLimb = onPinLimb,
+                        onClearLimbPin = onClearLimbPin,
                         onGenerateInbetween = onGenerateInbetween,
-                        onVerifyRig = onVerifyRig
+                        onVerifyRig = onVerifyRig,
+                        onApplyModularPreset = onApplyModularPreset,
+                        onPlaceRigLandmarks = onPlaceRigLandmarks,
+                        onToggleReferenceEdit = onToggleReferenceEdit,
+                        onNudgeReferenceBone = onNudgeReferenceBone,
+                        onMatchRebuildRig = onMatchRebuildRig,
+                        onAddModularLimb = onAddModularLimb,
+                        onSetThreeBoneIkInfluence = onSetThreeBoneIkInfluence,
+                        onSolveThreeBoneIk = onSolveThreeBoneIk,
+                        onSmartBindRig = onSmartBindRig,
+                        onSmoothWeights = onSmoothWeights,
+                        onToggleFacialRig = onToggleFacialRig,
+                        onSelectBoneFromPicker = onSelectBoneFromPicker
                     )
                 }
             }
@@ -1847,18 +1877,105 @@ private fun RiggingInspectorContent(
     onRemoveSpringBone: (boneName: String) -> Unit = {},
     onSetFacialExpression: (preset: FacialExpressionPreset, weight: Float, autoBlink: Boolean, recordUndo: Boolean) -> Unit = { _, _, _, _ -> },
     onSolveIkTarget: (chain: IkChainKind, targetWorld: Vec3) -> Unit = { _, _ -> },
+    onLiveSolveIkTarget: (chain: IkChainKind, targetWorld: Vec3) -> Unit = onSolveIkTarget,
     onPinLimb: (chain: IkChainKind, pinWorld: Vec3) -> Unit = { _, _ -> },
+    onClearLimbPin: (chain: IkChainKind) -> Unit = {},
     onGenerateInbetween: (style: InbetweenStyle, arcHeight: Float) -> Unit = { _, _ -> },
-    onVerifyRig: () -> Unit = {}
+    onVerifyRig: () -> Unit = {},
+    onApplyModularPreset: (ModularRigPreset) -> Unit = {},
+    onPlaceRigLandmarks: (chinY: Float, neckY: Float, hipY: Float, ankleY: Float, mirror: Boolean) -> Unit = { _, _, _, _, _ -> },
+    onToggleReferenceEdit: (Boolean) -> Unit = {},
+    onNudgeReferenceBone: (Vec3, Boolean) -> Unit = { _, _ -> },
+    onMatchRebuildRig: (keepAnimation: Boolean) -> Unit = {},
+    onAddModularLimb: (limbType: ModularLimbType, parentBone: String, boneCount: Int, mirror: Boolean) -> Unit = { _, _, _, _ -> },
+    onSetThreeBoneIkInfluence: (Float) -> Unit = {},
+    onSolveThreeBoneIk: (limbName: String, targetWorld: Vec3, influence: Float) -> Unit = { _, _, _ -> },
+    onSmartBindRig: (splitParts: Boolean, lockEyeballs: Boolean, smoothPasses: Int) -> Unit = { _, _, _ -> },
+    onSmoothWeights: (Int) -> Unit = {},
+    onToggleFacialRig: (enabled: Boolean, blinkValue: Float, recordUndo: Boolean) -> Unit = { _, _, _ -> },
+    onSelectBoneFromPicker: (boneId: String, ikLimb: IkLimb?) -> Unit = { _, _ -> }
 ) {
-    if (node == null) {
+    val activeRiggedNode = if (node?.skeleton?.bones?.isNotEmpty() == true) {
+        node
+    } else {
+        allNodes.firstOrNull { it.skeleton?.bones?.isNotEmpty() == true }
+    }
+    if (node == null && activeRiggedNode == null) {
         Text("Select a 3D character or mesh to auto-rig, attach props, drag IK handles, and pose its skeleton.", style = MaterialTheme.typography.bodySmall, color = TextSecondary)
         return
     }
 
+    val isSelectedUnriggedMesh = node != null &&
+        node.mesh != null &&
+        node.nodeType != NodeType.LIGHT &&
+        node.nodeType != NodeType.CAMERA &&
+        node.skeleton?.bones.isNullOrEmpty()
+
+    if (activeRiggedNode != null && node?.id != activeRiggedNode.id) {
+        Surface(
+            color = StudioCyan.copy(alpha = 0.14f),
+            shape = RoundedCornerShape(10.dp),
+            border = BorderStroke(1.dp, StudioCyan.copy(alpha = 0.45f)),
+            modifier = Modifier.fillMaxWidth().testTag("rig_active_target_banner")
+        ) {
+            Row(
+                modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Icon(Icons.Rounded.AccessibilityNew, null, tint = StudioCyan, modifier = Modifier.size(16.dp))
+                Text(
+                    text = "Live Rig / IK Target: ${activeRiggedNode.name}",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = TextPrimary,
+                    maxLines = 1
+                )
+            }
+        }
+    }
+
+    val unriggedNode = if (isSelectedUnriggedMesh) node else null
+    if (unriggedNode != null) {
+        Button(
+            onClick = onAttachHumanoidRig,
+            modifier = Modifier.fillMaxWidth().testTag("rig_auto_rig_selected_mesh_button"),
+            colors = ButtonDefaults.buttonColors(containerColor = ElectricIndigo)
+        ) {
+            Text("Auto-Rig Selected Mesh (${unriggedNode.name})")
+        }
+    }
+
+    val characterCardNode = activeRiggedNode ?: node!!
+    val meshCardNode = unriggedNode ?: characterCardNode
+
+    // Phase C: Interactive 2D Silhouette Touch Bone Picker (mobile ergonomic posing)
+    if (activeRiggedNode != null) {
+        PhaseCTouchBonePickerCard(
+            node = activeRiggedNode,
+            selectedBoneId = selectedBoneId,
+            onSelectBoneFromPicker = onSelectBoneFromPicker
+        )
+    }
+
+    // Phase C: Modular Pro Auto-Rig (6-Pin Landmarks, Edit Reference, Match & Rebuild, Modular Limbs, 3-Bone Animal IK, Smart Bind & Facial Sub-Rig)
+    PhaseCModularProRigCard(
+        node = meshCardNode,
+        onApplyModularPreset = onApplyModularPreset,
+        onPlaceRigLandmarks = onPlaceRigLandmarks,
+        onToggleReferenceEdit = onToggleReferenceEdit,
+        onNudgeReferenceBone = onNudgeReferenceBone,
+        onMatchRebuildRig = onMatchRebuildRig,
+        onAddModularLimb = onAddModularLimb,
+        onSetThreeBoneIkInfluence = onSetThreeBoneIkInfluence,
+        onSolveThreeBoneIk = onSolveThreeBoneIk,
+        onSmartBindRig = onSmartBindRig,
+        onSmoothWeights = onSmoothWeights,
+        onToggleFacialRig = onToggleFacialRig
+    )
+
     // Phase 4D: Stylized Character Pro (Hair Builder, Outfit Fit & Weight Transfer, Spring Bones, Facial Expressions)
     Phase4DStylizedCharacterCard(
-        node = node,
+        node = characterCardNode,
         allNodes = allNodes,
         onCreateHairStrand = onCreateHairStrand,
         onFitAndTransferOutfit = onFitAndTransferOutfit,
@@ -1869,7 +1986,7 @@ private fun RiggingInspectorContent(
 
     // Phase 4C: 10-Style Locomotion Director, Walk-to-Target, Smart Interactions, Action Duel & Crowd Surround
     Phase4CActionDirectorCard(
-        node = node,
+        node = characterCardNode,
         allNodes = allNodes,
         onSetLocomotionStyle = onSetLocomotionStyle,
         onWalkToTarget = onWalkToTarget,
@@ -1880,7 +1997,7 @@ private fun RiggingInspectorContent(
 
     // Phase 4A: Offline Auto-Rig (6 Species + GVB + Dual Quaternion Skin)
     Phase4AutoRigCard(
-        node = node,
+        node = meshCardNode,
         onFitAutoRig = onFitAutoRig,
         onBindSkinGvb = onBindSkinGvb,
         onToggleDualQuaternion = onToggleDualQuaternion
@@ -1888,15 +2005,16 @@ private fun RiggingInspectorContent(
 
     // Phase 4A: Bone Socket Attachment (Prop -> Character Moving Bone)
     Phase4BoneSocketCard(
-        node = node,
+        node = meshCardNode,
         allNodes = allNodes,
         onAttachToBone = onAttachToBone,
         onDetachFromBone = onDetachFromBone
     )
 
-    val skel = node.skeleton
+    val skel = activeRiggedNode?.skeleton
     if (skel == null || skel.bones.isEmpty()) {
-        Text("No skeleton attached to \"${node.name}\" yet. Fit a species template above or add a quick rig below.", style = MaterialTheme.typography.bodySmall, color = TextSecondary)
+        val targetLabel = node?.name ?: "Scene"
+        Text("No skeleton attached to \"$targetLabel\" yet. Fit a species template above or add a quick rig below.", style = MaterialTheme.typography.bodySmall, color = TextSecondary)
         Button(
             onClick = onAttachHumanoidRig,
             modifier = Modifier.fillMaxWidth(),
@@ -1912,9 +2030,12 @@ private fun RiggingInspectorContent(
 
     // Scriptable IK Target, Limb Pinning / Foot-Lock, Smart In-Between & Rig Audit
     Phase5IkAndPinCard(
-        node = node,
+        node = activeRiggedNode,
         onSolveIkTarget = onSolveIkTarget,
+        onLiveSolveIkTarget = onLiveSolveIkTarget,
         onPinLimb = onPinLimb,
+        onClearLimbPin = onClearLimbPin,
+        onResetPose = onResetPose,
         onGenerateInbetween = onGenerateInbetween,
         onVerifyRig = onVerifyRig
     )

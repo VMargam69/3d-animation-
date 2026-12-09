@@ -21,6 +21,8 @@ import com.example.engine.model.CullMode
 import com.example.engine.model.EasingCurve
 import com.example.engine.model.FacialExpressionConfig
 import com.example.engine.model.FacialExpressionPreset
+import com.example.engine.model.FacialRigState
+import com.example.engine.model.RigLandmarkSet
 import com.example.engine.model.InterpolationType
 import com.example.engine.model.Keyframe
 import com.example.engine.model.KeyframeProperty
@@ -37,8 +39,11 @@ import com.example.engine.model.MaterialData
 import com.example.engine.model.MediaPlaneData
 import com.example.engine.model.MeshData
 import com.example.engine.model.NodeType
+import com.example.engine.model.BodyColliderCapsule
 import com.example.engine.model.PhysicsBodyData
 import com.example.engine.model.PhysicsBodyType
+import com.example.engine.model.PhysicsBoneChainConfig
+import com.example.engine.physics.ClothMaterialPreset
 import com.example.engine.physics.ClothPreset
 import com.example.engine.physics.ClothSimConfig
 import com.example.engine.model.PrimitiveKind
@@ -624,6 +629,17 @@ object SceneSerializer {
                 put("iterations", cl.iterations)
                 put("cols", cl.cols)
                 put("rows", cl.rows)
+                if (cl.attachedCharacterNodeId != null) put("attachedCharacterNodeId", cl.attachedCharacterNodeId)
+                put("materialPreset", cl.materialPreset.name)
+                put("pinTopRatio", safeDouble(cl.pinTopRatio, 0.25))
+                put("collisionThickness", safeDouble(cl.collisionThickness, 0.012))
+                put("layerIndex", cl.layerIndex)
+                put("selfCollision", cl.selfCollision)
+                put("tearThreshold", safeDouble(cl.tearThreshold, 0.0))
+                put("subSteps", cl.subSteps)
+                put("vbdIterations", cl.vbdIterations)
+                put("bakedStartFrame", cl.bakedStartFrame)
+                put("bakedEndFrame", cl.bakedEndFrame)
             })
         }
         node.landscapeConfig?.let { lc ->
@@ -735,6 +751,61 @@ object SceneSerializer {
                 put("weight", safeDouble(fe.weight, 1.0))
                 put("autoBlink", fe.autoBlink)
             })
+        }
+        put("bodyColliderPadding", safeDouble(node.bodyColliderPadding, 0.015))
+        if (node.bodyColliders.isNotEmpty()) {
+            put("bodyColliders", JSONArray().apply {
+                node.bodyColliders.forEach { cap ->
+                    put(JSONObject().apply {
+                        put("boneId", cap.boneId)
+                        put("localStart", vec3ToJson(cap.localStart))
+                        put("localEnd", vec3ToJson(cap.localEnd))
+                        put("radius", safeDouble(cap.radius, 0.08))
+                        put("padding", safeDouble(cap.padding, 0.015))
+                    })
+                }
+            })
+        }
+        if (node.physicsChains.isNotEmpty()) {
+            put("physicsChains", JSONArray().apply {
+                node.physicsChains.forEach { ch ->
+                    put(JSONObject().apply {
+                        put("chainName", ch.chainName)
+                        put("parentBoneId", ch.parentBoneId)
+                        put("boneIds", JSONArray().apply { ch.boneIds.forEach { put(it) } })
+                        put("swingLimitDeg", safeDouble(ch.swingLimitDeg, 45.0))
+                        put("twistLimitDeg", safeDouble(ch.twistLimitDeg, 25.0))
+                        put("rootMass", safeDouble(ch.rootMass, 3.0))
+                        put("tipMass", safeDouble(ch.tipMass, 1.0))
+                        put("damping", safeDouble(ch.damping, 0.35))
+                        put("returnStrength", safeDouble(ch.returnStrength, 0.45))
+                        put("gravityScale", safeDouble(ch.gravityScale, 1.0))
+                        put("enabled", ch.enabled)
+                    })
+                }
+            })
+        }
+        node.rigLandmarks?.let { lm ->
+            put("rigLandmarks", JSONObject().apply {
+                put("chin", vec3ToJson(lm.chin))
+                put("neck", vec3ToJson(lm.neck))
+                put("shoulder", vec3ToJson(lm.shoulder))
+                put("wrist", vec3ToJson(lm.wrist))
+                put("hip", vec3ToJson(lm.hip))
+                put("ankle", vec3ToJson(lm.ankle))
+                put("mirror", lm.mirror)
+                put("active", lm.active)
+            })
+        }
+        if (node.facialRig.enabled || node.facialRig.blinkValue > 0f) {
+            put("facialRig", JSONObject().apply {
+                put("enabled", node.facialRig.enabled)
+                put("blinkValue", safeDouble(node.facialRig.blinkValue, 0.0))
+            })
+        }
+        if (node.referenceEditMode) put("referenceEditMode", true)
+        if (node.threeBoneIkInfluence != 0.75f) {
+            put("threeBoneIkInfluence", safeDouble(node.threeBoneIkInfluence, 0.75))
         }
     }
 
@@ -911,7 +982,18 @@ object SceneSerializer {
                 damping = clothObj.optDouble("damping", 0.985).toFloat(),
                 iterations = clothObj.optInt("iterations", 4),
                 cols = clothObj.optInt("cols", 12),
-                rows = clothObj.optInt("rows", 10)
+                rows = clothObj.optInt("rows", 10),
+                attachedCharacterNodeId = optNullableString(clothObj, "attachedCharacterNodeId"),
+                materialPreset = ClothMaterialPreset.fromString(clothObj.optString("materialPreset", "COTTON")),
+                pinTopRatio = clothObj.optDouble("pinTopRatio", 0.25).toFloat().coerceIn(0f, 0.85f),
+                collisionThickness = clothObj.optDouble("collisionThickness", 0.012).toFloat().coerceIn(0.004f, 0.06f),
+                layerIndex = clothObj.optInt("layerIndex", 0).coerceIn(0, 2),
+                selfCollision = clothObj.optBoolean("selfCollision", true),
+                tearThreshold = clothObj.optDouble("tearThreshold", 0.0).toFloat().coerceIn(0f, 4.0f),
+                subSteps = clothObj.optInt("subSteps", 3).coerceIn(1, 6),
+                vbdIterations = clothObj.optInt("vbdIterations", 4).coerceIn(1, 8),
+                bakedStartFrame = clothObj.optInt("bakedStartFrame", -1),
+                bakedEndFrame = clothObj.optInt("bakedEndFrame", -1)
             )
         } else null
 
@@ -1029,6 +1111,55 @@ object SceneSerializer {
             )
         } else null
 
+        val bodyColliders = mutableListOf<BodyColliderCapsule>()
+        o.optJSONArray("bodyColliders")?.let { capArr ->
+            for (i in 0 until capArr.length()) {
+                val cObj = capArr.optJSONObject(i) ?: continue
+                val bId = cObj.optString("boneId", "").trim()
+                if (bId.isNotEmpty()) {
+                    bodyColliders += BodyColliderCapsule(
+                        boneId = bId,
+                        localStart = jsonToVec3(cObj.optJSONArray("localStart"), Vec3.ZERO),
+                        localEnd = jsonToVec3(cObj.optJSONArray("localEnd"), Vec3(0f, 0.3f, 0f)),
+                        radius = cObj.optDouble("radius", 0.08).toFloat().coerceIn(0.015f, 1.5f),
+                        padding = cObj.optDouble("padding", 0.015).toFloat().coerceIn(0.002f, 0.1f)
+                    )
+                }
+            }
+        }
+        val bodyColliderPadding = o.optDouble("bodyColliderPadding", 0.015).toFloat().coerceIn(0.005f, 0.05f)
+
+        val physicsChains = mutableListOf<PhysicsBoneChainConfig>()
+        o.optJSONArray("physicsChains")?.let { pcArr ->
+            for (i in 0 until pcArr.length()) {
+                val chObj = pcArr.optJSONObject(i) ?: continue
+                val cName = chObj.optString("chainName", "").trim()
+                val pBone = chObj.optString("parentBoneId", "").trim()
+                if (cName.isNotEmpty() && pBone.isNotEmpty()) {
+                    val bIds = mutableListOf<String>()
+                    chObj.optJSONArray("boneIds")?.let { arr ->
+                        for (k in 0 until arr.length()) {
+                            val id = arr.optString(k, "").trim()
+                            if (id.isNotEmpty()) bIds += id
+                        }
+                    }
+                    physicsChains += PhysicsBoneChainConfig(
+                        chainName = cName,
+                        parentBoneId = pBone,
+                        boneIds = bIds,
+                        swingLimitDeg = chObj.optDouble("swingLimitDeg", 45.0).toFloat().coerceIn(5f, 120f),
+                        twistLimitDeg = chObj.optDouble("twistLimitDeg", 25.0).toFloat().coerceIn(0f, 90f),
+                        rootMass = chObj.optDouble("rootMass", 3.0).toFloat().coerceIn(0.2f, 20f),
+                        tipMass = chObj.optDouble("tipMass", 1.0).toFloat().coerceIn(0.1f, 20f),
+                        damping = chObj.optDouble("damping", 0.35).toFloat().coerceIn(0.02f, 0.95f),
+                        returnStrength = chObj.optDouble("returnStrength", 0.45).toFloat().coerceIn(0f, 1f),
+                        gravityScale = chObj.optDouble("gravityScale", 1.0).toFloat().coerceIn(0f, 3f),
+                        enabled = chObj.optBoolean("enabled", true)
+                    )
+                }
+            }
+        }
+
         return SceneNode(
             id = o.optString("id"),
             parentId = optNullableString(o, "parentId"),
@@ -1073,7 +1204,30 @@ object SceneSerializer {
             waterShallowColor = o.optInt("waterShallowColor", 0xFF2FA4B8.toInt()),
             locomotionConfig = locomotionConfig,
             springBones = springBones,
-            facialExpression = facialExpression
+            facialExpression = facialExpression,
+            bodyColliders = bodyColliders,
+            bodyColliderPadding = bodyColliderPadding,
+            physicsChains = physicsChains,
+            rigLandmarks = o.optJSONObject("rigLandmarks")?.let { lmObj ->
+                RigLandmarkSet(
+                    chin = jsonToVec3(lmObj.optJSONArray("chin"), Vec3(0f, 1.50f, 0f)),
+                    neck = jsonToVec3(lmObj.optJSONArray("neck"), Vec3(0f, 1.42f, 0f)),
+                    shoulder = jsonToVec3(lmObj.optJSONArray("shoulder"), Vec3(-0.22f, 1.38f, 0f)),
+                    wrist = jsonToVec3(lmObj.optJSONArray("wrist"), Vec3(-0.62f, 0.96f, 0f)),
+                    hip = jsonToVec3(lmObj.optJSONArray("hip"), Vec3(0f, 0.90f, 0f)),
+                    ankle = jsonToVec3(lmObj.optJSONArray("ankle"), Vec3(-0.14f, 0.10f, 0f)),
+                    mirror = lmObj.optBoolean("mirror", true),
+                    active = lmObj.optBoolean("active", false)
+                )
+            },
+            facialRig = o.optJSONObject("facialRig")?.let { frObj ->
+                FacialRigState(
+                    enabled = frObj.optBoolean("enabled", false),
+                    blinkValue = frObj.optDouble("blinkValue", 0.0).toFloat().coerceIn(0f, 1f)
+                )
+            } ?: FacialRigState(),
+            referenceEditMode = o.optBoolean("referenceEditMode", false),
+            threeBoneIkInfluence = o.optDouble("threeBoneIkInfluence", 0.75).toFloat().coerceIn(0f, 1f)
         )
     }
 

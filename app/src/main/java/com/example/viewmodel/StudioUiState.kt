@@ -244,6 +244,7 @@ data class StudioUiState(
     val ikPoleAngle: Float = 0f,
     val footPinEnabled: Boolean = false,
     val showOnionSkin: Boolean = false,
+    val showBodyColliders: Boolean = false,
     val showSafeFrame: Boolean = false,
     val turntableMode: Boolean = false,
     val viewportFps: Int = 60,

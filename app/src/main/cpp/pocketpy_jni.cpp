@@ -3679,6 +3679,251 @@ static bool dpy_customize_vault_material(int /*argc*/, py_StackRef argv) {
     return true;
 }
 
+static bool dpy_build_body_colliders(int /*argc*/, py_StackRef argv) {
+    std::string characterName;
+    double padding = 0.015;
+    if (!readStringArg(py_arg(0), &characterName)) return false;
+    if (!readFloatArg(py_arg(1), &padding)) return false;
+
+    std::ostringstream oss;
+    oss << "{\"op\":\"build_body_colliders\",\"character_name\":" << jsonQuoted(characterName)
+        << ",\"padding\":" << jsonNum(padding) << "}";
+    if (!checkGuardsAndPush(activeCtx(), oss.str())) return false;
+    py_newnone(py_retval());
+    return true;
+}
+
+static bool dpy_attach_character_cloth(int /*argc*/, py_StackRef argv) {
+    std::string garmentName, characterName, preset;
+    double pinRatio = 0.25;
+    int64_t layerIndex = 0;
+    if (!readStringArg(py_arg(0), &garmentName)) return false;
+    if (!readStringArg(py_arg(1), &characterName)) return false;
+    if (!readStringArg(py_arg(2), &preset)) return false;
+    if (!readFloatArg(py_arg(3), &pinRatio)) return false;
+    if (!readIntArg(py_arg(4), &layerIndex)) return false;
+
+    std::ostringstream oss;
+    oss << "{\"op\":\"attach_character_cloth\",\"garment_name\":" << jsonQuoted(garmentName)
+        << ",\"character_name\":" << jsonQuoted(characterName)
+        << ",\"preset\":" << jsonQuoted(preset)
+        << ",\"pin_ratio\":" << jsonNum(pinRatio)
+        << ",\"layer_index\":" << layerIndex << "}";
+    if (!checkGuardsAndPush(activeCtx(), oss.str())) return false;
+    py_newnone(py_retval());
+    return true;
+}
+
+static bool dpy_set_cloth_material(int /*argc*/, py_StackRef argv) {
+    std::string garmentName, preset;
+    double thickness = 0.012, tearThreshold = 0.0;
+    bool selfCollision = true;
+    if (!readStringArg(py_arg(0), &garmentName)) return false;
+    if (!readStringArg(py_arg(1), &preset)) return false;
+    if (!readFloatArg(py_arg(2), &thickness)) return false;
+    if (!readBoolArg(py_arg(3), &selfCollision)) return false;
+    if (!readFloatArg(py_arg(4), &tearThreshold)) return false;
+
+    std::ostringstream oss;
+    oss << "{\"op\":\"set_cloth_material\",\"garment_name\":" << jsonQuoted(garmentName)
+        << ",\"preset\":" << jsonQuoted(preset)
+        << ",\"thickness\":" << jsonNum(thickness)
+        << ",\"self_collision\":" << (selfCollision ? "true" : "false")
+        << ",\"tear_threshold\":" << jsonNum(tearThreshold) << "}";
+    if (!checkGuardsAndPush(activeCtx(), oss.str())) return false;
+    py_newnone(py_retval());
+    return true;
+}
+
+static bool dpy_extrude_physics_chain(int /*argc*/, py_StackRef argv) {
+    std::string characterName, parentBone, chainName;
+    int64_t boneCount = 3;
+    bool mirror = true, stripParentWeights = true;
+    if (!readStringArg(py_arg(0), &characterName)) return false;
+    if (!readStringArg(py_arg(1), &parentBone)) return false;
+    if (!readStringArg(py_arg(2), &chainName)) return false;
+    if (!readIntArg(py_arg(3), &boneCount)) return false;
+    if (!readBoolArg(py_arg(4), &mirror)) return false;
+    if (!readBoolArg(py_arg(5), &stripParentWeights)) return false;
+
+    std::ostringstream oss;
+    oss << "{\"op\":\"extrude_physics_chain\",\"character_name\":" << jsonQuoted(characterName)
+        << ",\"parent_bone\":" << jsonQuoted(parentBone)
+        << ",\"chain_name\":" << jsonQuoted(chainName)
+        << ",\"bone_count\":" << boneCount
+        << ",\"mirror\":" << (mirror ? "true" : "false")
+        << ",\"strip_parent_weights\":" << (stripParentWeights ? "true" : "false") << "}";
+    if (!checkGuardsAndPush(activeCtx(), oss.str())) return false;
+    py_newnone(py_retval());
+    return true;
+}
+
+static bool dpy_tune_physics_chain(int /*argc*/, py_StackRef argv) {
+    std::string characterName, chainName;
+    double swingLimitDeg = 45.0, twistLimitDeg = 25.0;
+    double rootMass = 3.0, tipMass = 1.0, damping = 0.35, returnStrength = 0.45;
+    if (!readStringArg(py_arg(0), &characterName)) return false;
+    if (!readStringArg(py_arg(1), &chainName)) return false;
+    if (!readFloatArg(py_arg(2), &swingLimitDeg)) return false;
+    if (!readFloatArg(py_arg(3), &twistLimitDeg)) return false;
+    if (!readFloatArg(py_arg(4), &rootMass)) return false;
+    if (!readFloatArg(py_arg(5), &tipMass)) return false;
+    if (!readFloatArg(py_arg(6), &damping)) return false;
+    if (!readFloatArg(py_arg(7), &returnStrength)) return false;
+
+    std::ostringstream oss;
+    oss << "{\"op\":\"tune_physics_chain\",\"character_name\":" << jsonQuoted(characterName)
+        << ",\"chain_name\":" << jsonQuoted(chainName)
+        << ",\"swing_limit_deg\":" << jsonNum(swingLimitDeg)
+        << ",\"twist_limit_deg\":" << jsonNum(twistLimitDeg)
+        << ",\"root_mass\":" << jsonNum(rootMass)
+        << ",\"tip_mass\":" << jsonNum(tipMass)
+        << ",\"damping\":" << jsonNum(damping)
+        << ",\"return_strength\":" << jsonNum(returnStrength) << "}";
+    if (!checkGuardsAndPush(activeCtx(), oss.str())) return false;
+    py_newnone(py_retval());
+    return true;
+}
+
+static bool dpy_bake_character_physics(int /*argc*/, py_StackRef argv) {
+    std::string characterName;
+    int64_t startFrame = 0, endFrame = 60;
+    if (!readStringArg(py_arg(0), &characterName)) return false;
+    if (!readIntArg(py_arg(1), &startFrame)) return false;
+    if (!readIntArg(py_arg(2), &endFrame)) return false;
+
+    std::ostringstream oss;
+    oss << "{\"op\":\"bake_character_physics\",\"character_name\":" << jsonQuoted(characterName)
+        << ",\"start_frame\":" << startFrame
+        << ",\"end_frame\":" << endFrame << "}";
+    if (!checkGuardsAndPush(activeCtx(), oss.str())) return false;
+    py_newnone(py_retval());
+    return true;
+}
+
+static bool dpy_place_rig_landmarks(int /*argc*/, py_StackRef argv) {
+    std::string characterName, shoulderXyz, wristXyz;
+    double chinY = 0.0, neckY = 0.0, hipY = 0.0, ankleY = 0.0;
+    bool mirror = true;
+    if (!readStringArg(py_arg(0), &characterName)) return false;
+    if (!readFloatArg(py_arg(1), &chinY)) return false;
+    if (!readFloatArg(py_arg(2), &neckY)) return false;
+    if (!readStringArg(py_arg(3), &shoulderXyz)) return false;
+    if (!readStringArg(py_arg(4), &wristXyz)) return false;
+    if (!readFloatArg(py_arg(5), &hipY)) return false;
+    if (!readFloatArg(py_arg(6), &ankleY)) return false;
+    if (!readBoolArg(py_arg(7), &mirror)) return false;
+
+    std::ostringstream oss;
+    oss << "{\"op\":\"place_rig_landmarks\",\"character_name\":" << jsonQuoted(characterName)
+        << ",\"chin_y\":" << jsonNum(chinY)
+        << ",\"neck_y\":" << jsonNum(neckY)
+        << ",\"shoulder_xyz\":" << jsonQuoted(shoulderXyz)
+        << ",\"wrist_xyz\":" << jsonQuoted(wristXyz)
+        << ",\"hip_y\":" << jsonNum(hipY)
+        << ",\"ankle_y\":" << jsonNum(ankleY)
+        << ",\"mirror\":" << (mirror ? "true" : "false") << "}";
+    if (!checkGuardsAndPush(activeCtx(), oss.str())) return false;
+    py_newnone(py_retval());
+    return true;
+}
+
+static bool dpy_add_rig_limb(int /*argc*/, py_StackRef argv) {
+    std::string characterName, limbType, parentBone;
+    int64_t boneCount = 3;
+    bool mirror = true;
+    if (!readStringArg(py_arg(0), &characterName)) return false;
+    if (!readStringArg(py_arg(1), &limbType)) return false;
+    if (!readStringArg(py_arg(2), &parentBone)) return false;
+    if (!readIntArg(py_arg(3), &boneCount)) return false;
+    if (!readBoolArg(py_arg(4), &mirror)) return false;
+
+    std::ostringstream oss;
+    oss << "{\"op\":\"add_rig_limb\",\"character_name\":" << jsonQuoted(characterName)
+        << ",\"limb_type\":" << jsonQuoted(limbType)
+        << ",\"parent_bone\":" << jsonQuoted(parentBone)
+        << ",\"bone_count\":" << boneCount
+        << ",\"mirror\":" << (mirror ? "true" : "false") << "}";
+    if (!checkGuardsAndPush(activeCtx(), oss.str())) return false;
+    py_newnone(py_retval());
+    return true;
+}
+
+static bool dpy_match_rebuild_rig(int /*argc*/, py_StackRef argv) {
+    std::string characterName;
+    bool keepAnimation = true;
+    if (!readStringArg(py_arg(0), &characterName)) return false;
+    if (!readBoolArg(py_arg(1), &keepAnimation)) return false;
+
+    std::ostringstream oss;
+    oss << "{\"op\":\"match_rebuild_rig\",\"character_name\":" << jsonQuoted(characterName)
+        << ",\"keep_animation\":" << (keepAnimation ? "true" : "false") << "}";
+    if (!checkGuardsAndPush(activeCtx(), oss.str())) return false;
+    py_newnone(py_retval());
+    return true;
+}
+
+static bool dpy_solve_3bone_ik(int /*argc*/, py_StackRef argv) {
+    std::string characterName, limbName;
+    double x = 0.0, y = 0.0, z = 0.0, influence = 0.75;
+    int64_t frame = -1;
+    if (!readStringArg(py_arg(0), &characterName)) return false;
+    if (!readStringArg(py_arg(1), &limbName)) return false;
+    if (!readFloatArg(py_arg(2), &x)) return false;
+    if (!readFloatArg(py_arg(3), &y)) return false;
+    if (!readFloatArg(py_arg(4), &z)) return false;
+    if (!readFloatArg(py_arg(5), &influence)) return false;
+    if (!readIntArg(py_arg(6), &frame)) return false;
+
+    std::ostringstream oss;
+    oss << "{\"op\":\"solve_3bone_ik\",\"character_name\":" << jsonQuoted(characterName)
+        << ",\"limb_name\":" << jsonQuoted(limbName)
+        << ",\"x\":" << jsonNum(x)
+        << ",\"y\":" << jsonNum(y)
+        << ",\"z\":" << jsonNum(z)
+        << ",\"influence\":" << jsonNum(influence)
+        << ",\"frame\":" << frame << "}";
+    if (!checkGuardsAndPush(activeCtx(), oss.str())) return false;
+    py_newnone(py_retval());
+    return true;
+}
+
+static bool dpy_smart_bind_rig(int /*argc*/, py_StackRef argv) {
+    std::string characterName;
+    bool splitParts = true, lockEyeballs = true;
+    int64_t smoothPasses = 2;
+    if (!readStringArg(py_arg(0), &characterName)) return false;
+    if (!readBoolArg(py_arg(1), &splitParts)) return false;
+    if (!readBoolArg(py_arg(2), &lockEyeballs)) return false;
+    if (!readIntArg(py_arg(3), &smoothPasses)) return false;
+
+    std::ostringstream oss;
+    oss << "{\"op\":\"smart_bind_rig\",\"character_name\":" << jsonQuoted(characterName)
+        << ",\"split_parts\":" << (splitParts ? "true" : "false")
+        << ",\"lock_eyeballs\":" << (lockEyeballs ? "true" : "false")
+        << ",\"smooth_passes\":" << smoothPasses << "}";
+    if (!checkGuardsAndPush(activeCtx(), oss.str())) return false;
+    py_newnone(py_retval());
+    return true;
+}
+
+static bool dpy_toggle_facial_rig(int /*argc*/, py_StackRef argv) {
+    std::string characterName;
+    bool enabled = true;
+    double blinkValue = 0.0;
+    if (!readStringArg(py_arg(0), &characterName)) return false;
+    if (!readBoolArg(py_arg(1), &enabled)) return false;
+    if (!readFloatArg(py_arg(2), &blinkValue)) return false;
+
+    std::ostringstream oss;
+    oss << "{\"op\":\"toggle_facial_rig\",\"character_name\":" << jsonQuoted(characterName)
+        << ",\"enabled\":" << (enabled ? "true" : "false")
+        << ",\"blink_value\":" << jsonNum(blinkValue) << "}";
+    if (!checkGuardsAndPush(activeCtx(), oss.str())) return false;
+    py_newnone(py_retval());
+    return true;
+}
+
 static int levenshteinDist(const std::string& a, const std::string& b) {
     const size_t n = a.size();
     const size_t m = b.size();
@@ -4013,6 +4258,22 @@ void hardenSandboxAndRegisterDpy() {
     py_bind(dpy, "apply_vault_material(object_name='', material_id='crimson_woven_cotton', scale=1.0, wear=0.0, tint_hex='')", dpy_apply_vault_material);
     py_bind(dpy, "customize_vault_material(object_name='', roughness=-1.0, metallic=-1.0, bump=-1.0, clearcoat=-1.0, sss=-1.0)", dpy_customize_vault_material);
 
+    // Phase B: VBD+DAT Character Cloth, Body Colliders & Helper Bone Chains (6 new; 182 -> 188)
+    py_bind(dpy, "build_body_colliders(character_name='', padding=0.015)", dpy_build_body_colliders);
+    py_bind(dpy, "attach_character_cloth(garment_name='', character_name='', preset='COTTON', pin_ratio=0.25, layer_index=0)", dpy_attach_character_cloth);
+    py_bind(dpy, "set_cloth_material(garment_name='', preset='SILK', thickness=0.012, self_collision=True, tear_threshold=0.0)", dpy_set_cloth_material);
+    py_bind(dpy, "extrude_physics_chain(character_name='', parent_bone='Head', chain_name='HairRibbon', bone_count=3, mirror=True, strip_parent_weights=True)", dpy_extrude_physics_chain);
+    py_bind(dpy, "tune_physics_chain(character_name='', chain_name='', swing_limit_deg=45.0, twist_limit_deg=25.0, root_mass=3.0, tip_mass=1.0, damping=0.35, return_strength=0.45)", dpy_tune_physics_chain);
+    py_bind(dpy, "bake_character_physics(character_name='', start_frame=0, end_frame=60)", dpy_bake_character_physics);
+
+    // Phase C: Modular Pro Auto-Rig, 6-Pin Smart Landmarks, 3-Bone Animal IK & Split-Part Smart Bind (6 new; 188 -> 194)
+    py_bind(dpy, "place_rig_landmarks(character_name='', chin_y=0.0, neck_y=0.0, shoulder_xyz='', wrist_xyz='', hip_y=0.0, ankle_y=0.0, mirror=True)", dpy_place_rig_landmarks);
+    py_bind(dpy, "add_rig_limb(character_name='', limb_type='ARM', parent_bone='Spine', bone_count=3, mirror=True)", dpy_add_rig_limb);
+    py_bind(dpy, "match_rebuild_rig(character_name='', keep_animation=True)", dpy_match_rebuild_rig);
+    py_bind(dpy, "solve_3bone_ik(character_name='', limb_name='L_HIND_LEG', x=0.0, y=0.0, z=0.0, influence=0.75, frame=-1)", dpy_solve_3bone_ik);
+    py_bind(dpy, "smart_bind_rig(character_name='', split_parts=True, lock_eyeballs=True, smooth_passes=2)", dpy_smart_bind_rig);
+    py_bind(dpy, "toggle_facial_rig(character_name='', enabled=True, blink_value=0.0)", dpy_toggle_facial_rig);
+
     // Attach Pythonic _DpyHandle, dpy.get(name), and dpy.active() helpers inside `dpy`
     if (!py_exec(kDpyPythonHelpers, "<dpy_helpers>", EXEC_MODE, dpy)) {
         py_clearexc(nullptr);
@@ -4115,6 +4376,10 @@ std::string executeDraftRigPythonUtf8(
                             "create_hair_strand", "add_spring_bone", "set_facial_expression", "set_color_grading",
                             "set_procedural_hdri", "set_procedural_pbr", "set_advanced_skin_mat", "auto_fit_asset", "apply_studio_lookdev",
                             "list_vault_materials", "apply_vault_material", "customize_vault_material",
+                            "build_body_colliders", "attach_character_cloth", "set_cloth_material",
+                            "extrude_physics_chain", "tune_physics_chain", "bake_character_physics",
+                            "place_rig_landmarks", "add_rig_limb", "match_rebuild_rig",
+                            "solve_3bone_ik", "smart_bind_rig", "toggle_facial_rig",
                             "add_water_lake", "add_landscape", "set_weather_preset", "clear_scene"
                         };
                         std::string best = "add_primitive";

@@ -772,3 +772,470 @@ Java_com_example_engine_model_NativeMathBridge_nativeApplyRigQualityGate(
     env->SetFloatArrayRegion(jointTailsArr, 0, boneCount * 3, tails.data());
 }
 
+namespace {
+
+struct Dsu {
+    std::vector<int> parent;
+    std::vector<uint8_t> rank;
+    explicit Dsu(int n) : parent(static_cast<size_t>(n)), rank(static_cast<size_t>(n), 0) {
+        for (int i = 0; i < n; ++i) parent[static_cast<size_t>(i)] = i;
+    }
+    int find(int x) {
+        while (parent[static_cast<size_t>(x)] != x) {
+            parent[static_cast<size_t>(x)] = parent[static_cast<size_t>(parent[static_cast<size_t>(x)])];
+            x = parent[static_cast<size_t>(x)];
+        }
+        return x;
+    }
+    void unite(int a, int b) {
+        int ra = find(a);
+        int rb = find(b);
+        if (ra == rb) return;
+        if (rank[static_cast<size_t>(ra)] < rank[static_cast<size_t>(rb)]) std::swap(ra, rb);
+        parent[static_cast<size_t>(rb)] = ra;
+        if (rank[static_cast<size_t>(ra)] == rank[static_cast<size_t>(rb)]) {
+            rank[static_cast<size_t>(ra)]++;
+        }
+    }
+};
+
+struct IslandStats {
+    int root = -1;
+    int vertCount = 0;
+    Vec3f minB = {1e30f, 1e30f, 1e30f};
+    Vec3f maxB = {-1e30f, -1e30f, -1e30f};
+    Vec3f sum = {0.0f, 0.0f, 0.0f};
+    int lockedEyeBone = -1;
+    int primaryBone = -1;
+};
+
+void runLaplacianSmoothOnTop4(
+    const std::vector<int32_t>& indices,
+    int vertexCount,
+    int boneCount,
+    int smoothPasses,
+    const std::vector<uint8_t>& lockedMask,
+    std::vector<Top4>& vertTop4
+) {
+    const int triCount = static_cast<int>(indices.size()) / 3;
+    if (triCount <= 0 || smoothPasses <= 0 || vertexCount <= 0 || boneCount <= 0) return;
+
+    std::vector<std::vector<int>> adj(static_cast<size_t>(vertexCount));
+    for (int t = 0; t < triCount; ++t) {
+        const int i0 = indices[static_cast<size_t>(t) * 3];
+        const int i1 = indices[static_cast<size_t>(t) * 3 + 1];
+        const int i2 = indices[static_cast<size_t>(t) * 3 + 2];
+        if (i0 < 0 || i0 >= vertexCount || i1 < 0 || i1 >= vertexCount || i2 < 0 || i2 >= vertexCount) continue;
+        adj[static_cast<size_t>(i0)].push_back(i1);
+        adj[static_cast<size_t>(i0)].push_back(i2);
+        adj[static_cast<size_t>(i1)].push_back(i0);
+        adj[static_cast<size_t>(i1)].push_back(i2);
+        adj[static_cast<size_t>(i2)].push_back(i0);
+        adj[static_cast<size_t>(i2)].push_back(i1);
+    }
+    for (int i = 0; i < vertexCount; ++i) {
+        auto& nb = adj[static_cast<size_t>(i)];
+        if (nb.size() > 1) {
+            std::sort(nb.begin(), nb.end());
+            nb.erase(std::unique(nb.begin(), nb.end()), nb.end());
+        }
+    }
+
+    const int maxBoneIdx = boneCount - 1;
+    const int clampedPasses = std::clamp(smoothPasses, 1, 6);
+    std::vector<Top4> nextTop4(static_cast<size_t>(vertexCount));
+    std::vector<float> boneAccum(static_cast<size_t>(boneCount), 0.0f);
+    constexpr float kSmoothAlpha = 0.45f;
+
+    for (int pass = 0; pass < clampedPasses; ++pass) {
+        for (int i = 0; i < vertexCount; ++i) {
+            if (!lockedMask.empty() && lockedMask[static_cast<size_t>(i)] != 0) {
+                nextTop4[static_cast<size_t>(i)] = vertTop4[static_cast<size_t>(i)];
+                continue;
+            }
+            const auto& nb = adj[static_cast<size_t>(i)];
+            if (nb.empty()) {
+                nextTop4[static_cast<size_t>(i)] = vertTop4[static_cast<size_t>(i)];
+                continue;
+            }
+            std::fill(boneAccum.begin(), boneAccum.end(), 0.0f);
+            const float selfW = 1.0f - kSmoothAlpha;
+            for (int k = 0; k < 4; ++k) {
+                const float w = vertTop4[static_cast<size_t>(i)].w[k];
+                const int b = vertTop4[static_cast<size_t>(i)].idx[k];
+                if (w > 0.0f && b >= 0 && b < boneCount) {
+                    boneAccum[static_cast<size_t>(b)] += w * selfW;
+                }
+            }
+            const float nbFactor = kSmoothAlpha / static_cast<float>(nb.size());
+            for (int nIdx : nb) {
+                const Top4& nt = vertTop4[static_cast<size_t>(nIdx)];
+                for (int k = 0; k < 4; ++k) {
+                    const float w = nt.w[k];
+                    const int b = nt.idx[k];
+                    if (w > 0.0f && b >= 0 && b < boneCount) {
+                        boneAccum[static_cast<size_t>(b)] += w * nbFactor;
+                    }
+                }
+            }
+            Top4 merged = {{0, 0, 0, 0}, {0.0f, 0.0f, 0.0f, 0.0f}};
+            for (int b = 0; b < boneCount; ++b) {
+                if (boneAccum[static_cast<size_t>(b)] > 1e-6f) {
+                    insertTop4(merged, b, boneAccum[static_cast<size_t>(b)]);
+                }
+            }
+            normalizeTop4(merged, maxBoneIdx);
+            nextTop4[static_cast<size_t>(i)] = merged;
+        }
+        vertTop4.swap(nextTop4);
+    }
+}
+
+} // namespace
+
+/**
+ * Clean-room C++17 Split-Part Smart Skin Binding + Auto Eyeball Lock + Configurable Laplacian Weight Smooth:
+ * 1. Runs Union-Find connected-component island detection across the triangle graph.
+ * 2. Detects compact spherical eyeball islands near `eyeBoneIndices` and assigns 1.0 rigid weight.
+ * 3. Runs base GVB weights for the primary body and isolated island-scoped weights for disconnected
+ *    accessories/teeth/boots/armor plates when `splitParts == true` (zero cross-limb weight leakage).
+ * 4. Runs `smoothPasses` passes of mesh-topology Laplacian smoothing strictly on unlocked vertices,
+ *    clamping to Top-4 influences and normalizing strictly to sum = 1.0.
+ */
+extern "C" JNIEXPORT void JNICALL
+Java_com_example_engine_model_NativeMathBridge_nativeComputeSmartSkinWeights(
+    JNIEnv* env,
+    jclass clazz,
+    jfloatArray verticesArr,
+    jintArray indicesArr,
+    jfloatArray boneHeadsArr,
+    jfloatArray boneTailsArr,
+    jint voxelResParam,
+    jboolean splitPartsParam,
+    jintArray eyeBoneIndicesArr,
+    jint smoothPassesParam,
+    jintArray outJointIndicesArr,
+    jfloatArray outJointWeightsArr
+) {
+    if (!verticesArr || !boneHeadsArr || !boneTailsArr || !outJointIndicesArr || !outJointWeightsArr) {
+        return;
+    }
+
+    const int vLen = static_cast<int>(env->GetArrayLength(verticesArr));
+    const int iLen = (indicesArr != nullptr) ? static_cast<int>(env->GetArrayLength(indicesArr)) : 0;
+    const int bhLen = static_cast<int>(env->GetArrayLength(boneHeadsArr));
+    const int btLen = static_cast<int>(env->GetArrayLength(boneTailsArr));
+    const int outIdxLen = static_cast<int>(env->GetArrayLength(outJointIndicesArr));
+    const int outWgtLen = static_cast<int>(env->GetArrayLength(outJointWeightsArr));
+
+    const int vertexCount = std::min({vLen / 3, outIdxLen / 4, outWgtLen / 4});
+    const int boneCount = std::min({bhLen / 3, btLen / 3, 32});
+    if (vertexCount <= 0 || boneCount <= 0) return;
+
+    // Step 1: Compute base GVB weights first (proven geodesic body binding)
+    Java_com_example_engine_model_NativeMathBridge_nativeComputeGeodesicVoxelWeights(
+        env, clazz, verticesArr, indicesArr, boneHeadsArr, boneTailsArr,
+        voxelResParam, outJointIndicesArr, outJointWeightsArr
+    );
+
+    std::vector<float> verts(static_cast<size_t>(vertexCount) * 3);
+    env->GetFloatArrayRegion(verticesArr, 0, vertexCount * 3, verts.data());
+
+    std::vector<int32_t> indices;
+    if (iLen >= 3 && indicesArr != nullptr) {
+        indices.resize(static_cast<size_t>(iLen));
+        env->GetIntArrayRegion(indicesArr, 0, iLen, indices.data());
+    }
+
+    std::vector<Vec3f> bHeads(static_cast<size_t>(boneCount));
+    std::vector<Vec3f> bTails(static_cast<size_t>(boneCount));
+    {
+        std::vector<float> tmpH(static_cast<size_t>(boneCount) * 3);
+        std::vector<float> tmpT(static_cast<size_t>(boneCount) * 3);
+        env->GetFloatArrayRegion(boneHeadsArr, 0, boneCount * 3, tmpH.data());
+        env->GetFloatArrayRegion(boneTailsArr, 0, boneCount * 3, tmpT.data());
+        for (int b = 0; b < boneCount; ++b) {
+            bHeads[static_cast<size_t>(b)] = {tmpH[static_cast<size_t>(b) * 3], tmpH[static_cast<size_t>(b) * 3 + 1], tmpH[static_cast<size_t>(b) * 3 + 2]};
+            bTails[static_cast<size_t>(b)] = {tmpT[static_cast<size_t>(b) * 3], tmpT[static_cast<size_t>(b) * 3 + 1], tmpT[static_cast<size_t>(b) * 3 + 2]};
+        }
+    }
+
+    std::vector<int> eyeBones;
+    if (eyeBoneIndicesArr != nullptr) {
+        const int eLen = static_cast<int>(env->GetArrayLength(eyeBoneIndicesArr));
+        if (eLen > 0) {
+            std::vector<jint> rawEyes(static_cast<size_t>(eLen));
+            env->GetIntArrayRegion(eyeBoneIndicesArr, 0, eLen, rawEyes.data());
+            for (jint eb : rawEyes) {
+                if (eb >= 0 && eb < boneCount) eyeBones.push_back(static_cast<int>(eb));
+            }
+        }
+    }
+
+    std::vector<jint> rawIdx(static_cast<size_t>(vertexCount) * 4);
+    std::vector<float> rawWgt(static_cast<size_t>(vertexCount) * 4);
+    env->GetIntArrayRegion(outJointIndicesArr, 0, vertexCount * 4, rawIdx.data());
+    env->GetFloatArrayRegion(outJointWeightsArr, 0, vertexCount * 4, rawWgt.data());
+
+    std::vector<Top4> vertTop4(static_cast<size_t>(vertexCount));
+    for (int i = 0; i < vertexCount; ++i) {
+        const size_t base = static_cast<size_t>(i) * 4;
+        for (int k = 0; k < 4; ++k) {
+            vertTop4[static_cast<size_t>(i)].idx[k] = static_cast<int>(rawIdx[base + k]);
+            vertTop4[static_cast<size_t>(i)].w[k] = rawWgt[base + k];
+        }
+    }
+
+    // Compute overall mesh AABB
+    Vec3f meshMin = {1e30f, 1e30f, 1e30f};
+    Vec3f meshMax = {-1e30f, -1e30f, -1e30f};
+    for (int i = 0; i < vertexCount; ++i) {
+        const float x = verts[static_cast<size_t>(i) * 3];
+        const float y = verts[static_cast<size_t>(i) * 3 + 1];
+        const float z = verts[static_cast<size_t>(i) * 3 + 2];
+        if (!std::isfinite(x) || !std::isfinite(y) || !std::isfinite(z)) continue;
+        meshMin.x = std::min(meshMin.x, x); meshMax.x = std::max(meshMax.x, x);
+        meshMin.y = std::min(meshMin.y, y); meshMax.y = std::max(meshMax.y, y);
+        meshMin.z = std::min(meshMin.z, z); meshMax.z = std::max(meshMax.z, z);
+    }
+    const float meshExtent = std::max({meshMax.x - meshMin.x, meshMax.y - meshMin.y, meshMax.z - meshMin.z, 0.1f});
+
+    // Step 2: Union-Find connected-component island detection on triangle graph
+    Dsu dsu(vertexCount);
+    const int triCount = static_cast<int>(indices.size()) / 3;
+    for (int t = 0; t < triCount; ++t) {
+        const int i0 = indices[static_cast<size_t>(t) * 3];
+        const int i1 = indices[static_cast<size_t>(t) * 3 + 1];
+        const int i2 = indices[static_cast<size_t>(t) * 3 + 2];
+        if (i0 < 0 || i0 >= vertexCount || i1 < 0 || i1 >= vertexCount || i2 < 0 || i2 >= vertexCount) continue;
+        dsu.unite(i0, i1);
+        dsu.unite(i1, i2);
+    }
+
+    std::vector<int> rootToIsland(static_cast<size_t>(vertexCount), -1);
+    std::vector<IslandStats> islands;
+    for (int i = 0; i < vertexCount; ++i) {
+        const int r = dsu.find(i);
+        int isl = rootToIsland[static_cast<size_t>(r)];
+        if (isl < 0) {
+            isl = static_cast<int>(islands.size());
+            rootToIsland[static_cast<size_t>(r)] = isl;
+            IslandStats st;
+            st.root = r;
+            islands.push_back(st);
+        }
+        auto& st = islands[static_cast<size_t>(isl)];
+        const float x = verts[static_cast<size_t>(i) * 3];
+        const float y = verts[static_cast<size_t>(i) * 3 + 1];
+        const float z = verts[static_cast<size_t>(i) * 3 + 2];
+        if (std::isfinite(x) && std::isfinite(y) && std::isfinite(z)) {
+            st.minB.x = std::min(st.minB.x, x); st.maxB.x = std::max(st.maxB.x, x);
+            st.minB.y = std::min(st.minB.y, y); st.maxB.y = std::max(st.maxB.y, y);
+            st.minB.z = std::min(st.minB.z, z); st.maxB.z = std::max(st.maxB.z, z);
+            st.sum.x += x; st.sum.y += y; st.sum.z += z;
+        }
+        st.vertCount++;
+    }
+
+    int largestIslandIdx = 0;
+    int largestVertCount = 0;
+    for (size_t idx = 0; idx < islands.size(); ++idx) {
+        if (islands[idx].vertCount > largestVertCount) {
+            largestVertCount = islands[idx].vertCount;
+            largestIslandIdx = static_cast<int>(idx);
+        }
+    }
+
+    std::vector<uint8_t> lockedMask(static_cast<size_t>(vertexCount), 0);
+    const int maxBoneIdx = boneCount - 1;
+
+    // Step 3: Auto Eyeball Lock (rigid 1.0 weight to closest Eye_L / Eye_R bone for compact spherical islands)
+    if (!eyeBones.empty() && islands.size() > 1) {
+        for (size_t idx = 0; idx < islands.size(); ++idx) {
+            if (static_cast<int>(idx) == largestIslandIdx) continue;
+            auto& st = islands[idx];
+            if (st.vertCount < 4 || st.vertCount > static_cast<int>(vertexCount * 0.35f)) continue;
+            const Vec3f centroid = st.sum * (1.0f / static_cast<float>(st.vertCount));
+            const float dx = std::max(1e-4f, st.maxB.x - st.minB.x);
+            const float dy = std::max(1e-4f, st.maxB.y - st.minB.y);
+            const float dz = std::max(1e-4f, st.maxB.z - st.minB.z);
+            const float maxAxis = std::max({dx, dy, dz});
+            const float minAxis = std::min({dx, dy, dz});
+            const float sphericity = minAxis / maxAxis;
+            if (sphericity < 0.42f || maxAxis > meshExtent * 0.28f) continue;
+
+            int bestEyeBone = -1;
+            float bestDist = 1e30f;
+            for (int eb : eyeBones) {
+                const float d = std::sqrt(pointToSegmentDistSq(centroid, bHeads[static_cast<size_t>(eb)], bTails[static_cast<size_t>(eb)]));
+                if (d < bestDist) {
+                    bestDist = d;
+                    bestEyeBone = eb;
+                }
+            }
+            const float eyeThreshold = std::max(maxAxis * 3.0f, meshExtent * 0.14f);
+            if (bestEyeBone >= 0 && bestDist <= eyeThreshold) {
+                st.lockedEyeBone = bestEyeBone;
+            }
+        }
+    }
+
+    // Step 4: Split-Part Smart Binding for disconnected secondary islands (teeth, boots, armor, props)
+    const bool doSplitParts = (splitPartsParam == JNI_TRUE) && islands.size() > 1;
+    if (doSplitParts) {
+        for (size_t idx = 0; idx < islands.size(); ++idx) {
+            if (static_cast<int>(idx) == largestIslandIdx) continue;
+            auto& st = islands[idx];
+            if (st.lockedEyeBone >= 0 || st.vertCount <= 0) continue;
+            const Vec3f centroid = st.sum * (1.0f / static_cast<float>(st.vertCount));
+            int bestBone = 0;
+            float bestD2 = 1e30f;
+            for (int b = 0; b < boneCount; ++b) {
+                const float d2 = pointToSegmentDistSq(centroid, bHeads[static_cast<size_t>(b)], bTails[static_cast<size_t>(b)]);
+                if (d2 < bestD2) {
+                    bestD2 = d2;
+                    bestBone = b;
+                }
+            }
+            st.primaryBone = bestBone;
+        }
+    }
+
+    const float islandEps = meshExtent * 0.02f;
+    for (int i = 0; i < vertexCount; ++i) {
+        const int islIdx = rootToIsland[static_cast<size_t>(dsu.find(i))];
+        if (islIdx < 0) continue;
+        const auto& st = islands[static_cast<size_t>(islIdx)];
+        if (st.lockedEyeBone >= 0) {
+            vertTop4[static_cast<size_t>(i)] = {{st.lockedEyeBone, 0, 0, 0}, {1.0f, 0.0f, 0.0f, 0.0f}};
+            lockedMask[static_cast<size_t>(i)] = 1;
+        } else if (doSplitParts && islIdx != largestIslandIdx && st.primaryBone >= 0) {
+            const float islandDiag = std::sqrt(distSq3(st.minB, st.maxB));
+            if (islandDiag <= meshExtent * 0.22f) {
+                // Compact rigid accessory / tooth / plate: bind cleanly to its nearest bone
+                vertTop4[static_cast<size_t>(i)] = {{st.primaryBone, 0, 0, 0}, {1.0f, 0.0f, 0.0f, 0.0f}};
+                lockedMask[static_cast<size_t>(i)] = 1;
+            } else {
+                // Larger disconnected garment/limb piece: bind only to bones inside its expanded AABB
+                const Vec3f vp = {verts[static_cast<size_t>(i) * 3], verts[static_cast<size_t>(i) * 3 + 1], verts[static_cast<size_t>(i) * 3 + 2]};
+                const float pad = islandDiag * 0.35f;
+                Top4 localT = {{0, 0, 0, 0}, {0.0f, 0.0f, 0.0f, 0.0f}};
+                for (int b = 0; b < boneCount; ++b) {
+                    const Vec3f mid = (bHeads[static_cast<size_t>(b)] + bTails[static_cast<size_t>(b)]) * 0.5f;
+                    if (mid.x < st.minB.x - pad || mid.x > st.maxB.x + pad ||
+                        mid.y < st.minB.y - pad || mid.y > st.maxB.y + pad ||
+                        mid.z < st.minB.z - pad || mid.z > st.maxB.z + pad) {
+                        continue;
+                    }
+                    const float d = std::sqrt(pointToSegmentDistSq(vp, bHeads[static_cast<size_t>(b)], bTails[static_cast<size_t>(b)]));
+                    const float denom = std::pow(d + islandEps, 3.0f) + 1e-6f;
+                    insertTop4(localT, b, 1.0f / denom);
+                }
+                const float sum = localT.w[0] + localT.w[1] + localT.w[2] + localT.w[3];
+                if (sum <= 1e-8f) {
+                    localT = {{st.primaryBone, 0, 0, 0}, {1.0f, 0.0f, 0.0f, 0.0f}};
+                } else {
+                    normalizeTop4(localT, maxBoneIdx);
+                }
+                vertTop4[static_cast<size_t>(i)] = localT;
+            }
+        }
+    }
+
+    // Step 5: Configurable Laplacian Weight Smoothing on unlocked vertices
+    const int extraSmooth = std::clamp(static_cast<int>(smoothPassesParam), 0, 4);
+    if (extraSmooth > 0) {
+        runLaplacianSmoothOnTop4(indices, vertexCount, boneCount, extraSmooth, lockedMask, vertTop4);
+    }
+
+    // Write back strictly normalized Top-4 influences
+    for (int i = 0; i < vertexCount; ++i) {
+        normalizeTop4(vertTop4[static_cast<size_t>(i)], maxBoneIdx);
+        const size_t base = static_cast<size_t>(i) * 4;
+        for (int k = 0; k < 4; ++k) {
+            rawIdx[base + k] = static_cast<jint>(vertTop4[static_cast<size_t>(i)].idx[k]);
+            rawWgt[base + k] = vertTop4[static_cast<size_t>(i)].w[k];
+        }
+    }
+    env->SetIntArrayRegion(outJointIndicesArr, 0, vertexCount * 4, rawIdx.data());
+    env->SetFloatArrayRegion(outJointWeightsArr, 0, vertexCount * 4, rawWgt.data());
+}
+
+/**
+ * 1-Tap Standalone C++17 Mesh-Topology Laplacian Weight Smoother.
+ */
+extern "C" JNIEXPORT void JNICALL
+Java_com_example_engine_model_NativeMathBridge_nativeSmoothSkinWeights(
+    JNIEnv* env,
+    jclass /*clazz*/,
+    jintArray indicesArr,
+    jint vertexCountParam,
+    jint boneCountParam,
+    jint smoothPassesParam,
+    jintArray lockedEyeBonesArr,
+    jintArray inOutJointIndicesArr,
+    jfloatArray inOutJointWeightsArr
+) {
+    if (!indicesArr || !inOutJointIndicesArr || !inOutJointWeightsArr) return;
+    const int vertexCount = std::min({
+        static_cast<int>(vertexCountParam),
+        static_cast<int>(env->GetArrayLength(inOutJointIndicesArr)) / 4,
+        static_cast<int>(env->GetArrayLength(inOutJointWeightsArr)) / 4
+    });
+    const int boneCount = std::clamp(static_cast<int>(boneCountParam), 1, 32);
+    const int iLen = static_cast<int>(env->GetArrayLength(indicesArr));
+    if (vertexCount <= 0 || iLen < 3) return;
+
+    std::vector<int32_t> indices(static_cast<size_t>(iLen));
+    env->GetIntArrayRegion(indicesArr, 0, iLen, indices.data());
+
+    std::vector<jint> rawIdx(static_cast<size_t>(vertexCount) * 4);
+    std::vector<float> rawWgt(static_cast<size_t>(vertexCount) * 4);
+    env->GetIntArrayRegion(inOutJointIndicesArr, 0, vertexCount * 4, rawIdx.data());
+    env->GetFloatArrayRegion(inOutJointWeightsArr, 0, vertexCount * 4, rawWgt.data());
+
+    std::vector<int> eyeBones;
+    if (lockedEyeBonesArr != nullptr) {
+        const int eLen = static_cast<int>(env->GetArrayLength(lockedEyeBonesArr));
+        if (eLen > 0) {
+            std::vector<jint> tmp(static_cast<size_t>(eLen));
+            env->GetIntArrayRegion(lockedEyeBonesArr, 0, eLen, tmp.data());
+            for (jint eb : tmp) {
+                if (eb >= 0 && eb < boneCount) eyeBones.push_back(static_cast<int>(eb));
+            }
+        }
+    }
+
+    std::vector<Top4> vertTop4(static_cast<size_t>(vertexCount));
+    std::vector<uint8_t> lockedMask(static_cast<size_t>(vertexCount), 0);
+    for (int i = 0; i < vertexCount; ++i) {
+        const size_t base = static_cast<size_t>(i) * 4;
+        for (int k = 0; k < 4; ++k) {
+            vertTop4[static_cast<size_t>(i)].idx[k] = static_cast<int>(rawIdx[base + k]);
+            vertTop4[static_cast<size_t>(i)].w[k] = rawWgt[base + k];
+        }
+        // Preserve strictly rigid locked eyeball vertices (1.0 weight to an eye bone)
+        if (!eyeBones.empty() && vertTop4[static_cast<size_t>(i)].w[0] >= 0.999f) {
+            const int b0 = vertTop4[static_cast<size_t>(i)].idx[0];
+            if (std::find(eyeBones.begin(), eyeBones.end(), b0) != eyeBones.end()) {
+                lockedMask[static_cast<size_t>(i)] = 1;
+            }
+        }
+    }
+
+    runLaplacianSmoothOnTop4(indices, vertexCount, boneCount, static_cast<int>(smoothPassesParam), lockedMask, vertTop4);
+
+    const int maxBoneIdx = boneCount - 1;
+    for (int i = 0; i < vertexCount; ++i) {
+        normalizeTop4(vertTop4[static_cast<size_t>(i)], maxBoneIdx);
+        const size_t base = static_cast<size_t>(i) * 4;
+        for (int k = 0; k < 4; ++k) {
+            rawIdx[base + k] = static_cast<jint>(vertTop4[static_cast<size_t>(i)].idx[k]);
+            rawWgt[base + k] = vertTop4[static_cast<size_t>(i)].w[k];
+        }
+    }
+    env->SetIntArrayRegion(inOutJointIndicesArr, 0, vertexCount * 4, rawIdx.data());
+    env->SetFloatArrayRegion(inOutJointWeightsArr, 0, vertexCount * 4, rawWgt.data());
+}
+
+

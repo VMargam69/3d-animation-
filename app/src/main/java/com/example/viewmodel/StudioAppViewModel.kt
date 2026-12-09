@@ -33,6 +33,8 @@ import com.example.engine.animation.IkSolverEngine
 import com.example.engine.animation.InbetweenStyle
 import com.example.engine.animation.InteractionAction
 import com.example.engine.animation.LimbPinEngine
+import com.example.engine.animation.ModularAutoRigEngine
+import com.example.engine.animation.ModularRigPreset
 import com.example.engine.animation.MotionInbetweenEngine
 import com.example.engine.animation.OutfitWeightTransferEngine
 import com.example.engine.audio.TimelineAudioManager
@@ -97,6 +99,7 @@ import com.example.engine.model.MediaPlaneData
 import com.example.engine.model.MeshEditingOps
 import com.example.engine.model.MeshModifiersEngine
 import com.example.engine.model.ModifierAxis
+import com.example.engine.model.ModularLimbType
 import com.example.engine.model.NodeType
 import com.example.engine.model.OrganicKind
 import com.example.engine.model.ParticlePreset
@@ -118,6 +121,7 @@ import com.example.engine.model.ProceduralLandscapeEngine
 import com.example.engine.model.ProceduralMotionConfig
 import com.example.engine.model.RenderAlgorithmMode
 import com.example.engine.model.RenderQuality
+import com.example.engine.model.TimelineState
 import com.example.engine.model.SceneDocument
 import com.example.engine.model.SceneNode
 import com.example.engine.model.ShadingMode
@@ -142,9 +146,13 @@ import com.example.engine.model.TransformTool
 import com.example.engine.model.Vec3
 import com.example.engine.model.VideoCodec
 import com.example.engine.model.ViewportCameraState
+import com.example.engine.physics.CharacterBodyColliderBuilder
+import com.example.engine.physics.CharacterClothVbdEngine
+import com.example.engine.physics.ClothMaterialPreset
 import com.example.engine.physics.ClothPhysicsSolver
 import com.example.engine.physics.ClothPreset
 import com.example.engine.physics.ClothSimConfig
+import com.example.engine.physics.HelperBoneChainExtruder
 import com.example.engine.physics.RigidBodyPhysicsEngine
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -620,6 +628,8 @@ class StudioAppViewModel(application: Application) : AndroidViewModel(applicatio
     fun toggleGrid() = _uiState.update { it.copy(showGrid = !it.showGrid) }
     fun toggleSkeletonOverlay() = _uiState.update { it.copy(showSkeleton = !it.showSkeleton) }
     fun toggleOnionSkin() = _uiState.update { it.copy(showOnionSkin = !it.showOnionSkin) }
+
+    fun toggleShowBodyColliders() = _uiState.update { it.copy(showBodyColliders = !it.showBodyColliders) }
     fun toggleSafeFrame() = _uiState.update { it.copy(showSafeFrame = !it.showSafeFrame) }
     fun updateViewportFps(fps: Int) = _uiState.update { if (it.viewportFps == fps) it else it.copy(viewportFps = fps) }
     fun setActiveGestureHint(hint: String?) = _uiState.update { if (it.activeGestureHint == hint) it else it.copy(activeGestureHint = hint) }
@@ -1164,16 +1174,41 @@ class StudioAppViewModel(application: Application) : AndroidViewModel(applicatio
         notify("Applied material \"${entity.name}\"")
     }
 
-    fun applyVaultMaterialToSelected(material: MaterialData, label: String) {
-        val selId = _uiState.value.selectedNodeId ?: run {
-            notify("Select a 3D object to apply material")
+    /**
+     * Resolves a valid renderable 3D mesh node ID for Studio Material Vault / Material actions.
+     * Never targets a LIGHT or CAMERA node; automatically falls back to the active/first mesh.
+     */
+    fun resolveMaterialTargetNodeId(preferredNodeId: String? = null): String? {
+        val nodes = _uiState.value.scene.nodes
+        fun isRenderableMesh(n: SceneNode): Boolean =
+            n.mesh != null && n.nodeType != NodeType.LIGHT && n.nodeType != NodeType.CAMERA
+
+        val preferred = preferredNodeId?.let { id -> nodes.firstOrNull { it.id == id } }
+        if (preferred != null && isRenderableMesh(preferred)) return preferred.id
+
+        val selected = _uiState.value.selectedNodeId?.let { id -> nodes.firstOrNull { it.id == id } }
+        if (selected != null && isRenderableMesh(selected)) return selected.id
+
+        return nodes.firstOrNull(::isRenderableMesh)?.id
+    }
+
+    fun applyVaultMaterialToSelected(
+        material: MaterialData,
+        label: String,
+        targetNodeId: String? = null
+    ) {
+        val resolvedId = resolveMaterialTargetNodeId(targetNodeId) ?: run {
+            notify("Add or select a 3D mesh object to apply material")
             return
         }
-        val targetName = _uiState.value.scene.nodes.firstOrNull { it.id == selId }?.name ?: "Object"
+        val targetName = _uiState.value.scene.nodes.firstOrNull { it.id == resolvedId }?.name ?: "Mesh"
         mutateScene(recordUndo = true) { doc ->
             doc.copy(nodes = doc.nodes.map { n ->
-                if (n.id == selId) n.copy(material = material) else n
+                if (n.id == resolvedId) n.copy(material = material) else n
             })
+        }
+        if (_uiState.value.selectedNodeId != resolvedId) {
+            _uiState.update { it.copy(selectedNodeId = resolvedId) }
         }
         notify("Applied \"$label\" to $targetName")
     }
@@ -1490,9 +1525,19 @@ class StudioAppViewModel(application: Application) : AndroidViewModel(applicatio
         }
     }
 
+    private fun shouldUpsertBoneKeyframe(tl: TimelineState, nodeId: String, boneId: String): Boolean {
+        if (tl.autoKey) return true
+        return tl.keyframes.any {
+            it.targetNodeId == nodeId &&
+                it.targetBoneId == boneId &&
+                it.property == KeyframeProperty.BONE_ROTATION
+        }
+    }
+
     fun updateSelectedBonePose(rotation: Vec3, length: Float? = null) {
-        val selId = _uiState.value.selectedNodeId ?: return
-        val bId = _uiState.value.selectedBoneId ?: return
+        val targetNode = selectedRiggedNode() ?: return
+        val selId = targetNode.id
+        val bId = _uiState.value.selectedBoneId ?: targetNode.skeleton?.bones?.firstOrNull()?.id ?: return
         if (isNodeLocked(selId)) {
             notify("Layer is locked on timeline")
             return
@@ -1506,7 +1551,7 @@ class StudioAppViewModel(application: Application) : AndroidViewModel(applicatio
                 } else n
             }
             var tl = doc.timeline
-            if (tl.autoKey) {
+            if (shouldUpsertBoneKeyframe(tl, selId, bId)) {
                 tl = upsertKeyframeInTimeline(tl, selId, bId, tl.currentFrame.toInt(), KeyframeProperty.BONE_ROTATION, rotation)
             }
             doc.copy(nodes = updatedNodes, timeline = tl)
@@ -1514,19 +1559,29 @@ class StudioAppViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     fun resetSelectedSkeletonPose() {
-        val selId = _uiState.value.selectedNodeId ?: return
+        val targetNode = selectedRiggedNode() ?: run {
+            notify("Select a rigged character first")
+            return
+        }
+        val selId = targetNode.id
         if (isNodeLocked(selId)) {
             notify("Layer is locked on timeline")
             return
         }
         mutateScene { doc ->
-            doc.copy(nodes = doc.nodes.map { n ->
-                if (n.id == selId && n.skeleton != null) {
-                    n.copy(skeleton = SkeletonData(n.skeleton.bones.map { b -> b.copy(poseRotation = Vec3.ZERO) }))
-                } else n
-            })
+            val cleanedKeys = doc.timeline.keyframes.filterNot {
+                it.targetNodeId == selId && it.property == KeyframeProperty.BONE_ROTATION
+            }
+            doc.copy(
+                nodes = doc.nodes.map { n ->
+                    if (n.id == selId && n.skeleton != null) {
+                        n.copy(skeleton = SkeletonData(n.skeleton.bones.map { b -> b.copy(poseRotation = Vec3.ZERO) }))
+                    } else n
+                },
+                timeline = doc.timeline.copy(keyframes = cleanedKeys)
+            )
         }
-        notify("Reset armature to rest pose")
+        notify("Reset \"${targetNode.name}\" armature to rest pose")
     }
 
     fun autoBindSelectedMesh() {
@@ -1543,25 +1598,46 @@ class StudioAppViewModel(application: Application) : AndroidViewModel(applicatio
 
     // --- Pro Inverse Kinematics (IK) Handles ---
 
-    fun toggleIkMode() = _uiState.update { it.copy(ikEnabled = !it.ikEnabled) }
+    fun toggleIkMode() = _uiState.update { state ->
+        val nextIk = !state.ikEnabled
+        val rigged = selectedRiggedNode()
+        state.copy(
+            ikEnabled = nextIk,
+            selectedNodeId = if (nextIk && rigged != null) rigged.id else state.selectedNodeId,
+            editorMode = if (nextIk && rigged != null) EditorMode.POSE else state.editorMode
+        )
+    }
 
     fun selectIkLimb(nodeId: String?, limb: IkLimb) {
+        val resolvedId = nodeId ?: selectedRiggedNode()?.id
         _uiState.update { state ->
-            val targetNodeId = nodeId ?: state.selectedNodeId
             state.copy(
-                selectedNodeId = targetNodeId,
+                selectedNodeId = resolvedId ?: state.selectedNodeId,
                 selectedIkLimb = limb,
                 selectedBoneId = limb.lowerBoneId,
-                editorMode = EditorMode.POSE
+                editorMode = EditorMode.POSE,
+                ikEnabled = true
             )
         }
     }
 
-    fun setIkPoleAngle(deg: Float) = _uiState.update { it.copy(ikPoleAngle = deg.coerceIn(-90f, 90f)) }
+    fun setIkPoleAngle(deg: Float) {
+        val clamped = deg.coerceIn(-90f, 90f)
+        _uiState.update { it.copy(ikPoleAngle = clamped, ikEnabled = true) }
+        val node = selectedRiggedNode() ?: return
+        val skel = node.skeleton ?: return
+        val limb = _uiState.value.selectedIkLimb ?: IkLimb.RIGHT_HAND
+        val evaluated = AnimationEvaluator.evaluate(_uiState.value.scene, _uiState.value.scene.timeline.currentFrame)
+        val nodeState = evaluated.nodeStates[node.id] ?: return
+        val handles = IkSolver.computeIkHandleWorldPositions(skel, nodeState.worldMatrix, nodeState.boneRotations)
+        val curTarget = handles[limb] ?: return
+        solveIkHandleTarget(node.id, limb, curTarget)
+    }
 
     fun toggleFootPin() {
-        _uiState.update { it.copy(footPinEnabled = !it.footPinEnabled) }
-        notify(if (_uiState.value.footPinEnabled) "Foot IK Ground Pin ON" else "Foot IK Ground Pin OFF")
+        val next = !_uiState.value.footPinEnabled
+        _uiState.update { it.copy(footPinEnabled = next, ikEnabled = if (next) true else it.ikEnabled) }
+        notify(if (next) "Foot IK Ground Pin ON" else "Foot IK Ground Pin OFF")
     }
 
     fun solveIkHandleTarget(nodeId: String, limb: IkLimb, targetWorldPos: Vec3) {
@@ -1590,6 +1666,18 @@ class StudioAppViewModel(application: Application) : AndroidViewModel(applicatio
             poleAngleDeg = state.ikPoleAngle
         ) ?: return
 
+        if (state.selectedNodeId != nodeId || !state.ikEnabled || state.editorMode != EditorMode.POSE) {
+            _uiState.update {
+                it.copy(
+                    selectedNodeId = nodeId,
+                    selectedIkLimb = limb,
+                    selectedBoneId = solved.lowerBoneId,
+                    ikEnabled = true,
+                    editorMode = EditorMode.POSE
+                )
+            }
+        }
+
         mutateScene(recordUndo = false) { doc ->
             val updatedNodes = doc.nodes.map { n ->
                 if (n.id == nodeId && n.skeleton != null) {
@@ -1604,9 +1692,11 @@ class StudioAppViewModel(application: Application) : AndroidViewModel(applicatio
                 } else n
             }
             var tl = doc.timeline
-            if (tl.autoKey) {
-                val frame = tl.currentFrame.toInt()
+            val frame = tl.currentFrame.toInt()
+            if (shouldUpsertBoneKeyframe(tl, nodeId, solved.upperBoneId)) {
                 tl = upsertKeyframeInTimeline(tl, nodeId, solved.upperBoneId, frame, KeyframeProperty.BONE_ROTATION, solved.upperRotation)
+            }
+            if (shouldUpsertBoneKeyframe(tl, nodeId, solved.lowerBoneId)) {
                 tl = upsertKeyframeInTimeline(tl, nodeId, solved.lowerBoneId, frame, KeyframeProperty.BONE_ROTATION, solved.lowerRotation)
             }
             doc.copy(nodes = updatedNodes, timeline = tl)
@@ -1653,18 +1743,33 @@ class StudioAppViewModel(application: Application) : AndroidViewModel(applicatio
 
     // --- Scriptable 2-Bone & FABRIK IK, Limb Pinning, Smart In-Between & Rig Quality Audit ---
 
-    fun applyScriptableIk(chain: IkChainKind, targetWorld: Vec3) {
+    fun applyScriptableIk(chain: IkChainKind, targetWorld: Vec3, recordUndo: Boolean = true) {
         val node = selectedRiggedNode() ?: run {
-            notify("Select a rigged character first")
+            if (recordUndo) notify("Select a rigged character first")
             return
         }
         if (isNodeLocked(node.id)) {
-            notify("Layer is locked on timeline")
+            if (recordUndo) notify("Layer is locked on timeline")
             return
+        }
+        val mappedLimb = when (chain) {
+            IkChainKind.L_ARM -> IkLimb.LEFT_HAND
+            IkChainKind.R_ARM -> IkLimb.RIGHT_HAND
+            IkChainKind.L_LEG -> IkLimb.LEFT_FOOT
+            IkChainKind.R_LEG -> IkLimb.RIGHT_FOOT
+            else -> _uiState.value.selectedIkLimb
+        }
+        _uiState.update {
+            it.copy(
+                selectedNodeId = node.id,
+                selectedIkLimb = mappedLimb ?: it.selectedIkLimb,
+                ikEnabled = true,
+                editorMode = EditorMode.POSE
+            )
         }
         val frame = _uiState.value.scene.timeline.currentFrame.toInt()
         var summary = "Chain ${chain.shortLabel} not found on '${node.name}'"
-        mutateScene { doc ->
+        mutateScene(recordUndo = recordUndo) { doc ->
             val (updated, res) = IkSolverEngine.applySolveIkToScene(
                 scene = doc,
                 nodeId = node.id,
@@ -1677,7 +1782,7 @@ class StudioAppViewModel(application: Application) : AndroidViewModel(applicatio
             }
             updated
         }
-        notify(summary)
+        if (recordUndo) notify(summary)
     }
 
     fun applyLimbPin(chain: IkChainKind, pinWorld: Vec3, durationFrames: Int = 30) {
@@ -1688,6 +1793,14 @@ class StudioAppViewModel(application: Application) : AndroidViewModel(applicatio
         if (isNodeLocked(node.id)) {
             notify("Layer is locked on timeline")
             return
+        }
+        _uiState.update {
+            it.copy(
+                selectedNodeId = node.id,
+                ikEnabled = true,
+                editorMode = EditorMode.POSE,
+                footPinEnabled = if (chain == IkChainKind.L_LEG || chain == IkChainKind.R_LEG) true else it.footPinEnabled
+            )
         }
         val startFrame = _uiState.value.scene.timeline.currentFrame.toInt()
         val endFrame = (startFrame + durationFrames.coerceIn(6, 240)).coerceAtMost(6000)
@@ -1707,6 +1820,31 @@ class StudioAppViewModel(application: Application) : AndroidViewModel(applicatio
             updated
         }
         notify(summary)
+    }
+
+    fun clearLimbPin(chain: IkChainKind) {
+        val node = selectedRiggedNode() ?: run {
+            notify("Select a rigged character first")
+            return
+        }
+        val skel = node.skeleton ?: return
+        if (isNodeLocked(node.id)) {
+            notify("Layer is locked on timeline")
+            return
+        }
+        val chainBoneIds = IkSolverEngine.resolveBoneChain(skel, chain.name).map { it.id }.toSet()
+        mutateScene { doc ->
+            val cleanedKeys = doc.timeline.keyframes.filterNot { kf ->
+                kf.targetNodeId == node.id &&
+                    kf.property == KeyframeProperty.BONE_ROTATION &&
+                    kf.targetBoneId in chainBoneIds
+            }
+            doc.copy(timeline = doc.timeline.copy(keyframes = cleanedKeys))
+        }
+        if (chain == IkChainKind.L_LEG || chain == IkChainKind.R_LEG) {
+            _uiState.update { it.copy(footPinEnabled = false) }
+        }
+        notify("Cleared ${chain.shortLabel} pin on \"${node.name}\"")
     }
 
     fun applyMotionInbetween(style: InbetweenStyle, spanFrames: Int = 30, arcHeight: Float = 0.15f) {
@@ -3229,6 +3367,244 @@ class StudioAppViewModel(application: Application) : AndroidViewModel(applicatio
                 }
             )
         }
+    }
+
+    // --- Phase B: Next-Gen C++ VBD + DAT Character Cloth, Body Colliders & Helper Bone Chains ---
+
+    fun buildBodyCollidersForSelected(padding: Float = 0.015f) {
+        val charNode = selectedRiggedNode() ?: run {
+            notify("Add or select a rigged character first")
+            return
+        }
+        val safePad = padding.coerceIn(CharacterBodyColliderBuilder.MIN_PADDING, CharacterBodyColliderBuilder.MAX_PADDING)
+        val capsules = CharacterBodyColliderBuilder.buildBodyColliders(charNode, safePad)
+        if (capsules.isEmpty()) {
+            notify("Character skeleton has no bones for body colliders")
+            return
+        }
+        mutateScene(recordUndo = true) { doc ->
+            doc.copy(
+                nodes = doc.nodes.map { n ->
+                    if (n.id == charNode.id) n.copy(bodyColliders = capsules, bodyColliderPadding = safePad) else n
+                }
+            )
+        }
+        _uiState.update { it.copy(showBodyColliders = true) }
+        notify("Built ${capsules.size} Skeleton Body Colliders for ${charNode.name}")
+    }
+
+    fun updateBodyColliderPadding(padding: Float) {
+        val charNode = selectedRiggedNode() ?: return
+        val safePad = padding.coerceIn(CharacterBodyColliderBuilder.MIN_PADDING, CharacterBodyColliderBuilder.MAX_PADDING)
+        val capsules = CharacterBodyColliderBuilder.buildBodyColliders(charNode, safePad)
+        mutateScene(recordUndo = false) { doc ->
+            doc.copy(
+                nodes = doc.nodes.map { n ->
+                    if (n.id == charNode.id) n.copy(bodyColliders = capsules, bodyColliderPadding = safePad) else n
+                }
+            )
+        }
+    }
+
+    fun attachCharacterCloth(
+        preset: ClothMaterialPreset = ClothMaterialPreset.COTTON,
+        pinTopRatio: Float = 0.25f,
+        layerIndex: Int = 0
+    ) {
+        val charNode = selectedRiggedNode() ?: run {
+            notify("Add a rigged character to attach garment cloth")
+            return
+        }
+        val sel = selectedNode()
+        val safePin = pinTopRatio.coerceIn(0.05f, 0.85f)
+        val safeLayer = layerIndex.coerceIn(0, 2)
+        val autoCapsules = if (charNode.bodyColliders.isNotEmpty()) {
+            charNode.bodyColliders
+        } else {
+            CharacterBodyColliderBuilder.buildBodyColliders(charNode, charNode.bodyColliderPadding)
+        }
+
+        if (sel != null && sel.id != charNode.id && sel.mesh != null) {
+            val newCfg = (sel.cloth ?: ClothSimConfig()).copy(
+                attachedCharacterNodeId = charNode.id,
+                materialPreset = preset,
+                pinTopRatio = safePin,
+                layerIndex = safeLayer,
+                windStrength = sel.cloth?.windStrength ?: 2.8f,
+                selfCollision = true,
+                bakedStartFrame = -1,
+                bakedEndFrame = -1
+            )
+            CharacterClothVbdEngine.clearGarmentState(sel.id)
+            mutateScene(recordUndo = true) { doc ->
+                doc.copy(
+                    nodes = doc.nodes.map { n ->
+                        when (n.id) {
+                            charNode.id -> n.copy(bodyColliders = autoCapsules)
+                            sel.id -> n.copy(
+                                cloth = newCfg,
+                                material = n.material.copy(cullMode = CullMode.NONE)
+                            )
+                            else -> n
+                        }
+                    }
+                )
+            }
+            notify("Attached ${sel.name} to ${charNode.name} (${preset.label}, Layer $safeLayer)")
+        } else {
+            // 1-Click: Spawn a fitted flowing character cape/garment positioned at character shoulders
+            val capeMesh = ClothPhysicsSolver.createClothMesh(
+                preset = ClothPreset.CAPE,
+                width = 0.92f,
+                height = 1.22f,
+                cols = 14,
+                rows = 16
+            )
+            val charPos = charNode.transform.position
+            val layerOffsetZ = -0.22f - safeLayer * 0.03f
+            val garmentNode = SceneNode(
+                name = "${charNode.name} ${preset.label} Cape",
+                nodeType = NodeType.MESH,
+                primitiveKind = PrimitiveKind.PLANE,
+                transform = Transform3D(position = Vec3(charPos.x, charPos.y + 0.16f, charPos.z + layerOffsetZ)),
+                mesh = capeMesh,
+                material = MaterialData(
+                    name = "${preset.label} Garment",
+                    baseColor = preset.defaultColorHex,
+                    roughness = when (preset) {
+                        ClothMaterialPreset.SILK -> 0.32f
+                        ClothMaterialPreset.COTTON -> 0.78f
+                        ClothMaterialPreset.HEAVY_LEATHER -> 0.48f
+                        ClothMaterialPreset.RUBBER -> 0.28f
+                    },
+                    metallic = 0.04f,
+                    cullMode = CullMode.NONE
+                ),
+                cloth = ClothSimConfig(
+                    preset = ClothPreset.CAPE,
+                    attachedCharacterNodeId = charNode.id,
+                    materialPreset = preset,
+                    pinTopRatio = safePin,
+                    layerIndex = safeLayer,
+                    windStrength = 2.8f,
+                    selfCollision = true
+                )
+            )
+            mutateScene(recordUndo = true) { doc ->
+                val updatedNodes = doc.nodes.map { n ->
+                    if (n.id == charNode.id) n.copy(bodyColliders = autoCapsules) else n
+                } + garmentNode
+                doc.copy(nodes = updatedNodes)
+            }
+            _uiState.update { it.copy(selectedNodeId = garmentNode.id) }
+            notify("Created & attached ${preset.label} Cape to ${charNode.name} (VBD+DAT)")
+        }
+    }
+
+    fun updateCharacterClothConfig(
+        recordUndo: Boolean = false,
+        transform: (ClothSimConfig) -> ClothSimConfig
+    ) {
+        val sel = selectedNode() ?: return
+        val cur = sel.cloth ?: return
+        val next = transform(cur).copy(bakedStartFrame = -1, bakedEndFrame = -1)
+        if (next.tearThreshold != cur.tearThreshold || next.materialPreset != cur.materialPreset) {
+            CharacterClothVbdEngine.clearGarmentState(sel.id)
+        }
+        mutateScene(recordUndo = recordUndo) { doc ->
+            doc.copy(
+                nodes = doc.nodes.map { n ->
+                    if (n.id == sel.id) n.copy(cloth = next) else n
+                }
+            )
+        }
+    }
+
+    fun extrudePhysicsChainOnSelected(
+        parentBone: String,
+        chainName: String = "HairRibbon",
+        boneCount: Int = 3,
+        mirror: Boolean = true,
+        stripParentWeights: Boolean = true
+    ) {
+        val charNode = selectedRiggedNode() ?: run {
+            notify("Select a rigged character to extrude helper physics bones")
+            return
+        }
+        val res = HelperBoneChainExtruder.extrudePhysicsChain(
+            characterNode = charNode,
+            parentBoneNameOrId = parentBone,
+            chainNameRaw = chainName,
+            boneCount = boneCount,
+            mirror = mirror,
+            stripParentWeights = stripParentWeights
+        )
+        if (res == null) {
+            notify("Max 32 skeleton bones reached — cannot extrude more helper bones")
+            return
+        }
+        mutateScene(recordUndo = true) { doc ->
+            doc.copy(
+                nodes = doc.nodes.map { n ->
+                    if (n.id == charNode.id) res.updatedNode else n
+                }
+            )
+        }
+        notify(res.summary)
+    }
+
+    fun tunePhysicsChainOnSelected(
+        chainName: String,
+        swingLimitDeg: Float,
+        twistLimitDeg: Float,
+        rootMass: Float,
+        tipMass: Float,
+        damping: Float,
+        returnStrength: Float,
+        recordUndo: Boolean = false
+    ) {
+        val charNode = selectedRiggedNode() ?: return
+        val matchPrefix = chainName.trim().lowercase()
+        val updatedChains = charNode.physicsChains.map { c ->
+            val cname = c.chainName.lowercase()
+            if (cname == matchPrefix || cname == "${matchPrefix}_l" || cname == "${matchPrefix}_r" || matchPrefix.isEmpty()) {
+                c.copy(
+                    swingLimitDeg = swingLimitDeg.coerceIn(5f, 150f),
+                    twistLimitDeg = twistLimitDeg.coerceIn(0f, 120f),
+                    rootMass = rootMass.coerceIn(0.2f, 20f),
+                    tipMass = tipMass.coerceIn(0.1f, 20f),
+                    damping = damping.coerceIn(0.01f, 0.98f),
+                    returnStrength = returnStrength.coerceIn(0.0f, 1.0f)
+                )
+            } else c
+        }
+        mutateScene(recordUndo = recordUndo) { doc ->
+            doc.copy(
+                nodes = doc.nodes.map { n ->
+                    if (n.id == charNode.id) n.copy(physicsChains = updatedChains) else n
+                }
+            )
+        }
+    }
+
+    fun bakeCharacterPhysicsToTimeline(startFrame: Int = 0, endFrame: Int = 60) {
+        val charNode = selectedRiggedNode() ?: run {
+            notify("Select a rigged character to bake cloth & bone chains")
+            return
+        }
+        val doc = _uiState.value.scene
+        val bakeRes = CharacterClothVbdEngine.bakeCharacterPhysics(
+            scene = doc,
+            characterNodeId = charNode.id,
+            startFrame = startFrame,
+            endFrame = endFrame.coerceAtLeast(startFrame + 1)
+        )
+        if (bakeRes.bakedClothGarmentCount == 0 && bakeRes.bakedChainKeyframeCount == 0) {
+            notify("Attach cloth or extrude a helper bone chain on ${charNode.name} first")
+            return
+        }
+        mutateScene(recordUndo = true) { bakeRes.updatedScene }
+        notify(bakeRes.summary)
     }
 
     // --- Sandboxed Offline Python Script Studio (dpy) ---
@@ -5001,6 +5377,300 @@ class StudioAppViewModel(application: Application) : AndroidViewModel(applicatio
             res.scene
         }
         if (summary.isNotBlank()) notify(summary)
+    }
+
+    // --- Phase C: Modular Pro Auto-Rig, 6-Pin Smart Landmarks, 3-Bone Animal IK, Smart Bind & Facial Sub-Rig ---
+
+    fun applyModularPresetRig(preset: ModularRigPreset) {
+        val sel = selectedNode() ?: return
+        val mesh = sel.mesh
+        if (mesh == null || mesh.vertices.isEmpty()) {
+            notify("Select a 3D mesh first to create a ${preset.label} rig")
+            return
+        }
+        val fitted = ModularAutoRigEngine.createPresetRig(mesh, preset)
+        mutateScene(recordUndo = true) { doc ->
+            doc.copy(
+                nodes = doc.nodes.map { n ->
+                    if (n.id == sel.id) {
+                        n.copy(skeleton = fitted, useDualQuaternionSkinning = true, referenceEditMode = false)
+                    } else n
+                }
+            )
+        }
+        _uiState.update { it.copy(selectedBoneId = fitted.bones.firstOrNull()?.id) }
+        notify("Built ${preset.label} (${fitted.bones.size} bones)")
+    }
+
+    fun placeRigLandmarksOnSelected(
+        chinY: Float = 0f,
+        neckY: Float = 0f,
+        shoulderXyz: String = "",
+        wristXyz: String = "",
+        hipY: Float = 0f,
+        ankleY: Float = 0f,
+        mirror: Boolean = true
+    ) {
+        val sel = selectedNode() ?: return
+        val mesh = sel.mesh
+        if (mesh == null || mesh.vertices.isEmpty()) {
+            notify("Select a 3D character mesh to place 6-Pin landmarks")
+            return
+        }
+        val (skeleton, landmarks) = ModularAutoRigEngine.fitSkeletonFromLandmarks(
+            mesh = mesh,
+            chinY = chinY,
+            neckY = neckY,
+            shoulderXyz = shoulderXyz,
+            wristXyz = wristXyz,
+            hipY = hipY,
+            ankleY = ankleY,
+            mirror = mirror,
+            existingLandmarks = sel.rigLandmarks
+        )
+        mutateScene(recordUndo = true) { doc ->
+            doc.copy(
+                nodes = doc.nodes.map { n ->
+                    if (n.id == sel.id) {
+                        n.copy(
+                            skeleton = skeleton,
+                            rigLandmarks = landmarks,
+                            useDualQuaternionSkinning = true
+                        )
+                    } else n
+                }
+            )
+        }
+        _uiState.update { it.copy(selectedBoneId = skeleton.bones.firstOrNull()?.id) }
+        notify("6-Pin Smart Landmarks fitted (${skeleton.bones.size} bones, X-Mirror=${if (mirror) "ON" else "OFF"})")
+    }
+
+    fun toggleReferenceEditMode(enabled: Boolean) {
+        val sel = resolveActiveRigTarget() ?: return
+        mutateScene(recordUndo = false) { doc ->
+            doc.copy(
+                nodes = doc.nodes.map { n ->
+                    if (n.id == sel.id) n.copy(referenceEditMode = enabled) else n
+                }
+            )
+        }
+        notify(if (enabled) "Reference Edit Mode ON — nudge joints, then tap Match & Rebuild Rig" else "Reference Edit Mode OFF")
+    }
+
+    fun nudgeSelectedReferenceBone(deltaLocal: Vec3, mirror: Boolean = true) {
+        val sel = resolveActiveRigTarget() ?: return
+        val skel = sel.skeleton ?: return
+        val boneId = _uiState.value.selectedBoneId ?: skel.bones.firstOrNull()?.id ?: return
+        val updatedSkel = ModularAutoRigEngine.nudgeReferenceBone(skel, boneId, deltaLocal, mirror = mirror)
+        mutateScene(recordUndo = true) { doc ->
+            doc.copy(
+                nodes = doc.nodes.map { n ->
+                    if (n.id == sel.id) n.copy(skeleton = updatedSkel, referenceEditMode = true) else n
+                }
+            )
+        }
+    }
+
+    fun matchAndRebuildSelectedRig(keepAnimation: Boolean = true) {
+        val sel = resolveActiveRigTarget() ?: return
+        val skel = sel.skeleton
+        if (skel == null || skel.bones.isEmpty()) {
+            notify("Fit a skeleton before running Match & Rebuild Rig")
+            return
+        }
+        mutateScene(recordUndo = true) { doc ->
+            val (updatedNode, updatedTimeline) = ModularAutoRigEngine.matchAndRebuildRig(
+                node = sel,
+                timeline = doc.timeline,
+                keepAnimation = keepAnimation,
+                rebindSmart = true
+            )
+            doc.copy(
+                nodes = doc.nodes.map { n -> if (n.id == sel.id) updatedNode else n },
+                timeline = updatedTimeline
+            )
+        }
+        notify("Matched & Rebuilt Rig (${sel.skeleton.bones.size} bones, animation ${if (keepAnimation) "preserved" else "reset"})")
+    }
+
+    fun addModularLimbOnSelected(
+        limbType: ModularLimbType,
+        parentBone: String = "Spine",
+        boneCount: Int = 3,
+        mirror: Boolean = true
+    ) {
+        val sel = resolveActiveRigTarget() ?: selectedNode() ?: return
+        val baseSkel = sel.skeleton ?: SkeletonData(emptyList())
+        val (updatedSkel, addedIds) = ModularAutoRigEngine.addRigLimb(
+            skeleton = baseSkel,
+            mesh = sel.mesh,
+            limbType = limbType,
+            parentBoneName = parentBone,
+            boneCount = boneCount,
+            mirror = mirror
+        )
+        if (addedIds.isEmpty()) {
+            notify("Bone limit reached (${SkeletonData.MAX_BONES} max bones for 60 FPS GPU skinning)")
+            return
+        }
+        mutateScene(recordUndo = true) { doc ->
+            doc.copy(
+                nodes = doc.nodes.map { n ->
+                    if (n.id == sel.id) {
+                        n.copy(skeleton = updatedSkel, useDualQuaternionSkinning = true)
+                    } else n
+                }
+            )
+        }
+        _uiState.update { it.copy(selectedBoneId = addedIds.first()) }
+        notify("Added ${limbType.label} (+${addedIds.size} bones, total ${updatedSkel.bones.size}/${SkeletonData.MAX_BONES})")
+    }
+
+    fun solve3BoneIkOnSelected(
+        limbName: String,
+        targetWorld: Vec3,
+        influence: Float = 0.75f,
+        recordUndo: Boolean = true
+    ) {
+        val sel = resolveActiveRigTarget() ?: return
+        val frame = _uiState.value.scene.timeline.currentFrame.roundToInt()
+        var errCm = 0f
+        var solved = false
+        mutateScene(recordUndo = recordUndo) { doc ->
+            val (nextDoc, res) = IkSolverEngine.applySolve3BoneIkToScene(
+                scene = doc,
+                nodeId = sel.id,
+                limbName = limbName,
+                targetWorld = targetWorld,
+                influence = influence,
+                frame = if (recordUndo) frame else -1
+            )
+            if (res != null) {
+                solved = true
+                errCm = res.errorMeters * 100f
+            }
+            nextDoc
+        }
+        if (solved && recordUndo) {
+            notify("3-Bone Animal IK solved ($limbName • influence=${String.format(java.util.Locale.US, "%.2f", influence)} • err=${String.format(java.util.Locale.US, "%.1f", errCm)}cm)")
+        } else if (!solved) {
+            notify("Add a 3-Bone Leg or Quadruped rig first to use 3-Bone Animal IK")
+        }
+    }
+
+    fun setThreeBoneIkInfluence(influence: Float) {
+        val sel = resolveActiveRigTarget() ?: return
+        val clamped = influence.coerceIn(0f, 1f)
+        mutateScene(recordUndo = false) { doc ->
+            doc.copy(
+                nodes = doc.nodes.map { n ->
+                    if (n.id == sel.id) n.copy(threeBoneIkInfluence = clamped) else n
+                }
+            )
+        }
+    }
+
+    fun smartBindSelectedRig(
+        splitParts: Boolean = true,
+        lockEyeballs: Boolean = true,
+        smoothPasses: Int = 2
+    ) {
+        val sel = resolveActiveRigTarget() ?: selectedNode() ?: return
+        val mesh = sel.mesh
+        val skel = sel.skeleton
+        if (mesh == null || mesh.vertices.isEmpty() || skel == null || skel.bones.isEmpty()) {
+            notify("Select a mesh with a skeleton first to run Smart Bind")
+            return
+        }
+        val targetId = sel.id
+        val targetName = sel.name
+        notify("Running C++ Split-Part Smart Bind for $targetName...")
+        viewModelScope.launch {
+            val boundMesh = withContext(Dispatchers.Default) {
+                ModularAutoRigEngine.smartBindSkin(
+                    mesh = mesh,
+                    skeleton = skel,
+                    splitParts = splitParts,
+                    lockEyeballs = lockEyeballs,
+                    smoothPasses = smoothPasses
+                )
+            }
+            mutateScene(recordUndo = true) { doc ->
+                doc.copy(
+                    nodes = doc.nodes.map { n ->
+                        if (n.id == targetId) {
+                            n.copy(mesh = boundMesh, useDualQuaternionSkinning = true)
+                        } else n
+                    }
+                )
+            }
+            notify("Smart Bound $targetName (Split=${if (splitParts) "ON" else "OFF"}, EyeLock=${if (lockEyeballs) "ON" else "OFF"}, Smooth=${smoothPasses}x)")
+        }
+    }
+
+    fun smoothSelectedSkinWeights(smoothPasses: Int = 2) {
+        val sel = resolveActiveRigTarget() ?: return
+        val mesh = sel.mesh ?: return
+        val skel = sel.skeleton ?: return
+        val targetId = sel.id
+        val targetName = sel.name
+        viewModelScope.launch {
+            val smoothed = withContext(Dispatchers.Default) {
+                ModularAutoRigEngine.smoothMeshWeights(mesh, skel, smoothPasses = smoothPasses)
+            }
+            mutateScene(recordUndo = true) { doc ->
+                doc.copy(
+                    nodes = doc.nodes.map { n ->
+                        if (n.id == targetId) n.copy(mesh = smoothed) else n
+                    }
+                )
+            }
+            notify("Smoothed skin weights on $targetName (${smoothPasses}x Laplacian passes)")
+        }
+    }
+
+    fun toggleSelectedFacialRig(
+        enabled: Boolean,
+        blinkValue: Float = 0f,
+        recordUndo: Boolean = true
+    ) {
+        val sel = resolveActiveRigTarget() ?: return
+        if (sel.skeleton == null || sel.skeleton.bones.isEmpty()) {
+            notify("Attach or fit a skeleton before toggling Facial Sub-Rig")
+            return
+        }
+        mutateScene(recordUndo = recordUndo) { doc ->
+            doc.copy(
+                nodes = doc.nodes.map { n ->
+                    if (n.id == sel.id) {
+                        ModularAutoRigEngine.toggleFacialRig(n, enabled = enabled, blinkValue = blinkValue)
+                    } else n
+                }
+            )
+        }
+        if (recordUndo) {
+            notify(if (enabled) "Facial Sub-Rig enabled (Smart Blink ready)" else "Facial Sub-Rig removed")
+        }
+    }
+
+    fun selectBoneFromTouchPicker(boneId: String, ikLimb: IkLimb?) {
+        val sel = resolveActiveRigTarget() ?: return
+        val matched = sel.skeleton?.findBone(boneId)
+        _uiState.update { state ->
+            state.copy(
+                selectedNodeId = sel.id,
+                selectedBoneId = matched?.id ?: boneId,
+                selectedIkLimb = ikLimb ?: state.selectedIkLimb,
+                editorMode = EditorMode.POSE,
+                showSkeleton = true
+            )
+        }
+    }
+
+    private fun resolveActiveRigTarget(): SceneNode? {
+        val sel = selectedNode()
+        if (sel?.skeleton?.bones?.isNotEmpty() == true) return sel
+        return _uiState.value.scene.nodes.firstOrNull { it.skeleton?.bones?.isNotEmpty() == true }
     }
 
     // --- Helpers ---

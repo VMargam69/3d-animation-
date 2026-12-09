@@ -78,6 +78,31 @@ object NativeMathBridge {
         footIndices: IntArray
     )
 
+    @JvmStatic
+    private external fun nativeComputeSmartSkinWeights(
+        vertices: FloatArray,
+        indices: IntArray,
+        boneHeads: FloatArray,
+        boneTails: FloatArray,
+        voxelRes: Int,
+        splitParts: Boolean,
+        eyeBoneIndices: IntArray,
+        smoothPasses: Int,
+        outJointIndices: IntArray,
+        outJointWeights: FloatArray
+    )
+
+    @JvmStatic
+    private external fun nativeSmoothSkinWeights(
+        indices: IntArray,
+        vertexCount: Int,
+        boneCount: Int,
+        smoothPasses: Int,
+        lockedEyeBones: IntArray,
+        inOutJointIndices: IntArray,
+        inOutJointWeights: FloatArray
+    )
+
     /**
      * Converts a column-major 4x4 bone skinning matrix [m] (starting at [mOffset]) into a
      * unit Dual Quaternion `(qReal, qDual)` written into `outQr[qOffset..qOffset+3]` and
@@ -1238,5 +1263,411 @@ object NativeMathBridge {
             jointTails[i * 3 + 1] = jointTails[i * 3 + 1].coerceIn(minY, maxY)
             jointTails[i * 3 + 2] = jointTails[i * 3 + 2].coerceIn(minZ, maxZ)
         }
+    }
+
+    /**
+     * Phase C: C++17 Split-Part Smart Skin Binding + Auto Eyeball Lock + Configurable Laplacian Smooth
+     * (with exact deterministic pure-Kotlin parity for JVM unit tests).
+     */
+    fun computeSmartSkinWeights(
+        vertices: FloatArray,
+        indices: IntArray,
+        boneHeads: FloatArray,
+        boneTails: FloatArray,
+        voxelRes: Int = 44,
+        splitParts: Boolean = true,
+        eyeBoneIndices: IntArray = IntArray(0),
+        smoothPasses: Int = 2
+    ): Pair<IntArray, FloatArray> {
+        val vCount = vertices.size / 3
+        val bCount = min(min(boneHeads.size / 3, boneTails.size / 3), SkeletonData.MAX_BONES)
+        val outIdx = IntArray(vCount * 4)
+        val outWgt = FloatArray(vCount * 4) { idx -> if (idx % 4 == 0) 1f else 0f }
+        if (vCount <= 0 || bCount <= 0) return outIdx to outWgt
+
+        val clampedRes = voxelRes.coerceIn(16, 64)
+        val clampedSmooth = smoothPasses.coerceIn(0, 4)
+        if (isNativeLoaded) {
+            nativeComputeSmartSkinWeights(
+                vertices = vertices,
+                indices = indices,
+                boneHeads = boneHeads,
+                boneTails = boneTails,
+                voxelRes = clampedRes,
+                splitParts = splitParts,
+                eyeBoneIndices = eyeBoneIndices,
+                smoothPasses = clampedSmooth,
+                outJointIndices = outIdx,
+                outJointWeights = outWgt
+            )
+            return outIdx to outWgt
+        }
+
+        computeSmartSkinWeightsKotlin(
+            vertices = vertices,
+            indices = indices,
+            boneHeads = boneHeads,
+            boneTails = boneTails,
+            voxelRes = clampedRes,
+            splitParts = splitParts,
+            eyeBoneIndices = eyeBoneIndices,
+            smoothPasses = clampedSmooth,
+            outJointIndices = outIdx,
+            outJointWeights = outWgt
+        )
+        return outIdx to outWgt
+    }
+
+    /**
+     * 1-Tap Standalone Mesh-Topology Laplacian Weight Smoother (preserving locked eyeball weights).
+     */
+    fun smoothSkinWeights(
+        indices: IntArray,
+        vertexCount: Int,
+        boneCount: Int,
+        smoothPasses: Int = 2,
+        lockedEyeBones: IntArray = IntArray(0),
+        jointIndices: IntArray,
+        jointWeights: FloatArray
+    ): Pair<IntArray, FloatArray> {
+        val outIdx = jointIndices.copyOf()
+        val outWgt = jointWeights.copyOf()
+        val safeV = minOf(vertexCount, outIdx.size / 4, outWgt.size / 4)
+        val safeB = boneCount.coerceIn(1, SkeletonData.MAX_BONES)
+        if (safeV <= 0 || indices.size < 3 || smoothPasses <= 0) return outIdx to outWgt
+
+        if (isNativeLoaded) {
+            nativeSmoothSkinWeights(
+                indices = indices,
+                vertexCount = safeV,
+                boneCount = safeB,
+                smoothPasses = smoothPasses.coerceIn(1, 6),
+                lockedEyeBones = lockedEyeBones,
+                inOutJointIndices = outIdx,
+                inOutJointWeights = outWgt
+            )
+            return outIdx to outWgt
+        }
+        val lockedMask = BooleanArray(safeV)
+        val eyeSet = lockedEyeBones.filter { it in 0 until safeB }.toSet()
+        if (eyeSet.isNotEmpty()) {
+            for (i in 0 until safeV) {
+                if (outWgt[i * 4] >= 0.999f && outIdx[i * 4] in eyeSet) {
+                    lockedMask[i] = true
+                }
+            }
+        }
+        smoothWeightsKotlinInPlace(indices, safeV, safeB, smoothPasses.coerceIn(1, 6), lockedMask, outIdx, outWgt)
+        return outIdx to outWgt
+    }
+
+    internal fun computeSmartSkinWeightsKotlin(
+        vertices: FloatArray,
+        indices: IntArray,
+        boneHeads: FloatArray,
+        boneTails: FloatArray,
+        voxelRes: Int,
+        splitParts: Boolean,
+        eyeBoneIndices: IntArray,
+        smoothPasses: Int,
+        outJointIndices: IntArray,
+        outJointWeights: FloatArray
+    ) {
+        val vCount = minOf(vertices.size / 3, outJointIndices.size / 4, outJointWeights.size / 4)
+        val bCount = minOf(boneHeads.size / 3, boneTails.size / 3, SkeletonData.MAX_BONES)
+        if (vCount <= 0 || bCount <= 0) return
+
+        // Base GVB weights
+        computeGeodesicVoxelWeightsKotlin(
+            vertices, indices, boneHeads, boneTails, voxelRes, outJointIndices, outJointWeights
+        )
+
+        var meshMinX = Float.POSITIVE_INFINITY; var meshMinY = Float.POSITIVE_INFINITY; var meshMinZ = Float.POSITIVE_INFINITY
+        var meshMaxX = Float.NEGATIVE_INFINITY; var meshMaxY = Float.NEGATIVE_INFINITY; var meshMaxZ = Float.NEGATIVE_INFINITY
+        for (i in 0 until vCount) {
+            val x = vertices[i * 3]; val y = vertices[i * 3 + 1]; val z = vertices[i * 3 + 2]
+            if (!x.isFinite() || !y.isFinite() || !z.isFinite()) continue
+            if (x < meshMinX) meshMinX = x; if (x > meshMaxX) meshMaxX = x
+            if (y < meshMinY) meshMinY = y; if (y > meshMaxY) meshMaxY = y
+            if (z < meshMinZ) meshMinZ = z; if (z > meshMaxZ) meshMaxZ = z
+        }
+        val meshExtent = maxOf(meshMaxX - meshMinX, meshMaxY - meshMinY, meshMaxZ - meshMinZ, 0.1f)
+
+        // Union-Find connected-component island detection
+        val parent = IntArray(vCount) { it }
+        val rank = ByteArray(vCount)
+        fun find(xIn: Int): Int {
+            var x = xIn
+            while (parent[x] != x) {
+                parent[x] = parent[parent[x]]
+                x = parent[x]
+            }
+            return x
+        }
+        fun unite(a: Int, b: Int) {
+            var ra = find(a); var rb = find(b)
+            if (ra == rb) return
+            if (rank[ra] < rank[rb]) { val t = ra; ra = rb; rb = t }
+            parent[rb] = ra
+            if (rank[ra] == rank[rb]) rank[ra] = (rank[ra] + 1).toByte()
+        }
+
+        val triCount = indices.size / 3
+        for (t in 0 until triCount) {
+            val i0 = indices[t * 3]; val i1 = indices[t * 3 + 1]; val i2 = indices[t * 3 + 2]
+            if (i0 in 0 until vCount && i1 in 0 until vCount && i2 in 0 until vCount) {
+                unite(i0, i1)
+                unite(i1, i2)
+            }
+        }
+
+        val rootToIsland = IntArray(vCount) { -1 }
+        val islCount = ArrayList<Int>()
+        val islMinX = ArrayList<Float>(); val islMinY = ArrayList<Float>(); val islMinZ = ArrayList<Float>()
+        val islMaxX = ArrayList<Float>(); val islMaxY = ArrayList<Float>(); val islMaxZ = ArrayList<Float>()
+        val islSumX = ArrayList<Float>(); val islSumY = ArrayList<Float>(); val islSumZ = ArrayList<Float>()
+        for (i in 0 until vCount) {
+            val r = find(i)
+            var isl = rootToIsland[r]
+            if (isl < 0) {
+                isl = islCount.size
+                rootToIsland[r] = isl
+                islCount.add(0)
+                islMinX.add(Float.POSITIVE_INFINITY); islMinY.add(Float.POSITIVE_INFINITY); islMinZ.add(Float.POSITIVE_INFINITY)
+                islMaxX.add(Float.NEGATIVE_INFINITY); islMaxY.add(Float.NEGATIVE_INFINITY); islMaxZ.add(Float.NEGATIVE_INFINITY)
+                islSumX.add(0f); islSumY.add(0f); islSumZ.add(0f)
+            }
+            val x = vertices[i * 3]; val y = vertices[i * 3 + 1]; val z = vertices[i * 3 + 2]
+            if (x.isFinite() && y.isFinite() && z.isFinite()) {
+                if (x < islMinX[isl]) islMinX[isl] = x; if (x > islMaxX[isl]) islMaxX[isl] = x
+                if (y < islMinY[isl]) islMinY[isl] = y; if (y > islMaxY[isl]) islMaxY[isl] = y
+                if (z < islMinZ[isl]) islMinZ[isl] = z; if (z > islMaxZ[isl]) islMaxZ[isl] = z
+                islSumX[isl] += x; islSumY[isl] += y; islSumZ[isl] += z
+            }
+            islCount[isl] += 1
+        }
+
+        val numIslands = islCount.size
+        var largestIsland = 0
+        var largestVerts = 0
+        for (idx in 0 until numIslands) {
+            if (islCount[idx] > largestVerts) {
+                largestVerts = islCount[idx]
+                largestIsland = idx
+            }
+        }
+
+        val validEyes = eyeBoneIndices.filter { it in 0 until bCount }
+        val islEyeBone = IntArray(numIslands) { -1 }
+        val islPrimaryBone = IntArray(numIslands) { -1 }
+        val lockedMask = BooleanArray(vCount)
+
+        if (validEyes.isNotEmpty() && numIslands > 1) {
+            for (idx in 0 until numIslands) {
+                if (idx == largestIsland) continue
+                val vc = islCount[idx]
+                if (vc < 4 || vc > (vCount * 0.35f).toInt()) continue
+                val cx = islSumX[idx] / vc; val cy = islSumY[idx] / vc; val cz = islSumZ[idx] / vc
+                val dx = max(1e-4f, islMaxX[idx] - islMinX[idx])
+                val dy = max(1e-4f, islMaxY[idx] - islMinY[idx])
+                val dz = max(1e-4f, islMaxZ[idx] - islMinZ[idx])
+                val maxAxis = maxOf(dx, dy, dz)
+                val minAxis = minOf(dx, dy, dz)
+                if (minAxis / maxAxis < 0.42f || maxAxis > meshExtent * 0.28f) continue
+
+                var bestEb = -1
+                var bestD = Float.POSITIVE_INFINITY
+                for (eb in validEyes) {
+                    val d = sqrt(
+                        pointToSegDistSq(
+                            cx, cy, cz,
+                            boneHeads[eb * 3], boneHeads[eb * 3 + 1], boneHeads[eb * 3 + 2],
+                            boneTails[eb * 3], boneTails[eb * 3 + 1], boneTails[eb * 3 + 2]
+                        )
+                    )
+                    if (d < bestD) { bestD = d; bestEb = eb }
+                }
+                val eyeThresh = max(maxAxis * 3.0f, meshExtent * 0.14f)
+                if (bestEb >= 0 && bestD <= eyeThresh) {
+                    islEyeBone[idx] = bestEb
+                }
+            }
+        }
+
+        val doSplit = splitParts && numIslands > 1
+        if (doSplit) {
+            for (idx in 0 until numIslands) {
+                if (idx == largestIsland || islEyeBone[idx] >= 0 || islCount[idx] <= 0) continue
+                val vc = islCount[idx]
+                val cx = islSumX[idx] / vc; val cy = islSumY[idx] / vc; val cz = islSumZ[idx] / vc
+                var bestB = 0
+                var bestD2 = Float.POSITIVE_INFINITY
+                for (b in 0 until bCount) {
+                    val d2 = pointToSegDistSq(
+                        cx, cy, cz,
+                        boneHeads[b * 3], boneHeads[b * 3 + 1], boneHeads[b * 3 + 2],
+                        boneTails[b * 3], boneTails[b * 3 + 1], boneTails[b * 3 + 2]
+                    )
+                    if (d2 < bestD2) { bestD2 = d2; bestB = b }
+                }
+                islPrimaryBone[idx] = bestB
+            }
+        }
+
+        val islandEps = meshExtent * 0.02f
+        val maxBoneIdx = bCount - 1
+        for (i in 0 until vCount) {
+            val isl = rootToIsland[find(i)]
+            if (isl < 0) continue
+            val base = i * 4
+            if (islEyeBone[isl] >= 0) {
+                outJointIndices[base] = islEyeBone[isl]; outJointWeights[base] = 1f
+                outJointIndices[base + 1] = 0; outJointWeights[base + 1] = 0f
+                outJointIndices[base + 2] = 0; outJointWeights[base + 2] = 0f
+                outJointIndices[base + 3] = 0; outJointWeights[base + 3] = 0f
+                lockedMask[i] = true
+            } else if (doSplit && isl != largestIsland && islPrimaryBone[isl] >= 0) {
+                val dx = islMaxX[isl] - islMinX[isl]
+                val dy = islMaxY[isl] - islMinY[isl]
+                val dz = islMaxZ[isl] - islMinZ[isl]
+                val diag = sqrt(dx * dx + dy * dy + dz * dz)
+                if (diag <= meshExtent * 0.22f) {
+                    outJointIndices[base] = islPrimaryBone[isl]; outJointWeights[base] = 1f
+                    outJointIndices[base + 1] = 0; outJointWeights[base + 1] = 0f
+                    outJointIndices[base + 2] = 0; outJointWeights[base + 2] = 0f
+                    outJointIndices[base + 3] = 0; outJointWeights[base + 3] = 0f
+                    lockedMask[i] = true
+                } else {
+                    val pad = diag * 0.35f
+                    val vx = vertices[i * 3]; val vy = vertices[i * 3 + 1]; val vz = vertices[i * 3 + 2]
+                    for (k in 0 until 4) { outJointIndices[base + k] = 0; outJointWeights[base + k] = 0f }
+                    for (b in 0 until bCount) {
+                        val mx = 0.5f * (boneHeads[b * 3] + boneTails[b * 3])
+                        val my = 0.5f * (boneHeads[b * 3 + 1] + boneTails[b * 3 + 1])
+                        val mz = 0.5f * (boneHeads[b * 3 + 2] + boneTails[b * 3 + 2])
+                        if (mx < islMinX[isl] - pad || mx > islMaxX[isl] + pad ||
+                            my < islMinY[isl] - pad || my > islMaxY[isl] + pad ||
+                            mz < islMinZ[isl] - pad || mz > islMaxZ[isl] + pad) continue
+                        val d = sqrt(
+                            pointToSegDistSq(
+                                vx, vy, vz,
+                                boneHeads[b * 3], boneHeads[b * 3 + 1], boneHeads[b * 3 + 2],
+                                boneTails[b * 3], boneTails[b * 3 + 1], boneTails[b * 3 + 2]
+                            )
+                        )
+                        val w = 1f / ((d + islandEps).toDouble().pow(3.0).toFloat() + 1e-6f)
+                        var minSlot = 0
+                        var minVal = outJointWeights[base]
+                        for (k in 1 until 4) {
+                            if (outJointWeights[base + k] < minVal) { minVal = outJointWeights[base + k]; minSlot = k }
+                        }
+                        if (w > minVal) { outJointIndices[base + minSlot] = b; outJointWeights[base + minSlot] = w }
+                    }
+                    val sum = outJointWeights[base] + outJointWeights[base + 1] + outJointWeights[base + 2] + outJointWeights[base + 3]
+                    if (sum <= 1e-8f) {
+                        outJointIndices[base] = islPrimaryBone[isl]; outJointWeights[base] = 1f
+                    } else {
+                        val inv = 1f / sum
+                        for (k in 0 until 4) {
+                            outJointIndices[base + k] = outJointIndices[base + k].coerceIn(0, maxBoneIdx)
+                            outJointWeights[base + k] *= inv
+                        }
+                    }
+                }
+            }
+        }
+
+        if (smoothPasses > 0 && triCount > 0) {
+            smoothWeightsKotlinInPlace(indices, vCount, bCount, smoothPasses.coerceIn(1, 4), lockedMask, outJointIndices, outJointWeights)
+        }
+    }
+
+    private fun smoothWeightsKotlinInPlace(
+        indices: IntArray,
+        vCount: Int,
+        bCount: Int,
+        smoothPasses: Int,
+        lockedMask: BooleanArray,
+        jointIndices: IntArray,
+        jointWeights: FloatArray
+    ) {
+        val triCount = indices.size / 3
+        if (triCount <= 0 || smoothPasses <= 0) return
+        val adj = Array(vCount) { ArrayList<Int>(6) }
+        for (t in 0 until triCount) {
+            val i0 = indices[t * 3]; val i1 = indices[t * 3 + 1]; val i2 = indices[t * 3 + 2]
+            if (i0 !in 0 until vCount || i1 !in 0 until vCount || i2 !in 0 until vCount) continue
+            adj[i0].add(i1); adj[i0].add(i2)
+            adj[i1].add(i0); adj[i1].add(i2)
+            adj[i2].add(i0); adj[i2].add(i1)
+        }
+        val uniqueAdj = Array(vCount) { i -> adj[i].distinct().toIntArray() }
+        var curIdx = jointIndices.copyOf()
+        var curWgt = jointWeights.copyOf()
+        var nxtIdx = IntArray(vCount * 4)
+        var nxtWgt = FloatArray(vCount * 4)
+        val accum = FloatArray(bCount)
+        val alpha = 0.45f
+        val maxBoneIdx = bCount - 1
+
+        for (pass in 0 until smoothPasses) {
+            for (i in 0 until vCount) {
+                val base = i * 4
+                val nb = uniqueAdj[i]
+                if (lockedMask[i] || nb.isEmpty()) {
+                    for (k in 0 until 4) { nxtIdx[base + k] = curIdx[base + k]; nxtWgt[base + k] = curWgt[base + k] }
+                    continue
+                }
+                accum.fill(0f)
+                val selfW = 1f - alpha
+                for (k in 0 until 4) {
+                    val w = curWgt[base + k]; val b = curIdx[base + k]
+                    if (w > 0f && b in 0 until bCount) accum[b] += w * selfW
+                }
+                val nbFactor = alpha / nb.size.toFloat()
+                for (n in nb) {
+                    val nbBase = n * 4
+                    for (k in 0 until 4) {
+                        val w = curWgt[nbBase + k]; val b = curIdx[nbBase + k]
+                        if (w > 0f && b in 0 until bCount) accum[b] += w * nbFactor
+                    }
+                }
+                for (k in 0 until 4) { nxtIdx[base + k] = 0; nxtWgt[base + k] = 0f }
+                for (b in 0 until bCount) {
+                    val bw = accum[b]
+                    if (bw > 1e-6f) {
+                        var minSlot = 0; var minVal = nxtWgt[base]
+                        for (k in 1 until 4) {
+                            if (nxtWgt[base + k] < minVal) { minVal = nxtWgt[base + k]; minSlot = k }
+                        }
+                        if (bw > minVal) { nxtIdx[base + minSlot] = b; nxtWgt[base + minSlot] = bw }
+                    }
+                }
+                var sum = 0f
+                for (k in 0 until 4) {
+                    if (!nxtWgt[base + k].isFinite() || nxtWgt[base + k] < 0f) nxtWgt[base + k] = 0f
+                    nxtIdx[base + k] = nxtIdx[base + k].coerceIn(0, maxBoneIdx)
+                    sum += nxtWgt[base + k]
+                }
+                if (sum <= 1e-8f) {
+                    nxtIdx[base] = 0; nxtWgt[base] = 1f
+                } else {
+                    val inv = 1f / sum
+                    for (k in 0 until 4) nxtWgt[base + k] *= inv
+                    for (a in 0 until 3) {
+                        for (b in a + 1 until 4) {
+                            if (nxtWgt[base + b] > nxtWgt[base + a]) {
+                                val tw = nxtWgt[base + a]; nxtWgt[base + a] = nxtWgt[base + b]; nxtWgt[base + b] = tw
+                                val ti = nxtIdx[base + a]; nxtIdx[base + a] = nxtIdx[base + b]; nxtIdx[base + b] = ti
+                            }
+                        }
+                    }
+                }
+            }
+            val ti = curIdx; curIdx = nxtIdx; nxtIdx = ti
+            val tw = curWgt; curWgt = nxtWgt; nxtWgt = tw
+        }
+        System.arraycopy(curIdx, 0, jointIndices, 0, vCount * 4)
+        System.arraycopy(curWgt, 0, jointWeights, 0, vCount * 4)
     }
 }

@@ -13,6 +13,7 @@ import com.example.engine.model.SkeletonData
 import com.example.engine.model.TransformAxis
 import com.example.engine.model.TransformTool
 import com.example.engine.model.Vec3
+import com.example.engine.physics.WorldBodyCapsule
 import java.nio.FloatBuffer
 import kotlin.math.PI
 import kotlin.math.abs
@@ -621,6 +622,77 @@ internal class GlGizmoOverlayRenderer(
         triBuf.position(0)
         lineSink.drawDynamicLines(triBuf, triVerts, viewProj, GLES30.GL_TRIANGLES, 1.0f)
         GLES30.glDisable(GLES30.GL_DEPTH_TEST)
+    }
+
+    /**
+     * Draws lightweight cyan/teal wireframe Skeleton Capsule Body Colliders in the live viewport.
+     * Strictly skipped during video export (`forExport == true`) by [GlSceneRenderer].
+     */
+    fun drawBodyCollidersOverlay(
+        capsules: List<WorldBodyCapsule>,
+        viewProj: FloatArray
+    ) {
+        if (capsules.isEmpty()) return
+        val ringSegs = 12
+        val arcSegs = 6
+        // Per capsule: 2 end rings (2 * ringSegs segs) + 4 longitudinal ribs + 4 half-arcs (4 * arcSegs segs)
+        val segsPerCapsule = ringSegs * 2 + 4 + arcSegs * 4
+        val buf = lineSink.ensureDynamicBuffer(capsules.size * segsPerCapsule * 2 * 7)
+        var verts = 0
+
+        val r = 0.14f
+        val g = 0.88f
+        val b = 0.78f
+        val a = 0.82f
+
+        for (cap in capsules) {
+            val axisRaw = cap.p1 - cap.p0
+            val len = axisRaw.length()
+            val axis = if (len > 1e-4f) axisRaw * (1f / len) else Vec3(0f, 1f, 0f)
+            val ref = if (abs(axis.y) < 0.9f) Vec3(0f, 1f, 0f) else Vec3(1f, 0f, 0f)
+            val u = axis.cross(ref).normalized()
+            val v = axis.cross(u).normalized()
+            val rad = cap.radius.coerceAtLeast(0.015f)
+
+            // End rings around p0 and p1
+            for (s in 0 until ringSegs) {
+                val a0 = (s.toFloat() / ringSegs) * (2f * PI.toFloat())
+                val a1 = ((s + 1).toFloat() / ringSegs) * (2f * PI.toFloat())
+                val d0 = u * (cos(a0) * rad) + v * (sin(a0) * rad)
+                val d1 = u * (cos(a1) * rad) + v * (sin(a1) * rad)
+                putSeg(buf, cap.p0 + d0, cap.p0 + d1, r, g, b, a)
+                putSeg(buf, cap.p1 + d0, cap.p1 + d1, r, g, b, a)
+                verts += 4
+            }
+            // 4 longitudinal ribs connecting p0 ring to p1 ring
+            val dirs = arrayOf(u, u * -1f, v, v * -1f)
+            for (d in dirs) {
+                val off = d * rad
+                putSeg(buf, cap.p0 + off, cap.p1 + off, r, g, b, a)
+                verts += 2
+            }
+            // Hemispherical end-cap meridian arcs (2 orthogonal planes per end)
+            val planes = arrayOf(u, v)
+            for (plane in planes) {
+                for (s in 0 until arcSegs) {
+                    val t0 = (s.toFloat() / arcSegs) * PI.toFloat()
+                    val t1 = ((s + 1).toFloat() / arcSegs) * PI.toFloat()
+                    // Cap at p1 (+axis)
+                    val q0 = cap.p1 + plane * (cos(t0) * rad) + axis * (sin(t0) * rad)
+                    val q1 = cap.p1 + plane * (cos(t1) * rad) + axis * (sin(t1) * rad)
+                    putSeg(buf, q0, q1, r, g, b, a * 0.85f)
+                    // Cap at p0 (-axis)
+                    val k0 = cap.p0 + plane * (cos(t0) * rad) - axis * (sin(t0) * rad)
+                    val k1 = cap.p0 + plane * (cos(t1) * rad) - axis * (sin(t1) * rad)
+                    putSeg(buf, k0, k1, r, g, b, a * 0.85f)
+                    verts += 4
+                }
+            }
+        }
+        if (verts > 0) {
+            buf.position(0)
+            lineSink.drawDynamicLines(buf, verts, viewProj, GLES30.GL_LINES, 2.0f)
+        }
     }
 
     private fun extractForwardFromMatrix(m: FloatArray): Vec3 {

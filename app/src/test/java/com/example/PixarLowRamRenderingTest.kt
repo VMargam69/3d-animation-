@@ -31,10 +31,10 @@ class PixarLowRamRenderingTest {
         assertTrue("Shader must include warm peach-coral SSS tint vec3(1.0, 0.42, 0.28)", fs.contains("vec3(1.0, 0.42, 0.28)"))
         assertTrue("Shader must scale SSS terminator scatter by 0.45", fs.contains("uSubsurface * 0.45"))
 
-        // 0-MB Screen-Space Procedural Micro-Bump (dFdx/dFdy) for matte cloth/wood/stone
-        assertTrue("Shader must define proceduralBumpHeight", fs.contains("float proceduralBumpHeight("))
-        assertTrue("Shader must gate micro-bump on uHasNormalMap == 0 && uRoughness >= 0.42", fs.contains("uHasNormalMap == 0 && uRoughness >= 0.42"))
-        assertTrue("Shader must compute dFdx/dFdy height gradient", fs.contains("dFdx(hBump) * dFdx(vWorldPos) + dFdy(hBump) * dFdy(vWorldPos)"))
+        // Phase A: Fast GPU Triplanar Baked PBR Normal Mapping (zero accidental micro-bump on untextured default cubes)
+        assertTrue("Shader must define fast world-space triplanar normal sampling", fs.contains("vec3 sampleTriplanarNormal("))
+        assertTrue("Shader must keep 1-tap flat Ground fast path", fs.contains("abs(N.y) > 0.92"))
+        assertTrue("Shader must apply Whiteout tangent normal perturbation only when normal map is bound", fs.contains("if (uHasNormalMap == 1 && uProcPbrParams.z > 0.005)"))
 
         // Green Screen chroma-key purity must remain 100% intact
         val postFs = ShaderLibrary.POST_CLARITY_FRAGMENT_SHADER

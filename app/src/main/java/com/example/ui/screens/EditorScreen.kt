@@ -293,7 +293,8 @@ fun EditorScreen(
         state.showSkeleton,
         state.ikEnabled,
         state.selectedIkLimb,
-        state.showOnionSkin
+        state.showOnionSkin,
+        state.showBodyColliders
     ) {
         RenderConfig(
             scene = state.scene,
@@ -311,6 +312,7 @@ fun EditorScreen(
             ikEnabled = state.ikEnabled,
             selectedIkLimb = state.selectedIkLimb,
             showOnionSkin = state.showOnionSkin,
+            showBodyColliders = state.showBodyColliders,
             onFpsSample = { fps ->
                 mainHandler.post {
                     if (viewportFpsState.intValue != fps) {
@@ -1507,13 +1509,42 @@ fun EditorScreen(
             onSetFacialExpression = viewModel::setSelectedFacialExpression,
             onApplySculptStroke = viewModel::applySymmetrySculptOnSelected,
             onUpdateColorGrading = viewModel::updateColorGrading,
-            onSolveIkTarget = viewModel::applyScriptableIk,
+            onSolveIkTarget = { chain, target -> viewModel.applyScriptableIk(chain, target, recordUndo = true) },
+            onLiveSolveIkTarget = { chain, target -> viewModel.applyScriptableIk(chain, target, recordUndo = false) },
             onPinLimb = { chain, pinWorld -> viewModel.applyLimbPin(chain, pinWorld) },
+            onClearLimbPin = viewModel::clearLimbPin,
             onGenerateInbetween = { style, arc -> viewModel.applyMotionInbetween(style = style, arcHeight = arc) },
             onVerifyRig = viewModel::verifySelectedRig,
             onUpdateProceduralHdri = viewModel::updateProceduralHdri,
             onApplyStudioLookdev = viewModel::applyStudioLookdevPreset,
             onAutoFitNode = viewModel::autoFitSelectedNode,
+            onApplyModularPreset = viewModel::applyModularPresetRig,
+            onPlaceRigLandmarks = { chinY, neckY, hipY, ankleY, mirror ->
+                viewModel.placeRigLandmarksOnSelected(
+                    chinY = chinY,
+                    neckY = neckY,
+                    hipY = hipY,
+                    ankleY = ankleY,
+                    mirror = mirror
+                )
+            },
+            onToggleReferenceEdit = viewModel::toggleReferenceEditMode,
+            onNudgeReferenceBone = viewModel::nudgeSelectedReferenceBone,
+            onMatchRebuildRig = viewModel::matchAndRebuildSelectedRig,
+            onAddModularLimb = viewModel::addModularLimbOnSelected,
+            onSetThreeBoneIkInfluence = viewModel::setThreeBoneIkInfluence,
+            onSolveThreeBoneIk = { limbName, targetWorld, influence ->
+                viewModel.solve3BoneIkOnSelected(
+                    limbName = limbName,
+                    targetWorld = targetWorld,
+                    influence = influence,
+                    recordUndo = true
+                )
+            },
+            onSmartBindRig = viewModel::smartBindSelectedRig,
+            onSmoothWeights = viewModel::smoothSelectedSkinWeights,
+            onToggleFacialRig = viewModel::toggleSelectedFacialRig,
+            onSelectBoneFromPicker = viewModel::selectBoneFromTouchPicker,
             panelStyle = panelStyle,
             isPortraitDocked = isPortraitDocked,
             isCompactHeight = compactPortraitPanel,
@@ -1758,12 +1789,15 @@ fun EditorScreen(
 
         // Full-Page Offline Studio Material Vault (64+ Procedural PBR + Saved Library + Detail Inspector)
         if (state.activeModal == EditorModalSheet.MATERIAL_LIBRARY) {
+            val vaultTargetNode = resolveVaultTargetMeshNode(selectedNode, state.scene.nodes)
             StudioMaterialVaultScreen(
-                selectedNodeName = selectedNode?.name,
-                selectedNodeMaterial = selectedNode?.material,
+                selectedNodeName = vaultTargetNode?.name,
+                selectedNodeMaterial = vaultTargetNode?.material,
+                meshNodes = state.scene.nodes,
+                onSelectTargetNode = viewModel::selectNode,
                 savedMaterials = savedMaterials,
                 hideStatusBar = hideStatusBar,
-                onApplyVaultMaterial = viewModel::applyVaultMaterialToSelected,
+                onApplyVaultMaterial = { mat, label -> viewModel.applyVaultMaterialToSelected(mat, label) },
                 onApplySavedMaterial = viewModel::applySavedMaterial,
                 onSaveCurrentMaterial = viewModel::saveCurrentMaterialToLibrary,
                 onDeleteSavedMaterial = viewModel::deleteSavedMaterial,
@@ -2046,13 +2080,42 @@ fun EditorScreen(
                 dragHandle = null
             ) {
                 StudioGlassSheetContainer(panelStyle = panelStyle) {
+                    val activeRiggedCharacter = selectedNode?.takeIf { it.skeleton?.bones?.isNotEmpty() == true }
+                        ?: state.scene.nodes.firstOrNull { it.skeleton?.bones?.isNotEmpty() == true }
                     PhysicsToolSheet(
                         selectedNode = selectedNode,
+                        activeRiggedCharacter = activeRiggedCharacter,
+                        showBodyColliders = state.showBodyColliders,
                         onUpdatePhysics = viewModel::updateSelectedPhysics,
                         onBakePhysics = viewModel::bakePhysicsSimulationToTimeline,
                         onBakeRagdoll = { viewModel.bakeRagdollForSelectedCharacter() },
                         onAddCloth = viewModel::addClothPresetNode,
-                        onUpdateClothWind = viewModel::updateSelectedClothWind
+                        onUpdateClothWind = viewModel::updateSelectedClothWind,
+                        onToggleShowBodyColliders = viewModel::toggleShowBodyColliders,
+                        onBuildBodyColliders = viewModel::buildBodyCollidersForSelected,
+                        onUpdateColliderPadding = viewModel::updateBodyColliderPadding,
+                        onAttachCharacterCloth = viewModel::attachCharacterCloth,
+                        onUpdateCharacterCloth = { recordUndo, fn ->
+                            viewModel.updateCharacterClothConfig(recordUndo = recordUndo, transform = fn)
+                        },
+                        onExtrudePhysicsChain = viewModel::extrudePhysicsChainOnSelected,
+                        onTunePhysicsChain = { chainName, swing, twist, rootM, tipM, damp, ret ->
+                            viewModel.tunePhysicsChainOnSelected(
+                                chainName = chainName,
+                                swingLimitDeg = swing,
+                                twistLimitDeg = twist,
+                                rootMass = rootM,
+                                tipMass = tipM,
+                                damping = damp,
+                                returnStrength = ret
+                            )
+                        },
+                        onBakeCharacterPhysics = {
+                            viewModel.bakeCharacterPhysicsToTimeline(
+                                startFrame = 0,
+                                endFrame = state.scene.timeline.totalFrames.coerceIn(30, 180)
+                            )
+                        }
                     )
                 }
             }

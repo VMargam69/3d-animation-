@@ -38,11 +38,15 @@ import com.example.engine.model.TransformAxis
 import com.example.engine.model.TransformTool
 import com.example.engine.model.Vec3
 import com.example.engine.model.ViewportCameraState
+import com.example.engine.physics.CharacterBodyColliderBuilder
+import com.example.engine.physics.CharacterClothVbdEngine
 import com.example.engine.physics.ClothPhysicsSolver
 import com.example.engine.physics.ClothSimConfig
+import com.example.engine.physics.WorldBodyCapsule
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.nio.FloatBuffer
+import java.nio.IntBuffer
 import javax.microedition.khronos.egl.EGLConfig
 import javax.microedition.khronos.opengles.GL10
 import kotlin.math.abs
@@ -69,6 +73,7 @@ data class RenderConfig(
     val ikEnabled: Boolean = true,
     val selectedIkLimb: IkLimb? = null,
     val showOnionSkin: Boolean = false,
+    val showBodyColliders: Boolean = false,
     val onFpsSample: ((Int) -> Unit)? = null,
     val onGizmoLabelsUpdated: ((GizmoScreenLabels) -> Unit)? = null
 )
@@ -76,9 +81,9 @@ data class RenderConfig(
 internal class GpuMeshHandle(
     val version: Long,
     val vertexCount: Int,
-    val indexCount: Int,
+    var indexCount: Int,
     val vaoId: Int,
-    val vboIds: IntArray, // 0=pos,1=norm,2=uv,3=jIdx,4=jWgt,5=col,6=ibo
+    val vboIds: IntArray, // 0=pos,1=norm,2=uv,3=jIdx,4=jWgt,5=col,6=smoothNorm,7=ibo
     var lastUsedFrame: Long
 ) {
     fun release() {
@@ -392,6 +397,7 @@ class GlSceneRenderer : GLSurfaceView.Renderer {
     private var clothPosBuffer = FloatArray(512 * 3)
     private var clothNormBuffer = FloatArray(512 * 3)
     private var clothUploadFloatBuffer: FloatBuffer = allocateDirectFloatBuffer(512 * 3)
+    private var clothUploadIntBuffer: IntBuffer = ByteBuffer.allocateDirect(512 * 4).order(ByteOrder.nativeOrder()).asIntBuffer()
     private var clothLiveClockOriginNs = 0L
 
     // Reusable unit cube mesh for lightweight 3D procedural facial animation parts
@@ -1589,13 +1595,79 @@ class GlSceneRenderer : GLSurfaceView.Renderer {
             if (clothLiveClockOriginNs == 0L) clothLiveClockOriginNs = nowNs
             ((nowNs - clothLiveClockOriginNs) / 1_000_000_000.0).toFloat()
         }
+        val frameInt = kotlin.math.round(cfg.scene.timeline.currentFrame).toInt()
+        val allClothDraws = ArrayList<MeshDrawEntry>()
         for (entry in opaqueDraws) {
-            val clothCfg = entry.node.cloth ?: continue
-            updateClothGpuMesh(entry.node.id, entry.mesh, clothCfg, clothTimeSec)
+            if (entry.node.cloth != null) allClothDraws.add(entry)
         }
         for (entry in transparentDraws) {
-            val clothCfg = entry.node.cloth ?: continue
-            updateClothGpuMesh(entry.node.id, entry.mesh, clothCfg, clothTimeSec)
+            if (entry.node.cloth != null) allClothDraws.add(entry)
+        }
+        if (allClothDraws.isNotEmpty()) {
+            // Standalone wind/banner cloth
+            for (entry in allClothDraws) {
+                val clothCfg = entry.node.cloth ?: continue
+                if (!clothCfg.isCharacterGarment) {
+                    updateClothGpuMesh(entry.node.id, entry.mesh, clothCfg, clothTimeSec)
+                }
+            }
+            // Character-attached VBD + DAT garments ordered strictly inner -> outer (layer 0 -> 1 -> 2)
+            val charGarments = allClothDraws.filter { it.node.cloth?.isCharacterGarment == true }
+            if (charGarments.isNotEmpty()) {
+                val byChar = charGarments.groupBy { it.node.cloth!!.attachedCharacterNodeId!! }
+                val capsuleCache = HashMap<String, List<WorldBodyCapsule>>()
+                for ((charId, entries) in byChar) {
+                    val charNode = cfg.scene.nodes.firstOrNull { it.id == charId }
+                    val charState = evaluated.nodeStates[charId]
+                    val worldCapsules = if (charNode != null && charState != null) {
+                        capsuleCache.getOrPut(charId) {
+                            CharacterBodyColliderBuilder.evaluateWorldCapsules(charNode, charState.worldMatrix, charState.boneRotations)
+                        }
+                    } else {
+                        emptyList()
+                    }
+                    var prevLayerWorldPos = FloatArray(0)
+                    var prevLayerWorldNorm = FloatArray(0)
+                    var prevLayerIdx = -1
+                    val ordered = entries.sortedBy { it.node.cloth?.layerIndex ?: 0 }
+                    for (entry in ordered) {
+                        val clothCfg = entry.node.cloth ?: continue
+                        val useInner = clothCfg.layerIndex > prevLayerIdx && prevLayerIdx >= 0
+                        val stepRes = CharacterClothVbdEngine.stepGarmentMesh(
+                            garmentNode = entry.node,
+                            garmentMesh = entry.mesh,
+                            garmentWorldMatrix = entry.state.worldMatrix,
+                            config = clothCfg,
+                            worldCapsules = worldCapsules,
+                            innerLayerWorldPos = if (useInner) prevLayerWorldPos else FloatArray(0),
+                            innerLayerWorldNorm = if (useInner) prevLayerWorldNorm else FloatArray(0),
+                            timeSec = clothTimeSec,
+                            frameIndex = if (forExport || cfg.scene.timeline.currentFrame > 0.001f) frameInt else null
+                        )
+                        uploadSimulatedClothBuffers(
+                            cacheKey = entry.node.id,
+                            baseMesh = entry.mesh,
+                            positions = stepRes.positions,
+                            normals = stepRes.normals,
+                            activeIndices = stepRes.activeIndices
+                        )
+                        // Export world-space shell for any higher outer layer garment (e.g. coat over shirt)
+                        val vc = entry.mesh.vertexCount
+                        val wPos = FloatArray(vc * 3)
+                        for (v in 0 until vc) {
+                            val o = v * 3
+                            val wp = Math3D.transformPoint(
+                                entry.state.worldMatrix,
+                                Vec3(stepRes.positions[o], stepRes.positions[o + 1], stepRes.positions[o + 2])
+                            )
+                            wPos[o] = wp.x; wPos[o + 1] = wp.y; wPos[o + 2] = wp.z
+                        }
+                        prevLayerWorldPos = wPos
+                        prevLayerWorldNorm = stepRes.normals
+                        prevLayerIdx = clothCfg.layerIndex
+                    }
+                }
+            }
         }
 
         val effectiveMode = if (forExport) {
@@ -2168,7 +2240,7 @@ class GlSceneRenderer : GLSurfaceView.Renderer {
                         viewProj = tempViewProj
                     )
                 }
-                if (cfg.editorMode == EditorMode.POSE) {
+                if (cfg.editorMode == EditorMode.POSE || (cfg.ikEnabled && highlightAll)) {
                     gizmoOverlayRenderer.drawSkeletonOverlay(skel, state.worldMatrix, state.boneRotations, cfg.selectedBoneId, highlightAll, tempViewProj)
                     if (cfg.ikEnabled && highlightAll) {
                         gizmoOverlayRenderer.drawIkHandlesOverlay(
@@ -2178,6 +2250,13 @@ class GlSceneRenderer : GLSurfaceView.Renderer {
                             selectedLimb = cfg.selectedIkLimb,
                             viewProj = tempViewProj
                         )
+                    }
+                }
+                // Optional wireframe Skeleton Capsule Body Colliders (strictly live viewport only, never exported!)
+                if (cfg.showBodyColliders) {
+                    val capsules = CharacterBodyColliderBuilder.evaluateWorldCapsules(node, state.worldMatrix, state.boneRotations)
+                    if (capsules.isNotEmpty()) {
+                        gizmoOverlayRenderer.drawBodyCollidersOverlay(capsules, tempViewProj)
                     }
                 }
             }
@@ -3058,6 +3137,62 @@ class GlSceneRenderer : GLSurfaceView.Renderer {
         GLES30.glBindBuffer(GLES30.GL_ARRAY_BUFFER, 0)
     }
 
+    /**
+     * Uploads simulated VBD+DAT character cloth vertex positions, smooth normals, and (if torn or restored)
+     * active triangle index buffer into the cached GPU mesh handle without allocating new VAOs/VBOs.
+     */
+    private fun uploadSimulatedClothBuffers(
+        cacheKey: String,
+        baseMesh: MeshData,
+        positions: FloatArray,
+        normals: FloatArray,
+        activeIndices: IntArray
+    ) {
+        val vc = baseMesh.vertexCount
+        if (vc <= 0) return
+        val neededFloats = vc * 3
+        if (positions.size < neededFloats || normals.size < neededFloats) return
+        if (clothUploadFloatBuffer.capacity() < neededFloats) {
+            clothUploadFloatBuffer = allocateDirectFloatBuffer(neededFloats)
+        }
+        val gpuMesh = getOrUploadGpuMesh(cacheKey, baseMesh)
+        if (gpuMesh.vboIds.size < 8) return
+
+        clothUploadFloatBuffer.clear()
+        clothUploadFloatBuffer.put(positions, 0, neededFloats)
+        clothUploadFloatBuffer.flip()
+        GLES30.glBindBuffer(GLES30.GL_ARRAY_BUFFER, gpuMesh.vboIds[0])
+        GLES30.glBufferSubData(GLES30.GL_ARRAY_BUFFER, 0, neededFloats * 4, clothUploadFloatBuffer)
+
+        clothUploadFloatBuffer.clear()
+        clothUploadFloatBuffer.put(normals, 0, neededFloats)
+        clothUploadFloatBuffer.flip()
+        GLES30.glBindBuffer(GLES30.GL_ARRAY_BUFFER, gpuMesh.vboIds[1])
+        GLES30.glBufferSubData(GLES30.GL_ARRAY_BUFFER, 0, neededFloats * 4, clothUploadFloatBuffer)
+        GLES30.glBindBuffer(GLES30.GL_ARRAY_BUFFER, gpuMesh.vboIds[6])
+        GLES30.glBufferSubData(GLES30.GL_ARRAY_BUFFER, 0, neededFloats * 4, clothUploadFloatBuffer)
+        GLES30.glBindBuffer(GLES30.GL_ARRAY_BUFFER, 0)
+
+        // Update element index buffer whenever tearing removes or Undo restores triangles
+        if (gpuMesh.indexCount != activeIndices.size) {
+            val idxCount = activeIndices.size
+            if (clothUploadIntBuffer.capacity() < idxCount.coerceAtLeast(1)) {
+                clothUploadIntBuffer = ByteBuffer.allocateDirect(idxCount.coerceAtLeast(1) * 4)
+                    .order(ByteOrder.nativeOrder())
+                    .asIntBuffer()
+            }
+            clothUploadIntBuffer.clear()
+            if (idxCount > 0) {
+                clothUploadIntBuffer.put(activeIndices, 0, idxCount)
+            }
+            clothUploadIntBuffer.flip()
+            GLES30.glBindBuffer(GLES30.GL_ELEMENT_ARRAY_BUFFER, gpuMesh.vboIds[7])
+            GLES30.glBufferData(GLES30.GL_ELEMENT_ARRAY_BUFFER, idxCount * 4, clothUploadIntBuffer, GLES30.GL_DYNAMIC_DRAW)
+            GLES30.glBindBuffer(GLES30.GL_ELEMENT_ARRAY_BUFFER, 0)
+            gpuMesh.indexCount = idxCount
+        }
+    }
+
     private fun drawMeshSolidCached(
         cacheKey: String,
         mesh: MeshData,
@@ -3101,13 +3236,7 @@ class GlSceneRenderer : GLSurfaceView.Renderer {
         val secHex = material.proceduralSecondaryColor
         val sssHex = material.sssColor
         val tmUniform = if (activeGreenScreenEnabled) -1.0f else activeToneMapMode.shaderId.toFloat()
-        GLES30.glUniform4f(
-            uProcPbrParams,
-            material.effectiveProceduralPatternId().toFloat(),
-            material.proceduralPbrScale.coerceIn(0.1f, 20f),
-            material.proceduralBumpStrength.coerceIn(0f, 1.5f),
-            material.proceduralWear.coerceIn(0f, 1f)
-        )
+        GLES30.glUniform4f(uProcPbrParams, 0f, 1f, 0f, 0f)
         GLES30.glUniform4f(
             uProcPbrTint,
             ((tintHex shr 16) and 0xFF) / 255f,
@@ -3178,54 +3307,103 @@ class GlSceneRenderer : GLSurfaceView.Renderer {
             }
         }
 
+        val defaultTex = textureManager.defaultWhiteTex
+        GLES30.glUniform1i(uHasTexture, 0)
+        GLES30.glUniform1i(uHasMetallicMap, 0)
+        GLES30.glUniform1i(uHasRoughnessMap, 0)
+        GLES30.glUniform1i(uHasNormalMap, 0)
+        GLES30.glUniform1i(uHasReflectionMap, 0)
+
         if (ghostAlpha <= 0.001f) {
-            // Texture unit 0: Media Plane or Albedo / Skin Preset (with Linear vs Nearest Pixel-Blend filtering)
             val mediaTexId = mediaPlane?.localCachePath?.takeIf { it.isNotBlank() }?.let { textureManager.getOrLoadTextureFile(it, exportHighQuality) } ?: 0
-            val texId = if (mediaTexId != 0) mediaTexId else textureManager.getOrLoadMaterialTexture(material, exportHighQuality)
-            if (texId != 0) {
+            val bakedTriplet = if (
+                mediaTexId == 0 &&
+                material.usesBakedPbrMaps &&
+                material.texturePath.isNullOrBlank() &&
+                material.skinPreset.isNullOrBlank()
+            ) {
+                textureManager.getOrUploadBakedVaultMaps(material)
+            } else {
+                null
+            }
+
+            if (bakedTriplet != null) {
+                // 1:1 C++-baked 512x512 seamless world-space triplanar PBR maps
+                val worldTileRate = (material.proceduralPbrScale * 0.34f).coerceIn(0.15f, 8.0f)
+                val bumpStrength = material.proceduralBumpStrength.coerceIn(0f, 1.5f)
+                GLES30.glUniform4f(
+                    uProcPbrParams,
+                    1.0f,
+                    worldTileRate,
+                    bumpStrength,
+                    material.proceduralWear.coerceIn(0f, 1f)
+                )
                 GLES30.glActiveTexture(GLES30.GL_TEXTURE0)
-                GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, texId)
-                val minFilter = if (material.pixelBlend) GLES30.GL_LINEAR_MIPMAP_LINEAR else GLES30.GL_NEAREST
-                val magFilter = if (material.pixelBlend) GLES30.GL_LINEAR else GLES30.GL_NEAREST
-                GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_MIN_FILTER, minFilter)
-                GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_MAG_FILTER, magFilter)
+                GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, bakedTriplet.albedoTex)
                 GLES30.glUniform1i(uTexture, 0)
                 GLES30.glUniform1i(uHasTexture, 1)
-            } else {
-                GLES30.glUniform1i(uHasTexture, 0)
-            }
 
-            // Texture unit 1: Metallic Map
-            val metalTexId = material.metallicMapPath?.takeIf { it.isNotBlank() }?.let { textureManager.getOrLoadTextureFile(it, exportHighQuality) } ?: 0
-            if (metalTexId != 0) {
                 GLES30.glActiveTexture(GLES30.GL_TEXTURE1)
-                GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, metalTexId)
-                GLES30.glUniform1i(uMetallicMap, 1)
-                GLES30.glUniform1i(uHasMetallicMap, 1)
-            } else {
-                GLES30.glUniform1i(uHasMetallicMap, 0)
-            }
+                GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, defaultTex)
 
-            // Texture unit 2: Roughness Map
-            val roughTexId = material.roughnessMapPath?.takeIf { it.isNotBlank() }?.let { textureManager.getOrLoadTextureFile(it, exportHighQuality) } ?: 0
-            if (roughTexId != 0) {
                 GLES30.glActiveTexture(GLES30.GL_TEXTURE2)
-                GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, roughTexId)
+                GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, bakedTriplet.roughAoHeightTex)
                 GLES30.glUniform1i(uRoughnessMap, 2)
                 GLES30.glUniform1i(uHasRoughnessMap, 1)
-            } else {
-                GLES30.glUniform1i(uHasRoughnessMap, 0)
-            }
 
-            // Texture unit 3: Normal Map (custom file or auto-generated from SkinPreset)
-            val normalTexId = textureManager.getOrLoadMaterialNormalTexture(material, exportHighQuality)
-            if (normalTexId != 0) {
                 GLES30.glActiveTexture(GLES30.GL_TEXTURE3)
-                GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, normalTexId)
+                GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, bakedTriplet.normalTex)
                 GLES30.glUniform1i(uNormalMap, 3)
                 GLES30.glUniform1i(uHasNormalMap, 1)
             } else {
-                GLES30.glUniform1i(uHasNormalMap, 0)
+                // Standard UV Albedo / Media / Skin Preset texture path (0 texture taps for plain primitives)
+                val texId = if (mediaTexId != 0) mediaTexId else textureManager.getOrLoadMaterialTexture(material, exportHighQuality)
+                if (texId != 0) {
+                    GLES30.glActiveTexture(GLES30.GL_TEXTURE0)
+                    GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, texId)
+                    val minFilter = if (material.pixelBlend) GLES30.GL_LINEAR_MIPMAP_LINEAR else GLES30.GL_NEAREST
+                    val magFilter = if (material.pixelBlend) GLES30.GL_LINEAR else GLES30.GL_NEAREST
+                    GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_MIN_FILTER, minFilter)
+                    GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_MAG_FILTER, magFilter)
+                    GLES30.glUniform1i(uTexture, 0)
+                    GLES30.glUniform1i(uHasTexture, 1)
+                } else {
+                    GLES30.glActiveTexture(GLES30.GL_TEXTURE0)
+                    GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, defaultTex)
+                }
+
+                val metalTexId = material.metallicMapPath?.takeIf { it.isNotBlank() }?.let { textureManager.getOrLoadTextureFile(it, exportHighQuality) } ?: 0
+                if (metalTexId != 0) {
+                    GLES30.glActiveTexture(GLES30.GL_TEXTURE1)
+                    GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, metalTexId)
+                    GLES30.glUniform1i(uMetallicMap, 1)
+                    GLES30.glUniform1i(uHasMetallicMap, 1)
+                } else {
+                    GLES30.glActiveTexture(GLES30.GL_TEXTURE1)
+                    GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, defaultTex)
+                }
+
+                val roughTexId = material.roughnessMapPath?.takeIf { it.isNotBlank() }?.let { textureManager.getOrLoadTextureFile(it, exportHighQuality) } ?: 0
+                if (roughTexId != 0) {
+                    GLES30.glActiveTexture(GLES30.GL_TEXTURE2)
+                    GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, roughTexId)
+                    GLES30.glUniform1i(uRoughnessMap, 2)
+                    GLES30.glUniform1i(uHasRoughnessMap, 1)
+                } else {
+                    GLES30.glActiveTexture(GLES30.GL_TEXTURE2)
+                    GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, defaultTex)
+                }
+
+                val normalTexId = textureManager.getOrLoadMaterialNormalTexture(material, exportHighQuality)
+                if (normalTexId != 0) {
+                    GLES30.glActiveTexture(GLES30.GL_TEXTURE3)
+                    GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, normalTexId)
+                    GLES30.glUniform1i(uNormalMap, 3)
+                    GLES30.glUniform1i(uHasNormalMap, 1)
+                } else {
+                    GLES30.glActiveTexture(GLES30.GL_TEXTURE3)
+                    GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, defaultTex)
+                }
             }
 
             // Texture unit 5: Reflection Map (equirectangular environment reflection)
@@ -3236,14 +3414,9 @@ class GlSceneRenderer : GLSurfaceView.Renderer {
                 GLES30.glUniform1i(uReflectionMap, 5)
                 GLES30.glUniform1i(uHasReflectionMap, 1)
             } else {
-                GLES30.glUniform1i(uHasReflectionMap, 0)
+                GLES30.glActiveTexture(GLES30.GL_TEXTURE5)
+                GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, defaultTex)
             }
-        } else {
-            GLES30.glUniform1i(uHasTexture, 0)
-            GLES30.glUniform1i(uHasMetallicMap, 0)
-            GLES30.glUniform1i(uHasRoughnessMap, 0)
-            GLES30.glUniform1i(uHasNormalMap, 0)
-            GLES30.glUniform1i(uHasReflectionMap, 0)
         }
 
         val useSkinning = skeleton != null && skeleton.bones.isNotEmpty()
@@ -3777,13 +3950,7 @@ class GlSceneRenderer : GLSurfaceView.Renderer {
         val secHex = material.proceduralSecondaryColor
         val sssHex = material.sssColor
         val instTmUniform = if (activeGreenScreenEnabled) -1.0f else activeToneMapMode.shaderId.toFloat()
-        GLES30.glUniform4f(
-            u.uProcPbrParams,
-            material.effectiveProceduralPatternId().toFloat(),
-            material.proceduralPbrScale.coerceIn(0.1f, 20f),
-            material.proceduralBumpStrength.coerceIn(0f, 1.5f),
-            material.proceduralWear.coerceIn(0f, 1f)
-        )
+        GLES30.glUniform4f(u.uProcPbrParams, 0f, 1f, 0f, 0f)
         GLES30.glUniform4f(
             u.uProcPbrTint,
             ((tintHex shr 16) and 0xFF) / 255f,
@@ -3839,52 +4006,98 @@ class GlSceneRenderer : GLSurfaceView.Renderer {
             }
         }
 
-        // Texture unit 0: Albedo / Skin Preset
-        val texId = textureManager.getOrLoadMaterialTexture(material, exportHighQuality)
-        if (texId != 0) {
+        val defaultTex = textureManager.defaultWhiteTex
+        GLES30.glUniform1i(u.uHasTexture, 0)
+        GLES30.glUniform1i(u.uHasMetallicMap, 0)
+        GLES30.glUniform1i(u.uHasRoughnessMap, 0)
+        GLES30.glUniform1i(u.uHasNormalMap, 0)
+        GLES30.glUniform1i(u.uHasReflectionMap, 0)
+
+        val bakedTriplet = if (
+            material.usesBakedPbrMaps &&
+            material.texturePath.isNullOrBlank() &&
+            material.skinPreset.isNullOrBlank()
+        ) {
+            textureManager.getOrUploadBakedVaultMaps(material)
+        } else {
+            null
+        }
+
+        if (bakedTriplet != null) {
+            val worldTileRate = (material.proceduralPbrScale * 0.34f).coerceIn(0.15f, 8.0f)
+            val bumpStrength = material.proceduralBumpStrength.coerceIn(0f, 1.5f)
+            GLES30.glUniform4f(
+                u.uProcPbrParams,
+                1.0f,
+                worldTileRate,
+                bumpStrength,
+                material.proceduralWear.coerceIn(0f, 1f)
+            )
             GLES30.glActiveTexture(GLES30.GL_TEXTURE0)
-            GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, texId)
-            val minFilter = if (material.pixelBlend) GLES30.GL_LINEAR_MIPMAP_LINEAR else GLES30.GL_NEAREST
-            val magFilter = if (material.pixelBlend) GLES30.GL_LINEAR else GLES30.GL_NEAREST
-            GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_MIN_FILTER, minFilter)
-            GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_MAG_FILTER, magFilter)
+            GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, bakedTriplet.albedoTex)
             GLES30.glUniform1i(u.uTexture, 0)
             GLES30.glUniform1i(u.uHasTexture, 1)
-        } else {
-            GLES30.glUniform1i(u.uHasTexture, 0)
-        }
 
-        // Texture unit 1: Metallic Map
-        val metalTexId = material.metallicMapPath?.takeIf { it.isNotBlank() }?.let { textureManager.getOrLoadTextureFile(it, exportHighQuality) } ?: 0
-        if (metalTexId != 0) {
             GLES30.glActiveTexture(GLES30.GL_TEXTURE1)
-            GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, metalTexId)
-            GLES30.glUniform1i(u.uMetallicMap, 1)
-            GLES30.glUniform1i(u.uHasMetallicMap, 1)
-        } else {
-            GLES30.glUniform1i(u.uHasMetallicMap, 0)
-        }
+            GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, defaultTex)
 
-        // Texture unit 2: Roughness Map
-        val roughTexId = material.roughnessMapPath?.takeIf { it.isNotBlank() }?.let { textureManager.getOrLoadTextureFile(it, exportHighQuality) } ?: 0
-        if (roughTexId != 0) {
             GLES30.glActiveTexture(GLES30.GL_TEXTURE2)
-            GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, roughTexId)
+            GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, bakedTriplet.roughAoHeightTex)
             GLES30.glUniform1i(u.uRoughnessMap, 2)
             GLES30.glUniform1i(u.uHasRoughnessMap, 1)
-        } else {
-            GLES30.glUniform1i(u.uHasRoughnessMap, 0)
-        }
 
-        // Texture unit 3: Normal Map
-        val normalTexId = textureManager.getOrLoadMaterialNormalTexture(material, exportHighQuality)
-        if (normalTexId != 0) {
             GLES30.glActiveTexture(GLES30.GL_TEXTURE3)
-            GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, normalTexId)
+            GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, bakedTriplet.normalTex)
             GLES30.glUniform1i(u.uNormalMap, 3)
             GLES30.glUniform1i(u.uHasNormalMap, 1)
         } else {
-            GLES30.glUniform1i(u.uHasNormalMap, 0)
+            val texId = textureManager.getOrLoadMaterialTexture(material, exportHighQuality)
+            if (texId != 0) {
+                GLES30.glActiveTexture(GLES30.GL_TEXTURE0)
+                GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, texId)
+                val minFilter = if (material.pixelBlend) GLES30.GL_LINEAR_MIPMAP_LINEAR else GLES30.GL_NEAREST
+                val magFilter = if (material.pixelBlend) GLES30.GL_LINEAR else GLES30.GL_NEAREST
+                GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_MIN_FILTER, minFilter)
+                GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_MAG_FILTER, magFilter)
+                GLES30.glUniform1i(u.uTexture, 0)
+                GLES30.glUniform1i(u.uHasTexture, 1)
+            } else {
+                GLES30.glActiveTexture(GLES30.GL_TEXTURE0)
+                GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, defaultTex)
+            }
+
+            val metalTexId = material.metallicMapPath?.takeIf { it.isNotBlank() }?.let { textureManager.getOrLoadTextureFile(it, exportHighQuality) } ?: 0
+            if (metalTexId != 0) {
+                GLES30.glActiveTexture(GLES30.GL_TEXTURE1)
+                GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, metalTexId)
+                GLES30.glUniform1i(u.uMetallicMap, 1)
+                GLES30.glUniform1i(u.uHasMetallicMap, 1)
+            } else {
+                GLES30.glActiveTexture(GLES30.GL_TEXTURE1)
+                GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, defaultTex)
+            }
+
+            val roughTexId = material.roughnessMapPath?.takeIf { it.isNotBlank() }?.let { textureManager.getOrLoadTextureFile(it, exportHighQuality) } ?: 0
+            if (roughTexId != 0) {
+                GLES30.glActiveTexture(GLES30.GL_TEXTURE2)
+                GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, roughTexId)
+                GLES30.glUniform1i(u.uRoughnessMap, 2)
+                GLES30.glUniform1i(u.uHasRoughnessMap, 1)
+            } else {
+                GLES30.glActiveTexture(GLES30.GL_TEXTURE2)
+                GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, defaultTex)
+            }
+
+            val normalTexId = textureManager.getOrLoadMaterialNormalTexture(material, exportHighQuality)
+            if (normalTexId != 0) {
+                GLES30.glActiveTexture(GLES30.GL_TEXTURE3)
+                GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, normalTexId)
+                GLES30.glUniform1i(u.uNormalMap, 3)
+                GLES30.glUniform1i(u.uHasNormalMap, 1)
+            } else {
+                GLES30.glActiveTexture(GLES30.GL_TEXTURE3)
+                GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, defaultTex)
+            }
         }
 
         // Texture unit 5: Reflection Map
@@ -3895,7 +4108,8 @@ class GlSceneRenderer : GLSurfaceView.Renderer {
             GLES30.glUniform1i(u.uReflectionMap, 5)
             GLES30.glUniform1i(u.uHasReflectionMap, 1)
         } else {
-            GLES30.glUniform1i(u.uHasReflectionMap, 0)
+            GLES30.glActiveTexture(GLES30.GL_TEXTURE5)
+            GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, defaultTex)
         }
 
         val gpuMesh = getOrUploadGpuMesh(rep.node.sharedMeshId ?: rep.node.id, mesh)

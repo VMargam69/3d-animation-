@@ -87,12 +87,18 @@ add_library(
     draco_jni.cpp
     jolt_jni.cpp
     pocketpy_jni.cpp
+    pbr_baker.cpp
+    cloth_vbd_dat.cpp
+    physics_chain.cpp
 )
 
 set_source_files_properties(
     autorig_gvb.cpp
     jolt_jni.cpp
     pocketpy_jni.cpp
+    pbr_baker.cpp
+    cloth_vbd_dat.cpp
+    physics_chain.cpp
     PROPERTIES
     COMPILE_OPTIONS "-fno-fast-math;-ffunction-sections;-fdata-sections"
 )
