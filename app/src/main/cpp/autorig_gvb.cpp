@@ -623,3 +623,152 @@ Java_com_example_engine_model_NativeMathBridge_nativeComputeGeodesicVoxelWeights
     env->SetIntArrayRegion(outJointIndicesArr, 0, vertexCount * 4, outIdx.data());
     env->SetFloatArrayRegion(outJointWeightsArr, 0, vertexCount * 4, outWgt.data());
 }
+
+/**
+ * Clean-room C++17 Auto-Rig Quality Gate:
+ * 1. Mesh-Bounds Containment Clamp (pulls stray joints strictly inside mesh AABB).
+ * 2. Left/Right Symmetry Balancer (enforces exact symmetric +/-X around mesh center on paired L/R joints).
+ * 3. Ground-Foot Contact Alignment (snaps foot/paw tips flush to mesh minY ground plane).
+ */
+extern "C" JNIEXPORT void JNICALL
+Java_com_example_engine_model_NativeMathBridge_nativeApplyRigQualityGate(
+    JNIEnv* env,
+    jclass /*clazz*/,
+    jfloatArray meshBoundsArr,
+    jfloatArray jointHeadsArr,
+    jfloatArray jointTailsArr,
+    jintArray symmetryPairsArr,
+    jintArray footIndicesArr
+) {
+    if (!meshBoundsArr || !jointHeadsArr || !jointTailsArr) return;
+    if (env->GetArrayLength(meshBoundsArr) < 6) return;
+
+    const jsize headLen = env->GetArrayLength(jointHeadsArr);
+    const jsize tailLen = env->GetArrayLength(jointTailsArr);
+    const int boneCount = static_cast<int>(std::min(headLen / 3, tailLen / 3));
+    if (boneCount <= 0) return;
+
+    float bounds[6] = {0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f};
+    env->GetFloatArrayRegion(meshBoundsArr, 0, 6, bounds);
+    const float minX = bounds[0], minY = bounds[1], minZ = bounds[2];
+    const float maxX = bounds[3], maxY = bounds[4], maxZ = bounds[5];
+    if (!std::isfinite(minX) || !std::isfinite(maxX) || maxX < minX || maxY < minY || maxZ < minZ) {
+        return;
+    }
+
+    std::vector<float> heads(static_cast<size_t>(boneCount) * 3);
+    std::vector<float> tails(static_cast<size_t>(boneCount) * 3);
+    env->GetFloatArrayRegion(jointHeadsArr, 0, boneCount * 3, heads.data());
+    env->GetFloatArrayRegion(jointTailsArr, 0, boneCount * 3, tails.data());
+
+    const float sizeX = std::max(0.02f, maxX - minX);
+    const float sizeY = std::max(0.02f, maxY - minY);
+    const float sizeZ = std::max(0.02f, maxZ - minZ);
+    const float padX = sizeX * 0.01f;
+    const float padY = sizeY * 0.005f;
+    const float padZ = sizeZ * 0.01f;
+
+    const float loX = minX + padX;
+    const float hiX = std::max(loX, maxX - padX);
+    const float loY = minY;
+    const float hiY = std::max(loY, maxY - padY);
+    const float loZ = minZ + padZ;
+    const float hiZ = std::max(loZ, maxZ - padZ);
+
+    auto clampPt = [&](float& x, float& y, float& z) {
+        if (!std::isfinite(x)) x = 0.5f * (minX + maxX);
+        if (!std::isfinite(y)) y = 0.5f * (minY + maxY);
+        if (!std::isfinite(z)) z = 0.5f * (minZ + maxZ);
+        x = std::clamp(x, loX, hiX);
+        y = std::clamp(y, loY, hiY);
+        z = std::clamp(z, loZ, hiZ);
+    };
+
+    // 1. Mesh-Bounds Containment Clamp
+    for (int i = 0; i < boneCount; ++i) {
+        clampPt(heads[i * 3], heads[i * 3 + 1], heads[i * 3 + 2]);
+        clampPt(tails[i * 3], tails[i * 3 + 1], tails[i * 3 + 2]);
+    }
+
+    // 2. Left/Right Symmetry Balancer
+    if (symmetryPairsArr != nullptr) {
+        const jsize pairLen = env->GetArrayLength(symmetryPairsArr);
+        const int pairCount = static_cast<int>(pairLen / 2);
+        if (pairCount > 0) {
+            std::vector<jint> pairs(static_cast<size_t>(pairCount) * 2);
+            env->GetIntArrayRegion(symmetryPairsArr, 0, pairCount * 2, pairs.data());
+            const float cx = 0.5f * (minX + maxX);
+            const float maxSymOffsetX = std::max(0.0f, 0.5f * (hiX - loX));
+
+            for (int p = 0; p < pairCount; ++p) {
+                const int lIdx = static_cast<int>(pairs[p * 2]);
+                const int rIdx = static_cast<int>(pairs[p * 2 + 1]);
+                if (lIdx < 0 || lIdx >= boneCount || rIdx < 0 || rIdx >= boneCount || lIdx == rIdx) {
+                    continue;
+                }
+                const int lb = lIdx * 3;
+                const int rb = rIdx * 3;
+
+                const float hSignL = (heads[lb] <= heads[rb]) ? -1.0f : 1.0f;
+                const float hAvgAbsX = std::min(
+                    maxSymOffsetX,
+                    0.5f * (std::fabs(heads[lb] - cx) + std::fabs(heads[rb] - cx))
+                );
+                const float hAvgY = 0.5f * (heads[lb + 1] + heads[rb + 1]);
+                const float hAvgZ = 0.5f * (heads[lb + 2] + heads[rb + 2]);
+                heads[lb]     = cx + hSignL * hAvgAbsX;
+                heads[lb + 1] = hAvgY;
+                heads[lb + 2] = hAvgZ;
+                heads[rb]     = cx - hSignL * hAvgAbsX;
+                heads[rb + 1] = hAvgY;
+                heads[rb + 2] = hAvgZ;
+
+                const float tSignL = (tails[lb] <= tails[rb]) ? -1.0f : 1.0f;
+                const float tAvgAbsX = std::min(
+                    maxSymOffsetX,
+                    0.5f * (std::fabs(tails[lb] - cx) + std::fabs(tails[rb] - cx))
+                );
+                const float tAvgY = 0.5f * (tails[lb + 1] + tails[rb + 1]);
+                const float tAvgZ = 0.5f * (tails[lb + 2] + tails[rb + 2]);
+                tails[lb]     = cx + tSignL * tAvgAbsX;
+                tails[lb + 1] = tAvgY;
+                tails[lb + 2] = tAvgZ;
+                tails[rb]     = cx - tSignL * tAvgAbsX;
+                tails[rb + 1] = tAvgY;
+                tails[rb + 2] = tAvgZ;
+            }
+        }
+    }
+
+    // 3. Ground-Foot Contact Alignment
+    if (footIndicesArr != nullptr) {
+        const jsize fLen = env->GetArrayLength(footIndicesArr);
+        if (fLen > 0) {
+            std::vector<jint> feet(static_cast<size_t>(fLen));
+            env->GetIntArrayRegion(footIndicesArr, 0, fLen, feet.data());
+            const float ankleMinY = std::min(hiY, minY + std::max(0.01f, sizeY * 0.02f));
+            for (jint rawIdx : feet) {
+                const int fIdx = static_cast<int>(rawIdx);
+                if (fIdx < 0 || fIdx >= boneCount) continue;
+                tails[fIdx * 3 + 1] = minY;
+                if (heads[fIdx * 3 + 1] < ankleMinY) {
+                    heads[fIdx * 3 + 1] = ankleMinY;
+                }
+            }
+        }
+    }
+
+    // Final safety bounds clamp
+    for (int i = 0; i < boneCount; ++i) {
+        heads[i * 3]     = std::clamp(heads[i * 3],     minX, maxX);
+        heads[i * 3 + 1] = std::clamp(heads[i * 3 + 1], minY, maxY);
+        heads[i * 3 + 2] = std::clamp(heads[i * 3 + 2], minZ, maxZ);
+        tails[i * 3]     = std::clamp(tails[i * 3],     minX, maxX);
+        tails[i * 3 + 1] = std::clamp(tails[i * 3 + 1], minY, maxY);
+        tails[i * 3 + 2] = std::clamp(tails[i * 3 + 2], minZ, maxZ);
+    }
+
+    env->SetFloatArrayRegion(jointHeadsArr, 0, boneCount * 3, heads.data());
+    env->SetFloatArrayRegion(jointTailsArr, 0, boneCount * 3, tails.data());
+}
+

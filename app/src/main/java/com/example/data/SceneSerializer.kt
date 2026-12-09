@@ -42,7 +42,10 @@ import com.example.engine.model.PhysicsBodyType
 import com.example.engine.physics.ClothPreset
 import com.example.engine.physics.ClothSimConfig
 import com.example.engine.model.PrimitiveKind
+import com.example.engine.model.ProceduralHdriConfig
+import com.example.engine.model.ProceduralHdriPreset
 import com.example.engine.model.ProceduralMotionConfig
+import com.example.engine.model.ProceduralPbrType
 import com.example.engine.model.SceneDocument
 import com.example.engine.model.SceneNode
 import com.example.engine.model.SkeletonData
@@ -51,6 +54,7 @@ import com.example.engine.model.SkyEnvironmentPreset
 import com.example.engine.model.SpringBoneConfig
 import com.example.engine.model.Text3DData
 import com.example.engine.model.TimelineState
+import com.example.engine.model.ToneMapMode
 import com.example.engine.model.Transform3D
 import com.example.engine.model.Vec3
 import com.example.engine.model.ViewportCameraState
@@ -101,6 +105,16 @@ object SceneSerializer {
                         put("temperature", safeDouble(cg.temperature, 0.0))
                     })
                 }
+                val hdri = doc.skyConfig.proceduralHdri
+                put("proceduralHdri", JSONObject().apply {
+                    put("enabled", hdri.enabled)
+                    put("preset", hdri.preset.name)
+                    put("sunElevationDeg", safeDouble(hdri.sunElevationDeg, 18.0))
+                    put("turbidity", safeDouble(hdri.turbidity, 2.5))
+                    put("ozone", safeDouble(hdri.ozone, 1.0))
+                    put("exposure", safeDouble(hdri.exposure, 1.0))
+                    put("tonemap", hdri.tonemap.name)
+                })
             })
             doc.audioTrack?.let { audio ->
                 put("audioTrack", JSONObject().apply {
@@ -362,7 +376,18 @@ object SceneSerializer {
                         saturation = cgObj.optDouble("saturation", 1.0).toFloat(),
                         temperature = cgObj.optDouble("temperature", 0.0).toFloat()
                     ).clamped()
-                } ?: ColorGradingConfig()
+                } ?: ColorGradingConfig(),
+                proceduralHdri = skyObj.optJSONObject("proceduralHdri")?.let { hdriObj ->
+                    ProceduralHdriConfig(
+                        enabled = hdriObj.optBoolean("enabled", false),
+                        preset = ProceduralHdriPreset.fromName(hdriObj.optString("preset", "STUDIO_SOFTBOX")),
+                        sunElevationDeg = hdriObj.optDouble("sunElevationDeg", 18.0).toFloat(),
+                        turbidity = hdriObj.optDouble("turbidity", 2.5).toFloat(),
+                        ozone = hdriObj.optDouble("ozone", 1.0).toFloat(),
+                        exposure = hdriObj.optDouble("exposure", 1.0).toFloat(),
+                        tonemap = ToneMapMode.fromName(hdriObj.optString("tonemap", "AGX"))
+                    ).clamped()
+                } ?: ProceduralHdriConfig()
             )
         } else SkyEnvironmentConfig()
 
@@ -485,6 +510,20 @@ object SceneSerializer {
             put("toonOutlineWidth", safeDouble(node.material.toonOutlineWidth, 0.015))
             put("toonRimStrength", safeDouble(node.material.toonRimStrength, 0.4))
             put("smoothFaceNormals", node.material.smoothFaceNormals)
+            put("proceduralPbrType", node.material.proceduralPbrType.name)
+            put("proceduralPbrScale", safeDouble(node.material.proceduralPbrScale, 1.0))
+            put("proceduralBumpStrength", safeDouble(node.material.proceduralBumpStrength, 0.45))
+            put("proceduralWear", safeDouble(node.material.proceduralWear, 0.0))
+            put("proceduralTintColor", node.material.proceduralTintColor)
+            put("sssColor", node.material.sssColor)
+            put("clearcoat", safeDouble(node.material.clearcoat, 0.0))
+            put("clearcoatRoughness", safeDouble(node.material.clearcoatRoughness, 0.10))
+            put("aoStrength", safeDouble(node.material.aoStrength, 0.35))
+            if (node.material.vaultMaterialId != null) put("vaultMaterialId", node.material.vaultMaterialId)
+            put("proceduralSecondaryColor", node.material.proceduralSecondaryColor)
+            put("proceduralPatternId", node.material.proceduralPatternId)
+            put("proceduralWeaveFreq", safeDouble(node.material.proceduralWeaveFreq, 1.0))
+            put("proceduralAnisotropy", safeDouble(node.material.proceduralAnisotropy, 0.0))
         })
         node.mesh?.let { m ->
             put("mesh", JSONObject().apply {
@@ -737,7 +776,21 @@ object SceneSerializer {
                 toonSteps = matObj.optInt("toonSteps", 3).coerceIn(2, 4),
                 toonOutlineWidth = matObj.optDouble("toonOutlineWidth", 0.015).toFloat().coerceIn(0f, 0.08f),
                 toonRimStrength = matObj.optDouble("toonRimStrength", 0.4).toFloat().coerceIn(0f, 1.5f),
-                smoothFaceNormals = matObj.optBoolean("smoothFaceNormals", false)
+                smoothFaceNormals = matObj.optBoolean("smoothFaceNormals", false),
+                proceduralPbrType = ProceduralPbrType.fromName(matObj.optString("proceduralPbrType", "NONE")),
+                proceduralPbrScale = matObj.optDouble("proceduralPbrScale", 1.0).toFloat().coerceIn(0.1f, 20f),
+                proceduralBumpStrength = matObj.optDouble("proceduralBumpStrength", 0.45).toFloat().coerceIn(0f, 1.5f),
+                proceduralWear = matObj.optDouble("proceduralWear", 0.0).toFloat().coerceIn(0f, 1f),
+                proceduralTintColor = matObj.optLong("proceduralTintColor", 0xFFFFFFFFL),
+                sssColor = matObj.optLong("sssColor", 0xFFFF6B4AL),
+                clearcoat = matObj.optDouble("clearcoat", 0.0).toFloat().coerceIn(0f, 1f),
+                clearcoatRoughness = matObj.optDouble("clearcoatRoughness", 0.10).toFloat().coerceIn(0.03f, 0.85f),
+                aoStrength = matObj.optDouble("aoStrength", 0.35).toFloat().coerceIn(0f, 1f),
+                vaultMaterialId = optNullableString(matObj, "vaultMaterialId"),
+                proceduralSecondaryColor = matObj.optLong("proceduralSecondaryColor", 0xFF888888L),
+                proceduralPatternId = matObj.optInt("proceduralPatternId", 0).coerceIn(0, 21),
+                proceduralWeaveFreq = matObj.optDouble("proceduralWeaveFreq", 1.0).toFloat().coerceIn(0.25f, 8f),
+                proceduralAnisotropy = matObj.optDouble("proceduralAnisotropy", 0.0).toFloat().coerceIn(0f, 1f)
             )
         } else MaterialData()
 

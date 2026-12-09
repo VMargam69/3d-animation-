@@ -67,6 +67,8 @@ object NativePythonBridge {
             )
         }
 
+        val compatSource = PythonSyntaxCompatRewriter.rewrite(sourceCode)
+
         if (isPocketPyAvailable) {
             try {
                 val effectiveSource = if (activeNodeName.isNotBlank()) {
@@ -75,9 +77,9 @@ object NativePythonBridge {
                         .replace("\"", "\\\"")
                         .replace("\n", "")
                         .replace("\r", "")
-                    "import dpy\ndpy._active_name = \"$escaped\"\n$sourceCode"
+                    "import dpy\ndpy._active_name = \"$escaped\"\n$compatSource"
                 } else {
-                    sourceCode
+                    compatSource
                 }
                 val rawBytes = nativeExecuteDraftRigPython(
                     effectiveSource.toByteArray(Charsets.UTF_8),
@@ -95,7 +97,7 @@ object NativePythonBridge {
                 )
             }
         }
-        return evaluateKotlinFallback(sourceCode, safeMax, safeTimeout, activeNodeName)
+        return evaluateKotlinFallback(compatSource, safeMax, safeTimeout, activeNodeName)
     }
 
     private fun parseNativeJsonResponse(rawJson: String): PythonExecutionResult {
@@ -2230,6 +2232,116 @@ object NativePythonBridge {
                     .put("start_frame", intArg(1, "start_frame", 0L))
                     .put("end_frame", intArg(2, "end_frame", 90L))
                     .put("explode_dist", numArg(3, "explode_dist", 2.5))
+            }
+            "solve_ik" -> {
+                val nVal = kw["node_name"] ?: kw["name"] ?: pos.getOrNull(0)
+                cmd.put("node_name", if (nVal != null) formatPythonValue(nVal) else "")
+                    .put("chain", strArg(1, "chain", "R_ARM"))
+                    .put("target_x", numArg(2, "target_x", 0.0))
+                    .put("target_y", numArg(3, "target_y", 1.2))
+                    .put("target_z", numArg(4, "target_z", 0.5))
+                    .put("pole_x", numArg(5, "pole_x", 0.0))
+                    .put("pole_y", numArg(6, "pole_y", 0.0))
+                    .put("pole_z", numArg(7, "pole_z", 0.0))
+                    .put("frame", intArg(8, "frame", 0L))
+            }
+            "pin_limb" -> {
+                val nVal = kw["node_name"] ?: kw["name"] ?: pos.getOrNull(0)
+                cmd.put("node_name", if (nVal != null) formatPythonValue(nVal) else "")
+                    .put("chain", strArg(1, "chain", "L_LEG"))
+                    .put("pin_x", numArg(2, "pin_x", 0.0))
+                    .put("pin_y", numArg(3, "pin_y", 0.0))
+                    .put("pin_z", numArg(4, "pin_z", 0.0))
+                    .put("start_frame", intArg(5, "start_frame", 0L))
+                    .put("end_frame", intArg(6, "end_frame", 60L))
+            }
+            "inbetween_pose" -> {
+                val nVal = kw["node_name"] ?: kw["name"] ?: pos.getOrNull(0)
+                cmd.put("node_name", if (nVal != null) formatPythonValue(nVal) else "")
+                    .put("start_frame", intArg(1, "start_frame", 0L))
+                    .put("end_frame", intArg(2, "end_frame", 30L))
+                    .put("style", strArg(3, "style", "SMOOTH"))
+                    .put("arc_height", numArg(4, "arc_height", 0.15))
+            }
+            "verify_rig" -> {
+                val nVal = kw["node_name"] ?: kw["name"] ?: pos.getOrNull(0)
+                cmd.put("node_name", if (nVal != null) formatPythonValue(nVal) else "")
+            }
+            "set_procedural_hdri" -> {
+                cmd.put("preset", strArg(0, "preset", "GOLDEN_HOUR"))
+                    .put("sun_elevation", numArg(1, "sun_elevation", 18.0))
+                    .put("turbidity", numArg(2, "turbidity", 2.5))
+                    .put("ozone", numArg(3, "ozone", 1.0))
+                    .put("exposure", numArg(4, "exposure", 1.0))
+                    .put("tonemap", strArg(5, "tonemap", "AGX"))
+            }
+            "set_procedural_pbr" -> {
+                val nVal = kw["name"] ?: kw["node_name"] ?: pos.getOrNull(0)
+                cmd.put("name", if (nVal != null) formatPythonValue(nVal) else "")
+                    .put("material_type", strArg(1, "material_type", "WOOD_PLANK"))
+                    .put("scale", numArg(2, "scale", 1.0))
+                    .put("bump_strength", numArg(3, "bump_strength", 0.45))
+                    .put("wear", numArg(4, "wear", 0.2))
+                    .put("color_tint", strArg(5, "color_tint", "#FFFFFF"))
+            }
+            "set_advanced_skin_mat" -> {
+                val nVal = kw["name"] ?: kw["node_name"] ?: pos.getOrNull(0)
+                cmd.put("name", if (nVal != null) formatPythonValue(nVal) else "")
+                    .put("sss_strength", numArg(1, "sss_strength", 0.35))
+                    .put("sss_color", strArg(2, "sss_color", "#FF6B4A"))
+                    .put("clearcoat", numArg(3, "clearcoat", 0.0))
+                    .put("clearcoat_roughness", numArg(4, "clearcoat_roughness", 0.1))
+                    .put("ao_strength", numArg(5, "ao_strength", 0.35))
+            }
+            "auto_fit_asset" -> {
+                val nVal = kw["name"] ?: kw["node_name"] ?: pos.getOrNull(0)
+                cmd.put("name", if (nVal != null) formatPythonValue(nVal) else "")
+                    .put("category", strArg(1, "category", "PROP"))
+                    .put("target_surface", strArg(2, "target_surface", "AUTO"))
+                    .put("avoid_overlap", boolArg(3, "avoid_overlap", true))
+            }
+            "apply_studio_lookdev" -> {
+                cmd.put("preset", strArg(0, "preset", "GOLDEN_HOUR"))
+            }
+            "list_vault_materials" -> {
+                val catStr = strArg(0, "category", "")
+                val condStr = strArg(1, "condition", "")
+                val searchStr = strArg(2, "search", "")
+                cmd.put("category", catStr)
+                    .put("condition", condStr)
+                    .put("search", searchStr)
+                val catEnum = com.example.engine.model.StudioMaterialCategory.fromStringOrNull(catStr)
+                val condEnum = com.example.engine.model.MaterialCondition.fromStringOrNull(condStr)
+                val matches = com.example.engine.model.StudioMaterialVaultCatalog.filter(
+                    category = catEnum,
+                    condition = condEnum,
+                    search = searchStr
+                )
+                retVal = matches.map { m ->
+                    mapOf(
+                        "id" to m.id,
+                        "name" to m.displayName,
+                        "category" to m.category.name,
+                        "thumbnail_style" to m.thumbnailStyle.name
+                    )
+                }
+            }
+            "apply_vault_material" -> {
+                val nVal = kw["object_name"] ?: kw["name"] ?: kw["node_name"] ?: pos.getOrNull(0)
+                cmd.put("object_name", if (nVal != null) formatPythonValue(nVal) else "")
+                    .put("material_id", strArg(1, "material_id", "crimson_woven_cotton"))
+                    .put("scale", numArg(2, "scale", 1.0))
+                    .put("wear", numArg(3, "wear", 0.0))
+                    .put("tint_hex", strArg(4, "tint_hex", ""))
+            }
+            "customize_vault_material" -> {
+                val nVal = kw["object_name"] ?: kw["name"] ?: kw["node_name"] ?: pos.getOrNull(0)
+                cmd.put("object_name", if (nVal != null) formatPythonValue(nVal) else "")
+                    .put("roughness", numArg(1, "roughness", -1.0))
+                    .put("metallic", numArg(2, "metallic", -1.0))
+                    .put("bump", numArg(3, "bump", -1.0))
+                    .put("clearcoat", numArg(4, "clearcoat", -1.0))
+                    .put("sss", numArg(5, "sss", -1.0))
             }
             else -> {
                 val closest = findClosestDpyOp(op)

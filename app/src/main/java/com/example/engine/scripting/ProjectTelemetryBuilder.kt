@@ -161,65 +161,112 @@ object ProjectTelemetryBuilder {
 
     private val instanceSuffixRegex = Regex("""^(.+?)[_\-\s]#?(\d+)$""")
 
+    private val coreEnvironmentKeywords = listOf(
+        "ground", "road", "bank", "river", "terrain", "lake", "pond", "floor", "highway", "street"
+    )
+
+    internal fun isCoreEnvironmentNode(node: SceneNode): Boolean {
+        if (node.isWaterSurface || node.landscapeConfig != null) return true
+        val lower = node.name.trim().lowercase(Locale.US)
+        return coreEnvironmentKeywords.any { kw ->
+            lower == kw ||
+                lower.startsWith("${kw}_") ||
+                lower.startsWith("$kw ") ||
+                lower.endsWith("_$kw") ||
+                lower.contains("_${kw}_")
+        }
+    }
+
     internal fun extractFoldPrefix(node: SceneNode): String? {
         if (node.nodeType == NodeType.CAMERA || node.nodeType == NodeType.LIGHT) return null
         if (node.skeleton != null && node.skeleton.bones.isNotEmpty()) return null
+        if (isCoreEnvironmentNode(node)) return null
         val m = instanceSuffixRegex.matchEntire(node.name.trim()) ?: return null
         val prefix = m.groupValues[1].trim()
         return if (prefix.length >= 2) prefix else null
     }
 
+    internal fun extractAssemblyPrefix(node: SceneNode): String? {
+        if (node.nodeType == NodeType.CAMERA || node.nodeType == NodeType.LIGHT) return null
+        if (node.skeleton != null && node.skeleton.bones.isNotEmpty()) return null
+        if (isCoreEnvironmentNode(node)) return null
+        val trimmed = node.name.trim()
+        val sepIdx = trimmed.indexOf('_')
+        if (sepIdx < 2 || sepIdx >= trimmed.length - 1) return null
+        val prefix = trimmed.substring(0, sepIdx).trim()
+        return if (prefix.length >= 2 && prefix.any { it.isLetter() }) prefix else null
+    }
+
+    private fun buildFoldedGroup(prefix: String, group: List<SceneNode>): FoldedInstanceGroup {
+        var minX = Float.POSITIVE_INFINITY
+        var maxX = Float.NEGATIVE_INFINITY
+        var minY = Float.POSITIVE_INFINITY
+        var maxY = Float.NEGATIVE_INFINITY
+        var minZ = Float.POSITIVE_INFINITY
+        var maxZ = Float.NEGATIVE_INFINITY
+        var sumH = 0f
+        for (n in group) {
+            val p = n.transform.position
+            minX = min(minX, p.x); maxX = max(maxX, p.x)
+            minY = min(minY, p.y); maxY = max(maxY, p.y)
+            minZ = min(minZ, p.z); maxZ = max(maxZ, p.z)
+            sumH += computeNodeHeightMeters(n)
+        }
+        val first = group.first()
+        return FoldedInstanceGroup(
+            prefix = prefix,
+            count = group.size,
+            sampleName = first.name,
+            source = inferNodeSource(first),
+            layer = first.layerName,
+            minX = minX,
+            maxX = maxX,
+            minY = minY,
+            maxY = maxY,
+            minZ = minZ,
+            maxZ = maxZ,
+            avgHeight = sumH / group.size.toFloat()
+        )
+    }
+
     /**
-     * Separates hero/individual nodes from folded groups (>= 4 instances sharing a base prefix).
-     * Never folds the currently selected node or rigged characters.
+     * Separates hero/individual nodes from folded groups (>= 4 instances sharing a numeric suffix
+     * OR >= 4 parts sharing a modular assembly `Prefix_*` such as `SUV_*`, `Bridge_*`, `Gas_*`).
+     * Never folds the currently selected node, rigged characters, cameras/lights, or core
+     * environment surfaces (`Ground*`, `Road*`, `Bank*`, `River*`, `Terrain*`).
      */
     fun partitionWithSmartFolding(
         nodes: List<SceneNode>,
         selectedNodeId: String? = null
     ): Pair<List<SceneNode>, List<FoldedInstanceGroup>> {
-        val buckets = LinkedHashMap<String, MutableList<SceneNode>>()
+        val foldedIds = HashSet<String>()
+        val foldedGroups = ArrayList<FoldedInstanceGroup>()
+
+        // Pass 1: Numeric instance suffix folding (e.g., PineTree_01..PineTree_05)
+        val numericBuckets = LinkedHashMap<String, MutableList<SceneNode>>()
         for (n in nodes) {
             if (n.id == selectedNodeId) continue
             val prefix = extractFoldPrefix(n) ?: continue
-            buckets.getOrPut(prefix) { ArrayList() }.add(n)
+            numericBuckets.getOrPut(prefix) { ArrayList() }.add(n)
+        }
+        for ((prefix, group) in numericBuckets) {
+            if (group.size >= INSTANCE_FOLD_THRESHOLD) {
+                group.forEach { foldedIds.add(it.id) }
+                foldedGroups.add(buildFoldedGroup(prefix, group))
+            }
         }
 
-        val foldedIds = HashSet<String>()
-        val foldedGroups = ArrayList<FoldedInstanceGroup>()
-        for ((prefix, group) in buckets) {
+        // Pass 2: Smart Assembly Prefix Grouping (e.g., SUV_* x22, Bridge_* x13, Gas_* x9)
+        val assemblyBuckets = LinkedHashMap<String, MutableList<SceneNode>>()
+        for (n in nodes) {
+            if (n.id == selectedNodeId || n.id in foldedIds) continue
+            val prefix = extractAssemblyPrefix(n) ?: continue
+            assemblyBuckets.getOrPut(prefix) { ArrayList() }.add(n)
+        }
+        for ((prefix, group) in assemblyBuckets) {
             if (group.size >= INSTANCE_FOLD_THRESHOLD) {
-                var minX = Float.POSITIVE_INFINITY
-                var maxX = Float.NEGATIVE_INFINITY
-                var minY = Float.POSITIVE_INFINITY
-                var maxY = Float.NEGATIVE_INFINITY
-                var minZ = Float.POSITIVE_INFINITY
-                var maxZ = Float.NEGATIVE_INFINITY
-                var sumH = 0f
-                for (n in group) {
-                    foldedIds.add(n.id)
-                    val p = n.transform.position
-                    minX = min(minX, p.x); maxX = max(maxX, p.x)
-                    minY = min(minY, p.y); maxY = max(maxY, p.y)
-                    minZ = min(minZ, p.z); maxZ = max(maxZ, p.z)
-                    sumH += computeNodeHeightMeters(n)
-                }
-                val first = group.first()
-                foldedGroups.add(
-                    FoldedInstanceGroup(
-                        prefix = prefix,
-                        count = group.size,
-                        sampleName = first.name,
-                        source = inferNodeSource(first),
-                        layer = first.layerName,
-                        minX = minX,
-                        maxX = maxX,
-                        minY = minY,
-                        maxY = maxY,
-                        minZ = minZ,
-                        maxZ = maxZ,
-                        avgHeight = sumH / group.size.toFloat()
-                    )
-                )
+                group.forEach { foldedIds.add(it.id) }
+                foldedGroups.add(buildFoldedGroup(prefix, group))
             }
         }
 
@@ -344,6 +391,16 @@ object ProjectTelemetryBuilder {
                     .put("toonOutlineWidth", fmt(mat.toonOutlineWidth).toDouble())
                     .put("toonRimStrength", fmt(mat.toonRimStrength).toDouble())
                     .put("smoothFaceNormals", mat.smoothFaceNormals)
+                    .put("proceduralPbr", mat.proceduralPbrType.name)
+                    .put("proceduralPbrScale", fmt(mat.proceduralPbrScale).toDouble())
+                    .put("proceduralBump", fmt(mat.proceduralBumpStrength).toDouble())
+                    .put("proceduralWear", fmt(mat.proceduralWear).toDouble())
+                    .put("sssStrength", fmt(mat.subsurface).toDouble())
+                    .put("sssColor", fmtHex(mat.sssColor))
+                    .put("clearcoat", fmt(mat.clearcoat).toDouble())
+                    .put("clearcoatRoughness", fmt(mat.clearcoatRoughness).toDouble())
+                    .put("aoStrength", fmt(mat.aoStrength).toDouble())
+                    .put("vaultMaterialId", mat.vaultMaterialId ?: "")
             )
 
             // Rig / Skeleton / Socket / Spring / Facial
@@ -508,6 +565,19 @@ object ProjectTelemetryBuilder {
                     .put("saturation", fmt(cg.saturation).toDouble())
                     .put("temperature", fmt(cg.temperature).toDouble())
             )
+            val hdri = sky.effectiveProceduralHdri()
+            put("tonemap", sky.effectiveToneMapMode().name)
+            put(
+                "proceduralHdri",
+                JSONObject()
+                    .put("enabled", hdri.enabled)
+                    .put("preset", hdri.preset.name)
+                    .put("sunElevationDeg", fmt(hdri.sunElevationDeg).toDouble())
+                    .put("turbidity", fmt(hdri.turbidity).toDouble())
+                    .put("ozone", fmt(hdri.ozone).toDouble())
+                    .put("exposure", fmt(hdri.exposure).toDouble())
+                    .put("tonemap", hdri.tonemap.name)
+            )
             val vpCam = scene.viewportCamera
             put(
                 "viewportCamera",
@@ -576,8 +646,10 @@ object ProjectTelemetryBuilder {
                 "| Min(${fmt(mapBounds.min.x)},${fmt(mapBounds.min.y)},${fmt(mapBounds.min.z)}) " +
                 "Max(${fmt(mapBounds.max.x)},${fmt(mapBounds.max.y)},${fmt(mapBounds.max.z)})"
         )
+        val hdri = sky.effectiveProceduralHdri()
         sb.appendLine(
-            "World/Light/Cam: Sky=${sky.preset.name} | Sun(az=${fmt(sky.sunAzimuthDeg)}, el=${fmt(sky.sunElevationDeg)}) | " +
+            "World/Light/Cam: Sky=${sky.preset.name} | HDRI=${if (hdri.enabled) hdri.preset.name else "OFF"} | ToneMap=${sky.effectiveToneMapMode().name} | " +
+                "Sun(az=${fmt(sky.sunAzimuthDeg)}, el=${fmt(sky.sunElevationDeg)}) | " +
                 "Weather=${sky.activeWeatherPreset ?: "CLEAR"} | Fog=${fmt(sky.fogOpacity)}@${fmt(sky.fogDistance)}m | " +
                 "Bloom=${fmt(sky.effectiveBloomIntensity())} | Vignette=${fmt(sky.effectiveVignetteStrength())} | " +
                 "ColorGrade=${cg.preset.name}(exp=${fmt(cg.exposure)},con=${fmt(cg.contrast)},sat=${fmt(cg.saturation)},tmp=${fmt(cg.temperature)}) | " +
@@ -590,10 +662,11 @@ object ProjectTelemetryBuilder {
             sb.appendLine("Active Camera: ${activeCam.name} pos=(${fmt(cp.x)},${fmt(cp.y)},${fmt(cp.z)}) fov=${fmt(activeCam.camera?.fov ?: 45f)} cuts=${scene.timeline.cameraCuts.size}")
         }
 
-        // Prioritize selected node first, then rigged characters, then remaining individual objects
+        // Prioritize selected node first, then rigged characters, then core environment (Ground/Road/Bank/River/Terrain), then remaining objects
         val prioritized = individualNodes.sortedWith(
             compareByDescending<SceneNode> { it.id == selectedNodeId }
                 .thenByDescending { it.skeleton != null && it.skeleton.bones.isNotEmpty() }
+                .thenByDescending { isCoreEnvironmentNode(it) }
                 .thenBy { it.nodeType == NodeType.LIGHT }
         )
 
@@ -648,11 +721,11 @@ object ProjectTelemetryBuilder {
         }
 
         if (foldedGroups.isNotEmpty()) {
-            sb.appendLine("Folded Scattered/Linked Groups (>= $INSTANCE_FOLD_THRESHOLD instances):")
+            sb.appendLine("Folded Assembly & Instance Groups (>= $INSTANCE_FOLD_THRESHOLD parts):")
             for (g in foldedGroups) {
                 sb.appendLine(
                     "- ${g.prefix}_* x${g.count} [${g.source}/${g.layer}] " +
-                        "X=[${fmt(g.minX)}..${fmt(g.maxX)}] Z=[${fmt(g.minZ)}..${fmt(g.maxZ)}] avgH=${fmt(g.avgHeight)}m"
+                        "X=[${fmt(g.minX)}..${fmt(g.maxX)}] Y=[${fmt(g.minY)}..${fmt(g.maxY)}] Z=[${fmt(g.minZ)}..${fmt(g.maxZ)}] avgH=${fmt(g.avgHeight)}m"
                 )
             }
         }
@@ -681,20 +754,17 @@ object ProjectTelemetryBuilder {
     fun buildNewProjectPrompt(
         vaultAssets: List<VaultAssetSummary> = emptyList()
     ): String {
-        val sb = StringBuilder(8192)
+        val sb = StringBuilder(24_000)
         sb.appendLine("=== DRAFTRIG 3D — NEW PROJECT AI DIRECTOR PROMPT ===")
         sb.appendLine("MODE: NEW PROJECT — You MAY call `dpy.clear_scene()` at the top to start from a clean stage.")
-        sb.appendLine("You also have ergonomic object handles: `obj = dpy.get('Hero')`, `obj = dpy.active()`, with `obj.location`, `obj.rotation`, `obj.scale`, `obj.keyframe(frame)`.")
-        sb.appendLine("Loop tip: Prefer flat unpacking (`for idx, item in enumerate(items):`); nested tuple targets are auto-rewritten safely by DraftRig's PocketPy v2.2.0 engine.")
-        if (vaultAssets.isNotEmpty()) {
-            sb.appendLine()
-            sb.appendLine("LOCAL ASSET VAULT (spawn directly via `dpy.spawn_vault_asset(asset_name='...', node_name='...', x=0.0, y=0.0, z=0.0, scale=1.0)`):")
-            vaultAssets.take(25).forEach { a ->
-                sb.appendLine("- '${a.name}' (${a.sourceFormat}, ${a.assetCategory})")
-            }
-        }
         sb.appendLine()
-        sb.append(DpyApiRegistry.buildDynamicAiStoryPrompt())
+        sb.append(
+            DraftRigAiKnowledgeCore.buildKnowledgeCore(
+                vaultAssets = vaultAssets,
+                compactForClipboard = true,
+                includePromptFooter = true
+            )
+        )
         return enforceClipboardLimit(sb.toString())
     }
 
@@ -707,14 +777,22 @@ object ProjectTelemetryBuilder {
         activeTool: TransformTool = TransformTool.MOVE,
         vaultAssets: List<VaultAssetSummary> = emptyList()
     ): String {
-        val sb = StringBuilder(12288)
+        val sb = StringBuilder(32_000)
         sb.appendLine("=== DRAFTRIG 3D — EXISTING PROJECT EDIT PROMPT ===")
         sb.appendLine("CRITICAL: This is an EXISTING 3D project. DO NOT call dpy.clear_scene(). Modify, animate, or improve using the EXACT object names below.")
         sb.appendLine("Every run executes atomically under 1-Tap Undo. Prefer `dpy.get('ExactName')` or exact `name='ExactName'` arguments.")
         sb.appendLine()
-        sb.appendLine(buildCompactTelemetryText(scene, selectedNodeId, activeTool, vaultAssets, maxChars = 14_000))
+        sb.appendLine("<SCENE_TELEMETRY>")
+        sb.appendLine(buildCompactTelemetryText(scene, selectedNodeId, activeTool, vaultAssets, maxChars = 12_000))
+        sb.appendLine("</SCENE_TELEMETRY>")
         sb.appendLine()
-        sb.append(DpyApiRegistry.buildDynamicAiStoryPrompt())
+        sb.append(
+            DraftRigAiKnowledgeCore.buildKnowledgeCore(
+                vaultAssets = emptyList(), // Already included in telemetry above
+                compactForClipboard = true,
+                includePromptFooter = true
+            )
+        )
         return enforceClipboardLimit(sb.toString())
     }
 
@@ -726,7 +804,7 @@ object ProjectTelemetryBuilder {
         selectedNodeId: String? = null,
         vaultAssets: List<VaultAssetSummary> = emptyList()
     ): String {
-        val sb = StringBuilder(12288)
+        val sb = StringBuilder(32_000)
         sb.appendLine("=== DRAFTRIG 3D — CHARACTER & 3D MODEL BUILDER PROMPT ===")
         sb.appendLine("MODE: MODULAR 3D CHARACTER & PROP BUILDER (Clean-Room Offline PocketPy Studio)")
         sb.appendLine()
@@ -735,11 +813,19 @@ object ProjectTelemetryBuilder {
         sb.appendLine(ASSEMBLY_RULES_MD)
         if (scene != null && scene.nodes.isNotEmpty()) {
             sb.appendLine()
+            sb.appendLine("<SCENE_TELEMETRY>")
             sb.appendLine("CURRENT SCENE CONTEXT (DO NOT call dpy.clear_scene() unless user asked to reset):")
             sb.appendLine(buildCompactTelemetryText(scene, selectedNodeId, TransformTool.MOVE, vaultAssets, maxChars = 6_000))
+            sb.appendLine("</SCENE_TELEMETRY>")
         }
         sb.appendLine()
-        sb.append(DpyApiRegistry.buildDynamicAiStoryPrompt())
+        sb.append(
+            DraftRigAiKnowledgeCore.buildKnowledgeCore(
+                vaultAssets = if (scene != null && scene.nodes.isNotEmpty()) emptyList() else vaultAssets,
+                compactForClipboard = true,
+                includePromptFooter = true
+            )
+        )
         return enforceClipboardLimit(sb.toString())
     }
 

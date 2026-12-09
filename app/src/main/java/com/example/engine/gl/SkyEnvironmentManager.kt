@@ -62,7 +62,8 @@ object SkyEnvironmentManager {
             skyConfig.skyPanoramaPath == null &&
             skyConfig.heightFogDensity == 0f &&
             skyConfig.bloomIntensity == 0f &&
-            skyConfig.cloudDensity == defaultStudio.cloudDensity
+            skyConfig.cloudDensity == defaultStudio.cloudDensity &&
+            !skyConfig.proceduralHdri.enabled
         if (!isUntouchedStudioDefault || backdrop == BackdropPreset.STUDIO_DARK) {
             return skyConfig
         }

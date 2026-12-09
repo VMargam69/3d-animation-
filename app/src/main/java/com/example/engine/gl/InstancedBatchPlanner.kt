@@ -30,7 +30,20 @@ data class MaterialRenderSignature(
     val pixelBlend: Boolean,
     val cullMode: CullMode,
     val unlit: Boolean,
-    val wetnessBits: Int = 0
+    val wetnessBits: Int = 0,
+    val proceduralPbrId: Int = 0,
+    val proceduralPbrScaleBits: Int = 0,
+    val proceduralBumpBits: Int = 0,
+    val proceduralWearBits: Int = 0,
+    val proceduralTintColor: Long = 0xFFFFFFFFL,
+    val sssColor: Long = 0xFFFF6B4AL,
+    val clearcoatBits: Int = 0,
+    val clearcoatRoughnessBits: Int = 0,
+    val aoStrengthBits: Int = 0,
+    val vaultMaterialId: String? = null,
+    val proceduralSecondaryColor: Long = 0xFF888888L,
+    val proceduralWeaveFreqBits: Int = 0,
+    val proceduralAnisotropyBits: Int = 0
 ) {
     companion object {
         fun from(material: MaterialData): MaterialRenderSignature = MaterialRenderSignature(
@@ -53,7 +66,20 @@ data class MaterialRenderSignature(
             pixelBlend = material.pixelBlend,
             cullMode = material.cullMode,
             unlit = material.unlit,
-            wetnessBits = material.wetness.toRawBits()
+            wetnessBits = material.wetness.toRawBits(),
+            proceduralPbrId = material.effectiveProceduralPatternId(),
+            proceduralPbrScaleBits = material.proceduralPbrScale.toRawBits(),
+            proceduralBumpBits = material.proceduralBumpStrength.toRawBits(),
+            proceduralWearBits = material.proceduralWear.toRawBits(),
+            proceduralTintColor = material.proceduralTintColor,
+            sssColor = material.sssColor,
+            clearcoatBits = material.clearcoat.toRawBits(),
+            clearcoatRoughnessBits = material.clearcoatRoughness.toRawBits(),
+            aoStrengthBits = material.aoStrength.toRawBits(),
+            vaultMaterialId = material.vaultMaterialId,
+            proceduralSecondaryColor = material.proceduralSecondaryColor,
+            proceduralWeaveFreqBits = material.proceduralWeaveFreq.toRawBits(),
+            proceduralAnisotropyBits = material.proceduralAnisotropy.toRawBits()
         )
     }
 }

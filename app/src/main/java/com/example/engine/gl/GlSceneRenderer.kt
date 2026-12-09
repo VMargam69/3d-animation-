@@ -33,6 +33,7 @@ import com.example.engine.model.ShadingMode
 import com.example.engine.model.SkeletonData
 import com.example.engine.model.SkyEnvironmentPreset
 import com.example.engine.model.TimelineState
+import com.example.engine.model.ToneMapMode
 import com.example.engine.model.TransformAxis
 import com.example.engine.model.TransformTool
 import com.example.engine.model.Vec3
@@ -169,6 +170,13 @@ private class InstancedMeshUniforms(program: Int) {
     val uLightSpotCos = GLES30.glGetUniformLocation(program, "uLightSpotCos")
     val uLightType = GLES30.glGetUniformLocation(program, "uLightType")
     val uLightMask = GLES30.glGetUniformLocation(program, "uLightMask")
+    val uProcPbrParams = GLES30.glGetUniformLocation(program, "uProcPbrParams")
+    val uProcPbrTint = GLES30.glGetUniformLocation(program, "uProcPbrTint")
+    val uProcPbrSecondary = GLES30.glGetUniformLocation(program, "uProcPbrSecondary")
+    val uSkinCoatParams = GLES30.glGetUniformLocation(program, "uSkinCoatParams")
+    val uSssColorAndFlag = GLES30.glGetUniformLocation(program, "uSssColorAndFlag")
+    val uHdriIblParams = GLES30.glGetUniformLocation(program, "uHdriIblParams")
+    val uSkyHorizonLinear = GLES30.glGetUniformLocation(program, "uSkyHorizonLinear")
 }
 
 /**
@@ -433,6 +441,9 @@ class GlSceneRenderer : GLSurfaceView.Renderer {
     private var uSkyCamUp = -1
     private var uSkyCamForward = -1
     private var uSkyTanHalfFov = -1
+    private var uSkyHdriParams = -1
+    private var uSkyHdriSunAndTone = -1
+    private var uSkyHdriToneMap = -1
 
     // Cached uniform locations for infiniteGridProgram
     private var uGridSnapOriginXZ = -1
@@ -552,6 +563,13 @@ class GlSceneRenderer : GLSurfaceView.Renderer {
     private var uLightSpotCos = -1
     private var uLightType = -1
     private var uLightMask = -1
+    private var uProcPbrParams = -1
+    private var uProcPbrTint = -1
+    private var uProcPbrSecondary = -1
+    private var uSkinCoatParams = -1
+    private var uSssColorAndFlag = -1
+    private var uHdriIblParams = -1
+    private var uSkyHorizonLinear = -1
 
     // Cached uniform locations for lineProgram
     private var uLineViewProj = -1
@@ -584,8 +602,16 @@ class GlSceneRenderer : GLSurfaceView.Renderer {
     private var uPostGradeContrast = -1
     private var uPostGradeSaturation = -1
     private var uPostGradeTemperature = -1
+    private var uPostToneMapMode = -1
     private var activeViewportGradeEnabled = false
     private var activeEffectiveColorGrading = ColorGradingConfig()
+    private var activeHdriIblEnabled = false
+    private var activeHdriPresetId = 0
+    private var activeToneMapMode = ToneMapMode.AGX
+    private var activeGreenScreenEnabled = false
+    private var activeSkyHorizonR = 0.25f
+    private var activeSkyHorizonG = 0.26f
+    private var activeSkyHorizonB = 0.30f
 
     // Cached uniform locations for vignetteOverlayProgram (live viewport cinematic vignette)
     private var uVigOverlayStrength = -1
@@ -749,6 +775,9 @@ class GlSceneRenderer : GLSurfaceView.Renderer {
         uSkyCamUp = GLES30.glGetUniformLocation(skyProgram, "uCamUp")
         uSkyCamForward = GLES30.glGetUniformLocation(skyProgram, "uCamForward")
         uSkyTanHalfFov = GLES30.glGetUniformLocation(skyProgram, "uTanHalfFov")
+        uSkyHdriParams = GLES30.glGetUniformLocation(skyProgram, "uHdriParams")
+        uSkyHdriSunAndTone = GLES30.glGetUniformLocation(skyProgram, "uHdriSunAndTone")
+        uSkyHdriToneMap = GLES30.glGetUniformLocation(skyProgram, "uHdriToneMap")
 
         // Cache infinite studio floor grid uniforms
         uGridSnapOriginXZ = GLES30.glGetUniformLocation(infiniteGridProgram, "uSnapOriginXZ")
@@ -872,6 +901,13 @@ class GlSceneRenderer : GLSurfaceView.Renderer {
         uLightSpotCos = GLES30.glGetUniformLocation(meshProgram, "uLightSpotCos")
         uLightType = GLES30.glGetUniformLocation(meshProgram, "uLightType")
         uLightMask = GLES30.glGetUniformLocation(meshProgram, "uLightMask")
+        uProcPbrParams = GLES30.glGetUniformLocation(meshProgram, "uProcPbrParams")
+        uProcPbrTint = GLES30.glGetUniformLocation(meshProgram, "uProcPbrTint")
+        uProcPbrSecondary = GLES30.glGetUniformLocation(meshProgram, "uProcPbrSecondary")
+        uSkinCoatParams = GLES30.glGetUniformLocation(meshProgram, "uSkinCoatParams")
+        uSssColorAndFlag = GLES30.glGetUniformLocation(meshProgram, "uSssColorAndFlag")
+        uHdriIblParams = GLES30.glGetUniformLocation(meshProgram, "uHdriIblParams")
+        uSkyHorizonLinear = GLES30.glGetUniformLocation(meshProgram, "uSkyHorizonLinear")
 
         uLineViewProj = GLES30.glGetUniformLocation(lineProgram, "uViewProj")
         uLinePointSize = GLES30.glGetUniformLocation(lineProgram, "uPointSize")
@@ -902,6 +938,7 @@ class GlSceneRenderer : GLSurfaceView.Renderer {
             uPostGradeContrast = GLES30.glGetUniformLocation(postClarityProgram, "uGradeContrast")
             uPostGradeSaturation = GLES30.glGetUniformLocation(postClarityProgram, "uGradeSaturation")
             uPostGradeTemperature = GLES30.glGetUniformLocation(postClarityProgram, "uGradeTemperature")
+            uPostToneMapMode = GLES30.glGetUniformLocation(postClarityProgram, "uToneMapMode")
         }
         if (vignetteOverlayProgram != 0) {
             uVigOverlayStrength = GLES30.glGetUniformLocation(vignetteOverlayProgram, "uVignetteStrength")
@@ -1154,7 +1191,8 @@ class GlSceneRenderer : GLSurfaceView.Renderer {
         greenScreenEnabled: Boolean,
         bloomIntensity: Float,
         vignetteStrength: Float,
-        colorGrading: ColorGradingConfig = ColorGradingConfig()
+        colorGrading: ColorGradingConfig = ColorGradingConfig(),
+        toneMapMode: ToneMapMode = ToneMapMode.AGX
     ) {
         if (exportUseMsaa) {
             GLES30.glBindFramebuffer(GLES30.GL_READ_FRAMEBUFFER, exportMsaaFbo)
@@ -1193,6 +1231,7 @@ class GlSceneRenderer : GLSurfaceView.Renderer {
         GLES30.glUniform1f(uPostGradeContrast, effGrade.contrast)
         GLES30.glUniform1f(uPostGradeSaturation, effGrade.saturation)
         GLES30.glUniform1f(uPostGradeTemperature, effGrade.temperature)
+        GLES30.glUniform1i(uPostToneMapMode, if (greenScreenEnabled) ToneMapMode.NEUTRAL.shaderId else toneMapMode.shaderId)
 
         GLES30.glBindVertexArray(skyVao)
         GLES30.glDrawArrays(GLES30.GL_TRIANGLES, 0, 3)
@@ -1621,15 +1660,21 @@ class GlSceneRenderer : GLSurfaceView.Renderer {
             SkyEnvironmentPreset.NIGHT_MOON -> 3
             SkyEnvironmentPreset.OCEAN_HORIZON -> 4
         }
+        val evalHdri = ProceduralHdriEngine.evaluate(effectiveSky)
+        activeHdriIblEnabled = evalHdri.enabled
+        activeHdriPresetId = evalHdri.preset.shaderId
+        activeToneMapMode = evalHdri.toneMapMode
+        activeGreenScreenEnabled = effectiveSky.greenScreenEnabled
         if (!effectiveSky.greenScreenEnabled) {
             drawSkyBackdrop(
                 preset = effectiveSky.preset.backdrop,
                 skyMode = skyMode,
                 cameraPitchDeg = activeCam.pitchDeg,
                 sunAzimuthDeg = effectiveSky.sunAzimuthDeg,
-                sunElevationDeg = effectiveSky.sunElevationDeg,
+                sunElevationDeg = evalHdri.sunElevationDeg,
                 aspect = aspect,
-                litSky = litSky
+                litSky = litSky,
+                evalHdri = evalHdri
             )
         }
 
@@ -1679,22 +1724,34 @@ class GlSceneRenderer : GLSurfaceView.Renderer {
         GLES30.glUniform1f(uGradeContrast, effGrade.contrast)
         GLES30.glUniform1f(uGradeSaturation, effGrade.saturation)
         GLES30.glUniform1f(uGradeTemperature, effGrade.temperature)
-        GLES30.glUniform1f(uExposure, litSky.exposure)
+        val effectiveExposure = if (evalHdri.enabled) evalHdri.exposure else litSky.exposure
+        GLES30.glUniform1f(uExposure, effectiveExposure)
         val iblScale = (effectiveSky.iblIntensity / 26_000f).coerceIn(0.45f, 2.0f)
-        val zenithLin = SkyEnvironmentManager.hexToLinearRgb(effectiveSky.preset.backdrop.zenithHex)
-        val groundLin = SkyEnvironmentManager.hexToLinearRgb(effectiveSky.preset.backdrop.groundHex)
-        val isNeutralStudio = effectiveSky.preset == SkyEnvironmentPreset.STUDIO_DARK_GRID
-        GLES30.glUniform3f(
-            uSkyZenithLinear,
-            (zenithLin[0] * 0.48f + if (isNeutralStudio) 0.17f else 0.14f) * iblScale,
-            (zenithLin[1] * 0.48f + if (isNeutralStudio) 0.17f else 0.16f) * iblScale,
-            (zenithLin[2] * 0.48f + if (isNeutralStudio) 0.175f else 0.20f) * iblScale
-        )
-        GLES30.glUniform3f(
-            uSkyGroundLinear,
-            (groundLin[0] * 0.40f + if (isNeutralStudio) 0.068f else 0.06f) * iblScale,
-            (groundLin[1] * 0.40f + if (isNeutralStudio) 0.068f else 0.06f) * iblScale,
-            (groundLin[2] * 0.40f + if (isNeutralStudio) 0.070f else 0.08f) * iblScale
+        val zenithLin = if (evalHdri.enabled) evalHdri.zenithLinear else SkyEnvironmentManager.hexToLinearRgb(effectiveSky.preset.backdrop.zenithHex)
+        val horizonLin = if (evalHdri.enabled) evalHdri.horizonLinear else SkyEnvironmentManager.hexToLinearRgb(effectiveSky.preset.backdrop.horizonHex)
+        val groundLin = if (evalHdri.enabled) evalHdri.groundLinear else SkyEnvironmentManager.hexToLinearRgb(effectiveSky.preset.backdrop.groundHex)
+        val isNeutralStudio = !evalHdri.enabled && effectiveSky.preset == SkyEnvironmentPreset.STUDIO_DARK_GRID
+        val skyZenithR = (zenithLin[0] * 0.48f + if (isNeutralStudio) 0.17f else 0.14f) * iblScale
+        val skyZenithG = (zenithLin[1] * 0.48f + if (isNeutralStudio) 0.17f else 0.16f) * iblScale
+        val skyZenithB = (zenithLin[2] * 0.48f + if (isNeutralStudio) 0.175f else 0.20f) * iblScale
+        val skyHorizonR = (horizonLin[0] * 0.56f + 0.10f) * iblScale
+        val skyHorizonG = (horizonLin[1] * 0.56f + 0.10f) * iblScale
+        val skyHorizonB = (horizonLin[2] * 0.56f + 0.12f) * iblScale
+        val skyGroundR = (groundLin[0] * 0.40f + if (isNeutralStudio) 0.068f else 0.06f) * iblScale
+        val skyGroundG = (groundLin[1] * 0.40f + if (isNeutralStudio) 0.068f else 0.06f) * iblScale
+        val skyGroundB = (groundLin[2] * 0.40f + if (isNeutralStudio) 0.070f else 0.08f) * iblScale
+        activeSkyHorizonR = skyHorizonR
+        activeSkyHorizonG = skyHorizonG
+        activeSkyHorizonB = skyHorizonB
+        GLES30.glUniform3f(uSkyZenithLinear, skyZenithR, skyZenithG, skyZenithB)
+        GLES30.glUniform3f(uSkyHorizonLinear, skyHorizonR, skyHorizonG, skyHorizonB)
+        GLES30.glUniform3f(uSkyGroundLinear, skyGroundR, skyGroundG, skyGroundB)
+        GLES30.glUniform4f(
+            uHdriIblParams,
+            if (evalHdri.enabled) 1.0f else 0.0f,
+            evalHdri.preset.shaderId.toFloat(),
+            evalHdri.toneMapMode.shaderId.toFloat(),
+            if (effectiveSky.greenScreenEnabled) 1.0f else 0.0f
         )
         val rimStrength = when (effectiveSky.preset) {
             SkyEnvironmentPreset.VILLAGE_SUNSET -> 0.72f
@@ -1703,11 +1760,12 @@ class GlSceneRenderer : GLSurfaceView.Renderer {
             SkyEnvironmentPreset.NIGHT_MOON -> 0.48f
             SkyEnvironmentPreset.STUDIO_DARK_GRID -> 0.18f
         }
+        val activeSunRgb = if (evalHdri.enabled) evalHdri.sunColorLinear else litSky.sunColorLinear
         GLES30.glUniform3f(
             uRimWarmColor,
-            litSky.sunColorLinear[0],
-            litSky.sunColorLinear[1],
-            litSky.sunColorLinear[2]
+            activeSunRgb[0],
+            activeSunRgb[1],
+            activeSunRgb[2]
         )
         GLES30.glUniform1f(uRimWarmStrength, rimStrength)
 
@@ -1803,12 +1861,6 @@ class GlSceneRenderer : GLSurfaceView.Renderer {
             }
             val plan = InstancedBatchPlanner.planSolid(candidates, isEditOrWireframeMode = false)
             if (plan.batches.isNotEmpty()) {
-                val skyZenithR = (zenithLin[0] * 0.48f + if (isNeutralStudio) 0.17f else 0.14f) * iblScale
-                val skyZenithG = (zenithLin[1] * 0.48f + if (isNeutralStudio) 0.17f else 0.16f) * iblScale
-                val skyZenithB = (zenithLin[2] * 0.48f + if (isNeutralStudio) 0.175f else 0.20f) * iblScale
-                val skyGroundR = (groundLin[0] * 0.40f + if (isNeutralStudio) 0.068f else 0.06f) * iblScale
-                val skyGroundG = (groundLin[1] * 0.40f + if (isNeutralStudio) 0.068f else 0.06f) * iblScale
-                val skyGroundB = (groundLin[2] * 0.40f + if (isNeutralStudio) 0.070f else 0.08f) * iblScale
                 uploadInstancedSceneUniforms(
                     u = activeInstUniforms,
                     camPos = camPos,
@@ -2169,7 +2221,8 @@ class GlSceneRenderer : GLSurfaceView.Renderer {
                 greenScreenEnabled = effectiveSky.greenScreenEnabled,
                 bloomIntensity = if (effectiveSky.greenScreenEnabled) 0f else maxOf(litSky.bloomIntensity, effectiveSky.effectiveBloomIntensity()),
                 vignetteStrength = effectiveVignette,
-                colorGrading = effectiveSky.colorGrading
+                colorGrading = effectiveSky.colorGrading,
+                toneMapMode = evalHdri.toneMapMode
             )
         } else if (effectiveVignette > 0.004f && vignetteOverlayProgram != 0) {
             drawVignetteOverlayPass(effectiveVignette)
@@ -2269,7 +2322,8 @@ class GlSceneRenderer : GLSurfaceView.Renderer {
         sunAzimuthDeg: Float,
         sunElevationDeg: Float,
         aspect: Float,
-        litSky: EvaluatedSkyLighting
+        litSky: EvaluatedSkyLighting,
+        evalHdri: EvaluatedProceduralHdri
     ) {
         if (skyProgram == 0 || skyVao == 0) return
         GLES30.glDisable(GLES30.GL_DEPTH_TEST)
@@ -2291,6 +2345,21 @@ class GlSceneRenderer : GLSurfaceView.Renderer {
         GLES30.glUniform1f(uSkyAspect, aspect.coerceIn(0.45f, 3.2f))
         GLES30.glUniform1i(uSkyMode, skyMode)
         GLES30.glUniform1f(uSkyCloudDensity, litSky.cloudDensity.coerceIn(0f, 1f))
+        GLES30.glUniform4f(
+            uSkyHdriParams,
+            if (evalHdri.enabled) 1.0f else 0.0f,
+            evalHdri.preset.shaderId.toFloat(),
+            evalHdri.turbidity,
+            evalHdri.ozone
+        )
+        GLES30.glUniform4f(
+            uSkyHdriSunAndTone,
+            evalHdri.toSunDir.x,
+            evalHdri.toSunDir.y,
+            evalHdri.toSunDir.z,
+            evalHdri.exposure
+        )
+        GLES30.glUniform1i(uSkyHdriToneMap, evalHdri.toneMapMode.shaderId)
 
         // Camera world-space basis from column-major view matrix for accurate 360° equirectangular panorama sampling
         GLES30.glUniform3f(uSkyCamRight, tempViewMat[0], tempViewMat[4], tempViewMat[8])
@@ -3028,6 +3097,45 @@ class GlSceneRenderer : GLSurfaceView.Renderer {
         GLES30.glUniform1f(uToonRimStrength, material.toonRimStrength.coerceIn(0f, 1.5f))
         GLES30.glUniform1i(uToonSmoothFace, if (material.smoothFaceNormals) 1 else 0)
         GLES30.glUniform1i(uObjectLightMask, objectLightMask)
+        val tintHex = material.proceduralTintColor
+        val secHex = material.proceduralSecondaryColor
+        val sssHex = material.sssColor
+        val tmUniform = if (activeGreenScreenEnabled) -1.0f else activeToneMapMode.shaderId.toFloat()
+        GLES30.glUniform4f(
+            uProcPbrParams,
+            material.effectiveProceduralPatternId().toFloat(),
+            material.proceduralPbrScale.coerceIn(0.1f, 20f),
+            material.proceduralBumpStrength.coerceIn(0f, 1.5f),
+            material.proceduralWear.coerceIn(0f, 1f)
+        )
+        GLES30.glUniform4f(
+            uProcPbrTint,
+            ((tintHex shr 16) and 0xFF) / 255f,
+            ((tintHex shr 8) and 0xFF) / 255f,
+            (tintHex and 0xFF) / 255f,
+            if (material.vaultMaterialId != null) 1.0f else 0.0f
+        )
+        GLES30.glUniform4f(
+            uProcPbrSecondary,
+            ((secHex shr 16) and 0xFF) / 255f,
+            ((secHex shr 8) and 0xFF) / 255f,
+            (secHex and 0xFF) / 255f,
+            material.proceduralWeaveFreq.coerceIn(0.25f, 8f)
+        )
+        GLES30.glUniform4f(
+            uSkinCoatParams,
+            material.clearcoat.coerceIn(0f, 1f),
+            material.clearcoatRoughness.coerceIn(0.03f, 0.85f),
+            material.aoStrength.coerceIn(0f, 1f),
+            tmUniform
+        )
+        GLES30.glUniform4f(
+            uSssColorAndFlag,
+            ((sssHex shr 16) and 0xFF) / 255f,
+            ((sssHex shr 8) and 0xFF) / 255f,
+            (sssHex and 0xFF) / 255f,
+            1.0f
+        )
         GLES30.glUniform3f(
             uEmissionColor,
             ((emHex shr 16) and 0xFF) / 255f,
@@ -3390,6 +3498,11 @@ class GlSceneRenderer : GLSurfaceView.Renderer {
         GLES30.glUniform1f(u.uWetness, 0f)
         GLES30.glUniform1f(u.uMetallic, 0f)
         GLES30.glUniform1f(u.uRoughness, 0.72f)
+        GLES30.glUniform4f(u.uProcPbrParams, 0f, 1f, 0f, 0f)
+        GLES30.glUniform4f(u.uProcPbrTint, 1f, 1f, 1f, 0f)
+        GLES30.glUniform4f(u.uProcPbrSecondary, 0.5f, 0.5f, 0.5f, 1f)
+        GLES30.glUniform4f(u.uSkinCoatParams, 0f, 0.1f, 0f, if (activeGreenScreenEnabled) -1f else activeToneMapMode.shaderId.toFloat())
+        GLES30.glUniform4f(u.uSssColorAndFlag, 1f, 0.42f, 0.29f, 1f)
         GLES30.glDisable(GLES30.GL_CULL_FACE)
 
         for (pIdx in 0 until particleDraws.size) {
@@ -3606,7 +3719,15 @@ class GlSceneRenderer : GLSurfaceView.Renderer {
         GLES30.glUniform1f(u.uGradeTemperature, activeEffectiveColorGrading.temperature)
         GLES30.glUniform1f(u.uExposure, litSky.exposure)
         GLES30.glUniform3f(u.uSkyZenithLinear, skyZenithR, skyZenithG, skyZenithB)
+        GLES30.glUniform3f(u.uSkyHorizonLinear, activeSkyHorizonR, activeSkyHorizonG, activeSkyHorizonB)
         GLES30.glUniform3f(u.uSkyGroundLinear, skyGroundR, skyGroundG, skyGroundB)
+        GLES30.glUniform4f(
+            u.uHdriIblParams,
+            if (activeHdriIblEnabled) 1.0f else 0.0f,
+            activeHdriPresetId.toFloat(),
+            activeToneMapMode.shaderId.toFloat(),
+            if (activeGreenScreenEnabled) 1.0f else 0.0f
+        )
         GLES30.glUniform3f(u.uRimWarmColor, litSky.sunColorLinear[0], litSky.sunColorLinear[1], litSky.sunColorLinear[2])
         GLES30.glUniform1f(u.uRimWarmStrength, rimStrength)
 
@@ -3652,6 +3773,45 @@ class GlSceneRenderer : GLSurfaceView.Renderer {
         GLES30.glUniform1f(u.uToonRimStrength, material.toonRimStrength.coerceIn(0f, 1.5f))
         GLES30.glUniform1i(u.uToonSmoothFace, if (material.smoothFaceNormals) 1 else 0)
         GLES30.glUniform1i(u.uObjectLightMask, rep.node.lightMask)
+        val tintHex = material.proceduralTintColor
+        val secHex = material.proceduralSecondaryColor
+        val sssHex = material.sssColor
+        val instTmUniform = if (activeGreenScreenEnabled) -1.0f else activeToneMapMode.shaderId.toFloat()
+        GLES30.glUniform4f(
+            u.uProcPbrParams,
+            material.effectiveProceduralPatternId().toFloat(),
+            material.proceduralPbrScale.coerceIn(0.1f, 20f),
+            material.proceduralBumpStrength.coerceIn(0f, 1.5f),
+            material.proceduralWear.coerceIn(0f, 1f)
+        )
+        GLES30.glUniform4f(
+            u.uProcPbrTint,
+            ((tintHex shr 16) and 0xFF) / 255f,
+            ((tintHex shr 8) and 0xFF) / 255f,
+            (tintHex and 0xFF) / 255f,
+            if (material.vaultMaterialId != null) 1.0f else 0.0f
+        )
+        GLES30.glUniform4f(
+            u.uProcPbrSecondary,
+            ((secHex shr 16) and 0xFF) / 255f,
+            ((secHex shr 8) and 0xFF) / 255f,
+            (secHex and 0xFF) / 255f,
+            material.proceduralWeaveFreq.coerceIn(0.25f, 8f)
+        )
+        GLES30.glUniform4f(
+            u.uSkinCoatParams,
+            material.clearcoat.coerceIn(0f, 1f),
+            material.clearcoatRoughness.coerceIn(0.03f, 0.85f),
+            material.aoStrength.coerceIn(0f, 1f),
+            instTmUniform
+        )
+        GLES30.glUniform4f(
+            u.uSssColorAndFlag,
+            ((sssHex shr 16) and 0xFF) / 255f,
+            ((sssHex shr 8) and 0xFF) / 255f,
+            (sssHex and 0xFF) / 255f,
+            1.0f
+        )
         GLES30.glUniform3f(
             u.uEmissionColor,
             ((emHex shr 16) and 0xFF) / 255f,

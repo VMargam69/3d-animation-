@@ -459,6 +459,14 @@ private fun DraftRigStudioRoot(
                 }
             }
         }
+
+        if (state.showStudioSettings) {
+            StudioSettingsSheet(
+                settings = state.studioSettings,
+                onUpdateSettings = viewModel::updateStudioSettings,
+                onDismiss = { viewModel.setStudioSettingsOpen(false) }
+            )
+        }
     }
 
     state.importReport?.let { report ->
@@ -470,14 +478,6 @@ private fun DraftRigStudioRoot(
 
     if (showBlenderGuide) {
         BlenderWorkflowGuideDialog(onDismiss = { showBlenderGuide = false })
-    }
-
-    if (state.showStudioSettings) {
-        StudioSettingsSheet(
-            settings = state.studioSettings,
-            onUpdateSettings = viewModel::updateStudioSettings,
-            onDismiss = { viewModel.setStudioSettingsOpen(false) }
-        )
     }
 }
 

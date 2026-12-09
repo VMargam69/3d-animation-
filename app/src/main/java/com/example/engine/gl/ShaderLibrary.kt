@@ -46,6 +46,9 @@ uniform vec3 uCamRight;
 uniform vec3 uCamUp;
 uniform vec3 uCamForward;
 uniform float uTanHalfFov;
+uniform vec4 uHdriParams;       // x=enabled(0/1), y=presetId(0..5), z=turbidity(1..10), w=ozone(0..3)
+uniform vec4 uHdriSunAndTone;   // xyz=toSunDir, w=exposure
+uniform int uHdriToneMap;       // 0=AGX, 1=ACES, 2=NEUTRAL
 
 out vec4 fragColor;
 
@@ -77,22 +80,167 @@ vec3 skyAces(vec3 x) {
     return clamp((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14), 0.0, 1.0);
 }
 
+// Clean-room LUT-free coupled AgX Filmic Tone Mapping (inset -> log2 -> 6th-order sigmoid -> outset)
+vec3 skyAgxToneMap(vec3 col) {
+    const mat3 agxInset = mat3(
+        0.84247906, 0.04232824, 0.04237565,
+        0.07843360, 0.87846864, 0.07843360,
+        0.07922375, 0.07916613, 0.87914297
+    );
+    const mat3 agxOutset = mat3(
+         1.35384649, -0.07016125, -0.07016125,
+        -0.10213160,  1.07994462, -0.10213160,
+        -0.10189311, -0.10189311,  1.07810579
+    );
+    vec3 c = agxInset * max(col, vec3(0.0));
+    c = clamp(log2(max(c, vec3(1e-4))), -12.47393, 4.026069);
+    c = (c + 12.47393) / 16.5;
+    vec3 x2 = c * c;
+    vec3 x4 = x2 * x2;
+    c = 15.5 * x4 * x2 - 40.14 * x4 * c + 31.96 * x4 - 6.868 * x2 * c + 0.4298 * x2 + 0.1191 * c - 0.00232;
+    return clamp(agxOutset * c, 0.0, 1.0);
+}
+
+vec3 skyApplyToneMap(vec3 linCol, int mode) {
+    if (mode == 1) return skyAces(linCol);
+    if (mode == 2) return clamp(linCol / (vec3(1.0) + linCol * 0.18), 0.0, 1.0);
+    return skyAgxToneMap(linCol);
+}
+
+// Clean-room Preetham-style Rayleigh + Mie + Ozone Physical HDRI Sky Dome (6 presets)
+vec3 evaluatePhysicalHdriSky(vec3 dir, int presetId, vec3 sunDir, float turbidity, float ozone) {
+    float y = clamp(dir.y, -1.0, 1.0);
+    float mu = clamp(dot(dir, sunDir), -1.0, 1.0);
+
+    if (presetId == 0) {
+        // STUDIO_SOFTBOX: Neutral dark studio cyclorama + dual warm/cool overhead softboxes
+        float hemi = smoothstep(-0.35, 0.85, y);
+        vec3 base = mix(vec3(0.055, 0.058, 0.064), vec3(0.16, 0.17, 0.19), hemi);
+        vec3 keyBoxDir = normalize(vec3(0.55, 0.72, 0.42));
+        vec3 fillBoxDir = normalize(vec3(-0.62, 0.56, 0.54));
+        float keyPanel = smoothstep(0.84, 0.94, dot(dir, keyBoxDir));
+        float fillPanel = smoothstep(0.80, 0.92, dot(dir, fillBoxDir));
+        float rimBand = exp(-pow(abs(y - 0.05) * 9.0, 2.0)) * 0.10;
+        base += vec3(1.95, 1.88, 1.76) * keyPanel;
+        base += vec3(0.95, 1.10, 1.32) * fillPanel;
+        base += vec3(0.18, 0.20, 0.24) * rimBand;
+        return base;
+    }
+
+    if (presetId == 5) {
+        // CYBER_NEON_NIGHT: Deep indigo night dome + cyan/magenta horizon rim glow + crisp stars
+        float up = max(y, 0.0);
+        vec3 nightCol = mix(vec3(0.11, 0.05, 0.22), vec3(0.015, 0.018, 0.075 + 0.02 * ozone), pow(up, 0.62));
+        if (y < 0.0) {
+            nightCol = mix(vec3(0.08, 0.04, 0.16), vec3(0.02, 0.025, 0.05), clamp(-y * 2.4, 0.0, 1.0));
+        }
+        float horBand = exp(-pow(y * 7.5, 2.0));
+        float azimWave = sin(atan(dir.z, dir.x) * 2.0 + 0.6) * 0.5 + 0.5;
+        vec3 neonRim = mix(vec3(0.06, 0.72, 0.98), vec3(0.95, 0.16, 0.64), azimWave);
+        nightCol += neonRim * horBand * 0.52;
+        if (y > 0.08) {
+            vec2 starUv = dir.xz / (y + 0.35) * 34.0;
+            float sRnd = skyHash21(floor(starUv));
+            if (sRnd > 0.972) {
+                float dS = length(fract(starUv) - vec2(0.5));
+                nightCol += vec3(0.85, 0.92, 1.0) * smoothstep(0.18, 0.02, dS) * smoothstep(0.08, 0.30, y);
+            }
+        }
+        return nightCol;
+    }
+
+    // Physical Rayleigh + Henyey-Greenstein Mie + Ozone outdoor atmosphere (Presets 1..4)
+    float haze = clamp((turbidity - 1.0) / 9.0, 0.0, 1.0);
+    float upY = max(y, 0.0);
+    float horizonPow = pow(1.0 - upY, 3.2 - haze * 1.1);
+
+    // Rayleigh zenith-to-horizon scatter tinted by ozone & sun height
+    float sunElev = clamp(sunDir.y, 0.02, 1.0);
+    vec3 rayleighZenith = mix(
+        vec3(0.04, 0.11 + 0.04 * ozone, 0.36 + 0.12 * ozone),
+        vec3(0.11, 0.34, 0.84),
+        smoothstep(0.05, 0.55, sunElev)
+    );
+    vec3 rayleighHorizon = mix(
+        vec3(0.98, 0.42, 0.15),
+        vec3(0.58, 0.76, 0.96),
+        smoothstep(0.06, 0.50, sunElev)
+    );
+    if (presetId == 2) {
+        // BLUE_HOUR: enhanced Chappuis ozone blue-indigo twilight band
+        rayleighZenith = vec3(0.025, 0.065 + 0.025 * ozone, 0.24 + 0.08 * ozone);
+        rayleighHorizon = vec3(0.16, 0.24 + 0.03 * ozone, 0.48) + vec3(0.24, 0.10, 0.06) * max(mu, 0.0);
+    } else if (presetId == 4) {
+        // OVERCAST_DIFFUSE: dense high-turbidity cloud veil
+        rayleighZenith = vec3(0.46, 0.49, 0.54);
+        rayleighHorizon = vec3(0.58, 0.60, 0.64);
+    }
+
+    vec3 skyCol = mix(rayleighZenith, rayleighHorizon, horizonPow);
+    // Haze desaturation with turbidity
+    float lumSky = dot(skyCol, vec3(0.2126, 0.7152, 0.0722));
+    skyCol = mix(skyCol, vec3(lumSky) * vec3(1.02, 1.0, 0.96), haze * 0.45);
+
+    // Henyey-Greenstein Mie forward-scattering halo + crisp solar disc
+    float g = (presetId == 4) ? 0.45 : 0.80;
+    float g2 = g * g;
+    float miePhase = (1.0 - g2) / max(4.0 * 3.14159265 * pow(max(1.0 + g2 - 2.0 * g * mu, 0.02), 1.5), 0.01);
+    vec3 sunTint = mix(vec3(1.35, 0.52, 0.18), vec3(1.15, 1.08, 0.96), smoothstep(0.05, 0.48, sunElev));
+    float mieStrength = (presetId == 4) ? 0.08 : ((presetId == 2) ? 0.18 : (0.14 + haze * 0.24));
+    skyCol += sunTint * miePhase * mieStrength * smoothstep(-0.08, 0.08, y);
+
+    if (presetId != 4) {
+        float sunDisc = smoothstep(0.9991, 0.99965, mu) * smoothstep(-0.02, 0.03, y);
+        skyCol += sunTint * sunDisc * 4.8;
+    }
+
+    // Soft layered clouds modulated by uCloudDensity
+    float cloudDens = (presetId == 4) ? max(uCloudDensity, 0.72) : clamp(uCloudDensity, 0.0, 1.0);
+    if (y > 0.02 && cloudDens > 0.01) {
+        vec2 cUv = dir.xz / (y + 0.24);
+        float cFbm = skyCloudFbm(cUv * 0.95 + vec2(1.4, 2.8)) * 0.65 + skyCloudFbm(cUv * 1.9 + vec2(-3.2, 5.1)) * 0.35;
+        float cMask = smoothstep(mix(0.62, 0.32, cloudDens), mix(0.86, 0.62, cloudDens), cFbm) * smoothstep(0.02, 0.16, y);
+        vec3 cloudBase = mix(rayleighHorizon * 0.72, vec3(0.98, 0.96, 0.94) + sunTint * max(mu, 0.0) * 0.35, 0.62);
+        skyCol = mix(skyCol, cloudBase, cMask * clamp(cloudDens * 0.85, 0.0, 0.85));
+    }
+
+    // Lower hemisphere ground bounce
+    if (y < 0.0) {
+        vec3 gCol = (presetId == 2) ? vec3(0.03, 0.04, 0.08) : vec3(0.12, 0.10, 0.08);
+        skyCol = mix(rayleighHorizon * 0.62, gCol, smoothstep(0.0, 0.45, -y));
+    }
+    return max(skyCol, vec3(0.0));
+}
+
 void main() {
+    vec2 ndc = vUv * 2.0 - 1.0;
+    vec3 rayDir = normalize(
+        uCamForward +
+        uCamRight * (ndc.x * max(uAspect, 0.35) * max(uTanHalfFov, 0.12)) +
+        uCamUp * (ndc.y * max(uTanHalfFov, 0.12))
+    );
+
     if (uHasPanorama == 1) {
-        vec2 ndc = vUv * 2.0 - 1.0;
-        vec3 rayDir = normalize(
-            uCamForward +
-            uCamRight * (ndc.x * max(uAspect, 0.35) * max(uTanHalfFov, 0.12)) +
-            uCamUp * (ndc.y * max(uTanHalfFov, 0.12))
-        );
         float phi = atan(rayDir.z, rayDir.x) + uPanoramaRotRad;
         float theta = acos(clamp(rayDir.y, -1.0, 1.0));
         vec2 eqUv = vec2(fract(phi / 6.2831853 + 0.5), clamp(theta / 3.14159265, 0.001, 0.999));
         vec3 panoSrgb = texture(uPanoramaTex, eqUv).rgb;
         vec3 panoLin = pow(max(panoSrgb, vec3(0.0)), vec3(2.2)) * clamp(uPanoramaExposure, 0.1, 4.0);
-        vec3 panoOut = pow(skyAces(panoLin), vec3(1.0 / 2.2));
+        vec3 panoOut = pow(skyApplyToneMap(panoLin, uHdriToneMap), vec3(1.0 / 2.2));
         float ignPano = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))));
         fragColor = vec4(clamp(panoOut + vec3((ignPano - 0.5) * (0.75 / 255.0)), 0.0, 1.0), 1.0);
+        return;
+    }
+
+    if (uHdriParams.x > 0.5) {
+        int presetId = int(uHdriParams.y + 0.5);
+        vec3 sunDir = normalize(uHdriSunAndTone.xyz);
+        float hdriExp = clamp(uHdriSunAndTone.w, 0.25, 3.0);
+        vec3 linSky = evaluatePhysicalHdriSky(rayDir, presetId, sunDir, uHdriParams.z, uHdriParams.w) * hdriExp;
+        vec3 mappedSky = skyApplyToneMap(linSky, uHdriToneMap);
+        vec3 outSrgb = pow(max(mappedSky, vec3(0.0)), vec3(1.0 / 2.2));
+        float ignHdri = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))));
+        fragColor = vec4(clamp(outSrgb + vec3((ignHdri - 0.5) * (0.85 / 255.0)), 0.0, 1.0), 1.0);
         return;
     }
 
@@ -893,6 +1041,15 @@ uniform float uGradeContrast;    // 0.5..1.8
 uniform float uGradeSaturation;  // 0..2.0
 uniform float uGradeTemperature; // -1..1 warm/cool shift
 
+// Packed Phase 6+ Lookdev Uniforms: Procedural Triplanar PBR (64 Vault mats via 21 families), Skin/Coat/AO & HDRI IBL
+uniform vec4 uProcPbrParams;     // x=patternId(0..21), y=scale(0.1..20), z=bumpStrength(0..1.5), w=wear(0..1)
+uniform vec4 uProcPbrTint;       // rgb=primary sRGB tint, a=vaultTwoToneMode(0/1)
+uniform vec4 uProcPbrSecondary;  // rgb=secondary sRGB color, a=weaveFrequency(0.25..8)
+uniform vec4 uSkinCoatParams;    // x=clearcoat(0..1), y=clearcoatRough(0.02..0.8), z=aoStrength(0..1), w=tonemapMode(-1=GS bypass,0=AGX,1=ACES,2=NEUTRAL)
+uniform vec4 uSssColorAndFlag;   // rgb=sRGB SSS tint, a=customSssFlag(0/1)
+uniform vec4 uHdriIblParams;     // x=hdriEnabled(0/1), y=hdriPresetId(0..5), z=turbidity, w=ozone
+uniform vec3 uSkyHorizonLinear;  // Linear RGB horizon radiance for 3-band procedural IBL
+
 uniform int uLightCount;
 uniform vec3 uLightPos[4];
 uniform vec3 uLightDir[4];       // Light forward emission direction in world space
@@ -923,6 +1080,37 @@ vec3 acesToneMap(vec3 x) {
     const float d = 0.59;
     const float e = 0.14;
     return clamp((x * (a * x + b)) / (x * (c * x + d) + e), 0.0, 1.0);
+}
+
+// Clean-room LUT-free coupled AgX Filmic Tone Mapping (inset -> log2 -> 6th-order sigmoid -> outset)
+vec3 agxToneMap(vec3 col) {
+    const mat3 agxInset = mat3(
+        0.84247906, 0.04232824, 0.04237565,
+        0.07843360, 0.87846864, 0.07843360,
+        0.07922375, 0.07916613, 0.87914297
+    );
+    const mat3 agxOutset = mat3(
+         1.35384649, -0.07016125, -0.07016125,
+        -0.10213160,  1.07994462, -0.10213160,
+        -0.10189311, -0.10189311,  1.07810579
+    );
+    vec3 c = agxInset * max(col, vec3(0.0));
+    c = clamp(log2(max(c, vec3(1e-4))), -12.47393, 4.026069);
+    c = (c + 12.47393) / 16.5;
+    vec3 x2 = c * c;
+    vec3 x4 = x2 * x2;
+    c = 15.5 * x4 * x2 - 40.14 * x4 * c + 31.96 * x4 - 6.868 * x2 * c + 0.4298 * x2 + 0.1191 * c - 0.00232;
+    return clamp(agxOutset * c, 0.0, 1.0);
+}
+
+vec3 applyFilmicToneMap(vec3 linCol) {
+    if (uSkinCoatParams.w < -0.5) {
+        return clamp(linCol, 0.0, 1.0);
+    }
+    int tm = int(uSkinCoatParams.w + 0.5);
+    if (tm == 1) return acesToneMap(linCol);
+    if (tm == 2) return clamp(linCol / (vec3(1.0) + linCol * 0.18), 0.0, 1.0);
+    return agxToneMap(linCol);
 }
 
 vec3 applyAtmosphericFog(vec3 linearColor) {
@@ -1021,6 +1209,307 @@ float proceduralBumpHeight(vec3 wp, float rough) {
     float grain = (valueNoise3D(vec3(wp.x * 16.0, wp.y * 8.5, wp.z * 16.0)) - 0.5) * 0.68;
     float pores = (valueNoise3D(wp * 38.0 + vec3(4.2, 1.7, 9.1)) - 0.5) * 0.32;
     return grain + pores;
+}
+
+float hash21Pbr(vec2 p) {
+    p = fract(p * vec2(127.1, 311.7));
+    p += dot(p, p + 34.53);
+    return fract(p.x * p.y);
+}
+
+float valueNoise2DPbr(vec2 p) {
+    vec2 i = floor(p);
+    vec2 f = fract(p);
+    vec2 u = f * f * (3.0 - 2.0 * f);
+    return mix(
+        mix(hash21Pbr(i), hash21Pbr(i + vec2(1.0, 0.0)), u.x),
+        mix(hash21Pbr(i + vec2(0.0, 1.0)), hash21Pbr(i + vec2(1.0, 1.0)), u.x),
+        u.y
+    );
+}
+
+// Fast 2-octave 2D fBm for 60 FPS mobile Triplanar procedural PBR materials
+float fbm2Pbr(vec2 p) {
+    return valueNoise2DPbr(p) * 0.65 + valueNoise2DPbr(p * 2.13 + vec2(5.7, 9.2)) * 0.35;
+}
+
+// Evaluates 1 of 13 seamless procedural PBR patterns on a single 2D projection plane.
+// Returns vec4(albedoR, albedoG, albedoB, height), and writes roughnessMod to outRoughDelta.
+vec4 samplePbrPlane(int matType, vec2 p, float wear, out float outRoughDelta) {
+    outRoughDelta = 0.0;
+    if (matType == 1) {
+        // WOOD_PLANK: staggered planks + elongated wood grain rings
+        float row = floor(p.y * 2.4);
+        vec2 pl = vec2(p.x * 0.85 + row * 0.37, p.y * 2.4);
+        vec2 f = fract(pl);
+        float seam = smoothstep(0.0, 0.04, f.x) * smoothstep(0.0, 0.04, 1.0 - f.x)
+                   * smoothstep(0.0, 0.06, f.y) * smoothstep(0.0, 0.06, 1.0 - f.y);
+        float grain = sin(p.x * 4.0 + fbm2Pbr(vec2(p.x * 1.4, p.y * 8.5)) * 7.5) * 0.5 + 0.5;
+        float plankTone = 0.84 + 0.28 * hash21Pbr(vec2(floor(pl.x), row));
+        vec3 col = mix(vec3(0.20, 0.11, 0.05), vec3(0.46, 0.27, 0.13), grain) * plankTone;
+        col = mix(col * 0.45, col, seam);
+        col = mix(col, vec3(0.32, 0.26, 0.21), wear * 0.35 * (1.0 - grain));
+        outRoughDelta = mix(0.22, -0.08, grain) + wear * 0.18;
+        return vec4(col, seam * (0.35 + 0.65 * grain));
+    } else if (matType == 2) {
+        // BRICK_WALL: running-bond bricks + sandy mortar recessed grooves
+        float row = floor(p.y * 4.0);
+        vec2 br = vec2(p.x * 2.0 + mod(row, 2.0) * 0.5, p.y * 4.0);
+        vec2 f = fract(br);
+        float mortar = smoothstep(0.05, 0.10, f.x) * smoothstep(0.05, 0.10, 1.0 - f.x)
+                     * smoothstep(0.08, 0.15, f.y) * smoothstep(0.08, 0.15, 1.0 - f.y);
+        float bVar = hash21Pbr(floor(br));
+        float roughN = fbm2Pbr(p * 6.5);
+        vec3 brickCol = mix(vec3(0.44, 0.14, 0.09), vec3(0.62, 0.24, 0.14), bVar) * (0.85 + 0.30 * roughN);
+        vec3 mortarCol = vec3(0.56, 0.53, 0.48) * (0.88 + 0.24 * roughN);
+        vec3 col = mix(mortarCol, brickCol, mortar);
+        col = mix(col, vec3(0.24, 0.22, 0.19), wear * roughN * 0.55);
+        outRoughDelta = mix(0.32, 0.12, mortar) + wear * 0.14;
+        return vec4(col, mortar * (0.65 + 0.35 * roughN));
+    } else if (matType == 3) {
+        // STONE_COBBLE: rounded multi-tone cobblestones with recessed crevices
+        vec2 cell = floor(p * 2.8);
+        vec2 f = fract(p * 2.8) - vec2(0.5);
+        float jitter = (hash21Pbr(cell) - 0.5) * 0.22;
+        float d = length(f + vec2(jitter, -jitter * 0.7));
+        float stone = 1.0 - smoothstep(0.32, 0.48, d);
+        float n = fbm2Pbr(p * 5.2);
+        vec3 stoneCol = mix(vec3(0.26, 0.25, 0.24), vec3(0.46, 0.43, 0.39), hash21Pbr(cell + 3.1)) * (0.82 + 0.34 * n);
+        vec3 gapCol = mix(vec3(0.14, 0.13, 0.11), vec3(0.16, 0.24, 0.10), wear * 0.85);
+        outRoughDelta = mix(0.30, 0.08, stone);
+        return vec4(mix(gapCol, stoneCol, stone), stone * (0.6 + 0.4 * n));
+    } else if (matType == 4) {
+        // CONCRETE_WORN: architectural concrete aggregate + blotchy weathering
+        float n1 = fbm2Pbr(p * 1.9);
+        float n2 = fbm2Pbr(p * 9.5);
+        vec3 col = mix(vec3(0.36, 0.37, 0.38), vec3(0.54, 0.54, 0.52), n1 * 0.65 + n2 * 0.35);
+        col = mix(col, vec3(0.21, 0.20, 0.18), wear * smoothstep(0.35, 0.82, n1) * 0.65);
+        outRoughDelta = 0.20 + (n2 - 0.5) * 0.16 + wear * 0.15;
+        return vec4(col, n1 * 0.55 + n2 * 0.45);
+    } else if (matType == 5) {
+        // BRUSHED_METAL: anisotropic fine horizontal brush streaks + micro edge wear
+        float streak = fbm2Pbr(vec2(p.x * 2.2, p.y * 34.0));
+        float micro = valueNoise2DPbr(vec2(p.x * 6.0, p.y * 70.0));
+        vec3 col = mix(vec3(0.62, 0.65, 0.69), vec3(0.84, 0.87, 0.90), streak * 0.7 + micro * 0.3);
+        col = mix(col, vec3(0.42, 0.43, 0.45), wear * (1.0 - streak) * 0.45);
+        outRoughDelta = -0.18 + streak * 0.12 + wear * 0.22;
+        return vec4(col, streak * 0.5 + micro * 0.5);
+    } else if (matType == 6) {
+        // RUSTED_IRON: dark steel base with pitted orange-ochre corrosion patches
+        float baseN = fbm2Pbr(p * 2.6);
+        float pitN = fbm2Pbr(p * 11.0);
+        float rustMask = smoothstep(0.56 - wear * 0.42, 0.74 - wear * 0.30, baseN * 0.7 + pitN * 0.3);
+        vec3 ironCol = vec3(0.24, 0.25, 0.27) * (0.85 + 0.3 * pitN);
+        vec3 rustCol = mix(vec3(0.42, 0.16, 0.06), vec3(0.68, 0.28, 0.08), pitN);
+        outRoughDelta = mix(-0.10, 0.42, rustMask);
+        return vec4(mix(ironCol, rustCol, rustMask), mix(0.65, 0.35 + pitN * 0.4, rustMask));
+    } else if (matType == 7) {
+        // MARBLE_VEIN: polished stone with organic diagonal mineral veins
+        float warp = fbm2Pbr(p * 2.4) * 3.8;
+        float vein = pow(1.0 - abs(sin((p.x + p.y * 0.65) * 3.2 + warp)), 5.0);
+        vec3 baseCol = mix(vec3(0.84, 0.83, 0.80), vec3(0.76, 0.75, 0.73), fbm2Pbr(p * 4.0));
+        vec3 veinCol = mix(vec3(0.32, 0.34, 0.38), vec3(0.58, 0.48, 0.32), wear);
+        outRoughDelta = -0.26 + vein * 0.18 + wear * 0.16;
+        return vec4(mix(baseCol, veinCol, vein * 0.78), 1.0 - vein * 0.35);
+    } else if (matType == 8) {
+        // FABRIC_WEAVE: crisp cross-hatch warp & weft textile threads
+        float wx = sin(p.x * 46.0) * 0.5 + 0.5;
+        float wy = sin(p.y * 46.0) * 0.5 + 0.5;
+        float checker = step(0.5, fract((floor(p.x * 7.3) + floor(p.y * 7.3)) * 0.5));
+        float weave = mix(wx, wy, checker);
+        float lint = fbm2Pbr(p * 12.0);
+        vec3 col = mix(vec3(0.58, 0.58, 0.60), vec3(0.92, 0.92, 0.94), weave * 0.65 + lint * 0.35);
+        col = mix(col, col * 0.72, wear * lint * 0.5);
+        outRoughDelta = 0.28 + (1.0 - weave) * 0.10;
+        return vec4(col, weave * 0.75 + lint * 0.25);
+    } else if (matType == 9) {
+        // TERRACOTTA_ROOF: scalloped overlapping clay roof tiles
+        vec2 sc = vec2(p.x * 3.2, p.y * 2.6);
+        float row = floor(sc.y);
+        vec2 f = fract(vec2(sc.x + mod(row, 2.0) * 0.5, sc.y));
+        float arch = sin(f.x * 3.14159265);
+        float lip = smoothstep(0.0, 0.14, f.y);
+        float tileH = clamp(arch * 0.65 + lip * 0.35, 0.0, 1.0);
+        float n = fbm2Pbr(p * 5.0);
+        vec3 clay = mix(vec3(0.52, 0.21, 0.11), vec3(0.72, 0.32, 0.16), hash21Pbr(floor(sc)) * 0.6 + n * 0.4);
+        clay = mix(clay, vec3(0.22, 0.24, 0.14), wear * (1.0 - lip) * 0.65);
+        outRoughDelta = 0.18 + wear * 0.14;
+        return vec4(clay * (0.72 + 0.28 * lip), tileH);
+    } else if (matType == 10) {
+        // ASPHALT_ROAD: dark fine pebble aggregate + subtle tar cracks
+        float agg = valueNoise2DPbr(p * 26.0);
+        float macro = fbm2Pbr(p * 2.2);
+        float crack = smoothstep(0.47, 0.50, abs(fbm2Pbr(p * 3.8) - 0.5));
+        vec3 col = mix(vec3(0.11, 0.11, 0.12), vec3(0.24, 0.24, 0.26), agg * 0.65 + macro * 0.35);
+        col *= mix(0.55, 1.0, mix(1.0, crack, wear));
+        outRoughDelta = 0.26 - macro * 0.12;
+        return vec4(col, agg * 0.6 + macro * 0.4);
+    } else if (matType == 11) {
+        // BARK_TREE: deep vertical bark fissures + moss/weathering in cracks
+        float ridge = fbm2Pbr(vec2(p.x * 8.5, p.y * 1.4));
+        float fine = valueNoise2DPbr(vec2(p.x * 22.0, p.y * 4.0));
+        float furrow = smoothstep(0.28, 0.72, ridge);
+        vec3 bark = mix(vec3(0.15, 0.09, 0.05), vec3(0.34, 0.22, 0.13), furrow * 0.75 + fine * 0.25);
+        bark = mix(bark, vec3(0.16, 0.26, 0.10), wear * (1.0 - furrow) * 0.75);
+        outRoughDelta = 0.32;
+        return vec4(bark, furrow * 0.75 + fine * 0.25);
+    } else if (matType == 12) {
+        // SAND_RIPPLE: wind-blown undulating desert sand ripples + micro sparkle
+        float warp = fbm2Pbr(p * 1.5) * 2.2;
+        float ripple = sin(p.y * 14.0 + warp) * 0.5 + 0.5;
+        float grain = valueNoise2DPbr(p * 36.0);
+        vec3 sand = mix(vec3(0.62, 0.48, 0.30), vec3(0.84, 0.70, 0.46), ripple * 0.75 + grain * 0.25);
+        sand = mix(sand, vec3(0.46, 0.36, 0.24), wear * (1.0 - ripple) * 0.35);
+        outRoughDelta = 0.20 - grain * 0.08;
+        return vec4(sand, ripple * 0.8 + grain * 0.2);
+    } else if (matType == 13) {
+        // SKIN_MICRO_PORES (13): ultra-fine organic dermal pore micro-relief
+        float pore = valueNoise2DPbr(p * 42.0);
+        float micro = fbm2Pbr(p * 14.0);
+        vec3 tint = mix(vec3(0.92, 0.88, 0.86), vec3(1.0, 0.99, 0.98), micro * 0.6 + pore * 0.4);
+        tint = mix(tint, vec3(0.95, 0.82, 0.78), wear * 0.22);
+        outRoughDelta = (0.5 - pore) * 0.12;
+        return vec4(tint, pore * 0.55 + micro * 0.45);
+    } else if (matType == 14) {
+        // PLAID_TARTAN (14): woven tartan & windowpane linen stripes
+        float wf = max(uProcPbrSecondary.a, 0.5);
+        vec2 pf = fract(p * wf * 1.15);
+        float bandU = 1.0 - smoothstep(0.18, 0.22, abs(pf.x - 0.5));
+        float bandV = 1.0 - smoothstep(0.18, 0.22, abs(pf.y - 0.5));
+        float weave = (sin(p.x * wf * 24.0) * sin(p.y * wf * 24.0)) * 0.5 + 0.5;
+        float stripe = clamp(bandU * 0.55 + bandV * 0.55 + weave * 0.14, 0.0, 1.0);
+        vec3 col = mix(uProcPbrTint.rgb, uProcPbrSecondary.rgb, stripe);
+        outRoughDelta = (0.5 - weave) * 0.12 + wear * 0.10;
+        return vec4(col, 0.35 + weave * 0.45 + stripe * 0.15);
+    } else if (matType == 15) {
+        // WAFFLE_KNIT (15): deep waffle knit / wool / boucle loops
+        float wf = max(uProcPbrSecondary.a, 0.5);
+        vec2 kf = fract(p * wf * 2.4);
+        float cellD = max(abs(kf.x - 0.5), abs(kf.y - 0.5)) * 2.0;
+        float ridge = smoothstep(0.45, 0.92, cellD);
+        float fuzz = valueNoise2DPbr(p * wf * 10.0) * 0.22;
+        vec3 col = mix(uProcPbrSecondary.rgb, uProcPbrTint.rgb, clamp(ridge * 0.75 + fuzz, 0.0, 1.0));
+        outRoughDelta = (1.0 - ridge) * 0.14;
+        return vec4(col, 0.20 + ridge * 0.68 + fuzz * 0.12);
+    } else if (matType == 16) {
+        // LEATHER_PEBBLE (16): organic pebbled leather / suede / hammered metal dimples
+        float wf = max(uProcPbrSecondary.a, 0.5);
+        vec2 cell = floor(p * wf * 3.0);
+        vec2 f = fract(p * wf * 3.0) - vec2(0.5);
+        float j = (hash21Pbr(cell) - 0.5) * 0.24;
+        float dome = 1.0 - smoothstep(0.26, 0.48, length(f + vec2(j, -j * 0.8)));
+        float grain = fbm2Pbr(p * wf * 4.5);
+        vec3 col = mix(uProcPbrSecondary.rgb, uProcPbrTint.rgb, clamp(dome * 0.72 + grain * 0.28, 0.0, 1.0));
+        col = mix(col, uProcPbrSecondary.rgb, wear * grain * 0.42);
+        outRoughDelta = (1.0 - dome) * 0.18 + wear * 0.12;
+        return vec4(col, 0.22 + dome * 0.65 + grain * 0.13);
+    } else if (matType == 17) {
+        // VORONOI_CRACK_EARTH (17): cracked dry earth, rocky ground, cracked sidewalk/bitumen
+        float wf = max(uProcPbrSecondary.a, 0.5);
+        vec2 cell = floor(p * wf * 2.2);
+        vec2 f = fract(p * wf * 2.2) - vec2(0.5);
+        float j = (hash21Pbr(cell) - 0.5) * 0.28;
+        float crack = smoothstep(0.36, 0.48, length(f + vec2(j, -j * 0.6)));
+        float grit = fbm2Pbr(p * wf * 6.0);
+        vec3 col = mix(uProcPbrTint.rgb * (0.85 + 0.30 * grit), uProcPbrSecondary.rgb, clamp(crack + wear * 0.22 * grit, 0.0, 1.0));
+        outRoughDelta = crack * 0.22 + wear * 0.12;
+        return vec4(col, (1.0 - crack) * (0.72 + 0.28 * grit));
+    } else if (matType == 18) {
+        // ORGANIC_LOAM_MOSS (18): forest loam, mossy grass turf, snow powder, wet mud
+        float wf = max(uProcPbrSecondary.a, 0.5);
+        float n1 = fbm2Pbr(p * wf * 2.4);
+        float n2 = fbm2Pbr(p * wf * 7.5 + vec2(3.7, -2.1));
+        float m = clamp(n1 * 0.65 + n2 * 0.35 + wear * 0.18, 0.0, 1.0);
+        vec3 col = mix(uProcPbrTint.rgb, uProcPbrSecondary.rgb, m);
+        outRoughDelta = (0.5 - n2) * 0.18;
+        return vec4(col, 0.18 + n1 * 0.54 + n2 * 0.28);
+    } else if (matType == 19) {
+        // TILE_MOSAIC (19): porcelain mosaic, herringbone paver, parquet tiles
+        float wf = max(uProcPbrSecondary.a, 0.5);
+        vec2 tf = fract(p * wf * 2.4);
+        float grout = smoothstep(0.04, 0.09, tf.x) * smoothstep(0.04, 0.09, 1.0 - tf.x)
+                    * smoothstep(0.04, 0.09, tf.y) * smoothstep(0.04, 0.09, 1.0 - tf.y);
+        float idV = hash21Pbr(floor(p * wf * 2.4));
+        vec3 tileC = mix(uProcPbrTint.rgb * 0.88, uProcPbrTint.rgb * 1.10, idV);
+        vec3 col = mix(uProcPbrSecondary.rgb, tileC, grout);
+        outRoughDelta = (1.0 - grout) * 0.30 + wear * 0.10;
+        return vec4(col, 0.16 + grout * (0.72 + 0.12 * idV));
+    } else if (matType == 20) {
+        // REPTILE_SCALE_FUR (20): overlapping organic reptile scales & wool fur tufts
+        float wf = max(uProcPbrSecondary.a, 0.5);
+        float row = floor(p.y * wf * 3.4);
+        vec2 sf = fract(vec2(p.x * wf * 3.0 + mod(row, 2.0) * 0.5, p.y * wf * 3.4)) - vec2(0.5);
+        float sc = 1.0 - smoothstep(0.20, 0.48, length(sf * vec2(1.15, 1.0)));
+        vec3 col = mix(uProcPbrSecondary.rgb, uProcPbrTint.rgb, sc);
+        outRoughDelta = (1.0 - sc) * 0.20;
+        return vec4(col, 0.15 + sc * 0.78);
+    } else {
+        // CARBON_TWILL (21): anisotropic 2x2 diagonal twill carbon fiber & tire tread
+        float wf = max(uProcPbrSecondary.a, 0.5);
+        float diag = fract((p.x + p.y) * wf * 3.0);
+        float band = (diag < 0.5) ? sin(fract(p.x * wf * 6.0) * PI) : sin(fract(p.y * wf * 6.0) * PI);
+        float tone = (diag < 0.5) ? 0.25 : 0.78;
+        vec3 col = mix(uProcPbrSecondary.rgb, uProcPbrTint.rgb, clamp(tone * 0.65 + band * 0.35, 0.0, 1.0));
+        outRoughDelta = (0.5 - band) * 0.14;
+        return vec4(col, 0.28 + band * 0.58);
+    }
+}
+
+// Seamless World-Space Triplanar Procedural PBR sampler (zero UV seams, division-by-zero safe)
+void evaluateTriplanarPbr(
+    int matType,
+    vec3 worldPos,
+    vec3 worldN,
+    float scale,
+    float wear,
+    out vec3 outColorSrgb,
+    out float outHeight,
+    out float outRoughDelta
+) {
+    vec3 w = pow(abs(worldN), vec3(4.0));
+    w /= max(w.x + w.y + w.z, 1e-4);
+    vec3 p = worldPos * max(scale, 0.05);
+    float rx = 0.0, ry = 0.0, rz = 0.0;
+    vec4 sx = samplePbrPlane(matType, p.zy, wear, rx);
+    vec4 sy = samplePbrPlane(matType, p.xz, wear, ry);
+    vec4 sz = samplePbrPlane(matType, p.xy, wear, rz);
+    outColorSrgb = sx.rgb * w.x + sy.rgb * w.y + sz.rgb * w.z;
+    outHeight = sx.a * w.x + sy.a * w.y + sz.a * w.z;
+    outRoughDelta = rx * w.x + ry * w.y + rz * w.z;
+}
+
+// Real-Time Procedural HDRI IBL Reflection Sampler for Metallic & Clearcoat Surfaces
+vec3 sampleProceduralHdriIbl(vec3 R, float rough, vec3 zenithLin, vec3 horizonLin, vec3 groundLin, vec3 sunDir) {
+    float ry = clamp(R.y, -1.0, 1.0);
+    vec3 envCol;
+    if (ry >= 0.0) {
+        envCol = mix(horizonLin, zenithLin, pow(ry, 0.55 + rough * 0.45));
+    } else {
+        envCol = mix(horizonLin * 0.75, groundLin, smoothstep(0.0, 0.65, -ry));
+    }
+    if (uHdriIblParams.x > 0.5) {
+        int presetId = int(uHdriIblParams.y + 0.5);
+        if (presetId == 0) {
+            // Crisp dual studio softbox reflections on metallic/clearcoat lobes
+            float sharp = mix(0.88, 0.55, rough);
+            float keyBox = smoothstep(sharp, sharp + 0.08, dot(R, normalize(vec3(0.55, 0.72, 0.42))));
+            float fillBox = smoothstep(sharp - 0.04, sharp + 0.08, dot(R, normalize(vec3(-0.62, 0.56, 0.54))));
+            envCol += vec3(1.65, 1.58, 1.48) * keyBox * (1.0 - rough * 0.65);
+            envCol += vec3(0.85, 0.98, 1.18) * fillBox * (1.0 - rough * 0.65);
+        } else if (presetId == 5) {
+            float horBand = exp(-pow(ry * 6.5, 2.0));
+            float az = sin(atan(R.z, R.x) * 2.0 + 0.6) * 0.5 + 0.5;
+            envCol += mix(vec3(0.06, 0.72, 0.98), vec3(0.95, 0.16, 0.64), az) * horBand * (0.65 - rough * 0.35);
+        } else {
+            float sunDot = max(dot(R, sunDir), 0.0);
+            float specPow = mix(96.0, 6.0, rough);
+            envCol += max(uRimWarmColor, vec3(0.85, 0.78, 0.65)) * pow(sunDot, specPow) * (1.4 - rough * 0.95);
+        }
+    } else {
+        float softbox = smoothstep(0.65, 0.96, max(dot(R, sunDir), 0.0));
+        envCol += vec3(0.56, 0.56, 0.58) * softbox * (1.0 - rough * 0.85);
+    }
+    return envCol;
 }
 
 // Cook-Torrance GGX PBR functions
@@ -1195,16 +1684,49 @@ void main() {
             unlitLinear += selectionOrange * rimBoost;
         }
         unlitLinear = applyAtmosphericFog(applySoftBloomLift(unlitLinear, emissionLinear));
-        fragColor = vec4(linearToSrgb(acesToneMap(unlitLinear * exposure)), alpha);
+        fragColor = vec4(linearToSrgb(applyFilmicToneMap(unlitLinear * exposure)), alpha);
         return;
     }
 
-    // Normal map perturbation (active in Material and Toon modes)
+    // 64 Studio Material Vault Triplanar PBR Materials (21 synthesis families, fast-path skip when procMatType == 0)
+    int procMatType = int(uProcPbrParams.x + 0.5);
+    float procRoughDelta = 0.0;
+    float procHeight = 0.0;
+    bool hasProcPbr = (uShadingMode != 0 && procMatType > 0 && procMatType <= 21);
+    if (hasProcPbr) {
+        vec3 procSrgb = vec3(1.0);
+        float procScale = clamp(uProcPbrParams.y, 0.1, 20.0);
+        float procWear = clamp(uProcPbrParams.w, 0.0, 1.0);
+        // Subtle geometric curvature boosts edge wear on bevels/corners
+        float edgeCurv = clamp((length(dFdx(N)) + length(dFdy(N))) * 2.2, 0.0, 0.45);
+        float effWear = clamp(procWear + edgeCurv * procWear, 0.0, 1.0);
+        evaluateTriplanarPbr(procMatType, vWorldPos, N, procScale, effWear, procSrgb, procHeight, procRoughDelta);
+        // Families 14..21 already blend uProcPbrTint & uProcPbrSecondary directly; families 1..13 multiply by uProcPbrTint
+        vec3 procLin = (procMatType >= 14)
+            ? srgbToLinear(procSrgb)
+            : (srgbToLinear(procSrgb) * srgbToLinear(uProcPbrTint.rgb));
+        // For Skin Micro-Pores preserve the character's base skin albedo while modulating dermal detail
+        albedo = (procMatType == 13) ? (albedo * procLin) : mix(albedo, procLin, 0.88);
+    }
+
+    // Normal map / Procedural Triplanar derivative bump perturbation (active in Material and Toon modes)
     if (uShadingMode != 0 && uHasNormalMap == 1 && uNormalStrength > 0.001) {
         vec3 normalSample = texture(uNormalMap, tiledUv, lodBias).rgb;
         N = perturbNormal(N, vWorldPos, tiledUv, normalSample, uNormalStrength);
         NdotV = max(dot(N, V), 0.001);
         fresnelRim = pow(1.0 - NdotV, 2.8);
+    } else if (hasProcPbr && uProcPbrParams.z > 0.005) {
+        vec3 dPosX = dFdx(vWorldPos);
+        vec3 dPosY = dFdy(vWorldPos);
+        vec3 bumpGrad = dFdx(procHeight) * dPosX + dFdy(procHeight) * dPosY;
+        float gradMag = length(bumpGrad);
+        if (gradMag > 1e-6) {
+            float bScale = clamp(uProcPbrParams.z, 0.0, 1.5) * 0.22;
+            float safeFactor = min(bScale, 0.42 / max(gradMag, 1e-5));
+            N = normalize(N - bumpGrad * safeFactor);
+            NdotV = max(dot(N, V), 0.001);
+            fresnelRim = pow(1.0 - NdotV, 2.8);
+        }
     } else if (uShadingMode != 0 && uHasNormalMap == 0 && uRoughness >= 0.42) {
         // 0-MB screen-space procedural micro-bump (dFdx/dFdy) for matte cloth, wood & stone
         float hBump = proceduralBumpHeight(vWorldPos, uRoughness);
@@ -1219,29 +1741,31 @@ void main() {
         }
     }
 
-    // Ground Contact AO near Y=0 (world + local height, weighted by vertical/downward normal)
+    // Ground Contact AO + Screen-Space Cavity Depth driven by uSkinCoatParams.z (aoStrength)
+    float aoStrength = clamp(uSkinCoatParams.z, 0.0, 1.0);
     float worldContact = smoothstep(0.0, 0.35, max(vWorldPos.y, 0.0));
     float localContact = smoothstep(0.0, 0.36, max(vLocalHeight, 0.0));
     float contactHeight = min(worldContact, mix(localContact, 1.0, 0.35));
     float downWeight = 0.62 + 0.38 * clamp(-N.y * 0.5 + 0.5, 0.0, 1.0);
-    float groundContactAo = mix(1.0 - 0.34 * downWeight, 1.0, contactHeight);
-    if (uHighQualityExport == 1) {
+    float groundContactAo = mix(1.0 - (0.20 + 0.42 * aoStrength) * downWeight, 1.0, contactHeight);
+    if (aoStrength > 0.02 || uHighQualityExport == 1) {
         vec3 dNx = dFdx(N);
         vec3 dNy = dFdy(N);
         float curv = clamp(length(dNx) + length(dNy), 0.0, 1.0);
-        groundContactAo *= mix(1.0, 0.91, curv * 0.38);
+        float cavityAmt = clamp(aoStrength * 0.32 + (uHighQualityExport == 1 ? 0.08 : 0.0), 0.0, 0.45);
+        groundContactAo *= mix(1.0, 1.0 - cavityAmt, curv);
     }
 
     // Procedural world-space micro-surface grain breaks flat plastic look on untextured procedural meshes
     float microGrain = 0.0;
-    if (uHasTexture == 0 && uShadingMode != 0) {
+    if (uHasTexture == 0 && !hasProcPbr && uShadingMode != 0) {
         microGrain = proceduralMicroDetail(vWorldPos);
         albedo *= clamp(1.0 + microGrain * 0.10, 0.94, 1.06);
     }
 
     float shadowVis = computeShadowFactor(vLightSpacePos, N, normalize(uShadowLightDir));
 
-    // 2. SOLID Clay Mode (uShadingMode == 0): neutral Blender-style sculpted clay matcap
+    // 2. SOLID Clay Mode (uShadingMode == 0): neutral sculpted clay matcap
     if (uShadingMode == 0) {
         vec3 clayLinear = srgbToLinear(vec3(0.68, 0.71, 0.76));
         vec3 keyL = normalize(vec3(0.45, 0.80, 0.55));
@@ -1258,7 +1782,7 @@ void main() {
             clayLit += selectionOrange * rimBoost;
         }
         clayLit = applyAtmosphericFog(clayLit);
-        fragColor = vec4(linearToSrgb(acesToneMap(clayLit * exposure)), alpha);
+        fragColor = vec4(linearToSrgb(applyFilmicToneMap(clayLit * exposure)), alpha);
         return;
     }
 
@@ -1267,6 +1791,8 @@ void main() {
     if (uHasRoughnessMap == 1) {
         float rSample = texture(uRoughnessMap, tiledUv, lodBias).g;
         rough = clamp(rSample * rough, 0.04, 1.0);
+    } else if (hasProcPbr) {
+        rough = clamp(rough + procRoughDelta, 0.06, 0.98);
     } else if (uHasTexture == 0 && uMetallic < 0.25) {
         // Subtle tactile roughness modulation so clay/wood/stone/foliage stay matte instead of glossy plastic
         rough = clamp(max(rough, 0.52) + microGrain * 0.11, 0.22, 0.98);
@@ -1282,6 +1808,10 @@ void main() {
     if (uHasMetallicMap == 1) {
         float mSample = texture(uMetallicMap, tiledUv, lodBias).b;
         metal = clamp(mSample * max(metal, 0.25), 0.0, 1.0);
+    } else if (procMatType == 5) {
+        metal = max(metal, 0.85);
+    } else if (procMatType == 6) {
+        metal = mix(max(metal, 0.65), 0.08, clamp(uProcPbrParams.w + 0.25, 0.0, 1.0));
     }
     float sss = clamp(uSubsurface, 0.0, 1.0);
     // Surface Wetness PBR (darkens wet porous albedo and lowers roughness to mirror-slick puddles)
@@ -1369,22 +1899,29 @@ void main() {
             celCol += selectionOrange * rimBoost;
         }
         celCol = applyAtmosphericFog(applySoftBloomLift(celCol, emissionLinear));
-        vec3 celSrgb = applyViewportColorGrade(linearToSrgb(acesToneMap(celCol * exposure)));
+        vec3 celSrgb = applyViewportColorGrade(linearToSrgb(applyFilmicToneMap(celCol * exposure)));
         fragColor = vec4(celSrgb, alpha);
         return;
     }
 
-    // 4. Physically Accurate PBR Metallic-Roughness Shading (uShadingMode == 1)
+    // 4. Physically Accurate PBR Metallic-Roughness + Dual-Lobe Clearcoat + Wrap/Backlit SSS (uShadingMode == 1)
     vec3 F0 = mix(vec3(0.04), albedo, metal);
-    vec3 sssTint = vec3(0.95, 0.28, 0.16);
+    vec3 sssTint = (uSssColorAndFlag.w > 0.5) ? srgbToLinear(max(uSssColorAndFlag.rgb, vec3(0.05))) : vec3(1.0, 0.42, 0.28);
+    float clearcoat = clamp(uSkinCoatParams.x, 0.0, 1.0);
+    float coatRough = clamp(uSkinCoatParams.y, 0.02, 0.80);
 
-    // Sky-adaptive procedural IBL hemisphere diffuse + specular reflection + optional Reflection Map
-    // Neutral studio minimums prevent any lavender/blue color cast on neutral grey/white clay materials
+    // Real-Time Procedural HDRI IBL hemisphere diffuse + reflection + optional Reflection Map
+    vec3 zenithIbl = max(uSkyZenithLinear, vec3(0.30, 0.30, 0.31));
+    vec3 horizonIbl = max(uSkyHorizonLinear, mix(uSkyGroundLinear, zenithIbl, 0.5));
+    vec3 groundIbl = max(uSkyGroundLinear, vec3(0.09, 0.09, 0.095));
+    vec3 sunDirNorm = normalize(uShadowLightDir);
+
     float hemi = N.y * 0.5 + 0.5;
-    vec3 envDiffuse = mix(max(uSkyGroundLinear, vec3(0.095, 0.095, 0.098)), max(uSkyZenithLinear, vec3(0.32, 0.32, 0.325)), hemi);
+    vec3 envDiffuse = (N.y >= 0.0)
+        ? mix(horizonIbl * 0.78, zenithIbl, pow(N.y, 0.65))
+        : mix(horizonIbl * 0.68, groundIbl, smoothstep(0.0, 0.8, -N.y));
     vec3 R = reflect(-V, N);
-    float rHemi = R.y * 0.5 + 0.5;
-    vec3 envSpecColor = mix(max(uSkyGroundLinear * 0.85, vec3(0.07, 0.07, 0.075)), max(uSkyZenithLinear * 1.45, vec3(0.46, 0.46, 0.48)), smoothstep(0.15, 0.85, rHemi));
+    vec3 envSpecColor = sampleProceduralHdriIbl(R, rough, zenithIbl * 1.4, horizonIbl * 1.25, groundIbl * 0.85, sunDirNorm);
 
     if (uHasReflectionMap == 1) {
         vec2 reflUv = vec2(atan(R.z, R.x) / (2.0 * PI) + 0.5, acos(clamp(R.y, -1.0, 1.0)) / PI);
@@ -1392,12 +1929,16 @@ void main() {
         envSpecColor = mix(envSpecColor, reflSample * 1.6, 0.78);
     }
 
-    float softbox = smoothstep(0.65, 0.96, max(dot(R, normalize(uShadowLightDir)), 0.0));
-    envSpecColor += vec3(0.56, 0.56, 0.58) * softbox * (1.0 - rough * 0.85);
-
     vec3 F_env = fresnelSchlickRoughness(NdotV, F0, rough);
     vec3 kD_env = (vec3(1.0) - F_env) * (1.0 - metal);
-    vec3 ambient = (kD_env * albedo * envDiffuse + F_env * envSpecColor * (1.0 - rough * 0.62)) * groundContactAo;
+    vec3 ambient = (kD_env * albedo * envDiffuse + F_env * envSpecColor * (1.0 - rough * 0.58)) * groundContactAo;
+
+    // Clearcoat IBL secondary glossy reflection lobe (car paint, wet leather, glazed ceramic, glossy eyes)
+    if (clearcoat > 0.005) {
+        vec3 coatEnv = sampleProceduralHdriIbl(R, coatRough, zenithIbl * 1.55, horizonIbl * 1.35, groundIbl * 0.75, sunDirNorm);
+        float fCoatEnv = 0.04 + 0.96 * pow(clamp(1.0 - NdotV, 0.0, 1.0), 5.0);
+        ambient += coatEnv * (fCoatEnv * clearcoat * (1.0 - coatRough * 0.5)) * groundContactAo;
+    }
 
     // Energy-conserving multi-scatter specular boost so rough metals & fabrics stay rich and lifelike
     vec3 multiScatterComp = (uHighQualityExport == 1) ? (vec3(1.0) + F0 * (rough * 0.28)) : vec3(1.0);
@@ -1406,9 +1947,10 @@ void main() {
     int count = clamp(uLightCount, 0, 4);
 
     if (count == 0) {
-        vec3 L = normalize(uShadowLightDir);
+        vec3 L = sunDirNorm;
         vec3 H = normalize(V + L);
-        float NdotL = max(dot(N, L), 0.0);
+        float rawDot = dot(N, L);
+        float NdotL = max(rawDot, 0.0);
         float HdotV = max(dot(H, V), 0.0);
         float D = distributionGGX(N, H, rough);
         float G = geometrySmith(NdotV, max(NdotL, 0.001), rough);
@@ -1416,13 +1958,19 @@ void main() {
         vec3 spec = ((D * G * F) / max(4.0 * NdotV * max(NdotL, 0.001), 0.001)) * multiScatterComp;
         vec3 kD = (vec3(1.0) - F) * (1.0 - metal);
         vec3 radiance = vec3(2.25) * shadowVis;
-        Lo += (kD * albedo / PI + spec) * radiance * NdotL;
+        vec3 coatSpec = vec3(0.0);
+        if (clearcoat > 0.005 && NdotL > 0.0) {
+            float Dc = distributionGGX(N, H, coatRough);
+            float Gc = geometrySmith(NdotV, max(NdotL, 0.001), coatRough);
+            float Fc = 0.04 + 0.96 * pow(clamp(1.0 - HdotV, 0.0, 1.0), 5.0);
+            coatSpec = vec3((Dc * Gc * Fc) / max(4.0 * NdotV * max(NdotL, 0.001), 0.001)) * clearcoat;
+        }
+        Lo += (kD * albedo / PI + spec + coatSpec) * radiance * NdotL;
         if (uSubsurface > 0.05) {
-            float rawDot = dot(N, L);
             float wrapNdotL = clamp((rawDot + 0.45) / 1.45, 0.0, 1.0);
-            float scatterBand = smoothstep(0.0, 0.55, wrapNdotL) * (1.0 - smoothstep(0.35, 0.85, max(rawDot, 0.0)));
-            vec3 warmSss = vec3(1.0, 0.42, 0.28) * scatterBand * uSubsurface * 0.45;
-            Lo += albedo * warmSss * (1.0 - metal) * radiance;
+            float scatterBand = smoothstep(0.0, 0.58, wrapNdotL) * (1.0 - smoothstep(0.30, 0.86, max(rawDot, 0.0)));
+            float backTrans = pow(clamp(dot(V, -normalize(L + N * 0.35)), 0.0, 1.0), 3.0) * 0.55;
+            Lo += albedo * sssTint * (scatterBand + backTrans) * (uSubsurface * 0.45) * (1.0 - metal) * radiance;
         }
     } else {
         for (int i = 0; i < count; i++) {
@@ -1456,17 +2004,24 @@ void main() {
 
             vec3 specular = ((D * G * F) / max(4.0 * NdotV * max(NdotL, 0.001), 0.001)) * multiScatterComp;
             vec3 kD = (vec3(1.0) - F) * (1.0 - metal);
+            vec3 coatSpec = vec3(0.0);
+            if (clearcoat > 0.005 && NdotL > 0.0) {
+                float Dc = distributionGGX(N, H, coatRough);
+                float Gc = geometrySmith(NdotV, max(NdotL, 0.001), coatRough);
+                float Fc = 0.04 + 0.96 * pow(clamp(1.0 - HdotV, 0.0, 1.0), 5.0);
+                coatSpec = vec3((Dc * Gc * Fc) / max(4.0 * NdotV * max(NdotL, 0.001), 0.001)) * clearcoat;
+            }
 
             float sVis = (i == 0) ? shadowVis : 1.0;
             vec3 radiance = srgbToLinear(uLightColor[i]) * (uLightIntensity[i] * 1.48) * atten * sVis;
 
-            Lo += (kD * albedo / PI + specular) * radiance * NdotL * groundContactAo;
+            Lo += (kD * albedo / PI + specular + coatSpec) * radiance * NdotL * groundContactAo;
 
             if (uSubsurface > 0.05) {
                 float wrapNdotL = clamp((rawDot + 0.45) / 1.45, 0.0, 1.0);
-                float scatterBand = smoothstep(0.0, 0.55, wrapNdotL) * (1.0 - smoothstep(0.35, 0.85, max(rawDot, 0.0)));
-                vec3 warmSss = vec3(1.0, 0.42, 0.28) * scatterBand * uSubsurface * 0.45;
-                Lo += albedo * warmSss * (1.0 - metal) * radiance;
+                float scatterBand = smoothstep(0.0, 0.58, wrapNdotL) * (1.0 - smoothstep(0.30, 0.86, max(rawDot, 0.0)));
+                float backTrans = pow(clamp(dot(V, -normalize(L + N * 0.35)), 0.0, 1.0), 3.0) * 0.55;
+                Lo += albedo * sssTint * (scatterBand + backTrans) * (uSubsurface * 0.45) * (1.0 - metal) * radiance;
             }
         }
     }
@@ -1476,12 +2031,12 @@ void main() {
     // View-dependent Fresnel sunset/moonlight rim highlight (pow(1 - NdotV, 3.0))
     if (uRimWarmStrength > 0.005) {
         float cinemaFresnel = pow(clamp(1.0 - max(dot(N, V), 0.0), 0.0, 1.0), 3.0);
-        float sunWrap = 0.42 + 0.58 * max(dot(N, normalize(uShadowLightDir)), 0.0);
+        float sunWrap = 0.42 + 0.58 * max(dot(N, sunDirNorm), 0.0);
         lit += uRimWarmColor * cinemaFresnel * uRimWarmStrength * sunWrap * (0.65 + 0.35 * shadowVis);
     }
 
-    if (sss > 0.05) {
-        lit += sssTint * albedo * fresnelRim * sss * 0.14;
+    if (sss > 0.02) {
+        lit += sssTint * albedo * fresnelRim * sss * 0.18;
     }
 
     // Subtle warm edge accent (paired with the dedicated multi-pass orange glow silhouette outline)
@@ -1490,9 +2045,9 @@ void main() {
         lit += selectionOrange * rimBoost;
     }
 
-    // Soft Bloom lift -> Atmospheric distance & height fog -> Exposure -> ACES Filmic -> sRGB -> Live Grade + IGN dither
+    // Soft Bloom lift -> Atmospheric distance & height fog -> Exposure -> AgX/ACES/Neutral Filmic -> sRGB -> Live Grade + IGN dither
     lit = applyAtmosphericFog(applySoftBloomLift(lit, emissionLinear));
-    vec3 mapped = acesToneMap(lit * exposure);
+    vec3 mapped = applyFilmicToneMap(lit * exposure);
     vec3 srgbOut = applyViewportColorGrade(linearToSrgb(mapped));
     if (uHighQualityExport == 0) {
         float d = (interleavedGradientNoise(gl_FragCoord.xy) - 0.5) * (0.75 / 255.0);
@@ -1583,11 +2138,32 @@ uniform float uGradeExposure;    // -2..2 EV stops (strictly bypassed in Green S
 uniform float uGradeContrast;    // 0.5..1.8 (strictly bypassed in Green Screen)
 uniform float uGradeSaturation;  // 0..2.0 (strictly bypassed in Green Screen)
 uniform float uGradeTemperature; // -1..1 warm/cool shift (strictly bypassed in Green Screen)
+uniform int uToneMapMode;        // 0=AGX, 1=ACES, 2=NEUTRAL (strictly bypassed in Green Screen)
 
 out vec4 fragColor;
 
 vec3 acesFilmicPost(vec3 x) {
     return clamp((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14), 0.0, 1.0);
+}
+
+vec3 agxFilmicPost(vec3 col) {
+    const mat3 agxInset = mat3(
+        0.84247906, 0.04232824, 0.04237565,
+        0.07843360, 0.87846864, 0.07843360,
+        0.07922375, 0.07916613, 0.87914297
+    );
+    const mat3 agxOutset = mat3(
+         1.35384649, -0.07016125, -0.07016125,
+        -0.10213160,  1.07994462, -0.10213160,
+        -0.10189311, -0.10189311,  1.07810579
+    );
+    vec3 c = agxInset * max(col, vec3(0.0));
+    c = clamp(log2(max(c, vec3(1e-4))), -12.47393, 4.026069);
+    c = (c + 12.47393) / 16.5;
+    vec3 x2 = c * c;
+    vec3 x4 = x2 * x2;
+    c = 15.5 * x4 * x2 - 40.14 * x4 * c + 31.96 * x4 - 6.868 * x2 * c + 0.4298 * x2 + 0.1191 * c - 0.00232;
+    return clamp(agxOutset * c, 0.0, 1.0);
 }
 
 float luma(vec3 c) {
@@ -1744,10 +2320,13 @@ void main() {
         vec3 bloomGlow = (b0 * 2.0 + b1 + b2 + b3 + b4 + (b5 + b6 + b7 + b8) * 0.6) * (0.040);
         outCol = clamp(outCol + bloomGlow, 0.0, 1.0);
 
-        // Balanced ACES Filmic polish in linear space blended smoothly to preserve bright midtones
+        // Balanced AgX / ACES Filmic polish in linear space blended smoothly to preserve bright midtones
         vec3 linCol = pow(max(outCol, vec3(0.0)), vec3(2.2));
-        vec3 acesSrgb = pow(acesFilmicPost(linCol * 1.24), vec3(1.0 / 2.2));
-        outCol = mix(outCol, acesSrgb, 0.32);
+        vec3 mappedPost = (uToneMapMode == 1)
+            ? acesFilmicPost(linCol * 1.24)
+            : ((uToneMapMode == 2) ? clamp(linCol, 0.0, 1.0) : agxFilmicPost(linCol * 1.18));
+        vec3 filmSrgb = pow(max(mappedPost, vec3(0.0)), vec3(1.0 / 2.2));
+        outCol = mix(outCol, filmSrgb, (uToneMapMode == 2) ? 0.0 : 0.32);
 
         // Subtle vibrance boost (compensates for MP4 YUV 4:2:0 chroma subsampling)
         float lum = luma(outCol);

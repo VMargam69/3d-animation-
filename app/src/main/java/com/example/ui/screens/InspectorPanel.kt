@@ -71,7 +71,10 @@ import androidx.compose.ui.unit.dp
 import com.example.engine.animation.AnimationEvaluator
 import com.example.engine.animation.AutoRigTemplate
 import com.example.engine.animation.DuelStyle
+import com.example.engine.animation.IkChainKind
+import com.example.engine.animation.InbetweenStyle
 import com.example.engine.animation.InteractionAction
+import com.example.engine.model.AutoFitCategory
 import com.example.engine.model.BackdropPreset
 import com.example.engine.model.CameraData
 import com.example.engine.model.CameraShakePreset
@@ -79,6 +82,8 @@ import com.example.engine.model.ColorGradingConfig
 import com.example.engine.model.FacialExpressionPreset
 import com.example.engine.model.HairPreset
 import com.example.engine.model.LocomotionStyle
+import com.example.engine.model.ProceduralHdriConfig
+import com.example.engine.model.ProceduralHdriPreset
 import com.example.engine.model.EditSubMode
 import com.example.engine.model.EditorMode
 import com.example.engine.model.Environment3DFactory
@@ -250,6 +255,13 @@ fun StudioInspectorPanel(
     onSetFacialExpression: (preset: FacialExpressionPreset, weight: Float, autoBlink: Boolean, recordUndo: Boolean) -> Unit = { _, _, _, _ -> },
     onApplySculptStroke: (brush: SculptBrush, radius: Float, strength: Float, mirrorX: Boolean) -> Unit = { _, _, _, _ -> },
     onUpdateColorGrading: (ColorGradingConfig) -> Unit = {},
+    onSolveIkTarget: (chain: IkChainKind, targetWorld: Vec3) -> Unit = { _, _ -> },
+    onPinLimb: (chain: IkChainKind, pinWorld: Vec3) -> Unit = { _, _ -> },
+    onGenerateInbetween: (style: InbetweenStyle, arcHeight: Float) -> Unit = { _, _ -> },
+    onVerifyRig: () -> Unit = {},
+    onUpdateProceduralHdri: (ProceduralHdriConfig) -> Unit = {},
+    onApplyStudioLookdev: (ProceduralHdriPreset) -> Unit = {},
+    onAutoFitNode: (category: AutoFitCategory, avoidOverlap: Boolean) -> Unit = { _, _ -> },
     panelStyle: PanelStyle = PanelStyle.SOLID,
     isPortraitDocked: Boolean = false,
     isCompactHeight: Boolean = false,
@@ -424,7 +436,9 @@ fun StudioInspectorPanel(
                         onSetReferenceOpacity = onSetReferenceOpacity,
                         onToggleReferenceVisible = onToggleReferenceVisible,
                         onClearReferenceImage = onClearReferenceImage,
-                        onUpdateColorGrading = onUpdateColorGrading
+                        onUpdateColorGrading = onUpdateColorGrading,
+                        onUpdateProceduralHdri = onUpdateProceduralHdri,
+                        onApplyStudioLookdev = onApplyStudioLookdev
                     )
                     InspectorTab.TRANSFORM -> TransformInspectorContent(
                         node = selectedNode,
@@ -468,7 +482,8 @@ fun StudioInspectorPanel(
                         onScatterFoliageOnMesh = onScatterFoliageOnMesh,
                         onAddHangingVines = onAddHangingVines,
                         onUpdateWater = onUpdateWater,
-                        onApplySculptStroke = onApplySculptStroke
+                        onApplySculptStroke = onApplySculptStroke,
+                        onAutoFitNode = onAutoFitNode
                     )
                     InspectorTab.MATERIAL -> MaterialInspectorContent(
                         node = selectedNode,
@@ -536,7 +551,11 @@ fun StudioInspectorPanel(
                         onFitAndTransferOutfit = onFitAndTransferOutfit,
                         onAddSpringBone = onAddSpringBone,
                         onRemoveSpringBone = onRemoveSpringBone,
-                        onSetFacialExpression = onSetFacialExpression
+                        onSetFacialExpression = onSetFacialExpression,
+                        onSolveIkTarget = onSolveIkTarget,
+                        onPinLimb = onPinLimb,
+                        onGenerateInbetween = onGenerateInbetween,
+                        onVerifyRig = onVerifyRig
                     )
                 }
             }
@@ -570,7 +589,9 @@ private fun World3DInspectorContent(
     onSetReferenceOpacity: (Float) -> Unit,
     onToggleReferenceVisible: () -> Unit,
     onClearReferenceImage: () -> Unit,
-    onUpdateColorGrading: (ColorGradingConfig) -> Unit = {}
+    onUpdateColorGrading: (ColorGradingConfig) -> Unit = {},
+    onUpdateProceduralHdri: (ProceduralHdriConfig) -> Unit = {},
+    onApplyStudioLookdev: (ProceduralHdriPreset) -> Unit = {}
 ) {
     var include3DProps by remember { mutableStateOf(true) }
 
@@ -804,6 +825,12 @@ private fun World3DInspectorContent(
         valueText = if (skyConfig.greenScreenEnabled) "Off (Green)" else "${(skyConfig.vignetteStrength * 100f).toInt()}%",
         accentColor = KeyframeAmber,
         modifier = Modifier.testTag("world_cinematic_vignette_slider")
+    )
+
+    Phase6ProceduralHdriCard(
+        skyConfig = skyConfig,
+        onUpdateProceduralHdri = onUpdateProceduralHdri,
+        onApplyStudioLookdev = onApplyStudioLookdev
     )
 
     Phase4DColorGradingCard(
@@ -1097,7 +1124,8 @@ private fun ModelingInspectorContent(
     onScatterFoliageOnMesh: (sourceNodeId: String, count: Int, mode: SurfaceScatterMode) -> Unit = { _, _, _ -> },
     onAddHangingVines: (count: Int) -> Unit = {},
     onUpdateWater: (waveSpeed: Float, waveHeight: Float) -> Unit = { _, _ -> },
-    onApplySculptStroke: (brush: SculptBrush, radius: Float, strength: Float, mirrorX: Boolean) -> Unit = { _, _, _, _ -> }
+    onApplySculptStroke: (brush: SculptBrush, radius: Float, strength: Float, mirrorX: Boolean) -> Unit = { _, _, _, _ -> },
+    onAutoFitNode: (category: AutoFitCategory, avoidOverlap: Boolean) -> Unit = { _, _ -> }
 ) {
     Text("Add 3D Primitive", style = MaterialTheme.typography.titleSmall, color = TextPrimary)
     val prims = PrimitiveKind.entries.filter { it != PrimitiveKind.CUSTOM }
@@ -1189,6 +1217,10 @@ private fun ModelingInspectorContent(
     }
 
     HorizontalDivider(color = HairlineBorder)
+    Phase6SmartAutoFitCard(
+        node = node,
+        onAutoFitNode = onAutoFitNode
+    )
     Phase4BRealWorldScaleCard(
         node = node,
         onMatchRealHeight = onMatchRealHeight
@@ -1231,7 +1263,7 @@ private fun MaterialInspectorContent(
     ) {
         Icon(Icons.Rounded.Palette, contentDescription = null, tint = StudioCyan, modifier = Modifier.size(16.dp))
         Spacer(Modifier.width(6.dp))
-        Text("Material Library (Save & Apply)", style = MaterialTheme.typography.labelMedium)
+        Text("Studio Material Vault (64+ PBR)", style = MaterialTheme.typography.labelMedium)
     }
 
     if (node == null) {
@@ -1269,6 +1301,17 @@ private fun MaterialInspectorContent(
     Phase4DToonShaderCard(
         material = mat,
         onUpdateToonShader = onUpdateToonShader
+    )
+
+    // Phase 6: 64+ Offline Studio Material Vault & 13 Quick Triplanar PBR Textures
+    Phase6ProceduralPbrCard(
+        material = mat,
+        onUpdateMaterial = onUpdateMaterial,
+        onOpenMaterialVault = onOpenMaterialLibrary
+    )
+    Phase6AdvancedSkinCoatCard(
+        material = mat,
+        onUpdateMaterial = onUpdateMaterial
     )
 
     // Pro Skin & Surface Shaders
@@ -1802,7 +1845,11 @@ private fun RiggingInspectorContent(
     onFitAndTransferOutfit: (bodyNodeId: String, offset: Float, thickness: Float) -> Unit = { _, _, _ -> },
     onAddSpringBone: (boneName: String, stiffness: Float, damping: Float, gravity: Float) -> Unit = { _, _, _, _ -> },
     onRemoveSpringBone: (boneName: String) -> Unit = {},
-    onSetFacialExpression: (preset: FacialExpressionPreset, weight: Float, autoBlink: Boolean, recordUndo: Boolean) -> Unit = { _, _, _, _ -> }
+    onSetFacialExpression: (preset: FacialExpressionPreset, weight: Float, autoBlink: Boolean, recordUndo: Boolean) -> Unit = { _, _, _, _ -> },
+    onSolveIkTarget: (chain: IkChainKind, targetWorld: Vec3) -> Unit = { _, _ -> },
+    onPinLimb: (chain: IkChainKind, pinWorld: Vec3) -> Unit = { _, _ -> },
+    onGenerateInbetween: (style: InbetweenStyle, arcHeight: Float) -> Unit = { _, _ -> },
+    onVerifyRig: () -> Unit = {}
 ) {
     if (node == null) {
         Text("Select a 3D character or mesh to auto-rig, attach props, drag IK handles, and pose its skeleton.", style = MaterialTheme.typography.bodySmall, color = TextSecondary)
@@ -1862,6 +1909,15 @@ private fun RiggingInspectorContent(
         ) { Text("Create Custom Root Bone", color = StudioCyan) }
         return
     }
+
+    // Scriptable IK Target, Limb Pinning / Foot-Lock, Smart In-Between & Rig Audit
+    Phase5IkAndPinCard(
+        node = node,
+        onSolveIkTarget = onSolveIkTarget,
+        onPinLimb = onPinLimb,
+        onGenerateInbetween = onGenerateInbetween,
+        onVerifyRig = onVerifyRig
+    )
 
     // Phase 4A: Procedural Creature Motion Generators (Bone Wave, Wing Flap, Quadruped Walk)
     Phase4CreatureMotionCard(

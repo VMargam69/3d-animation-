@@ -69,6 +69,15 @@ object NativeMathBridge {
         outJointWeights: FloatArray
     )
 
+    @JvmStatic
+    private external fun nativeApplyRigQualityGate(
+        meshBounds: FloatArray,
+        jointHeads: FloatArray,
+        jointTails: FloatArray,
+        symmetryPairs: IntArray,
+        footIndices: IntArray
+    )
+
     /**
      * Converts a column-major 4x4 bone skinning matrix [m] (starting at [mOffset]) into a
      * unit Dual Quaternion `(qReal, qDual)` written into `outQr[qOffset..qOffset+3]` and
@@ -1102,6 +1111,132 @@ object NativeMathBridge {
             outBatch[off + 13] = a1 * r12 + a5 * r13 + a9  * r14 + a13 * r15
             outBatch[off + 14] = a2 * r12 + a6 * r13 + a10 * r14 + a14 * r15
             outBatch[off + 15] = a3 * r12 + a7 * r13 + a11 * r14 + a15 * r15
+        }
+    }
+
+    /**
+     * Applies the C++17 Auto-Rig Quality Gate (or identical deterministic Kotlin fallback on JVM):
+     * 1. Mesh-Bounds Containment Clamp
+     * 2. Left/Right Symmetry Balancer
+     * 3. Ground-Foot Contact Alignment
+     */
+    fun applyRigQualityGate(
+        meshBounds: FloatArray,
+        jointHeads: FloatArray,
+        jointTails: FloatArray,
+        symmetryPairs: IntArray,
+        footIndices: IntArray
+    ) {
+        if (meshBounds.size < 6) return
+        val boneCount = min(jointHeads.size / 3, jointTails.size / 3)
+        if (boneCount <= 0) return
+
+        if (isNativeLoaded) {
+            nativeApplyRigQualityGate(
+                meshBounds = meshBounds,
+                jointHeads = jointHeads,
+                jointTails = jointTails,
+                symmetryPairs = symmetryPairs,
+                footIndices = footIndices
+            )
+            return
+        }
+        applyRigQualityGateKotlin(meshBounds, jointHeads, jointTails, symmetryPairs, footIndices)
+    }
+
+    internal fun applyRigQualityGateKotlin(
+        meshBounds: FloatArray,
+        jointHeads: FloatArray,
+        jointTails: FloatArray,
+        symmetryPairs: IntArray,
+        footIndices: IntArray
+    ) {
+        if (meshBounds.size < 6) return
+        val boneCount = min(jointHeads.size / 3, jointTails.size / 3)
+        if (boneCount <= 0) return
+
+        val minX = meshBounds[0]; val minY = meshBounds[1]; val minZ = meshBounds[2]
+        val maxX = meshBounds[3]; val maxY = meshBounds[4]; val maxZ = meshBounds[5]
+        if (!minX.isFinite() || !maxX.isFinite() || maxX < minX || maxY < minY || maxZ < minZ) return
+
+        val sizeX = max(0.02f, maxX - minX)
+        val sizeY = max(0.02f, maxY - minY)
+        val sizeZ = max(0.02f, maxZ - minZ)
+        val loX = minX + sizeX * 0.01f
+        val hiX = max(loX, maxX - sizeX * 0.01f)
+        val loY = minY
+        val hiY = max(loY, maxY - sizeY * 0.005f)
+        val loZ = minZ + sizeZ * 0.01f
+        val hiZ = max(loZ, maxZ - sizeZ * 0.01f)
+
+        fun clampArr(arr: FloatArray, i: Int) {
+            val b = i * 3
+            val x = if (arr[b].isFinite()) arr[b] else (minX + maxX) * 0.5f
+            val y = if (arr[b + 1].isFinite()) arr[b + 1] else (minY + maxY) * 0.5f
+            val z = if (arr[b + 2].isFinite()) arr[b + 2] else (minZ + maxZ) * 0.5f
+            arr[b] = x.coerceIn(loX, hiX)
+            arr[b + 1] = y.coerceIn(loY, hiY)
+            arr[b + 2] = z.coerceIn(loZ, hiZ)
+        }
+
+        // 1. Mesh-Bounds Containment Clamp
+        for (i in 0 until boneCount) {
+            clampArr(jointHeads, i)
+            clampArr(jointTails, i)
+        }
+
+        // 2. Left/Right Symmetry Balancer
+        val pairCount = symmetryPairs.size / 2
+        val cx = (minX + maxX) * 0.5f
+        val maxSymOffsetX = max(0f, (hiX - loX) * 0.5f)
+        for (p in 0 until pairCount) {
+            val lIdx = symmetryPairs[p * 2]
+            val rIdx = symmetryPairs[p * 2 + 1]
+            if (lIdx !in 0 until boneCount || rIdx !in 0 until boneCount || lIdx == rIdx) continue
+            val lb = lIdx * 3
+            val rb = rIdx * 3
+
+            val hSignL = if (jointHeads[lb] <= jointHeads[rb]) -1f else 1f
+            val hAvgAbsX = min(maxSymOffsetX, 0.5f * (abs(jointHeads[lb] - cx) + abs(jointHeads[rb] - cx)))
+            val hAvgY = 0.5f * (jointHeads[lb + 1] + jointHeads[rb + 1])
+            val hAvgZ = 0.5f * (jointHeads[lb + 2] + jointHeads[rb + 2])
+            jointHeads[lb] = cx + hSignL * hAvgAbsX
+            jointHeads[lb + 1] = hAvgY
+            jointHeads[lb + 2] = hAvgZ
+            jointHeads[rb] = cx - hSignL * hAvgAbsX
+            jointHeads[rb + 1] = hAvgY
+            jointHeads[rb + 2] = hAvgZ
+
+            val tSignL = if (jointTails[lb] <= jointTails[rb]) -1f else 1f
+            val tAvgAbsX = min(maxSymOffsetX, 0.5f * (abs(jointTails[lb] - cx) + abs(jointTails[rb] - cx)))
+            val tAvgY = 0.5f * (jointTails[lb + 1] + jointTails[rb + 1])
+            val tAvgZ = 0.5f * (jointTails[lb + 2] + jointTails[rb + 2])
+            jointTails[lb] = cx + tSignL * tAvgAbsX
+            jointTails[lb + 1] = tAvgY
+            jointTails[lb + 2] = tAvgZ
+            jointTails[rb] = cx - tSignL * tAvgAbsX
+            jointTails[rb + 1] = tAvgY
+            jointTails[rb + 2] = tAvgZ
+        }
+
+        // 3. Ground-Foot Contact Alignment
+        val ankleMinY = min(hiY, minY + max(0.01f, sizeY * 0.02f))
+        for (fIdx in footIndices) {
+            if (fIdx !in 0 until boneCount) continue
+            jointTails[fIdx * 3 + 1] = minY
+            if (jointHeads[fIdx * 3 + 1] < ankleMinY) {
+                jointHeads[fIdx * 3 + 1] = ankleMinY
+            }
+        }
+
+        // Final safety containment clamp
+        for (i in 0 until boneCount) {
+            jointHeads[i * 3] = jointHeads[i * 3].coerceIn(minX, maxX)
+            jointHeads[i * 3 + 1] = jointHeads[i * 3 + 1].coerceIn(minY, maxY)
+            jointHeads[i * 3 + 2] = jointHeads[i * 3 + 2].coerceIn(minZ, maxZ)
+            jointTails[i * 3] = jointTails[i * 3].coerceIn(minX, maxX)
+            jointTails[i * 3 + 1] = jointTails[i * 3 + 1].coerceIn(minY, maxY)
+            jointTails[i * 3 + 2] = jointTails[i * 3 + 2].coerceIn(minZ, maxZ)
         }
     }
 }

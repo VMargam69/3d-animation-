@@ -1,0 +1,264 @@
+package com.example.engine.scripting
+
+import com.example.engine.animation.AutoRigTemplate
+import com.example.engine.animation.DuelStyle
+import com.example.engine.animation.FullBodyAnimationCatalog
+import com.example.engine.animation.IkChainKind
+import com.example.engine.animation.InbetweenStyle
+import com.example.engine.animation.InteractionAction
+import com.example.engine.model.AmbientParticlePreset
+import com.example.engine.model.AspectRatioPreset
+import com.example.engine.model.AutoFitCategory
+import com.example.engine.model.CameraShakePreset
+import com.example.engine.model.ColorGradingPreset
+import com.example.engine.model.DeformMode
+import com.example.engine.model.EasingCurve
+import com.example.engine.model.EmotionIconKind
+import com.example.engine.model.FacialExpressionPreset
+import com.example.engine.model.HairPreset
+import com.example.engine.model.LandscapeNoiseType
+import com.example.engine.model.LandscapePreset
+import com.example.engine.model.LathePreset
+import com.example.engine.model.LightType
+import com.example.engine.model.LocomotionStyle
+import com.example.engine.model.MaterialCondition
+import com.example.engine.model.ModifierAxis
+import com.example.engine.model.ParticlePreset
+import com.example.engine.model.ProceduralHdriPreset
+import com.example.engine.model.ProceduralPbrType
+import com.example.engine.model.SculptBrush
+import com.example.engine.model.SkyEnvironmentPreset
+import com.example.engine.model.StudioMaterialCategory
+import com.example.engine.model.SurfaceScatterMode
+import com.example.engine.model.ToneMapMode
+import com.example.engine.model.TreeStyle
+import com.example.engine.model.WeaponKind
+import com.example.engine.model.WeatherPreset
+import com.example.engine.physics.ClothPreset
+
+/**
+ * Single Dynamic Source of Truth for DraftRig 3D's AI Knowledge Core.
+ *
+ * Shared identically by:
+ * - All 3 Quick Copy Prompts (`NEW_PROJECT`, `EXISTING_PROJECT`, `CHARACTER_BUILDER`, capped <= 48 KB)
+ * - All 3 Downloadable Agent Skill `.zip` packages (`SKILL.md` + `PROMPT.txt`, zero size cap)
+ * - `DpyApiRegistry.buildDynamicAiStoryPrompt()`
+ *
+ * Dynamically reflects live Kotlin enums, live Local Asset Vault summaries, and all registered
+ * `dpy.*` commands so external AI coding assistants never rely on stale or hallucinated APIs.
+ * Strictly trademark-free and 100% offline.
+ */
+object DraftRigAiKnowledgeCore {
+
+    const val RUNTIME_VERSION_LABEL: String = "PocketPy v2.2.0 (MIT)"
+    const val MAX_OPERATIONS_PER_RUN: Int = 500
+
+    /**
+     * Builds the complete unified knowledge core.
+     *
+     * @param compactForClipboard When true, uses compact API signatures so Quick Copy prompts
+     *   retain every required section (`<HARD_RULES>`, `<FEW_SHOT_EXAMPLES>`, `<A_TO_Z_WORKFLOW_RECIPES>`,
+     *   `<PRE_DELIVERY_CHECKLIST>`, `<LIVE_ENUMS>`, and all registered commands in `<COMPLETE_DPY_API>`)
+     *   safely within Android's 48 KB clipboard limit. When false (`SKILL.md` inside `.zip`),
+     *   emits the full unabridged descriptions with zero size cap.
+     */
+    fun buildKnowledgeCore(
+        vaultAssets: List<VaultAssetSummary> = emptyList(),
+        compactForClipboard: Boolean = false,
+        includePromptFooter: Boolean = true
+    ): String {
+        val sb = StringBuilder(if (compactForClipboard) 24_000 else 48_000)
+        sb.appendLine("You are an A-to-Z 3D Animation Director writing Python 3 scripts for DraftRig 3D (offline $RUNTIME_VERSION_LABEL sandbox).")
+        sb.appendLine()
+        sb.appendLine(buildHardRulesBlock())
+        sb.appendLine()
+        sb.appendLine(buildFewShotExamplesBlock())
+        sb.appendLine()
+        sb.appendLine(buildWorkflowRecipesBlock())
+        sb.appendLine()
+        sb.appendLine(buildPreDeliveryChecklistBlock())
+        sb.appendLine()
+        sb.appendLine(buildLiveEnumsBlock())
+        if (vaultAssets.isNotEmpty()) {
+            sb.appendLine()
+            sb.appendLine(buildVaultBlock(vaultAssets, limit = if (compactForClipboard) 25 else 100))
+        }
+        sb.appendLine()
+        sb.appendLine(buildCompleteDpyApiBlock(compactForClipboard = compactForClipboard))
+        if (includePromptFooter) {
+            sb.appendLine()
+            sb.append("Write ONLY clean runnable Python code using `import dpy` for the 3D story/scene I describe below:")
+        }
+        return sb.toString()
+    }
+
+    fun buildHardRulesBlock(): String = """
+<HARD_RULES>
+1. Import ONLY `dpy` and `math`. NEVER use `os`, `sys`, `open()`, `input()`, `time.sleep`, or network modules.
+2. Max $MAX_OPERATIONS_PER_RUN `dpy.*` commands per script. Every run applies atomically under 1-tap Undo.
+3. In any Python helper function you define, NEVER use `[]` or `{}` as default parameters — use `None` instead (e.g., `def helper(items=None): items = items or []`).
+4. Output ONLY clean, runnable Python code using `import dpy` (no markdown prose outside code).
+5. ALWAYS pass explicit keyword arguments for positions and sizes (e.g., dpy.add_house(name='Hut', x=-5.0, z=-4.0)) — NEVER rely on positional numbers for x/y/z because width/depth/height precede x/y/z on many generators.
+6. Pythonic Object Handle: `obj = dpy.get('Hero')` or `obj = dpy.active()` supports `obj.location = (x,y,z)`, `obj.rotation = (rx,ry,rz)`, `obj.scale = 2.0` (scalar or 3-tuple), and `obj.keyframe(frame)`.
+7. Prefer flat loop unpacking (`for idx, item in enumerate(items):`); multi-level nested tuple loops and comprehensions are also auto-rewritten safely by $RUNTIME_VERSION_LABEL.
+8. Facial API Disambiguation:
+   - Use `dpy.set_facial_expression(node_name='Hero', preset='SMILE', weight=1.0, auto_blink=True)` for persistent stylized expressions + natural eye blink preserving Lip-Sync.
+   - Use `dpy.set_expression(name='Hero', mood='HAPPY', start_frame=0, duration=90)` for timed acting emotion clips on the timeline.
+9. Numbers-First Spatial Verification & Craft:
+   - 3D SPATIAL & NO-OVERLAP DIRECTOR RULES:
+     * Y = 0 is ground; -Z (z = -7..-3) is background; z = -1..+1 is hero stage; +Z (z = +4..+9) is camera side; +X right, -X left; average character height is ~1.7m.
+     * Keep at least 3.0m horizontal spacing between houses, temples, wells, vehicles, and characters so objects NEVER overlap or clip inside each other.
+     * Clear camera sightlines: NEVER place props, trees, or animals between a camera and its `camera_look_at` target.
+     * Walking/running locomotion: Always pair walking/running animations (`fb_walk`, `fb_run`, `fb_jogging`) with physical translation (`dpy.walk_to_target(...)`, `dpy.keyframe(...)`, or `dpy.animate_along_path(...)`) so characters never slide in place.
+     * Always verify custom modular builds with `dpy.get_bounds(name='...')` and `dpy.verify_assembly(prefix='...')`.
+   - Lighting & Motion Polish:
+     * For night or moody scenes, combine dark sky (`NIGHT_MOON`) + practical warm `POINT`/`SPOT` lights (`add_light`, `add_lamp_post`, `add_campfire`) + subtle `set_bloom` + `set_color_grading`.
+     * Use `dpy.set_keyframe_easing(name=..., frame=..., easing='EASE_IN_OUT')` for natural acceleration/deceleration and pair `add_spring_bone` / `add_cloth` for anticipation & follow-through overlap.
+10. UI-Only vs Scriptable Boundary (ZERO Hallucinated Commands):
+   - ONLY call verified commands listed in `<COMPLETE_DPY_API>` (${DpyApiRegistry.allCommands.size} commands).
+   - Interactive viewport-only tools (`X-Mirror Sculpt` brush strokes, `Reference Image Pin` overlay, interactive gizmo drags, manual export screen) have NO `dpy.*` commands — NEVER invent `dpy.sculpt_*` or `dpy.pin_reference*`.
+</HARD_RULES>
+    """.trimIndent()
+
+    fun buildFewShotExamplesBlock(): String = """
+<FEW_SHOT_EXAMPLES>
+# Example 1 — Safe Defaults & Flat Loops
+# ✅ DO:
+def spawn_row(names=None, y=0.0):
+    items = names if names is not None else ['Crate_A', 'Crate_B']
+    for idx, label in enumerate(items):
+        dpy.add_primitive(kind='cube', name=label, x=idx * 2.0, y=y, z=-3.0, color='#94A3B8')
+# ❌ DON'T: def spawn_row(names=[]): ...  # Mutable [] default breaks PocketPy signature safety
+
+# Example 2 — Explicit Keyword Coordinates & Sightline Discipline
+# ✅ DO:
+dpy.add_house(name='Village_Hut', width=4.0, depth=3.5, height=2.6, x=-5.0, y=0.0, z=-6.0)
+dpy.add_camera_shot(start_frame=0, end_frame=90, cam_x=3.0, cam_y=2.0, cam_z=6.5, target_x=0.0, target_y=1.1, target_z=0.0, fov=42.0)
+# ❌ DON'T: dpy.add_house('Village_Hut', -5.0, 0.0, -6.0)  # Positional args hit width/depth/height!
+
+# Example 3 — Real World Translation + Easing + Secondary Overlap
+# ✅ DO:
+dpy.add_character(name='Hero', style='desi_hero', x=-3.0, y=0.0, z=0.0)
+dpy.walk_to_target(name='Hero', target_x=2.5, target_z=0.5, style='NORMAL', start_frame=0, end_frame=90)
+dpy.set_facial_expression(node_name='Hero', preset='SMILE', weight=0.85, auto_blink=True)
+dpy.add_spring_bone(node_name='Hero', bone_name='Head', stiffness=0.45, damping=0.25, gravity=0.25)
+dpy.set_keyframe_easing(name='Hero', frame=0, easing='EASE_IN_OUT')
+# ❌ DON'T: dpy.apply_preset(name='Hero', preset_id='fb_walk', start_frame=0, duration=90)  # Walks in place without moving!
+
+# Example 4 — Modular 3D Part Assembly & Audit
+# ✅ DO:
+dpy.add_loft_limb(name='Mech_Torso', rings_csv='0.8,0.22,0.16;1.2,0.28,0.20;1.4,0.14,0.12', segments=14, smooth=True, color='#38BDF8')
+dpy.add_limb_between(name='Mech_Arm_R', x1=0.26, y1=1.28, z1=0.0, x2=0.56, y2=0.92, z2=0.0, r1=0.07, r2=0.05, color='#94A3B8')
+dpy.mirror_part(source_name='Mech_Arm_R', new_name='Mech_Arm_L', axis='X')
+dpy.verify_assembly(prefix='Mech_')
+# ❌ DON'T: dpy.sculpt_brush(name='Mech_Torso', brush='INFLATE')  # Hallucinated! Sculpt is UI-only.
+</FEW_SHOT_EXAMPLES>
+    """.trimIndent()
+
+    fun buildWorkflowRecipesBlock(): String = """
+<A_TO_Z_WORKFLOW_RECIPES>
+- 5-STEP CINEMA STORY BLUEPRINT: (1) Stage/Sky/Ground/Lights -> (2) Background Props (z=-6..-3) -> (3) Hero Characters & Desi Presets (z=-1..+1) -> (4) Cloth/Particles/3D Title -> (5) 2+ Cameras with Look-At, Follow & Smooth Blend Cuts.
+- Timeline & Easing: `set_timeline` -> `keyframe` / `keyframe_transform` / `animate_along_path` / `animate_orbit` -> `set_keyframe_easing(..., easing='EASE_IN_OUT')`.
+- Physics, Ragdoll & Cloth: `set_physics(dynamic=False)` on ground + `set_physics(dynamic=True)` on props -> `bake_physics`; characters use `bake_ragdoll`; wind fabrics use `add_cloth(preset='CAPE'|'FLAG'|'CURTAIN'|'DUPATTA')`.
+- Auto-Rig, DQS & Bone Sockets: `auto_rig_mesh(template='HUMAN'|'QUADRUPED'|'BIRD'|'SNAKE'|'DRAGON'|'OCTOPUS')` -> `list_bones` -> `pose_bone` / `animate_bone_wave` / `animate_wing_flap` / `animate_quadruped_walk` + `attach_to_bone(prop_name, char_name, bone_name='RightHand')`.
+- 10-Style Locomotion, Interactions, Duel & Crowd: `set_locomotion_style` / `walk_to_target` -> `interact_with_object(action='WALK_SIT'|'PICK_UP'|'JUMP_OVER'|'CROUCH')` -> `choreograph_duel` -> `choreograph_crowd_surround`.
+- Anime/Toon, Hair, Outfit Weight Transfer, Spring Bones & Auto Blink: `set_toon_shader(steps=3, outline_width=0.015)` -> `create_hair_strand(style='PONYTAIL')` -> `fit_and_transfer_weights(outfit_name, body_name)` -> `add_spring_bone` -> `set_facial_expression(preset='SMILE', auto_blink=True)`.
+- Weather, Animated Water, Terrain & Surface Foliage: `add_landscape` -> `carve_terrain_path` -> `paint_terrain_biomes` -> `scatter_on_terrain` -> `add_water_lake` -> `scatter_on_mesh(mode='TOP_MOSS')` + `add_hanging_vines` -> `set_weather_preset`.
+- Color Grading, Vignette, Bloom, Aspect Ratio & Camera Director: `set_aspect_ratio('16:9'|'9:16'|'1:1')` -> `add_camera_shot` / `camera_look_at` / `camera_shake` / `camera_cut` -> `set_bloom` + `set_cinematic_vignette` + `set_color_grading`.
+- Modular 3D Modeling & Vault: `get_scene_summary` -> `spawn_vault_asset` -> `add_loft_limb` + `add_limb_between` + `mirror_part` -> `set_real_height` -> `get_bounds` -> `verify_assembly` -> `animate_assembly`.
+- IK, Foot-Pinning & Studio Keyframe Playbook:
+  * Use `dpy.solve_ik(node_name, chain, target_x, target_y, target_z, frame=...)` whenever a hand/foot/tail must hit an exact 3D world point (grabbing props, planting feet, aiming tail/tentacle); use `dpy.pose_bone` for broad FK arcs (head turns, spine bends, gestures).
+  * Eliminate foot slide during walks, crouches, or body weight shifts by locking grounded feet via `dpy.pin_limb(node_name, chain='L_LEG', pin_x=..., pin_y=0.0, pin_z=..., start_frame=..., end_frame=...)`.
+  * Follow Blocking -> Breakdown -> Polish: set strong start/end key poses, bridge them with `dpy.inbetween_pose(node_name, start_frame, end_frame, style='ANTICIPATION'|'SQUAT_RISE'|'REACH_STRIKE'|'SMOOTH', arc_height=0.15)`, and keep pauses alive with `style='MOVING_HOLD'` instead of frozen holds.
+  * After `dpy.auto_rig_mesh(...)`, always audit skeleton containment, symmetry, and foot contact with `dpy.verify_rig(node_name)`.
+- Cinema Lookdev, Triplanar PBR, Skin/Clearcoat & 1-Click Auto-Fit:
+  * Start realistic scenes with `dpy.apply_studio_lookdev(preset='GOLDEN_HOUR')` or fine-tune `dpy.set_procedural_hdri(preset=..., sun_elevation=..., turbidity=..., ozone=..., exposure=..., tonemap='AGX')`.
+  * Replace flat solid colors with zero-seam `dpy.set_procedural_pbr(name, material_type='WOOD_PLANK'|'BRICK_WALL'|'STONE_COBBLE'|'BRUSHED_METAL'|'MARBLE_VEIN'|'SKIN_MICRO_PORES'|..., scale=1.0, bump_strength=0.45, wear=0.2)`.
+  * Upgrade characters and vehicles with `dpy.set_advanced_skin_mat(name, sss_strength=0.35, sss_color='#FF6B4A', clearcoat=0.0, clearcoat_roughness=0.1, ao_strength=0.35)` (use `clearcoat=0.85` for glossy vehicle paint).
+  * After importing or spawning assets, call `dpy.auto_fit_asset(name, category='HUMAN'|'VEHICLE'|'HOUSE'|'TREE'|'PROP', target_surface='AUTO', avoid_overlap=True)` for real-world scale, flush ground snap, and >=0.5m clearance.
+  * Offline Studio Material Vault (64 seamless PBR mats across 13 categories): browse via `dpy.list_vault_materials(category=..., condition=..., search=...)`, apply via `dpy.apply_vault_material(object_name, material_id='crimson_woven_cotton'|'warm_oak_planks'|'polished_white_marble'|'brushed_stainless_steel'|'woven_carbon_fiber'|..., scale=1.0, wear=0.0, tint_hex='')`, and fine-tune with `dpy.customize_vault_material(...)`.
+- UI-Only Studio Features (NOT scriptable — guide user to viewport UI): X-Mirror Sculpt Brush (${SculptBrush.entries.joinToString(", ") { it.name }}), Reference Image Pin Overlay, Interactive Viewport Gizmo, Full-Page Render/Export, Studio Settings & Material Vault Browser.
+</A_TO_Z_WORKFLOW_RECIPES>
+    """.trimIndent()
+
+    fun buildPreDeliveryChecklistBlock(): String = """
+<PRE_DELIVERY_CHECKLIST>
+Before outputting your Python script, verify every item:
+[ ] Imports ONLY `dpy` (and `math` if needed); ZERO forbidden modules or file/network calls.
+[ ] Total `dpy.*` operations <= $MAX_OPERATIONS_PER_RUN; ZERO `[]` or `{}` default parameters.
+[ ] Every `dpy.*` call exists verbatim in `<COMPLETE_DPY_API>` (ZERO hallucinated commands).
+[ ] In Existing Project Edit mode: ZERO `dpy.clear_scene()` calls; exact object names match telemetry.
+[ ] Positions/sizes use explicit keyword arguments (`x=`, `y=`, `z=`) with grounded Y=0 placement and >= 3.0m clearance between large props.
+[ ] Every walking/running clip moves the character in world space; night scenes include practical warm lights; custom modular builds call `dpy.verify_assembly(...)`.
+[ ] Every camera has an unobstructed sightline to its target.
+</PRE_DELIVERY_CHECKLIST>
+    """.trimIndent()
+
+    fun buildLiveEnumsBlock(): String {
+        val featuredIds = listOf(
+            "fb_namaskar", "fb_gods_ashirwaad", "fb_walk", "fb_run",
+            "fb_walking_slowly", "fb_walk_with_stick", "fb_walk_with_mashaal"
+        ).filter { FullBodyAnimationCatalog.byId(it) != null }
+        val extraSampleIds = FullBodyAnimationCatalog.allAnimations
+            .map { it.id }
+            .filterNot { it in featuredIds }
+            .take(18)
+        val sampledPresets = (featuredIds + extraSampleIds).joinToString(", ")
+
+        return buildString {
+            appendLine("<LIVE_ENUMS>")
+            appendLine("- Sky presets: ${SkyEnvironmentPreset.entries.joinToString(", ") { it.name }}")
+            appendLine("- Light kinds: ${LightType.entries.joinToString(", ") { it.name }}")
+            appendLine("- Cloth presets: ${ClothPreset.entries.joinToString(", ") { it.name }}")
+            appendLine("- Particle presets: ${ParticlePreset.entries.joinToString(", ") { it.name }} | Ambient particles: ${AmbientParticlePreset.entries.joinToString(", ") { it.name }}")
+            appendLine("- Landscape presets: ${LandscapePreset.entries.joinToString(", ") { it.name }} | Noise types: ${LandscapeNoiseType.entries.joinToString(", ") { it.name }}")
+            appendLine("- Weather presets: ${WeatherPreset.entries.joinToString(", ") { it.name }}")
+            appendLine("- Easing curves: ${EasingCurve.entries.joinToString(", ") { it.name }}")
+            appendLine("- Camera shake: ${CameraShakePreset.entries.joinToString(", ") { it.name }}")
+            appendLine("- Tree styles: ${TreeStyle.entries.joinToString(", ") { it.name }}")
+            appendLine("- Lathe presets: ${LathePreset.entries.joinToString(", ") { it.name }}")
+            appendLine("- Deform modes: ${DeformMode.entries.joinToString(", ") { it.name }} | Axes: ${ModifierAxis.entries.joinToString(", ") { it.name }}")
+            appendLine("- Weapon kinds: ${WeaponKind.entries.joinToString(", ") { it.name }} | Emotion icons: ${EmotionIconKind.entries.joinToString(", ") { it.name }}")
+            appendLine("- Aspect ratios: ${AspectRatioPreset.entries.joinToString(", ") { it.shortLabel }} | Light masks: ALL, SCENE, SKY_BACKDROP | Pivot modes: CENTER, BOTTOM_CENTER, CUSTOM")
+            appendLine("- Auto-Rig species templates: ${AutoRigTemplate.entries.joinToString(", ") { it.name }}")
+            appendLine("- IK chains: ${IkChainKind.entries.filter { it != IkChainKind.CUSTOM }.joinToString(", ") { it.name }} | In-between styles: ${InbetweenStyle.entries.joinToString(", ") { it.name }}")
+            appendLine("- Surface Foliage scatter modes: ${SurfaceScatterMode.entries.joinToString(", ") { it.name }}")
+            appendLine("- Locomotion styles (${LocomotionStyle.entries.size}): ${LocomotionStyle.entries.joinToString(", ") { it.name }}")
+            appendLine("- Interactions: ${InteractionAction.entries.joinToString(", ") { it.name }} | Duel styles: ${DuelStyle.entries.joinToString(", ") { it.name }}")
+            appendLine("- Hair presets: ${HairPreset.entries.joinToString(", ") { it.name }} | Facial presets: ${FacialExpressionPreset.entries.joinToString(", ") { it.name }} | Color Grading presets: ${ColorGradingPreset.entries.joinToString(", ") { it.name }}")
+            appendLine("- Procedural HDRI presets: ${ProceduralHdriPreset.entries.joinToString(", ") { it.name }} | ToneMap modes: ${ToneMapMode.entries.joinToString(", ") { it.name }}")
+            appendLine("- Procedural PBR types (13): ${ProceduralPbrType.entries.filter { it != ProceduralPbrType.NONE }.joinToString(", ") { it.name }} | Auto-Fit categories: ${AutoFitCategory.entries.joinToString(", ") { it.name }}")
+            appendLine("- Studio Material Vault (64 mats, 13 categories): ${StudioMaterialCategory.entries.joinToString(", ") { it.name }} | Conditions: ${MaterialCondition.entries.joinToString(", ") { it.name }}")
+            appendLine("- Sculpt brushes (UI-only viewport tool): ${SculptBrush.entries.joinToString(", ") { it.name }}")
+            appendLine("- Full-Body Animation Presets (${FullBodyAnimationCatalog.allAnimations.size} total, sample IDs): $sampledPresets")
+            append("</LIVE_ENUMS>")
+        }
+    }
+
+    fun buildVaultBlock(vaultAssets: List<VaultAssetSummary>, limit: Int = 50): String = buildString {
+        appendLine("<LOCAL_ASSET_VAULT>")
+        appendLine("Spawn directly via `dpy.spawn_vault_asset(asset_name='...', node_name='...', x=0.0, y=0.0, z=0.0, scale=1.0)`:")
+        vaultAssets.take(limit).forEach { a ->
+            appendLine("- '${a.name}' (${a.sourceFormat}, ${a.assetCategory}, ${a.vertexCount}v, ${a.boneCount}b)")
+        }
+        append("</LOCAL_ASSET_VAULT>")
+    }
+
+    fun buildCompleteDpyApiBlock(compactForClipboard: Boolean = false): String {
+        val sb = StringBuilder(if (compactForClipboard) 16_000 else 36_000)
+        sb.appendLine("<COMPLETE_DPY_API count=\"${DpyApiRegistry.allCommands.size}\">")
+        val grouped = DpyApiRegistry.allCommands.groupBy { it.category }
+        for ((category, specs) in grouped) {
+            sb.appendLine("## $category (${specs.size})")
+            for (spec in specs) {
+                if (compactForClipboard) {
+                    sb.appendLine("  ${spec.signature}")
+                } else {
+                    sb.appendLine("  ${spec.signature}  # ${spec.description}")
+                }
+            }
+        }
+        sb.append("</COMPLETE_DPY_API>")
+        return sb.toString()
+    }
+}

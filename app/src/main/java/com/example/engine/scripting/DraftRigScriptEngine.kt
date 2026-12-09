@@ -8,11 +8,15 @@ import com.example.engine.animation.CreatureMotionEngine
 import com.example.engine.animation.DuelStyle
 import com.example.engine.animation.FacialExpressionEngine
 import com.example.engine.animation.FullBodyAnimationCatalog
+import com.example.engine.animation.IkSolverEngine
+import com.example.engine.animation.InbetweenStyle
 import com.example.engine.animation.InteractionAction
+import com.example.engine.animation.LimbPinEngine
 import com.example.engine.animation.ModularActionEngine
 import com.example.engine.animation.ModularChannel
 import com.example.engine.animation.ModularControlSelection
 import com.example.engine.animation.ModularPresetCatalog
+import com.example.engine.animation.MotionInbetweenEngine
 import com.example.engine.animation.OutfitWeightTransferEngine
 import com.example.engine.animation.SpeakingMode
 import com.example.engine.gl.SkyEnvironmentManager
@@ -45,7 +49,10 @@ import com.example.engine.model.LightMasks
 import com.example.engine.model.LightType
 import com.example.engine.model.LocomotionConfig
 import com.example.engine.model.LocomotionStyle
+import com.example.engine.model.MaterialCondition
 import com.example.engine.model.MaterialData
+import com.example.engine.model.StudioMaterialCategory
+import com.example.engine.model.StudioMaterialVaultCatalog
 import com.example.engine.model.Math3D
 import com.example.engine.io.MediaPlaneManager
 import com.example.engine.model.MeshData
@@ -92,7 +99,14 @@ import com.example.engine.model.UvProjectionMode
 import com.example.engine.model.Vec3
 import com.example.engine.model.WeaponKind
 import com.example.data.SceneSerializer
+import com.example.engine.gl.ProceduralHdriEngine
+import com.example.engine.model.AutoFitCategory
+import com.example.engine.model.AutoFitEngine
 import com.example.engine.model.ModularAssemblyEngine
+import com.example.engine.model.ProceduralHdriConfig
+import com.example.engine.model.ProceduralHdriPreset
+import com.example.engine.model.ProceduralPbrType
+import com.example.engine.model.ToneMapMode
 import com.example.engine.physics.ClothPhysicsSolver
 import com.example.engine.physics.ClothPreset
 import com.example.engine.physics.ClothSimConfig
@@ -406,7 +420,14 @@ object DraftRigScriptEngine {
         // Phase 5: Unified AI Telemetry, Vault Spawning & Modular 3D Modeling (9 new; 161 -> 170)
         "get_scene_summary", "spawn_vault_asset", "add_camera_shot",
         "add_loft_limb", "mirror_part", "add_limb_between",
-        "get_bounds", "verify_assembly", "animate_assembly"
+        "get_bounds", "verify_assembly", "animate_assembly",
+        // Phase 5B: Scriptable IK, Limb Pinning, Smart In-Betweening & Auto-Rig Audit (4 new; 170 -> 174)
+        "solve_ik", "pin_limb", "inbetween_pose", "verify_rig",
+        // Phase 6: Procedural Physical HDRI, AgX/ACES Tonemap, 13 Triplanar PBR Textures, Skin/Clearcoat & 1-Click Auto-Fit (5 new; 174 -> 179)
+        "set_procedural_hdri", "set_procedural_pbr", "set_advanced_skin_mat",
+        "auto_fit_asset", "apply_studio_lookdev",
+        // Phase 7: Offline Studio Material Vault (64 Seamless Procedural PBR; 3 new; 179 -> 182)
+        "list_vault_materials", "apply_vault_material", "customize_vault_material"
     )
 
     fun runScript(
@@ -455,6 +476,70 @@ object DraftRigScriptEngine {
         )
         return applied.copy(
             logs = exec.logs + applied.logs,
+            elapsedMs = exec.elapsedMs,
+            usedNativePocketPy = exec.usedNativePocketPy
+        )
+    }
+
+    /**
+     * Non-destructive Dry-Run / Pre-flight validator.
+     * Routes code through [PythonSyntaxCompatRewriter] and [NativePythonBridge.execute]
+     * without mutating [scene], so nested-tuple `for` loops never trigger false syntax errors.
+     */
+    fun dryRunScript(
+        scene: SceneDocument,
+        sourceCode: String,
+        maxCommands: Int = NativePythonBridge.MAX_SCRIPT_COMMANDS,
+        timeoutMs: Long = NativePythonBridge.DEFAULT_TIMEOUT_MS,
+        selectedNodeId: String? = null
+    ): ScriptApplyResult {
+        val activeNodeName = selectedNodeId
+            ?.let { id -> scene.nodes.firstOrNull { it.id == id }?.name }
+            ?: scene.nodes.firstOrNull {
+                it.nodeType != NodeType.CAMERA && it.nodeType != NodeType.LIGHT
+            }?.name
+            ?: ""
+
+        val compatSource = PythonSyntaxCompatRewriter.rewrite(sourceCode)
+        val exec = NativePythonBridge.execute(
+            sourceCode = compatSource,
+            maxCommands = maxCommands,
+            timeoutMs = timeoutMs,
+            activeNodeName = activeNodeName
+        )
+        if (!exec.ok) {
+            return ScriptApplyResult(
+                ok = false,
+                scene = scene,
+                appliedOps = 0,
+                createdNodes = 0,
+                logs = exec.logs,
+                error = exec.error.ifBlank { "Python pre-flight validation failed." },
+                elapsedMs = exec.elapsedMs,
+                usedNativePocketPy = exec.usedNativePocketPy
+            )
+        }
+        val unknownOp = exec.commands
+            .map { it.optString("op", "") }
+            .firstOrNull { it.isNotBlank() && it !in SUPPORTED_OPS }
+        if (unknownOp != null) {
+            return ScriptApplyResult(
+                ok = false,
+                scene = scene,
+                appliedOps = 0,
+                createdNodes = 0,
+                logs = exec.logs,
+                error = "Unsupported dpy command: '$unknownOp'",
+                elapsedMs = exec.elapsedMs,
+                usedNativePocketPy = exec.usedNativePocketPy
+            )
+        }
+        return ScriptApplyResult(
+            ok = true,
+            scene = scene,
+            appliedOps = exec.commands.size,
+            createdNodes = 0,
+            logs = exec.logs,
             elapsedMs = exec.elapsedMs,
             usedNativePocketPy = exec.usedNativePocketPy
         )
@@ -3859,6 +3944,340 @@ object DraftRigScriptEngine {
                         keyframes.addAll(builtKeys)
                         if (endFrame > totalFrames) totalFrames = endFrame
                         commandLogs.add("Animated modular assembly '$prefix' (${builtKeys.size} keyframes, frames $startFrame..$endFrame)")
+                    }
+
+                    "solve_ik" -> {
+                        val targetName = j.optString("node_name", "").ifBlank { j.optString("name", "") }
+                        val chainRaw = j.optString("chain", "R_ARM")
+                        val tx = j.optFloat("target_x", 0f)
+                        val ty = j.optFloat("target_y", 1.2f)
+                        val tz = j.optFloat("target_z", 0.5f)
+                        val px = j.optFloat("pole_x", 0f)
+                        val py = j.optFloat("pole_y", 0f)
+                        val pz = j.optFloat("pole_z", 0f)
+                        val frame = j.optInt("frame", 0).coerceIn(0, 6000)
+                        val targetIdx = findNodeIndex(targetName)
+                        val targetNode = if (targetIdx >= 0) nodes[targetIdx] else null
+                        if (targetNode == null || targetNode.skeleton == null) {
+                            commandLogs.add("SOLVE_IK[$targetName]: rigged node not found.")
+                        } else {
+                            val snapDoc = scene.copy(
+                                nodes = nodes.toList(),
+                                timeline = scene.timeline.copy(
+                                    fps = fps,
+                                    totalFrames = maxOf(totalFrames, frame),
+                                    keyframes = keyframes.toList(),
+                                    clips = clips.toList(),
+                                    cameraCuts = cameraCuts.toList()
+                                )
+                            )
+                            val (updatedDoc, res) = IkSolverEngine.applySolveIkToScene(
+                                scene = snapDoc,
+                                nodeId = targetNode.id,
+                                chainRaw = chainRaw,
+                                targetWorld = Vec3(tx, ty, tz),
+                                poleWorldDir = Vec3(px, py, pz),
+                                frame = frame
+                            )
+                            if (res != null) {
+                                nodes.clear(); nodes.addAll(updatedDoc.nodes)
+                                keyframes.clear(); keyframes.addAll(updatedDoc.timeline.keyframes)
+                                if (updatedDoc.timeline.totalFrames > totalFrames) {
+                                    totalFrames = updatedDoc.timeline.totalFrames
+                                }
+                                commandLogs.add(
+                                    String.format(
+                                        Locale.US,
+                                        "SOLVE_IK[%s.%s @F%d]: %s | bones=%d | err=%.3fm%s",
+                                        targetNode.name, chainRaw, frame, res.solverType,
+                                        res.boneRotations.size, res.errorMeters,
+                                        if (res.reachClamped) " (reach-clamped)" else ""
+                                    )
+                                )
+                            } else {
+                                commandLogs.add("SOLVE_IK[${targetNode.name}.$chainRaw]: chain not found on skeleton.")
+                            }
+                        }
+                    }
+
+                    "pin_limb" -> {
+                        val targetName = j.optString("node_name", "").ifBlank { j.optString("name", "") }
+                        val chainRaw = j.optString("chain", "L_LEG")
+                        val pinX = j.optFloat("pin_x", 0f)
+                        val pinY = j.optFloat("pin_y", 0f)
+                        val pinZ = j.optFloat("pin_z", 0f)
+                        val startFrame = j.optInt("start_frame", 0).coerceIn(0, 6000)
+                        val endFrame = j.optInt("end_frame", 60).coerceIn(startFrame, 6000)
+                        val targetIdx = findNodeIndex(targetName)
+                        val targetNode = if (targetIdx >= 0) nodes[targetIdx] else null
+                        if (targetNode == null || targetNode.skeleton == null) {
+                            commandLogs.add("PIN_LIMB[$targetName]: rigged node not found.")
+                        } else {
+                            val snapDoc = scene.copy(
+                                nodes = nodes.toList(),
+                                timeline = scene.timeline.copy(
+                                    fps = fps,
+                                    totalFrames = maxOf(totalFrames, endFrame),
+                                    keyframes = keyframes.toList(),
+                                    clips = clips.toList(),
+                                    cameraCuts = cameraCuts.toList()
+                                )
+                            )
+                            val (updatedDoc, res) = LimbPinEngine.pinLimbAcrossRange(
+                                scene = snapDoc,
+                                nodeId = targetNode.id,
+                                chainRaw = chainRaw,
+                                pinWorld = Vec3(pinX, pinY, pinZ),
+                                startFrame = startFrame,
+                                endFrame = endFrame
+                            )
+                            if (res != null) {
+                                nodes.clear(); nodes.addAll(updatedDoc.nodes)
+                                keyframes.clear(); keyframes.addAll(updatedDoc.timeline.keyframes)
+                                if (updatedDoc.timeline.totalFrames > totalFrames) {
+                                    totalFrames = updatedDoc.timeline.totalFrames
+                                }
+                                commandLogs.add(
+                                    String.format(
+                                        Locale.US,
+                                        "PIN_LIMB[%s.%s F%d..F%d]: samples=%d | keys=%d | maxDrift=%.3fm",
+                                        targetNode.name, chainRaw, res.startFrame, res.endFrame,
+                                        res.sampledFrameCount, res.keyframesWritten, res.maxDriftMeters
+                                    )
+                                )
+                            } else {
+                                commandLogs.add("PIN_LIMB[${targetNode.name}.$chainRaw]: chain not found on skeleton.")
+                            }
+                        }
+                    }
+
+                    "inbetween_pose" -> {
+                        val targetName = j.optString("node_name", "").ifBlank { j.optString("name", "") }
+                        val startFrame = j.optInt("start_frame", 0).coerceIn(0, 6000)
+                        val endFrame = j.optInt("end_frame", startFrame + 30).coerceIn(startFrame + 2, 6000)
+                        val style = InbetweenStyle.fromString(j.optString("style", "SMOOTH"))
+                        val arcHeight = j.optFloat("arc_height", 0.15f)
+                        val targetIdx = findNodeIndex(targetName)
+                        val targetNode = if (targetIdx >= 0) nodes[targetIdx] else null
+                        if (targetNode == null) {
+                            commandLogs.add("INBETWEEN[$targetName]: node not found.")
+                        } else {
+                            val snapDoc = scene.copy(
+                                nodes = nodes.toList(),
+                                timeline = scene.timeline.copy(
+                                    fps = fps,
+                                    totalFrames = maxOf(totalFrames, endFrame),
+                                    keyframes = keyframes.toList(),
+                                    clips = clips.toList(),
+                                    cameraCuts = cameraCuts.toList()
+                                )
+                            )
+                            val (updatedDoc, res) = MotionInbetweenEngine.generateInbetween(
+                                scene = snapDoc,
+                                nodeId = targetNode.id,
+                                startFrame = startFrame,
+                                endFrame = endFrame,
+                                style = style,
+                                arcHeight = arcHeight
+                            )
+                            if (res != null) {
+                                keyframes.clear(); keyframes.addAll(updatedDoc.timeline.keyframes)
+                                if (updatedDoc.timeline.totalFrames > totalFrames) {
+                                    totalFrames = updatedDoc.timeline.totalFrames
+                                }
+                                commandLogs.add(
+                                    "INBETWEEN[${targetNode.name} F${res.startFrame}..F${res.endFrame} ${res.style.name}]: " +
+                                        "frames=${res.generatedFrames.joinToString(",")} | keys=${res.keyframesWritten}"
+                                )
+                            }
+                        }
+                    }
+
+                    "verify_rig" -> {
+                        val targetName = j.optString("node_name", "").ifBlank { j.optString("name", "") }
+                        val targetIdx = findNodeIndex(targetName)
+                        val targetNode = if (targetIdx >= 0) nodes[targetIdx] else null
+                        if (targetNode == null) {
+                            commandLogs.add("VERIFY_RIG[$targetName]: node not found.")
+                        } else {
+                            val report = AutoRigEngine.verifyRig(targetNode)
+                            commandLogs.add(report.summary)
+                        }
+                    }
+
+                    "set_procedural_hdri" -> {
+                        val preset = ProceduralHdriPreset.fromName(j.optString("preset", "GOLDEN_HOUR"))
+                        val elev = j.optDouble("sun_elevation", preset.defaultElevationDeg.toDouble()).toFloat()
+                        val turb = j.optDouble("turbidity", preset.defaultTurbidity.toDouble()).toFloat()
+                        val oz = j.optDouble("ozone", preset.defaultOzone.toDouble()).toFloat()
+                        val exp = j.optDouble("exposure", preset.defaultExposure.toDouble()).toFloat()
+                        val tm = ToneMapMode.fromName(j.optString("tonemap", "AGX"))
+                        val cfg = ProceduralHdriConfig(
+                            enabled = true,
+                            preset = preset,
+                            sunElevationDeg = elev,
+                            turbidity = turb,
+                            ozone = oz,
+                            exposure = exp,
+                            tonemap = tm
+                        ).clamped()
+                        skyConfig = skyConfig.copy(
+                            sunElevationDeg = cfg.sunElevationDeg,
+                            exposure = cfg.exposure,
+                            proceduralHdri = cfg
+                        )
+                        commandLogs.add("HDRI[${preset.name}]: elev=${cfg.sunElevationDeg}deg turb=${cfg.turbidity} ozone=${cfg.ozone} exp=${cfg.exposure} tonemap=${cfg.tonemap.name}")
+                    }
+
+                    "set_procedural_pbr" -> {
+                        val targetName = j.optString("name", "").ifBlank { j.optString("node_name", "") }
+                        val targetIdx = findNodeIndex(targetName)
+                        if (targetIdx >= 0) {
+                            val pbrType = ProceduralPbrType.fromName(j.optString("material_type", "WOOD_PLANK"))
+                            val scale = j.optDouble("scale", pbrType.defaultScale.toDouble()).toFloat().coerceIn(0.1f, 20f)
+                            val bump = j.optDouble("bump_strength", pbrType.defaultBump.toDouble()).toFloat().coerceIn(0f, 1.5f)
+                            val wear = j.optDouble("wear", 0.2).toFloat().coerceIn(0f, 1f)
+                            val tint = parseColorHex(j.optString("color_tint", "#FFFFFF"))
+                            val cur = nodes[targetIdx]
+                            val updatedMat = cur.material.copy(
+                                proceduralPbrType = pbrType,
+                                proceduralPbrScale = scale,
+                                proceduralBumpStrength = bump,
+                                proceduralWear = wear,
+                                proceduralTintColor = tint
+                            )
+                            nodes[targetIdx] = cur.copy(material = updatedMat)
+                            commandLogs.add("PBR[${cur.name}]: type=${pbrType.name} scale=$scale bump=$bump wear=$wear")
+                        } else {
+                            commandLogs.add("PBR[$targetName]: node not found.")
+                        }
+                    }
+
+                    "set_advanced_skin_mat" -> {
+                        val targetName = j.optString("name", "").ifBlank { j.optString("node_name", "") }
+                        val targetIdx = findNodeIndex(targetName)
+                        if (targetIdx >= 0) {
+                            val sssStr = j.optDouble("sss_strength", 0.35).toFloat().coerceIn(0f, 1f)
+                            val sssCol = parseColorHex(j.optString("sss_color", "#FF6B4A"))
+                            val coat = j.optDouble("clearcoat", 0.0).toFloat().coerceIn(0f, 1f)
+                            val coatRough = j.optDouble("clearcoat_roughness", 0.10).toFloat().coerceIn(0.03f, 0.85f)
+                            val ao = j.optDouble("ao_strength", 0.35).toFloat().coerceIn(0f, 1f)
+                            val cur = nodes[targetIdx]
+                            nodes[targetIdx] = cur.copy(
+                                material = cur.material.copy(
+                                    subsurface = sssStr,
+                                    sssColor = sssCol,
+                                    clearcoat = coat,
+                                    clearcoatRoughness = coatRough,
+                                    aoStrength = ao
+                                )
+                            )
+                            commandLogs.add("SKIN_MAT[${cur.name}]: sss=$sssStr coat=$coat coatRough=$coatRough ao=$ao")
+                        } else {
+                            commandLogs.add("SKIN_MAT[$targetName]: node not found.")
+                        }
+                    }
+
+                    "auto_fit_asset" -> {
+                        val targetName = j.optString("name", "").ifBlank { j.optString("node_name", "") }
+                        val targetIdx = findNodeIndex(targetName)
+                        if (targetIdx >= 0) {
+                            val targetNode = nodes[targetIdx]
+                            val cat = AutoFitCategory.fromName(j.optString("category", "PROP"))
+                            val surface = j.optString("target_surface", "AUTO")
+                            val avoidOverlap = j.optBoolean("avoid_overlap", true)
+                            val tempDoc = scene.copy(nodes = nodes.toList())
+                            val res = AutoFitEngine.autoFitNode(
+                                scene = tempDoc,
+                                nodeId = targetNode.id,
+                                category = cat,
+                                targetSurface = surface,
+                                avoidOverlap = avoidOverlap
+                            )
+                            nodes.clear()
+                            nodes.addAll(res.scene.nodes)
+                            commandLogs.add("AUTO_FIT[${targetNode.name}]: ${res.summary}")
+                        } else {
+                            commandLogs.add("AUTO_FIT[$targetName]: node not found.")
+                        }
+                    }
+
+                    "apply_studio_lookdev" -> {
+                        val preset = ProceduralHdriPreset.fromName(j.optString("preset", "GOLDEN_HOUR"))
+                        val lookdevDoc = ProceduralHdriEngine.applyStudioLookdev(
+                            scene = scene.copy(backdropPreset = backdropPreset, skyConfig = skyConfig),
+                            preset = preset
+                        )
+                        backdropPreset = lookdevDoc.backdropPreset
+                        skyConfig = lookdevDoc.skyConfig
+                        commandLogs.add("LOOKDEV[${preset.name}]: HDRI + Sun + IBL + Bloom + ${skyConfig.proceduralHdri.tonemap.name} synced")
+                    }
+
+                    "list_vault_materials" -> {
+                        val catRaw = j.optString("category", "")
+                        val condRaw = j.optString("condition", "")
+                        val searchRaw = j.optString("search", "")
+                        val cat = StudioMaterialCategory.fromStringOrNull(catRaw)
+                        val cond = MaterialCondition.fromStringOrNull(condRaw)
+                        val matches = StudioMaterialVaultCatalog.filter(
+                            category = cat,
+                            condition = cond,
+                            search = searchRaw
+                        )
+                        val previewIds = matches.take(8).joinToString(", ") { it.id }
+                        commandLogs.add("VAULT_MATERIALS[${matches.size}]: $previewIds${if (matches.size > 8) ", ..." else ""}")
+                    }
+
+                    "apply_vault_material" -> {
+                        val targetName = j.optString("object_name", "").ifBlank { j.optString("name", "") }
+                        val matId = j.optString("material_id", "crimson_woven_cotton")
+                        val scaleMult = j.optDouble("scale", 1.0).toFloat().coerceIn(0.15f, 8.0f)
+                        val wearArg = j.optDouble("wear", 0.0).toFloat()
+                        val tintHexRaw = j.optString("tint_hex", "").trim()
+                        val targetIdx = findNodeIndex(targetName)
+                        val vaultMat = StudioMaterialVaultCatalog.findById(matId)
+                        if (targetIdx >= 0 && vaultMat != null) {
+                            val cur = nodes[targetIdx]
+                            val tintOverride = if (tintHexRaw.isNotEmpty()) parseColorHex(tintHexRaw) else null
+                            val wearOverride = if (wearArg > 0.001f) wearArg.coerceIn(0f, 1f) else null
+                            val updatedMat = vaultMat.toMaterialData(
+                                existing = cur.material,
+                                scaleMultiplier = scaleMult,
+                                wearOverride = wearOverride,
+                                tintColorOverride = tintOverride
+                            )
+                            nodes[targetIdx] = cur.copy(material = updatedMat)
+                            commandLogs.add("VAULT_APPLY[${cur.name}]: ${vaultMat.id} (${vaultMat.category.shortName}, scale=${"%.2f".format(updatedMat.proceduralPbrScale)}, wear=${"%.2f".format(updatedMat.proceduralWear)})")
+                        } else if (vaultMat == null) {
+                            commandLogs.add("VAULT_APPLY[$targetName]: unknown material_id '$matId'.")
+                        } else {
+                            commandLogs.add("VAULT_APPLY[$targetName]: node not found.")
+                        }
+                    }
+
+                    "customize_vault_material" -> {
+                        val targetName = j.optString("object_name", "").ifBlank { j.optString("name", "") }
+                        val targetIdx = findNodeIndex(targetName)
+                        if (targetIdx >= 0) {
+                            val cur = nodes[targetIdx]
+                            val m = cur.material
+                            val rough = j.optDouble("roughness", -1.0).toFloat()
+                            val metal = j.optDouble("metallic", -1.0).toFloat()
+                            val bump = j.optDouble("bump", -1.0).toFloat()
+                            val coat = j.optDouble("clearcoat", -1.0).toFloat()
+                            val sss = j.optDouble("sss", -1.0).toFloat()
+                            val updatedMat = m.copy(
+                                roughness = if (rough >= 0f) rough.coerceIn(0.04f, 1.0f) else m.roughness,
+                                metallic = if (metal >= 0f) metal.coerceIn(0.0f, 1.0f) else m.metallic,
+                                proceduralBumpStrength = if (bump >= 0f) bump.coerceIn(0.0f, 1.5f) else m.proceduralBumpStrength,
+                                clearcoat = if (coat >= 0f) coat.coerceIn(0.0f, 1.0f) else m.clearcoat,
+                                subsurface = if (sss >= 0f) sss.coerceIn(0.0f, 1.0f) else m.subsurface
+                            )
+                            nodes[targetIdx] = cur.copy(material = updatedMat)
+                            commandLogs.add("VAULT_TUNE[${cur.name}]: R=${"%.2f".format(updatedMat.roughness)} M=${"%.2f".format(updatedMat.metallic)} B=${"%.2f".format(updatedMat.proceduralBumpStrength)} C=${"%.2f".format(updatedMat.clearcoat)} SSS=${"%.2f".format(updatedMat.subsurface)}")
+                        } else {
+                            commandLogs.add("VAULT_TUNE[$targetName]: node not found.")
+                        }
                     }
 
                     else -> {

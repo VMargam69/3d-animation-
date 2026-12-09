@@ -1,33 +1,5 @@
 package com.example.engine.scripting
 
-import com.example.engine.animation.AutoRigTemplate
-import com.example.engine.animation.DuelStyle
-import com.example.engine.animation.FullBodyAnimationCatalog
-import com.example.engine.animation.InteractionAction
-import com.example.engine.model.AmbientParticlePreset
-import com.example.engine.model.AspectRatioPreset
-import com.example.engine.model.CameraShakePreset
-import com.example.engine.model.ColorGradingPreset
-import com.example.engine.model.DeformMode
-import com.example.engine.model.EasingCurve
-import com.example.engine.model.EmotionIconKind
-import com.example.engine.model.FacialExpressionPreset
-import com.example.engine.model.HairPreset
-import com.example.engine.model.LandscapeNoiseType
-import com.example.engine.model.LandscapePreset
-import com.example.engine.model.LathePreset
-import com.example.engine.model.LightType
-import com.example.engine.model.LocomotionStyle
-import com.example.engine.model.ModifierAxis
-import com.example.engine.model.ParticlePreset
-import com.example.engine.model.SculptBrush
-import com.example.engine.model.SkyEnvironmentPreset
-import com.example.engine.model.SurfaceScatterMode
-import com.example.engine.model.TreeStyle
-import com.example.engine.model.WeaponKind
-import com.example.engine.model.WeatherPreset
-import com.example.engine.physics.ClothPreset
-
 data class DpyCommandSpec(
     val op: String,
     val signature: String,
@@ -76,7 +48,7 @@ object DpyApiRegistry {
             op = "set_green_screen",
             signature = "dpy.set_green_screen(enabled=True)",
             category = CAT_STAGE,
-            description = "Toggles pure chroma-key green (#00FF00) background with grid & sky hidden for CapCut/KineMaster"
+            description = "Toggles pure chroma-key green (#00FF00) background with grid & sky hidden for external video editors"
         ),
         DpyCommandSpec(
             op = "add_light",
@@ -608,7 +580,25 @@ object DpyApiRegistry {
         DpyCommandSpec("add_limb_between", "dpy.add_limb_between(name='Limb', x1=0.0, y1=0.0, z1=0.0, x2=0.0, y2=0.5, z2=0.0, r1=0.08, r2=0.06, color='#E0AC69')", CAT_PRIMITIVES, "Builds a tapered capsule/limb mesh connecting exact 3D points (x1,y1,z1) -> (x2,y2,z2) with zero floating gaps"),
         DpyCommandSpec("get_bounds", "dpy.get_bounds(name='')", CAT_TRANSFORMS, "Logs world-space AABB min/max/size/center of any named node in meters"),
         DpyCommandSpec("verify_assembly", "dpy.verify_assembly(prefix='')", CAT_PRIMITIVES, "Audits all modular parts matching prefix for >8cm floating gaps or degenerate zero-size geometry"),
-        DpyCommandSpec("animate_assembly", "dpy.animate_assembly(prefix='', start_frame=0, end_frame=90, explode_dist=2.5)", CAT_TRANSFORMS, "Generates smooth exploded-view -> reassembly keyframes for all modular parts matching prefix")
+        DpyCommandSpec("animate_assembly", "dpy.animate_assembly(prefix='', start_frame=0, end_frame=90, explode_dist=2.5)", CAT_TRANSFORMS, "Generates smooth exploded-view -> reassembly keyframes for all modular parts matching prefix"),
+
+        // Phase 5B: Scriptable 2-Bone & FABRIK IK, Limb Pinning, Smart In-Betweening & Auto-Rig Audit (4 new; 170 -> 174)
+        DpyCommandSpec("solve_ik", "dpy.solve_ik(node_name='', chain='R_ARM', target_x=0.0, target_y=1.2, target_z=0.5, pole_x=0.0, pole_y=0.0, pole_z=0.0, frame=0)", CAT_CHARACTERS, "Solves 2-bone analytical IK (L_ARM, R_ARM, L_LEG, R_LEG) or multi-bone FABRIK chain IK (TAIL, SPINE, NECK, TENTACLE, L_WING, R_WING) with pole vector and reach clamping, keyframing at frame"),
+        DpyCommandSpec("pin_limb", "dpy.pin_limb(node_name='', chain='L_LEG', pin_x=0.0, pin_y=0.0, pin_z=0.0, start_frame=0, end_frame=60)", CAT_CHARACTERS, "Pins any limb effector to exact world coordinates across start_frame..end_frame using per-frame IK to eliminate foot sliding or hand drift"),
+        DpyCommandSpec("inbetween_pose", "dpy.inbetween_pose(node_name='', start_frame=0, end_frame=30, style='SMOOTH', arc_height=0.15)", CAT_CHARACTERS, "Generates intermediate quaternion-SLERP breakdown keyframes between blocking frames (SMOOTH, ANTICIPATION, SQUAT_RISE, REACH_STRIKE, MOVING_HOLD)"),
+        DpyCommandSpec("verify_rig", "dpy.verify_rig(node_name='')", CAT_CHARACTERS, "Audits a rigged node for bone count, mesh-bounds containment, left/right symmetry delta (mm), and ground-foot contact delta (mm)"),
+
+        // Phase 6: Procedural Physical HDRI, AgX/ACES Tonemap, 13 Triplanar PBR Textures, Skin/Clearcoat & 1-Click Auto-Fit (5 new; 174 -> 179)
+        DpyCommandSpec("set_procedural_hdri", "dpy.set_procedural_hdri(preset='GOLDEN_HOUR', sun_elevation=18.0, turbidity=2.5, ozone=1.0, exposure=1.0, tonemap='AGX')", CAT_STUDIO_PRO, "Configures procedural physical HDRI sky dome + real-time IBL reflections (STUDIO_SOFTBOX, GOLDEN_HOUR, BLUE_HOUR, MIDDAY_CLEAR, OVERCAST_DIFFUSE, CYBER_NEON_NIGHT) and filmic tone mapping (AGX, ACES, NEUTRAL)"),
+        DpyCommandSpec("set_procedural_pbr", "dpy.set_procedural_pbr(name='', material_type='WOOD_PLANK', scale=1.0, bump_strength=0.45, wear=0.2, color_tint='#FFFFFF')", CAT_STUDIO_PRO, "Applies seamless world-space triplanar procedural PBR texture (13 presets: WOOD_PLANK, BRICK_WALL, STONE_COBBLE, CONCRETE_WORN, BRUSHED_METAL, RUSTED_IRON, MARBLE_VEIN, FABRIC_WEAVE, TERRACOTTA_ROOF, ASPHALT_ROAD, BARK_TREE, SAND_RIPPLE, SKIN_MICRO_PORES) with bump and edge wear"),
+        DpyCommandSpec("set_advanced_skin_mat", "dpy.set_advanced_skin_mat(name='', sss_strength=0.35, sss_color='#FF6B4A', clearcoat=0.0, clearcoat_roughness=0.1, ao_strength=0.35)", CAT_STUDIO_PRO, "Sets physically plausible subsurface scattering (wrap diffuse + translucency), dual-lobe GGX clearcoat, and cavity/contact AO on a node's material"),
+        DpyCommandSpec("auto_fit_asset", "dpy.auto_fit_asset(name='', category='PROP', target_surface='AUTO', avoid_overlap=True)", CAT_TRANSFORMS, "4-step smart auto-fit: calibrates real-world height (HUMAN=1.75m, VEHICLE=1.8m, HOUSE=3.5m, TREE=4.5m, PROP=0.65m), snaps flush to ground/terrain, prevents AABB overlap (>=0.5m clearance), and calibrates procedural PBR texel scale"),
+        DpyCommandSpec("apply_studio_lookdev", "dpy.apply_studio_lookdev(preset='GOLDEN_HOUR')", CAT_STUDIO_PRO, "1-click cinema lookdev harmonizing procedural HDRI, sun elevation/azimuth, IBL intensity, soft bloom, color grading, and AgX filmic tone mapping"),
+
+        // Phase 7: Offline Studio Material Vault (64 Seamless Procedural PBR; 3 new; 179 -> 182)
+        DpyCommandSpec("list_vault_materials", "dpy.list_vault_materials(category='', condition='', search='')", CAT_STUDIO_PRO, "Returns matching entries (id, name, category, thumbnail_style) from the 64-material Offline Studio Material Vault across 13 categories"),
+        DpyCommandSpec("apply_vault_material", "dpy.apply_vault_material(object_name='', material_id='crimson_woven_cotton', scale=1.0, wear=0.0, tint_hex='')", CAT_STUDIO_PRO, "Applies any of the 64 Studio Material Vault seamless procedural PBR presets (Textiles, Stone, Wood, Metal, Ground, Brick, Concrete, Ceramic, Organic, etc.) with optional scale, wear, and color tint"),
+        DpyCommandSpec("customize_vault_material", "dpy.customize_vault_material(object_name='', roughness=-1.0, metallic=-1.0, bump=-1.0, clearcoat=-1.0, sss=-1.0)", CAT_STUDIO_PRO, "Fine-tunes roughness, metallic, bump, clearcoat, or SSS on a node's active vault material without resetting other properties (-1.0 keeps current)")
     )
 
     val allOps: Set<String> by lazy { allCommands.map { it.op }.toSet() }
@@ -617,70 +607,10 @@ object DpyApiRegistry {
      * Dynamically constructs an always-up-to-date AI Director system prompt for external AI assistants
      * from [allCommands], live app enums, and the live [FullBodyAnimationCatalog].
      */
-    fun buildDynamicAiStoryPrompt(): String {
-        val sb = StringBuilder(4096)
-        sb.appendLine("You are an A-to-Z 3D Animation Director writing Python 3 scripts for DraftRig 3D (offline PocketPy v2.2.0 sandbox).")
-        sb.appendLine("RULES:")
-        sb.appendLine("1. Import ONLY `dpy` and `math`. NEVER use `os`, `sys`, `open()`, `input()`, `time.sleep`, or network modules.")
-        sb.appendLine("2. Max 500 `dpy.*` commands per script. Every run applies atomically under 1-tap Undo.")
-        sb.appendLine("3. In any Python helper function you define, NEVER use `[]` or `{}` as default parameters — use `None` instead.")
-        sb.appendLine("4. Output ONLY clean, runnable Python code using `import dpy` (no markdown prose outside code).")
-        sb.appendLine("5. ALWAYS pass explicit keyword arguments for positions and sizes (e.g., dpy.add_house(name='Hut', x=-5.0, z=-4.0)) — NEVER rely on positional numbers for x/y/z because width/depth/height precede x/y/z on many generators.")
-        sb.appendLine("6. Pythonic Object Handle: `obj = dpy.get('Hero')` or `obj = dpy.active()` supports `obj.location = (x,y,z)`, `obj.rotation = (rx,ry,rz)`, `obj.scale = 2.0` (scalar or tuple), and `obj.keyframe(frame)`.")
-        sb.appendLine("7. Prefer flat loop unpacking (`for idx, item in enumerate(items):`) for clarity; nested tuple loop targets are also auto-rewritten safely by the engine.")
-        sb.appendLine()
-        sb.appendLine("3D SPATIAL & NO-OVERLAP DIRECTOR RULES:")
-        sb.appendLine("- Coordinate system: Y = 0 is ground; -Z (z = -7..-3) is background; z = -1..+1 is hero stage; +Z (z = +4..+9) is camera side; +X right, -X left; average character height is ~1.7m.")
-        sb.appendLine("- Minimum clearance: Keep at least 3.0m horizontal spacing between houses, temples, wells, vehicles, and characters so objects NEVER overlap or clip inside each other.")
-        sb.appendLine("- Clear camera sightlines: NEVER place cows, trees, or props between a camera and its camera_look_at target.")
-        sb.appendLine("- Always include ground dressing (add_road, add_grass_patch) and key/fill lights (add_light) for cinematic depth.")
-        sb.appendLine("- Walking/running locomotion: Whenever applying fb_walk, fb_run, or fb_jogging, ALWAYS pair it with dpy.keyframe(...) or dpy.animate_along_path(...) so the character physically moves forward instead of walking in place.")
-        sb.appendLine()
-        sb.appendLine("5-STEP CINEMA STORY BLUEPRINT:")
-        sb.appendLine("Structure every story cleanly: (1) Stage/Sky/Ground/Lights -> (2) Background Props (z = -6..-3) -> (3) Hero Characters & Desi Presets (z = -1..+1) -> (4) Cloth/Particles/3D Title -> (5) 2+ Cameras with Look-At, Follow & Smooth Blend Cuts.")
-        sb.appendLine()
-        sb.appendLine("LIVE ENUM VALUES:")
-        sb.appendLine("- Sky presets: ${SkyEnvironmentPreset.entries.joinToString(", ") { it.name }}")
-        sb.appendLine("- Light kinds: ${LightType.entries.joinToString(", ") { it.name }}")
-        sb.appendLine("- Cloth presets: ${ClothPreset.entries.joinToString(", ") { it.name }}")
-        sb.appendLine("- Particle presets: ${ParticlePreset.entries.joinToString(", ") { it.name }} | Ambient particles: ${AmbientParticlePreset.entries.joinToString(", ") { it.name }}")
-        sb.appendLine("- Landscape presets: ${LandscapePreset.entries.joinToString(", ") { it.name }} | Noise types: ${LandscapeNoiseType.entries.joinToString(", ") { it.name }}")
-        sb.appendLine("- Weather presets: ${WeatherPreset.entries.joinToString(", ") { it.name }}")
-        sb.appendLine("- Easing curves: ${EasingCurve.entries.joinToString(", ") { it.name }}")
-        sb.appendLine("- Camera shake: ${CameraShakePreset.entries.joinToString(", ") { it.name }}")
-        sb.appendLine("- Tree styles: ${TreeStyle.entries.joinToString(", ") { it.name }}")
-        sb.appendLine("- Lathe presets: ${LathePreset.entries.joinToString(", ") { it.name }}")
-        sb.appendLine("- Deform modes: ${DeformMode.entries.joinToString(", ") { it.name }} | Axes: ${ModifierAxis.entries.joinToString(", ") { it.name }}")
-        sb.appendLine("- Weapon kinds: ${WeaponKind.entries.joinToString(", ") { it.name }} | Emotion icons: ${EmotionIconKind.entries.joinToString(", ") { it.name }}")
-        sb.appendLine("- Aspect ratios: ${AspectRatioPreset.entries.joinToString(", ") { it.shortLabel }} | Light masks: ALL, SCENE, SKY_BACKDROP | Pivot modes: CENTER, BOTTOM_CENTER, CUSTOM")
-        sb.appendLine("- Auto-Rig species templates: ${AutoRigTemplate.entries.joinToString(", ") { it.name }} (use auto_rig_mesh, list_bones, pose_bone, reset_pose, attach_to_bone, animate_bone_wave, animate_wing_flap, animate_quadruped_walk)")
-        sb.appendLine("- Surface Foliage scatter modes: ${SurfaceScatterMode.entries.joinToString(", ") { it.name }} (use add_water_lake, scatter_on_mesh, add_hanging_vines, set_real_height, set_cinematic_vignette)")
-        sb.appendLine("- Locomotion styles (10): ${LocomotionStyle.entries.joinToString(", ") { it.name }} | Interactions: ${InteractionAction.entries.joinToString(", ") { it.name }} | Duel styles: ${DuelStyle.entries.joinToString(", ") { it.name }} (use set_locomotion_style, walk_to_target, interact_with_object, choreograph_duel, choreograph_crowd_surround)")
-        sb.appendLine("- Stylized Anime & Character Pro: Hair presets: ${HairPreset.entries.joinToString(", ") { it.name }} | Facial presets: ${FacialExpressionPreset.entries.joinToString(", ") { it.name }} | Color Grading presets: ${ColorGradingPreset.entries.joinToString(", ") { it.name }} | Sculpt brushes: ${SculptBrush.entries.joinToString(", ") { it.name }} (use set_toon_shader, create_hair_strand, fit_and_transfer_weights, add_spring_bone, set_facial_expression, set_color_grading)")
-        sb.appendLine("- Modular 3D Modeling & Telemetry: get_scene_summary, spawn_vault_asset, add_camera_shot, add_loft_limb, mirror_part, add_limb_between, get_bounds, verify_assembly, animate_assembly")
-
-        val featuredIds = listOf(
-            "fb_namaskar", "fb_gods_ashirwaad", "fb_walk", "fb_run",
-            "fb_walking_slowly", "fb_walk_with_stick", "fb_walk_with_mashaal"
-        ).filter { FullBodyAnimationCatalog.byId(it) != null }
-        val extraSampleIds = FullBodyAnimationCatalog.allAnimations
-            .map { it.id }
-            .filterNot { it in featuredIds }
-            .take(18)
-        val sampledPresets = (featuredIds + extraSampleIds).joinToString(", ")
-        sb.appendLine("- Full-Body Animation Presets (${FullBodyAnimationCatalog.allAnimations.size} total, sample IDs): $sampledPresets")
-        sb.appendLine()
-        sb.appendLine("COMPLETE `dpy` DIRECTOR API (${allCommands.size} commands):")
-
-        val grouped = allCommands.groupBy { it.category }
-        for ((category, specs) in grouped) {
-            sb.appendLine("## $category")
-            for (spec in specs) {
-                sb.appendLine("  ${spec.signature}  # ${spec.description}")
-            }
-        }
-        sb.appendLine()
-        sb.append("Write ONLY clean runnable Python code using `import dpy` for the 3D story/scene I describe below:")
-        return sb.toString()
-    }
+    fun buildDynamicAiStoryPrompt(): String =
+        DraftRigAiKnowledgeCore.buildKnowledgeCore(
+            vaultAssets = emptyList(),
+            compactForClipboard = true,
+            includePromptFooter = true
+        )
 }

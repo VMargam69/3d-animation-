@@ -985,7 +985,7 @@ fun PythonScriptStudioSheet(
                 border = BorderStroke(1.dp, HairlineBorder)
             ) {
                 Text(
-                    "${DpyApiRegistry.allCommands.size} APIs • 500 ops",
+                    "PocketPy 2.2.0 (MIT) • ${DpyApiRegistry.allCommands.size} APIs",
                     style = MaterialTheme.typography.labelSmall,
                     color = StudioCyan,
                     modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)

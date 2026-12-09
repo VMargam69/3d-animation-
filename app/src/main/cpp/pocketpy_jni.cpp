@@ -226,7 +226,8 @@ py_Ref getSeqItem(py_Ref seq, bool isTuple, int idx) {
 
 // ---------- Sandbox Callbacks ----------
 
-char* sandboxImportFile(const char* /*path*/) {
+char* sandboxImportFile(const char* /*path*/, int* data_size) {
+    if (data_size != nullptr) *data_size = 0;
     return nullptr; // Zero filesystem module loading
 }
 
@@ -3317,6 +3318,367 @@ static bool dpy_animate_assembly(int /*argc*/, py_StackRef argv) {
     return true;
 }
 
+static bool dpy_solve_ik(int /*argc*/, py_StackRef argv) {
+    std::string nodeName, chain;
+    double targetX = 0.0, targetY = 1.2, targetZ = 0.5;
+    double poleX = 0.0, poleY = 0.0, poleZ = 0.0;
+    int64_t frame = 0;
+    if (!readStringArg(py_arg(0), &nodeName)) return false;
+    if (!readStringArg(py_arg(1), &chain)) return false;
+    if (!readFloatArg(py_arg(2), &targetX)) return false;
+    if (!readFloatArg(py_arg(3), &targetY)) return false;
+    if (!readFloatArg(py_arg(4), &targetZ)) return false;
+    if (!readFloatArg(py_arg(5), &poleX)) return false;
+    if (!readFloatArg(py_arg(6), &poleY)) return false;
+    if (!readFloatArg(py_arg(7), &poleZ)) return false;
+    if (!readIntArg(py_arg(8), &frame)) return false;
+
+    std::ostringstream oss;
+    oss << "{\"op\":\"solve_ik\""
+        << ",\"node_name\":" << jsonQuoted(nodeName)
+        << ",\"chain\":" << jsonQuoted(chain)
+        << ",\"target_x\":" << jsonNum(targetX)
+        << ",\"target_y\":" << jsonNum(targetY)
+        << ",\"target_z\":" << jsonNum(targetZ)
+        << ",\"pole_x\":" << jsonNum(poleX)
+        << ",\"pole_y\":" << jsonNum(poleY)
+        << ",\"pole_z\":" << jsonNum(poleZ)
+        << ",\"frame\":" << frame << "}";
+    if (!checkGuardsAndPush(activeCtx(), oss.str())) return false;
+    py_newnone(py_retval());
+    return true;
+}
+
+static bool dpy_pin_limb(int /*argc*/, py_StackRef argv) {
+    std::string nodeName, chain;
+    double pinX = 0.0, pinY = 0.0, pinZ = 0.0;
+    int64_t startFrame = 0, endFrame = 60;
+    if (!readStringArg(py_arg(0), &nodeName)) return false;
+    if (!readStringArg(py_arg(1), &chain)) return false;
+    if (!readFloatArg(py_arg(2), &pinX)) return false;
+    if (!readFloatArg(py_arg(3), &pinY)) return false;
+    if (!readFloatArg(py_arg(4), &pinZ)) return false;
+    if (!readIntArg(py_arg(5), &startFrame)) return false;
+    if (!readIntArg(py_arg(6), &endFrame)) return false;
+
+    std::ostringstream oss;
+    oss << "{\"op\":\"pin_limb\""
+        << ",\"node_name\":" << jsonQuoted(nodeName)
+        << ",\"chain\":" << jsonQuoted(chain)
+        << ",\"pin_x\":" << jsonNum(pinX)
+        << ",\"pin_y\":" << jsonNum(pinY)
+        << ",\"pin_z\":" << jsonNum(pinZ)
+        << ",\"start_frame\":" << startFrame
+        << ",\"end_frame\":" << endFrame << "}";
+    if (!checkGuardsAndPush(activeCtx(), oss.str())) return false;
+    py_newnone(py_retval());
+    return true;
+}
+
+static bool dpy_inbetween_pose(int /*argc*/, py_StackRef argv) {
+    std::string nodeName, style;
+    int64_t startFrame = 0, endFrame = 30;
+    double arcHeight = 0.15;
+    if (!readStringArg(py_arg(0), &nodeName)) return false;
+    if (!readIntArg(py_arg(1), &startFrame)) return false;
+    if (!readIntArg(py_arg(2), &endFrame)) return false;
+    if (!readStringArg(py_arg(3), &style)) return false;
+    if (!readFloatArg(py_arg(4), &arcHeight)) return false;
+
+    std::ostringstream oss;
+    oss << "{\"op\":\"inbetween_pose\""
+        << ",\"node_name\":" << jsonQuoted(nodeName)
+        << ",\"start_frame\":" << startFrame
+        << ",\"end_frame\":" << endFrame
+        << ",\"style\":" << jsonQuoted(style)
+        << ",\"arc_height\":" << jsonNum(arcHeight) << "}";
+    if (!checkGuardsAndPush(activeCtx(), oss.str())) return false;
+    py_newnone(py_retval());
+    return true;
+}
+
+static bool dpy_verify_rig(int /*argc*/, py_StackRef argv) {
+    std::string nodeName;
+    if (!readStringArg(py_arg(0), &nodeName)) return false;
+
+    std::ostringstream oss;
+    oss << "{\"op\":\"verify_rig\",\"node_name\":" << jsonQuoted(nodeName) << "}";
+    if (!checkGuardsAndPush(activeCtx(), oss.str())) return false;
+    py_newnone(py_retval());
+    return true;
+}
+
+// ---------- Phase 6: Procedural Physical HDRI, AgX/ACES Tonemap, 13 Triplanar PBR Textures, Skin/Clearcoat & 1-Click Auto-Fit (5 new; 174 -> 179) ----------
+
+static bool dpy_set_procedural_hdri(int /*argc*/, py_StackRef argv) {
+    std::string preset, tonemap;
+    double sunElevation = 18.0, turbidity = 2.5, ozone = 1.0, exposure = 1.0;
+    if (!readStringArg(py_arg(0), &preset)) return false;
+    if (!readFloatArg(py_arg(1), &sunElevation)) return false;
+    if (!readFloatArg(py_arg(2), &turbidity)) return false;
+    if (!readFloatArg(py_arg(3), &ozone)) return false;
+    if (!readFloatArg(py_arg(4), &exposure)) return false;
+    if (!readStringArg(py_arg(5), &tonemap)) return false;
+
+    std::ostringstream oss;
+    oss << "{\"op\":\"set_procedural_hdri\""
+        << ",\"preset\":" << jsonQuoted(preset)
+        << ",\"sun_elevation\":" << jsonNum(sunElevation)
+        << ",\"turbidity\":" << jsonNum(turbidity)
+        << ",\"ozone\":" << jsonNum(ozone)
+        << ",\"exposure\":" << jsonNum(exposure)
+        << ",\"tonemap\":" << jsonQuoted(tonemap) << "}";
+    if (!checkGuardsAndPush(activeCtx(), oss.str())) return false;
+    py_newnone(py_retval());
+    return true;
+}
+
+static bool dpy_set_procedural_pbr(int /*argc*/, py_StackRef argv) {
+    std::string name, materialType, colorTint;
+    double scale = 1.0, bumpStrength = 0.45, wear = 0.2;
+    if (!readStringArg(py_arg(0), &name)) return false;
+    if (!readStringArg(py_arg(1), &materialType)) return false;
+    if (!readFloatArg(py_arg(2), &scale)) return false;
+    if (!readFloatArg(py_arg(3), &bumpStrength)) return false;
+    if (!readFloatArg(py_arg(4), &wear)) return false;
+    if (!readStringArg(py_arg(5), &colorTint)) return false;
+
+    std::ostringstream oss;
+    oss << "{\"op\":\"set_procedural_pbr\""
+        << ",\"name\":" << jsonQuoted(name)
+        << ",\"material_type\":" << jsonQuoted(materialType)
+        << ",\"scale\":" << jsonNum(scale)
+        << ",\"bump_strength\":" << jsonNum(bumpStrength)
+        << ",\"wear\":" << jsonNum(wear)
+        << ",\"color_tint\":" << jsonQuoted(colorTint) << "}";
+    if (!checkGuardsAndPush(activeCtx(), oss.str())) return false;
+    py_newnone(py_retval());
+    return true;
+}
+
+static bool dpy_set_advanced_skin_mat(int /*argc*/, py_StackRef argv) {
+    std::string name, sssColor;
+    double sssStrength = 0.35, clearcoat = 0.0, clearcoatRoughness = 0.1, aoStrength = 0.35;
+    if (!readStringArg(py_arg(0), &name)) return false;
+    if (!readFloatArg(py_arg(1), &sssStrength)) return false;
+    if (!readStringArg(py_arg(2), &sssColor)) return false;
+    if (!readFloatArg(py_arg(3), &clearcoat)) return false;
+    if (!readFloatArg(py_arg(4), &clearcoatRoughness)) return false;
+    if (!readFloatArg(py_arg(5), &aoStrength)) return false;
+
+    std::ostringstream oss;
+    oss << "{\"op\":\"set_advanced_skin_mat\""
+        << ",\"name\":" << jsonQuoted(name)
+        << ",\"sss_strength\":" << jsonNum(sssStrength)
+        << ",\"sss_color\":" << jsonQuoted(sssColor)
+        << ",\"clearcoat\":" << jsonNum(clearcoat)
+        << ",\"clearcoat_roughness\":" << jsonNum(clearcoatRoughness)
+        << ",\"ao_strength\":" << jsonNum(aoStrength) << "}";
+    if (!checkGuardsAndPush(activeCtx(), oss.str())) return false;
+    py_newnone(py_retval());
+    return true;
+}
+
+static bool dpy_auto_fit_asset(int /*argc*/, py_StackRef argv) {
+    std::string name, category, targetSurface;
+    bool avoidOverlap = true;
+    if (!readStringArg(py_arg(0), &name)) return false;
+    if (!readStringArg(py_arg(1), &category)) return false;
+    if (!readStringArg(py_arg(2), &targetSurface)) return false;
+    if (!readBoolArg(py_arg(3), &avoidOverlap)) return false;
+
+    std::ostringstream oss;
+    oss << "{\"op\":\"auto_fit_asset\""
+        << ",\"name\":" << jsonQuoted(name)
+        << ",\"category\":" << jsonQuoted(category)
+        << ",\"target_surface\":" << jsonQuoted(targetSurface)
+        << ",\"avoid_overlap\":" << (avoidOverlap ? "true" : "false") << "}";
+    if (!checkGuardsAndPush(activeCtx(), oss.str())) return false;
+    py_newnone(py_retval());
+    return true;
+}
+
+static bool dpy_apply_studio_lookdev(int /*argc*/, py_StackRef argv) {
+    std::string preset;
+    if (!readStringArg(py_arg(0), &preset)) return false;
+
+    std::ostringstream oss;
+    oss << "{\"op\":\"apply_studio_lookdev\",\"preset\":" << jsonQuoted(preset) << "}";
+    if (!checkGuardsAndPush(activeCtx(), oss.str())) return false;
+    py_newnone(py_retval());
+    return true;
+}
+
+struct VaultMaterialMeta {
+    const char* id;
+    const char* name;
+    const char* category;
+    const char* condition;
+    const char* thumbnailStyle;
+};
+
+static const VaultMaterialMeta kVaultCatalog[64] = {
+    {"crimson_woven_cotton", "Crimson Woven Cotton", "TEXTILES_LEATHER", "CLEAN", "DRAPED_CLOTH"},
+    {"raw_burlap_sackcloth", "Raw Burlap Sackcloth", "TEXTILES_LEATHER", "WORN", "DRAPED_CLOTH"},
+    {"denim_indigo", "Denim Indigo", "TEXTILES_LEATHER", "CLEAN", "DRAPED_CLOTH"},
+    {"faded_vintage_denim", "Faded Vintage Denim", "TEXTILES_LEATHER", "WORN", "DRAPED_CLOTH"},
+    {"warm_waffle_knit", "Warm Waffle Knit", "TEXTILES_LEATHER", "CLEAN", "DRAPED_CLOTH"},
+    {"soft_charcoal_wool", "Soft Charcoal Wool", "TEXTILES_LEATHER", "CLEAN", "DRAPED_CLOTH"},
+    {"golden_silk_satin", "Golden Silk Satin", "TEXTILES_LEATHER", "CLEAN", "DRAPED_CLOTH"},
+    {"boucle_fleece", "Boucle Fleece", "TEXTILES_LEATHER", "CLEAN", "DRAPED_CLOTH"},
+    {"heritage_plaid_tartan", "Heritage Plaid Tartan", "TEXTILES_LEATHER", "CLEAN", "DRAPED_CLOTH"},
+    {"windowpane_linen", "Windowpane Linen", "TEXTILES_LEATHER", "CLEAN", "DRAPED_CLOTH"},
+    {"deep_teal_velvet", "Deep Teal Velvet", "TEXTILES_LEATHER", "CLEAN", "DRAPED_CLOTH"},
+    {"rust_suede", "Rust Suede", "TEXTILES_LEATHER", "WORN", "DRAPED_CLOTH"},
+    {"smooth_saddle_leather", "Smooth Saddle Leather", "TEXTILES_LEATHER", "CLEAN", "DRAPED_CLOTH"},
+    {"worn_espresso_leather", "Worn Espresso Leather", "TEXTILES_LEATHER", "WORN", "DRAPED_CLOTH"},
+    {"forest_floor_loam", "Forest Floor Loam", "GROUND_TERRAIN", "WEATHERED", "LIT_SPHERE"},
+    {"mossy_grass_turf", "Mossy Grass Turf", "GROUND_TERRAIN", "MOSSY", "LIT_SPHERE"},
+    {"river_gravel_pebbles", "River Gravel & Pebbles", "GROUND_TERRAIN", "WEATHERED", "LIT_SPHERE"},
+    {"rocky_mountain_ground", "Rocky Mountain Ground", "GROUND_TERRAIN", "CRACKED", "LIT_SPHERE"},
+    {"rippled_desert_sand", "Rippled Desert Sand", "GROUND_TERRAIN", "CLEAN", "LIT_SPHERE"},
+    {"fresh_powder_snow", "Fresh Powder Snow", "GROUND_TERRAIN", "CLEAN", "LIT_SPHERE"},
+    {"wet_dark_mud", "Wet Dark Mud", "GROUND_TERRAIN", "WEATHERED", "LIT_SPHERE"},
+    {"cracked_dry_earth", "Cracked Dry Earth", "GROUND_TERRAIN", "CRACKED", "LIT_SPHERE"},
+    {"classic_red_brick", "Classic Red Brick", "BRICK_BLOCK", "CLEAN", "LIT_SPHERE"},
+    {"weathered_old_brick", "Weathered Old Brick", "BRICK_BLOCK", "WEATHERED", "LIT_SPHERE"},
+    {"cinder_concrete_block", "Cinder Concrete Block", "BRICK_BLOCK", "CLEAN", "LIT_SPHERE"},
+    {"herringbone_paver", "Herringbone Paver", "BRICK_BLOCK", "WORN", "LIT_SPHERE"},
+    {"cobblestone_street", "Cobblestone Street", "BRICK_BLOCK", "WORN", "LIT_SPHERE"},
+    {"smooth_architectural_concrete", "Smooth Architectural Concrete", "CONCRETE", "CLEAN", "LIT_SPHERE"},
+    {"weathered_brutalist_concrete", "Weathered Brutalist Concrete", "CONCRETE", "WEATHERED", "LIT_SPHERE"},
+    {"cracked_sidewalk_concrete", "Cracked Sidewalk Concrete", "CONCRETE", "CRACKED", "LIT_SPHERE"},
+    {"troweled_plaster_stucco", "Troweled Plaster Stucco", "CONCRETE", "CLEAN", "LIT_SPHERE"},
+    {"exposed_aggregate_concrete", "Exposed Aggregate Concrete", "CONCRETE", "WORN", "LIT_SPHERE"},
+    {"fresh_dark_asphalt", "Fresh Dark Asphalt", "ASPHALT_BITUMEN", "CLEAN", "LIT_SPHERE"},
+    {"worn_road_asphalt", "Worn Road Asphalt", "ASPHALT_BITUMEN", "WORN", "LIT_SPHERE"},
+    {"cracked_tar_bitumen", "Cracked Tar Bitumen", "ASPHALT_BITUMEN", "CRACKED", "LIT_SPHERE"},
+    {"polished_white_marble", "Polished White Marble", "STONE", "CLEAN", "LIT_SPHERE"},
+    {"dark_nero_marble", "Dark Nero Marble", "STONE", "CLEAN", "LIT_SPHERE"},
+    {"speckled_grey_granite", "Speckled Grey Granite", "STONE", "CLEAN", "LIT_SPHERE"},
+    {"layered_dark_slate", "Layered Dark Slate", "STONE", "WEATHERED", "LIT_SPHERE"},
+    {"mossy_ruin_stone", "Mossy Ruin Stone", "STONE", "MOSSY", "LIT_SPHERE"},
+    {"rough_limestone", "Rough Limestone", "STONE", "WEATHERED", "LIT_SPHERE"},
+    {"warm_oak_planks", "Warm Oak Planks", "WOOD", "CLEAN", "LIT_SPHERE"},
+    {"dark_walnut_grain", "Dark Walnut Grain", "WOOD", "CLEAN", "LIT_SPHERE"},
+    {"weathered_barn_wood", "Weathered Barn Wood", "WOOD", "WEATHERED", "LIT_SPHERE"},
+    {"rough_pine_bark", "Rough Pine Bark", "WOOD", "WEATHERED", "LIT_SPHERE"},
+    {"polished_parquet_wood", "Polished Parquet Wood", "WOOD", "CLEAN", "LIT_SPHERE"},
+    {"charred_cedar", "Charred Cedar", "WOOD", "CRACKED", "LIT_SPHERE"},
+    {"terracotta_roof_tile", "Terracotta Roof Tile", "CERAMIC", "WEATHERED", "LIT_SPHERE"},
+    {"glazed_subway_ceramic", "Glazed Subway Ceramic", "CERAMIC", "CLEAN", "LIT_SPHERE"},
+    {"porcelain_mosaic_tile", "Porcelain Mosaic Tile", "CERAMIC", "CLEAN", "LIT_SPHERE"},
+    {"matte_clay_ceramic", "Matte Clay Ceramic", "CERAMIC", "CLEAN", "LIT_SPHERE"},
+    {"brushed_stainless_steel", "Brushed Stainless Steel", "METAL", "CLEAN", "LIT_SPHERE"},
+    {"corroded_rusty_iron", "Corroded Rusty Iron", "METAL", "WEATHERED", "LIT_SPHERE"},
+    {"hammered_copper", "Hammered Copper", "METAL", "WORN", "LIT_SPHERE"},
+    {"polished_24k_gold", "Polished 24K Gold", "METAL", "CLEAN", "LIT_SPHERE"},
+    {"anodized_gunmetal", "Anodized Gunmetal", "METAL", "CLEAN", "LIT_SPHERE"},
+    {"human_skin_micro_pores", "Human Skin Micro-Pores", "ORGANIC_SKIN", "CLEAN", "LIT_SPHERE"},
+    {"reptile_armor_scales", "Reptile Armor Scales", "ORGANIC_SKIN", "CLEAN", "LIT_SPHERE"},
+    {"soft_wool_fur", "Soft Wool Fur", "ORGANIC_SKIN", "CLEAN", "LIT_SPHERE"},
+    {"matte_polymer_plastic", "Matte Polymer Plastic", "PLASTIC_RUBBER", "CLEAN", "LIT_SPHERE"},
+    {"treaded_tire_rubber", "Treaded Tire Rubber", "PLASTIC_RUBBER", "WORN", "LIT_SPHERE"},
+    {"corrugated_cardboard", "Corrugated Cardboard", "PAPER_CARD", "WORN", "LIT_SPHERE"},
+    {"textured_craft_paper", "Textured Craft Paper", "PAPER_CARD", "CLEAN", "LIT_SPHERE"},
+    {"woven_carbon_fiber", "Woven Carbon Fiber", "TECHNICAL_SPECIAL", "CLEAN", "LIT_SPHERE"}
+};
+
+static std::string toLowerAscii(const std::string& s) {
+    std::string out = s;
+    for (char& c : out) {
+        if (c >= 'A' && c <= 'Z') c = static_cast<char>(c - 'A' + 'a');
+    }
+    return out;
+}
+
+static bool dpy_list_vault_materials(int /*argc*/, py_StackRef argv) {
+    std::string category, condition, search;
+    if (!readStringArg(py_arg(0), &category)) return false;
+    if (!readStringArg(py_arg(1), &condition)) return false;
+    if (!readStringArg(py_arg(2), &search)) return false;
+
+    std::ostringstream oss;
+    oss << "{\"op\":\"list_vault_materials\",\"category\":" << jsonQuoted(category)
+        << ",\"condition\":" << jsonQuoted(condition)
+        << ",\"search\":" << jsonQuoted(search) << "}";
+    if (!checkGuardsAndPush(activeCtx(), oss.str())) return false;
+
+    const std::string catLow = toLowerAscii(category);
+    const std::string condLow = toLowerAscii(condition);
+    const std::string searchLow = toLowerAscii(search);
+
+    py_newlist(py_r0());
+    for (const VaultMaterialMeta& m : kVaultCatalog) {
+        const std::string mCat = toLowerAscii(m.category);
+        const std::string mCond = toLowerAscii(m.condition);
+        const std::string mId = toLowerAscii(m.id);
+        const std::string mName = toLowerAscii(m.name);
+
+        if (!catLow.empty() && catLow != "all" && mCat.find(catLow) == std::string::npos) continue;
+        if (!condLow.empty() && condLow != "all" && mCond != condLow) continue;
+        if (!searchLow.empty() &&
+            mId.find(searchLow) == std::string::npos &&
+            mName.find(searchLow) == std::string::npos &&
+            mCat.find(searchLow) == std::string::npos) continue;
+
+        py_newdict(py_r1());
+        py_newstr(py_r2(), m.id);
+        if (!py_dict_setitem_by_str(py_r1(), "id", py_r2())) return false;
+        py_newstr(py_r2(), m.name);
+        if (!py_dict_setitem_by_str(py_r1(), "name", py_r2())) return false;
+        py_newstr(py_r2(), m.category);
+        if (!py_dict_setitem_by_str(py_r1(), "category", py_r2())) return false;
+        py_newstr(py_r2(), m.thumbnailStyle);
+        if (!py_dict_setitem_by_str(py_r1(), "thumbnail_style", py_r2())) return false;
+        py_list_append(py_r0(), py_r1());
+    }
+    py_assign(py_retval(), py_r0());
+    return true;
+}
+
+static bool dpy_apply_vault_material(int /*argc*/, py_StackRef argv) {
+    std::string objectName, materialId, tintHex;
+    double scale = 1.0, wear = 0.0;
+    if (!readStringArg(py_arg(0), &objectName)) return false;
+    if (!readStringArg(py_arg(1), &materialId)) return false;
+    if (!readFloatArg(py_arg(2), &scale)) return false;
+    if (!readFloatArg(py_arg(3), &wear)) return false;
+    if (!readStringArg(py_arg(4), &tintHex)) return false;
+
+    std::ostringstream oss;
+    oss << "{\"op\":\"apply_vault_material\",\"object_name\":" << jsonQuoted(objectName)
+        << ",\"material_id\":" << jsonQuoted(materialId)
+        << ",\"scale\":" << jsonNum(scale)
+        << ",\"wear\":" << jsonNum(wear)
+        << ",\"tint_hex\":" << jsonQuoted(tintHex) << "}";
+    if (!checkGuardsAndPush(activeCtx(), oss.str())) return false;
+    py_newnone(py_retval());
+    return true;
+}
+
+static bool dpy_customize_vault_material(int /*argc*/, py_StackRef argv) {
+    std::string objectName;
+    double roughness = -1.0, metallic = -1.0, bump = -1.0, clearcoat = -1.0, sss = -1.0;
+    if (!readStringArg(py_arg(0), &objectName)) return false;
+    if (!readFloatArg(py_arg(1), &roughness)) return false;
+    if (!readFloatArg(py_arg(2), &metallic)) return false;
+    if (!readFloatArg(py_arg(3), &bump)) return false;
+    if (!readFloatArg(py_arg(4), &clearcoat)) return false;
+    if (!readFloatArg(py_arg(5), &sss)) return false;
+
+    std::ostringstream oss;
+    oss << "{\"op\":\"customize_vault_material\",\"object_name\":" << jsonQuoted(objectName)
+        << ",\"roughness\":" << jsonNum(roughness)
+        << ",\"metallic\":" << jsonNum(metallic)
+        << ",\"bump\":" << jsonNum(bump)
+        << ",\"clearcoat\":" << jsonNum(clearcoat)
+        << ",\"sss\":" << jsonNum(sss) << "}";
+    if (!checkGuardsAndPush(activeCtx(), oss.str())) return false;
+    py_newnone(py_retval());
+    return true;
+}
+
 static int levenshteinDist(const std::string& a, const std::string& b) {
     const size_t n = a.size();
     const size_t m = b.size();
@@ -3633,6 +3995,24 @@ void hardenSandboxAndRegisterDpy() {
     py_bind(dpy, "verify_assembly(prefix='')", dpy_verify_assembly);
     py_bind(dpy, "animate_assembly(prefix='', start_frame=0, end_frame=90, explode_dist=2.5)", dpy_animate_assembly);
 
+    // Phase 5B: Scriptable 2-Bone & FABRIK IK, Limb Pinning, Smart In-Betweening & Auto-Rig Audit (4 new; 170 -> 174)
+    py_bind(dpy, "solve_ik(node_name='', chain='R_ARM', target_x=0.0, target_y=1.2, target_z=0.5, pole_x=0.0, pole_y=0.0, pole_z=0.0, frame=0)", dpy_solve_ik);
+    py_bind(dpy, "pin_limb(node_name='', chain='L_LEG', pin_x=0.0, pin_y=0.0, pin_z=0.0, start_frame=0, end_frame=60)", dpy_pin_limb);
+    py_bind(dpy, "inbetween_pose(node_name='', start_frame=0, end_frame=30, style='SMOOTH', arc_height=0.15)", dpy_inbetween_pose);
+    py_bind(dpy, "verify_rig(node_name='')", dpy_verify_rig);
+
+    // Phase 6: Procedural Physical HDRI, AgX/ACES Tonemap, 13 Triplanar PBR Textures, Skin/Clearcoat & 1-Click Auto-Fit (5 new; 174 -> 179)
+    py_bind(dpy, "set_procedural_hdri(preset='GOLDEN_HOUR', sun_elevation=18.0, turbidity=2.5, ozone=1.0, exposure=1.0, tonemap='AGX')", dpy_set_procedural_hdri);
+    py_bind(dpy, "set_procedural_pbr(name='', material_type='WOOD_PLANK', scale=1.0, bump_strength=0.45, wear=0.2, color_tint='#FFFFFF')", dpy_set_procedural_pbr);
+    py_bind(dpy, "set_advanced_skin_mat(name='', sss_strength=0.35, sss_color='#FF6B4A', clearcoat=0.0, clearcoat_roughness=0.1, ao_strength=0.35)", dpy_set_advanced_skin_mat);
+    py_bind(dpy, "auto_fit_asset(name='', category='PROP', target_surface='AUTO', avoid_overlap=True)", dpy_auto_fit_asset);
+    py_bind(dpy, "apply_studio_lookdev(preset='GOLDEN_HOUR')", dpy_apply_studio_lookdev);
+
+    // Phase 7: Offline Studio Material Vault (64 Seamless Procedural PBR; 3 new; 179 -> 182)
+    py_bind(dpy, "list_vault_materials(category='', condition='', search='')", dpy_list_vault_materials);
+    py_bind(dpy, "apply_vault_material(object_name='', material_id='crimson_woven_cotton', scale=1.0, wear=0.0, tint_hex='')", dpy_apply_vault_material);
+    py_bind(dpy, "customize_vault_material(object_name='', roughness=-1.0, metallic=-1.0, bump=-1.0, clearcoat=-1.0, sss=-1.0)", dpy_customize_vault_material);
+
     // Attach Pythonic _DpyHandle, dpy.get(name), and dpy.active() helpers inside `dpy`
     if (!py_exec(kDpyPythonHelpers, "<dpy_helpers>", EXEC_MODE, dpy)) {
         py_clearexc(nullptr);
@@ -3730,8 +4110,11 @@ std::string executeDraftRigPythonUtf8(
                             "add_limb_between", "mirror_part", "get_bounds", "verify_assembly", "animate_assembly",
                             "get_scene_summary", "spawn_vault_asset", "move", "rotate", "scale", "keyframe",
                             "keyframe_transform", "set_material", "set_toon_shader", "set_real_height",
-                            "auto_rig_mesh", "pose_bone", "walk_to_target", "set_locomotion_style",
+                            "auto_rig_mesh", "pose_bone", "solve_ik", "pin_limb", "inbetween_pose", "verify_rig",
+                            "walk_to_target", "set_locomotion_style",
                             "create_hair_strand", "add_spring_bone", "set_facial_expression", "set_color_grading",
+                            "set_procedural_hdri", "set_procedural_pbr", "set_advanced_skin_mat", "auto_fit_asset", "apply_studio_lookdev",
+                            "list_vault_materials", "apply_vault_material", "customize_vault_material",
                             "add_water_lake", "add_landscape", "set_weather_preset", "clear_scene"
                         };
                         std::string best = "add_primitive";

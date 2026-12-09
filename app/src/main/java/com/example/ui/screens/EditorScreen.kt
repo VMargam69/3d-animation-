@@ -1507,6 +1507,13 @@ fun EditorScreen(
             onSetFacialExpression = viewModel::setSelectedFacialExpression,
             onApplySculptStroke = viewModel::applySymmetrySculptOnSelected,
             onUpdateColorGrading = viewModel::updateColorGrading,
+            onSolveIkTarget = viewModel::applyScriptableIk,
+            onPinLimb = { chain, pinWorld -> viewModel.applyLimbPin(chain, pinWorld) },
+            onGenerateInbetween = { style, arc -> viewModel.applyMotionInbetween(style = style, arcHeight = arc) },
+            onVerifyRig = viewModel::verifySelectedRig,
+            onUpdateProceduralHdri = viewModel::updateProceduralHdri,
+            onApplyStudioLookdev = viewModel::applyStudioLookdevPreset,
+            onAutoFitNode = viewModel::autoFitSelectedNode,
             panelStyle = panelStyle,
             isPortraitDocked = isPortraitDocked,
             isCompactHeight = compactPortraitPanel,
@@ -1731,6 +1738,39 @@ fun EditorScreen(
                 }
             }
         }
+
+        // Full-Page Render Setup & 3D Export overlay (covers viewport cleanly without destroying GL state)
+        if (state.activeModal == EditorModalSheet.EXPORT) {
+            ExportStudioDialog(
+                state = state.exportState,
+                totalFrames = state.scene.timeline.totalFrames,
+                onUpdateConfig = viewModel::updateExportConfig,
+                onUpdateProSettings = viewModel::updateExportProSettings,
+                onStartExport = viewModel::startExport,
+                onCancelExport = viewModel::cancelExport,
+                onDismiss = viewModel::closeModal,
+                panelStyle = panelStyle,
+                aspectRatioPreset = state.scene.aspectRatioPreset,
+                onSelectAspectRatio = viewModel::setAspectRatioPreset,
+                hideStatusBar = hideStatusBar
+            )
+        }
+
+        // Full-Page Offline Studio Material Vault (64+ Procedural PBR + Saved Library + Detail Inspector)
+        if (state.activeModal == EditorModalSheet.MATERIAL_LIBRARY) {
+            StudioMaterialVaultScreen(
+                selectedNodeName = selectedNode?.name,
+                selectedNodeMaterial = selectedNode?.material,
+                savedMaterials = savedMaterials,
+                hideStatusBar = hideStatusBar,
+                onApplyVaultMaterial = viewModel::applyVaultMaterialToSelected,
+                onApplySavedMaterial = viewModel::applySavedMaterial,
+                onSaveCurrentMaterial = viewModel::saveCurrentMaterialToLibrary,
+                onDeleteSavedMaterial = viewModel::deleteSavedMaterial,
+                onPickPbrTexture = onPickPbrTexture,
+                onDismiss = viewModel::closeModal
+            )
+        }
     }
 
     // Editor Modal Sheets
@@ -1854,24 +1894,6 @@ fun EditorScreen(
                         },
                         onMirrorPose = { viewModel.mirrorSelectedPose(insertKeyframes = false) },
                         onDeletePose = viewModel::deleteSavedPose
-                    )
-                }
-            }
-        }
-        EditorModalSheet.MATERIAL_LIBRARY -> {
-            ModalBottomSheet(
-                onDismissRequest = { viewModel.closeModal() },
-                sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-                containerColor = Color.Transparent,
-                dragHandle = null
-            ) {
-                StudioGlassSheetContainer(panelStyle = panelStyle) {
-                    MaterialLibrarySheet(
-                        materials = savedMaterials,
-                        selectedNodeName = selectedNode?.name,
-                        onApplyMaterial = viewModel::applySavedMaterial,
-                        onSaveCurrentMaterial = viewModel::saveCurrentMaterialToLibrary,
-                        onDeleteMaterial = viewModel::deleteSavedMaterial
                     )
                 }
             }
@@ -2084,21 +2106,7 @@ fun EditorScreen(
                 }
             }
         }
-        EditorModalSheet.EXPORT -> {
-            ExportStudioDialog(
-                state = state.exportState,
-                totalFrames = state.scene.timeline.totalFrames,
-                onUpdateConfig = viewModel::updateExportConfig,
-                onUpdateProSettings = viewModel::updateExportProSettings,
-                onStartExport = viewModel::startExport,
-                onCancelExport = viewModel::cancelExport,
-                onDismiss = viewModel::closeModal,
-                panelStyle = panelStyle,
-                aspectRatioPreset = state.scene.aspectRatioPreset,
-                onSelectAspectRatio = viewModel::setAspectRatioPreset
-            )
-        }
-        EditorModalSheet.BLENDER_GUIDE, EditorModalSheet.NONE -> Unit
+        EditorModalSheet.EXPORT, EditorModalSheet.MATERIAL_LIBRARY, EditorModalSheet.BLENDER_GUIDE, EditorModalSheet.NONE -> Unit
     }
 }
 

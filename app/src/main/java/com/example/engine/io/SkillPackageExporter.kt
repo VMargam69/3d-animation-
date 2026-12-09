@@ -10,8 +10,11 @@ import com.example.engine.model.SceneDocument
 import com.example.engine.model.TransformTool
 import com.example.engine.scripting.AiPromptMode
 import com.example.engine.scripting.DpyApiRegistry
+import com.example.engine.scripting.DraftRigAiKnowledgeCore
 import com.example.engine.scripting.ProjectTelemetryBuilder
 import com.example.engine.scripting.VaultAssetSummary
+import org.json.JSONArray
+import org.json.JSONObject
 import java.io.BufferedOutputStream
 import java.io.File
 import java.io.FileOutputStream
@@ -34,6 +37,12 @@ data class SkillPackageExportResult(
  * Writes cleanly to app-private cache and exports via Zero-Permission Android Share/Save
  * (`FileProvider` / `ACTION_SEND`) with zero storage permissions and zero cloud calls.
  * Streams sequential 1280x720 JPEG screenshots directly into ZipOutputStream to keep RAM < 15 MB.
+ *
+ * Self-contained architecture:
+ * - `SKILL.md` embeds the COMPLETE uncapped `DraftRigAiKnowledgeCore` (zero 48 KB cap).
+ * - `PROMPT.txt` embeds the ready-to-paste mode prompt.
+ * - `draftrig-new-project-skill.zip` is strictly clean & focused: ZERO old-scene screenshots
+ *   and ZERO old-scene `scene_manifest.json` (only optional Local Asset Vault index if present).
  */
 object SkillPackageExporter {
 
@@ -97,36 +106,46 @@ object SkillPackageExporter {
         val capturedShots = ArrayList<CapturedShotSummary>()
 
         ZipOutputStream(BufferedOutputStream(FileOutputStream(outFile))).use { zos ->
-            // 1. SKILL.md (agentskills.io YAML frontmatter + mode rules)
+            // 1. Self-contained SKILL.md (agentskills.io YAML frontmatter + COMPLETE uncapped Knowledge Core)
             writeTextEntry(zos, "SKILL.md", buildSkillMarkdown(scene, mode, selectedNodeId, activeTool, vaultAssets))
 
-            // 2. Live auto-synced full dpy API reference (170 commands + enums)
+            // 2. Ready-to-paste PROMPT.txt synchronized with Quick Copy mode
+            writeTextEntry(zos, "PROMPT.txt", buildReadyPromptText(scene, mode, selectedNodeId, activeTool, vaultAssets))
+
+            // 3. Live auto-synced full dpy API reference (170 commands)
             writeTextEntry(zos, "references/dpy_api_full.md", buildFullApiReferenceMarkdown())
 
-            // 3. Full A-to-Z scene_manifest.json
-            val manifestJson = ProjectTelemetryBuilder.buildSceneManifestJson(
-                scene = scene,
-                selectedNodeId = selectedNodeId,
-                activeTool = activeTool,
-                vaultAssets = vaultAssets
-            ).toString(2)
-            writeTextEntry(zos, "references/scene_manifest.json", manifestJson)
+            // 4. Mode-specific manifests, references & scripts
+            if (mode == AiPromptMode.NEW_PROJECT) {
+                // Clean New Project ZIP: NEVER include old-scene scene_manifest.json or old-scene screenshots.
+                if (vaultAssets.isNotEmpty()) {
+                    writeTextEntry(zos, "references/local_asset_vault.json", buildVaultOnlyJson(vaultAssets))
+                }
+            } else {
+                val manifestJson = ProjectTelemetryBuilder.buildSceneManifestJson(
+                    scene = scene,
+                    selectedNodeId = selectedNodeId,
+                    activeTool = activeTool,
+                    vaultAssets = vaultAssets
+                ).toString(2)
+                writeTextEntry(zos, "references/scene_manifest.json", manifestJson)
 
-            // 4. Mode-specific references & scripts
-            if (mode == AiPromptMode.CHARACTER_BUILDER) {
-                writeTextEntry(zos, "references/anatomy_proportions.md", ProjectTelemetryBuilder.ANATOMY_PROPORTIONS_MD)
-                writeTextEntry(zos, "references/assembly_rules.md", ProjectTelemetryBuilder.ASSEMBLY_RULES_MD)
-            }
-            if (mode == AiPromptMode.EXISTING_PROJECT) {
-                val selNode = scene.nodes.firstOrNull { it.id == selectedNodeId }
-                if (selNode != null && selNode.skeleton != null && selNode.skeleton.bones.isNotEmpty()) {
-                    writeTextEntry(zos, "references/selected_bone_map.txt", AutoRigEngine.buildBoneMapForAi(selNode))
+                if (mode == AiPromptMode.CHARACTER_BUILDER) {
+                    writeTextEntry(zos, "references/anatomy_proportions.md", ProjectTelemetryBuilder.ANATOMY_PROPORTIONS_MD)
+                    writeTextEntry(zos, "references/assembly_rules.md", ProjectTelemetryBuilder.ASSEMBLY_RULES_MD)
+                }
+                if (mode == AiPromptMode.EXISTING_PROJECT) {
+                    val selNode = scene.nodes.firstOrNull { it.id == selectedNodeId }
+                    if (selNode != null && selNode.skeleton != null && selNode.skeleton.bones.isNotEmpty()) {
+                        writeTextEntry(zos, "references/selected_bone_map.txt", AutoRigEngine.buildBoneMapForAi(selNode))
+                    }
                 }
             }
+
             writeTextEntry(zos, "scripts/pro_examples.py", buildProExamplesPy(mode))
 
-            // 5. Sequential multi-angle annotated screenshots (<= 10 JPEG views, streamed directly into ZIP)
-            if (includeScreenshots) {
+            // 5. Sequential multi-angle callout-annotated screenshots (ONLY for EXISTING_PROJECT & CHARACTER_BUILDER)
+            if (includeScreenshots && mode != AiPromptMode.NEW_PROJECT) {
                 val summary = MultiAngleSnapshotRenderer.captureSequentialShots(
                     scene = scene,
                     mode = mode,
@@ -164,7 +183,7 @@ object SkillPackageExporter {
             AiPromptMode.CHARACTER_BUILDER -> "Design and assemble anatomically proportioned modular 3D characters and props in DraftRig 3D using lofted limbs, 2-point connectors, symmetry mirroring, and assembly verification."
         }
 
-        val sb = StringBuilder(4096)
+        val sb = StringBuilder(48_000)
         sb.appendLine("---")
         sb.appendLine("name: $skillName")
         sb.appendLine("description: $skillDesc")
@@ -172,43 +191,116 @@ object SkillPackageExporter {
         sb.appendLine()
         sb.appendLine("# DraftRig 3D Agent Skill — ${mode.label}")
         sb.appendLine()
-        sb.appendLine("## Runtime & Sandbox Rules")
-        sb.appendLine("- Target runtime: DraftRig 3D Offline PocketPy v2.2.0 (`import dpy`, `import math` only).")
-        sb.appendLine("- Command budget: Max 500 `dpy.*` operations per run; every script executes atomically under 1-Tap Undo.")
-        sb.appendLine("- Never use `[]` or `{}` default arguments in Python function definitions; use `None` instead.")
-        sb.appendLine("- Ergonomic handles supported: `obj = dpy.get('Hero')`, `obj = dpy.active()`, with `obj.location`, `obj.rotation`, `obj.scale`, and `obj.keyframe(frame)`.")
-        sb.appendLine("- Prefer flat loop unpacking (`for idx, item in enumerate(items):`); nested tuple loop targets are automatically rewritten safely by the engine.")
-        sb.appendLine()
 
         when (mode) {
             AiPromptMode.NEW_PROJECT -> {
                 sb.appendLine("## Mode 1 — New Project Workflow")
-                sb.appendLine("- You MAY start with `dpy.clear_scene()` to construct a clean 3D world.")
-                sb.appendLine("- Check `references/dpy_api_full.md` for all ${DpyApiRegistry.allCommands.size} live `dpy` commands and enums.")
-                sb.appendLine("- Check `references/scene_manifest.json` (`localAssetVault`) to spawn user assets with `dpy.spawn_vault_asset(...)`.")
-                sb.appendLine("- Review `scripts/pro_examples.py` for clean modular patterns.")
+                sb.appendLine("- You MAY start with `dpy.clear_scene()` to construct a clean 3D world from scratch.")
+                sb.appendLine("- This clean New Project Skill ZIP intentionally omits any previous scene's telemetry or screenshots.")
+                sb.appendLine("- Review `scripts/pro_examples.py` and `references/dpy_api_full.md` (all ${DpyApiRegistry.allCommands.size} live `dpy` commands).")
+                if (vaultAssets.isNotEmpty()) {
+                    sb.appendLine("- Check `references/local_asset_vault.json` or `<LOCAL_ASSET_VAULT>` below to spawn user vault assets via `dpy.spawn_vault_asset(...)`.")
+                }
             }
             AiPromptMode.EXISTING_PROJECT -> {
                 sb.appendLine("## Mode 2 — Existing Project Edit Workflow")
                 sb.appendLine("CRITICAL: This is an EXISTING 3D project. DO NOT call dpy.clear_scene(). Modify, animate, or improve using the EXACT object names below.")
-                sb.appendLine("- Inspect `assets/views/` multi-angle annotated screenshots (`01_persp_hero.jpg`..`06_active_cam.jpg` + any close-up focus views) before moving objects.")
+                sb.appendLine("- Inspect `assets/views/` multi-angle callout-annotated screenshots (`01_persp_hero.jpg`..`06_active_cam.jpg` + any close-up focus views) before moving objects.")
                 sb.appendLine("- Read `references/scene_manifest.json` for exact coordinates, rig hierarchy, materials, timeline keyframes, lighting, and `★ SELECTED` object.")
                 sb.appendLine()
-                sb.appendLine(ProjectTelemetryBuilder.buildCompactTelemetryText(scene, selectedNodeId, activeTool, vaultAssets, maxChars = 12_000))
+                sb.appendLine("<SCENE_TELEMETRY>")
+                sb.appendLine(
+                    ProjectTelemetryBuilder.buildCompactTelemetryText(
+                        scene = scene,
+                        selectedNodeId = selectedNodeId,
+                        activeTool = activeTool,
+                        vaultAssets = vaultAssets,
+                        maxChars = 64_000
+                    )
+                )
+                sb.appendLine("</SCENE_TELEMETRY>")
             }
             AiPromptMode.CHARACTER_BUILDER -> {
                 sb.appendLine("## Mode 3 — Modular 3D Character & Prop Builder")
-                sb.appendLine("- Read `references/anatomy_proportions.md` and `references/assembly_rules.md` before writing geometry.")
+                sb.appendLine("- Follow the Anatomy Proportions & Assembly Rules below (also in `references/anatomy_proportions.md` and `references/assembly_rules.md`).")
                 sb.appendLine("- Inspect `assets/views/` turnaround shots (Front, Side, Back, 3/4 Hero, Face Close-up) with vertical Height Ruler.")
                 sb.appendLine("- Build assembly-by-assembly using `dpy.add_loft_limb`, `dpy.add_limb_between`, `dpy.mirror_part`, and validate with `dpy.verify_assembly(prefix='...')`.")
+                sb.appendLine()
+                sb.appendLine(ProjectTelemetryBuilder.ANATOMY_PROPORTIONS_MD)
+                sb.appendLine()
+                sb.appendLine(ProjectTelemetryBuilder.ASSEMBLY_RULES_MD)
+                if (scene.nodes.isNotEmpty()) {
+                    sb.appendLine()
+                    sb.appendLine("<SCENE_TELEMETRY>")
+                    sb.appendLine(
+                        ProjectTelemetryBuilder.buildCompactTelemetryText(
+                            scene = scene,
+                            selectedNodeId = selectedNodeId,
+                            activeTool = activeTool,
+                            vaultAssets = vaultAssets,
+                            maxChars = 32_000
+                        )
+                    )
+                    sb.appendLine("</SCENE_TELEMETRY>")
+                }
             }
         }
+
+        sb.appendLine()
+        // Embed COMPLETE uncapped DraftRigAiKnowledgeCore directly inside SKILL.md (zero 48 KB cap)
+        sb.appendLine(
+            DraftRigAiKnowledgeCore.buildKnowledgeCore(
+                vaultAssets = if (mode == AiPromptMode.NEW_PROJECT) vaultAssets else emptyList(),
+                compactForClipboard = false,
+                includePromptFooter = false
+            )
+        )
         return sb.toString()
     }
 
+    private fun buildReadyPromptText(
+        scene: SceneDocument,
+        mode: AiPromptMode,
+        selectedNodeId: String?,
+        activeTool: TransformTool,
+        vaultAssets: List<VaultAssetSummary>
+    ): String = when (mode) {
+        AiPromptMode.NEW_PROJECT -> ProjectTelemetryBuilder.buildNewProjectPrompt(vaultAssets)
+        AiPromptMode.EXISTING_PROJECT -> ProjectTelemetryBuilder.buildExistingProjectEditPrompt(
+            scene = scene,
+            selectedNodeId = selectedNodeId,
+            activeTool = activeTool,
+            vaultAssets = vaultAssets
+        )
+        AiPromptMode.CHARACTER_BUILDER -> ProjectTelemetryBuilder.buildCharacterBuilderPrompt(
+            scene = scene,
+            selectedNodeId = selectedNodeId,
+            vaultAssets = vaultAssets
+        )
+    }
+
+    private fun buildVaultOnlyJson(vaultAssets: List<VaultAssetSummary>): String {
+        val root = JSONObject()
+        root.put("schema", "draftrig3d.local_asset_vault.v1")
+        val arr = JSONArray()
+        for (a in vaultAssets.take(100)) {
+            arr.put(
+                JSONObject()
+                    .put("name", a.name)
+                    .put("format", a.sourceFormat)
+                    .put("category", a.assetCategory)
+                    .put("vertices", a.vertexCount)
+                    .put("bones", a.boneCount)
+            )
+        }
+        root.put("localAssetVault", arr)
+        return root.toString(2)
+    }
+
     fun buildFullApiReferenceMarkdown(): String {
-        val sb = StringBuilder(16384)
+        val sb = StringBuilder(24_576)
         sb.appendLine("# DraftRig 3D Complete `dpy` API Reference (${DpyApiRegistry.allCommands.size} Commands)")
+        sb.appendLine("Runtime: ${DraftRigAiKnowledgeCore.RUNTIME_VERSION_LABEL} • Max ${DraftRigAiKnowledgeCore.MAX_OPERATIONS_PER_RUN} ops per run")
         sb.appendLine()
         val grouped = DpyApiRegistry.allCommands.groupBy { it.category }
         for ((cat, list) in grouped) {
@@ -232,6 +324,7 @@ object SkillPackageExporter {
             dpy.add_character(name='Hero', style='desi_hero', x=0.0, y=0.0, z=0.0)
             dpy.set_toon_shader(name='Hero', enabled=True, steps=3, outline_width=0.015, rim_strength=0.45)
             dpy.walk_to_target(name='Hero', target_x=0.0, target_z=3.5, style='NORMAL', start_frame=0, end_frame=120)
+            dpy.set_keyframe_easing(name='Hero', frame=0, easing='EASE_IN_OUT')
             dpy.add_camera_shot(start_frame=0, end_frame=120, cam_x=3.2, cam_y=2.0, cam_z=6.2, target_x=0.0, target_y=1.1, target_z=1.5, fov=42.0)
             dpy.set_color_grading(preset='ANIME_VIBRANT')
         """.trimIndent()

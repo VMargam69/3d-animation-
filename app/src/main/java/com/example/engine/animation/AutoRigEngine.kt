@@ -6,10 +6,27 @@ import com.example.engine.model.NativeMathBridge
 import com.example.engine.model.SceneNode
 import com.example.engine.model.SkeletonData
 import com.example.engine.model.Vec3
+import java.util.Locale
 import kotlin.math.PI
+import kotlin.math.abs
 import kotlin.math.cos
+import kotlin.math.max
 import kotlin.math.sin
 import kotlin.math.sqrt
+
+/**
+ * Automated rig health diagnostic produced by [AutoRigEngine.verifyRig].
+ */
+data class RigVerificationReport(
+    val nodeName: String,
+    val boneCount: Int,
+    val outOfBoundsJointCount: Int,
+    val symmetryDeltaMm: Float,
+    val groundFootDeltaMm: Float,
+    val hasFootBones: Boolean,
+    val isClean: Boolean,
+    val summary: String
+)
 
 /**
  * 6 Adaptive Multi-Species Auto-Rig Skeleton Templates.
@@ -110,8 +127,58 @@ object AutoRigEngine {
             rawTails[spec.id] = snappedTail
         }
 
+        // Apply C++17 Auto-Rig Quality Gate:
+        // 1. Mesh-Bounds Containment Clamp
+        // 2. Left/Right Symmetry Balancer
+        // 3. Ground-Foot Contact Alignment
+        val activeSpecs = specs.take(SkeletonData.MAX_BONES)
+        val bCount = activeSpecs.size
+        val jointHeads = FloatArray(bCount * 3)
+        val jointTails = FloatArray(bCount * 3)
+        val indexById = HashMap<String, Int>(bCount)
+        activeSpecs.forEachIndexed { idx, spec ->
+            indexById[spec.id] = idx
+            val h = rawHeads[spec.id] ?: Vec3.ZERO
+            val t = rawTails[spec.id] ?: (h + Vec3(0f, 0.2f, 0f))
+            jointHeads[idx * 3] = h.x; jointHeads[idx * 3 + 1] = h.y; jointHeads[idx * 3 + 2] = h.z
+            jointTails[idx * 3] = t.x; jointTails[idx * 3 + 1] = t.y; jointTails[idx * 3 + 2] = t.z
+        }
+
+        val symPairsList = ArrayList<Int>()
+        val footIdxList = ArrayList<Int>()
+        activeSpecs.forEachIndexed { idx, spec ->
+            val partnerId = symmetricRightPartnerId(spec.id)
+            if (partnerId != null) {
+                val rIdx = indexById[partnerId]
+                if (rIdx != null && rIdx != idx) {
+                    symPairsList.add(idx)
+                    symPairsList.add(rIdx)
+                }
+            }
+            if (isFootBoneName(spec.id, spec.name)) {
+                footIdxList.add(idx)
+            }
+        }
+
+        val meshBoundsArr = floatArrayOf(
+            bounds.min.x, bounds.min.y, bounds.min.z,
+            bounds.max.x, bounds.max.y, bounds.max.z
+        )
+        NativeMathBridge.applyRigQualityGate(
+            meshBounds = meshBoundsArr,
+            jointHeads = jointHeads,
+            jointTails = jointTails,
+            symmetryPairs = symPairsList.toIntArray(),
+            footIndices = footIdxList.toIntArray()
+        )
+
+        activeSpecs.forEachIndexed { idx, spec ->
+            rawHeads[spec.id] = Vec3(jointHeads[idx * 3], jointHeads[idx * 3 + 1], jointHeads[idx * 3 + 2])
+            rawTails[spec.id] = Vec3(jointTails[idx * 3], jointTails[idx * 3 + 1], jointTails[idx * 3 + 2])
+        }
+
         // Convert world-local joint positions into hierarchical parent-relative localOffsets + tailOffsets
-        val bones = specs.take(SkeletonData.MAX_BONES).map { spec ->
+        val bones = activeSpecs.map { spec ->
             val head = rawHeads[spec.id] ?: Vec3.ZERO
             val parentHead = spec.parentId?.let { rawHeads[it] } ?: Vec3.ZERO
             val localOffset = head - parentHead
@@ -133,6 +200,119 @@ object AutoRigEngine {
             )
         }
         return SkeletonData(bones = bones)
+    }
+
+    /**
+     * Audits a rigged node's rest skeleton for mesh-bounds containment, left/right symmetry delta (mm),
+     * and ground-foot contact alignment (mm).
+     */
+    fun verifyRig(node: SceneNode): RigVerificationReport {
+        val skel = node.skeleton
+        if (skel == null || skel.bones.isEmpty()) {
+            return RigVerificationReport(
+                nodeName = node.name,
+                boneCount = 0,
+                outOfBoundsJointCount = 0,
+                symmetryDeltaMm = 0f,
+                groundFootDeltaMm = 0f,
+                hasFootBones = false,
+                isClean = false,
+                summary = "VERIFY_RIG[${node.name}]: NO_RIG (0 bones attached)"
+            )
+        }
+
+        val restPose = skel.bones.associate { it.id to Vec3.ZERO }
+        val joints = skel.computeWorldJointPositions(restPose)
+        val mesh = node.mesh
+        val bounds = mesh?.computeLocalBounds()
+        val scaleX = abs(node.transform.scale.x).coerceAtLeast(0.01f)
+        val scaleY = abs(node.transform.scale.y).coerceAtLeast(0.01f)
+        val scaleZ = abs(node.transform.scale.z).coerceAtLeast(0.01f)
+
+        var outOfBounds = 0
+        if (bounds != null) {
+            val eps = 0.002f
+            for (bone in skel.bones) {
+                val (head, tail) = joints[bone.id] ?: continue
+                val headOut = head.x < bounds.min.x - eps || head.x > bounds.max.x + eps ||
+                    head.y < bounds.min.y - eps || head.y > bounds.max.y + eps ||
+                    head.z < bounds.min.z - eps || head.z > bounds.max.z + eps
+                val tailOut = tail.x < bounds.min.x - eps || tail.x > bounds.max.x + eps ||
+                    tail.y < bounds.min.y - eps || tail.y > bounds.max.y + eps ||
+                    tail.z < bounds.min.z - eps || tail.z > bounds.max.z + eps
+                if (headOut || tailOut) outOfBounds++
+            }
+        }
+
+        // Left/Right symmetry delta (in mm) around mesh center X
+        val cx = if (bounds != null) (bounds.min.x + bounds.max.x) * 0.5f else 0f
+        val byId = skel.bones.associateBy { it.id }
+        var maxSymDeltaMeters = 0f
+        for (bone in skel.bones) {
+            val partnerId = symmetricRightPartnerId(bone.id) ?: continue
+            val partner = byId[partnerId] ?: continue
+            val (lHead, lTail) = joints[bone.id] ?: continue
+            val (rHead, rTail) = joints[partner.id] ?: continue
+
+            val dhx = abs(abs(lHead.x - cx) - abs(rHead.x - cx)) * scaleX
+            val dhy = abs(lHead.y - rHead.y) * scaleY
+            val dhz = abs(lHead.z - rHead.z) * scaleZ
+            val dHead = sqrt(dhx * dhx + dhy * dhy + dhz * dhz)
+
+            val dtx = abs(abs(lTail.x - cx) - abs(rTail.x - cx)) * scaleX
+            val dty = abs(lTail.y - rTail.y) * scaleY
+            val dtz = abs(lTail.z - rTail.z) * scaleZ
+            val dTail = sqrt(dtx * dtx + dty * dty + dtz * dtz)
+
+            maxSymDeltaMeters = max(maxSymDeltaMeters, max(dHead, dTail))
+        }
+
+        // Ground-foot contact delta (in mm) relative to mesh minY
+        val footBones = skel.bones.filter { isFootBoneName(it.id, it.name) }
+        var maxFootDeltaMeters = 0f
+        if (bounds != null && footBones.isNotEmpty()) {
+            for (fb in footBones) {
+                val (_, tail) = joints[fb.id] ?: continue
+                val dy = abs(tail.y - bounds.min.y) * scaleY
+                if (dy > maxFootDeltaMeters) maxFootDeltaMeters = dy
+            }
+        }
+
+        val symMm = maxSymDeltaMeters * 1000f
+        val footMm = maxFootDeltaMeters * 1000f
+        val clean = outOfBounds == 0 && symMm <= 5.0f && footMm <= 12.0f
+        val status = if (clean) "PASS" else "WARN"
+        val summary = String.format(
+            Locale.US,
+            "VERIFY_RIG[%s]: %s | bones=%d | outOfBounds=%d | symDelta=%.1fmm | footDelta=%.1fmm",
+            node.name, status, skel.bones.size, outOfBounds, symMm, footMm
+        )
+        return RigVerificationReport(
+            nodeName = node.name,
+            boneCount = skel.bones.size,
+            outOfBoundsJointCount = outOfBounds,
+            symmetryDeltaMm = symMm,
+            groundFootDeltaMm = footMm,
+            hasFootBones = footBones.isNotEmpty(),
+            isClean = clean,
+            summary = summary
+        )
+    }
+
+    private fun symmetricRightPartnerId(id: String): String? {
+        val lower = id.lowercase(Locale.US)
+        return when {
+            lower.startsWith("l_") -> "r_" + id.substring(2)
+            lower.startsWith("fl_") -> "fr_" + id.substring(3)
+            lower.startsWith("bl_") -> "br_" + id.substring(3)
+            else -> null
+        }
+    }
+
+    private fun isFootBoneName(id: String, name: String): Boolean {
+        val il = id.lowercase(Locale.US)
+        val nl = name.lowercase(Locale.US)
+        return il.contains("foot") || nl.contains("foot") || il.contains("paw") || nl.contains("paw")
     }
 
     /**

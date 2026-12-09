@@ -282,6 +282,152 @@ data class ColorGradingConfig(
     }
 }
 
+enum class ProceduralHdriPreset(
+    val label: String,
+    val shaderId: Int,
+    val defaultElevationDeg: Float,
+    val defaultAzimuthDeg: Float,
+    val defaultTurbidity: Float,
+    val defaultOzone: Float,
+    val defaultExposure: Float,
+    val defaultToneMap: ToneMapMode,
+    val defaultBloom: Float
+) {
+    STUDIO_SOFTBOX("Studio Softbox", 0, 44f, 35f, 1.8f, 0.8f, 1.05f, ToneMapMode.AGX, 0.08f),
+    GOLDEN_HOUR("Golden Hour", 1, 14f, -38f, 3.2f, 0.7f, 1.05f, ToneMapMode.AGX, 0.22f),
+    BLUE_HOUR("Blue Hour", 2, 6f, -52f, 2.4f, 2.2f, 0.98f, ToneMapMode.AGX, 0.16f),
+    MIDDAY_CLEAR("Midday Clear", 3, 62f, 28f, 1.8f, 1.0f, 1.0f, ToneMapMode.AGX, 0.10f),
+    OVERCAST_DIFFUSE("Overcast Diffuse", 4, 48f, 20f, 5.5f, 1.0f, 1.0f, ToneMapMode.NEUTRAL, 0.04f),
+    CYBER_NEON_NIGHT("Cyber Neon Night", 5, 12f, -140f, 2.8f, 2.4f, 1.06f, ToneMapMode.ACES, 0.34f);
+
+    val displayName: String get() = label
+
+    companion object {
+        fun fromString(raw: String): ProceduralHdriPreset = when (
+            raw.trim().uppercase().replace('-', '_').replace(' ', '_')
+        ) {
+            "STUDIO", "SOFTBOX", "STUDIO_SOFTBOX", "LOOKDEV" -> STUDIO_SOFTBOX
+            "GOLDEN", "GOLDEN_HOUR", "SUNSET", "WARM_SUN" -> GOLDEN_HOUR
+            "BLUE", "BLUE_HOUR", "TWILIGHT", "DUSK" -> BLUE_HOUR
+            "MIDDAY", "MIDDAY_CLEAR", "CLEAR", "DAYLIGHT", "NOON" -> MIDDAY_CLEAR
+            "OVERCAST", "OVERCAST_DIFFUSE", "CLOUDY", "DIFFUSE" -> OVERCAST_DIFFUSE
+            "CYBER", "NEON", "CYBER_NEON", "CYBER_NEON_NIGHT", "NIGHT" -> CYBER_NEON_NIGHT
+            else -> entries.firstOrNull { it.name.equals(raw.trim(), ignoreCase = true) } ?: GOLDEN_HOUR
+        }
+
+        fun fromName(raw: String): ProceduralHdriPreset = fromString(raw)
+    }
+}
+
+enum class ToneMapMode(val label: String, val shaderId: Int) {
+    AGX("AgX", 0),
+    ACES("ACES", 1),
+    NEUTRAL("Neutral", 2);
+
+    val displayName: String get() = label
+
+    companion object {
+        fun fromString(raw: String): ToneMapMode = when (
+            raw.trim().uppercase().replace('-', '_').replace(' ', '_')
+        ) {
+            "ACES", "ACES_FILMIC", "FILMIC" -> ACES
+            "NEUTRAL", "LINEAR", "STANDARD", "NONE" -> NEUTRAL
+            else -> AGX
+        }
+
+        fun fromName(raw: String): ToneMapMode = fromString(raw)
+    }
+}
+
+data class ProceduralHdriConfig(
+    val enabled: Boolean = false,
+    val preset: ProceduralHdriPreset = ProceduralHdriPreset.GOLDEN_HOUR,
+    val sunElevationDeg: Float = 18.0f,
+    val turbidity: Float = 2.5f,
+    val ozone: Float = 1.0f,
+    val exposure: Float = 1.0f,
+    val tonemap: ToneMapMode = ToneMapMode.AGX
+) {
+    fun clamped(): ProceduralHdriConfig = copy(
+        sunElevationDeg = sunElevationDeg.coerceIn(2f, 88f),
+        turbidity = turbidity.coerceIn(1.0f, 10.0f),
+        ozone = ozone.coerceIn(0.0f, 3.0f),
+        exposure = exposure.coerceIn(0.25f, 3.0f)
+    )
+
+    /** Strictly disables HDRI backdrop and resets tone mapping when #00FF00 Green Screen is active. */
+    fun effective(greenScreenEnabled: Boolean): ProceduralHdriConfig =
+        if (greenScreenEnabled) {
+            copy(enabled = false, exposure = 1.0f, tonemap = ToneMapMode.NEUTRAL)
+        } else {
+            clamped()
+        }
+
+    companion object {
+        fun fromPreset(
+            preset: ProceduralHdriPreset,
+            tonemap: ToneMapMode = preset.defaultToneMap
+        ): ProceduralHdriConfig = ProceduralHdriConfig(
+            enabled = true,
+            preset = preset,
+            sunElevationDeg = preset.defaultElevationDeg,
+            turbidity = preset.defaultTurbidity,
+            ozone = preset.defaultOzone,
+            exposure = preset.defaultExposure,
+            tonemap = tonemap
+        )
+    }
+}
+
+enum class ProceduralPbrType(
+    val label: String,
+    val shaderId: Int,
+    val defaultScale: Float = 2.0f,
+    val defaultBump: Float = 0.45f
+) {
+    NONE("None", 0, 1.0f, 0.0f),
+    WOOD_PLANK("Wood Plank", 1, 2.2f, 0.45f),
+    BRICK_WALL("Brick Wall", 2, 1.8f, 0.65f),
+    STONE_COBBLE("Stone Cobble", 3, 2.0f, 0.70f),
+    CONCRETE_WORN("Worn Concrete", 4, 1.6f, 0.40f),
+    BRUSHED_METAL("Brushed Metal", 5, 3.0f, 0.28f),
+    RUSTED_IRON("Rusted Iron", 6, 2.2f, 0.55f),
+    MARBLE_VEIN("Marble Vein", 7, 1.5f, 0.22f),
+    FABRIC_WEAVE("Fabric Weave", 8, 5.5f, 0.32f),
+    TERRACOTTA_ROOF("Terracotta Roof", 9, 2.4f, 0.62f),
+    ASPHALT_ROAD("Asphalt Road", 10, 2.8f, 0.50f),
+    BARK_TREE("Tree Bark", 11, 2.6f, 0.72f),
+    SAND_RIPPLE("Sand Ripple", 12, 2.0f, 0.35f),
+    SKIN_MICRO_PORES("Skin Pores", 13, 6.5f, 0.18f);
+
+    val displayName: String get() = label
+
+    companion object {
+        fun fromString(raw: String): ProceduralPbrType {
+            val clean = raw.trim().uppercase().replace('-', '_').replace(' ', '_')
+            return when (clean) {
+                "NONE", "OFF", "SOLID" -> NONE
+                "WOOD", "WOOD_PLANK", "PLANK", "TIMBER" -> WOOD_PLANK
+                "BRICK", "BRICK_WALL", "MASONRY" -> BRICK_WALL
+                "STONE", "STONE_COBBLE", "COBBLE", "COBBLESTONE" -> STONE_COBBLE
+                "CONCRETE", "CONCRETE_WORN", "CEMENT" -> CONCRETE_WORN
+                "METAL", "BRUSHED_METAL", "STEEL", "ALUMINUM" -> BRUSHED_METAL
+                "RUST", "RUSTED_IRON", "IRON", "CORRODED" -> RUSTED_IRON
+                "MARBLE", "MARBLE_VEIN", "GRANITE" -> MARBLE_VEIN
+                "FABRIC", "FABRIC_WEAVE", "CLOTH", "TEXTILE" -> FABRIC_WEAVE
+                "TERRACOTTA", "TERRACOTTA_ROOF", "ROOF_TILE", "CLAY_TILE" -> TERRACOTTA_ROOF
+                "ASPHALT", "ASPHALT_ROAD", "ROAD", "TARMAC" -> ASPHALT_ROAD
+                "BARK", "BARK_TREE", "TREE_BARK" -> BARK_TREE
+                "SAND", "SAND_RIPPLE", "DESERT_SAND", "DUNES" -> SAND_RIPPLE
+                "SKIN", "SKIN_PORES", "SKIN_MICRO_PORES", "PORES" -> SKIN_MICRO_PORES
+                else -> entries.firstOrNull { it.name.equals(clean, ignoreCase = true) } ?: NONE
+            }
+        }
+
+        fun fromName(raw: String): ProceduralPbrType = fromString(raw)
+    }
+}
+
 data class SkyEnvironmentConfig(
     val preset: SkyEnvironmentPreset = SkyEnvironmentPreset.STUDIO_DARK_GRID,
     val sunElevationDeg: Float = preset.sunElevationDeg,
@@ -305,7 +451,8 @@ data class SkyEnvironmentConfig(
     val activeWeatherPreset: String? = null,
     val weatherIntensity: Float = 0.75f,
     val vignetteStrength: Float = 0f,
-    val colorGrading: ColorGradingConfig = ColorGradingConfig()
+    val colorGrading: ColorGradingConfig = ColorGradingConfig(),
+    val proceduralHdri: ProceduralHdriConfig = ProceduralHdriConfig()
 ) {
     /** Strictly returns 0f whenever #00FF00 Green Screen mode is enabled to preserve chroma-key purity. */
     fun effectiveVignetteStrength(): Float =
@@ -317,6 +464,13 @@ data class SkyEnvironmentConfig(
 
     /** Strictly returns neutral color grading whenever #00FF00 Green Screen mode is enabled. */
     fun effectiveColorGrading(): ColorGradingConfig = colorGrading.effective(greenScreenEnabled)
+
+    /** Strictly disables Procedural HDRI backdrop and resets tone mapping on #00FF00 Green Screen. */
+    fun effectiveProceduralHdri(): ProceduralHdriConfig = proceduralHdri.effective(greenScreenEnabled)
+
+    /** Strictly returns NEUTRAL when #00FF00 Green Screen is enabled. */
+    fun effectiveToneMapMode(): ToneMapMode =
+        if (greenScreenEnabled) ToneMapMode.NEUTRAL else proceduralHdri.tonemap
 }
 
 data class Text3DData(
@@ -831,8 +985,25 @@ data class MaterialData(
     val toonSteps: Int = 3,
     val toonOutlineWidth: Float = 0.015f,
     val toonRimStrength: Float = 0.4f,
-    val smoothFaceNormals: Boolean = false
-)
+    val smoothFaceNormals: Boolean = false,
+    val proceduralPbrType: ProceduralPbrType = ProceduralPbrType.NONE,
+    val proceduralPbrScale: Float = 1.0f,
+    val proceduralBumpStrength: Float = 0.45f,
+    val proceduralWear: Float = 0.2f,
+    val proceduralTintColor: Long = 0xFFFFFFFF,
+    val sssColor: Long = 0xFFFF6B4A,
+    val clearcoat: Float = 0.0f,
+    val clearcoatRoughness: Float = 0.1f,
+    val aoStrength: Float = 0.35f,
+    val vaultMaterialId: String? = null,
+    val proceduralSecondaryColor: Long = 0xFF888888,
+    val proceduralPatternId: Int = 0,
+    val proceduralWeaveFreq: Float = 1.0f,
+    val proceduralAnisotropy: Float = 0.0f
+) {
+    fun effectiveProceduralPatternId(): Int =
+        if (proceduralPatternId > 0) proceduralPatternId else proceduralPbrType.shaderId
+}
 
 data class SpringBoneConfig(
     val boneName: String,

@@ -27,11 +27,17 @@ import com.example.engine.animation.AutoRigTemplate
 import com.example.engine.animation.CreatureMotionEngine
 import com.example.engine.animation.DuelStyle
 import com.example.engine.animation.FacialExpressionEngine
+import com.example.engine.animation.IkChainKind
 import com.example.engine.animation.IkSolver
+import com.example.engine.animation.IkSolverEngine
+import com.example.engine.animation.InbetweenStyle
 import com.example.engine.animation.InteractionAction
+import com.example.engine.animation.LimbPinEngine
+import com.example.engine.animation.MotionInbetweenEngine
 import com.example.engine.animation.OutfitWeightTransferEngine
 import com.example.engine.audio.TimelineAudioManager
 import com.example.engine.gl.GizmoAxisHit
+import com.example.engine.gl.ProceduralHdriEngine
 import com.example.engine.gl.SceneViewportPicker
 import com.example.engine.gl.SkyEnvironmentManager
 import com.example.engine.gl.ViewportCameraMath
@@ -40,7 +46,11 @@ import com.example.engine.io.ModelImporter
 import com.example.engine.model.AnimationClipTrack
 import com.example.engine.model.AspectRatioPreset
 import com.example.engine.model.AssetCategory
+import com.example.engine.model.AutoFitCategory
+import com.example.engine.model.AutoFitEngine
 import com.example.engine.model.BackdropPreset
+import com.example.engine.model.ProceduralHdriConfig
+import com.example.engine.model.ProceduralHdriPreset
 import com.example.engine.model.BoneNode
 import com.example.engine.model.CameraCutMarker
 import com.example.engine.model.CameraData
@@ -1154,6 +1164,20 @@ class StudioAppViewModel(application: Application) : AndroidViewModel(applicatio
         notify("Applied material \"${entity.name}\"")
     }
 
+    fun applyVaultMaterialToSelected(material: MaterialData, label: String) {
+        val selId = _uiState.value.selectedNodeId ?: run {
+            notify("Select a 3D object to apply material")
+            return
+        }
+        val targetName = _uiState.value.scene.nodes.firstOrNull { it.id == selId }?.name ?: "Object"
+        mutateScene(recordUndo = true) { doc ->
+            doc.copy(nodes = doc.nodes.map { n ->
+                if (n.id == selId) n.copy(material = material) else n
+            })
+        }
+        notify("Applied \"$label\" to $targetName")
+    }
+
     fun saveCurrentMaterialToLibrary(name: String, category: String = "Custom") {
         val node = selectedNode() ?: run {
             notify("Select a 3D object first")
@@ -1625,6 +1649,109 @@ class StudioAppViewModel(application: Application) : AndroidViewModel(applicatio
             doc.copy(timeline = tl)
         }
         notify("Keyed ${limb.label} at F$frame")
+    }
+
+    // --- Scriptable 2-Bone & FABRIK IK, Limb Pinning, Smart In-Between & Rig Quality Audit ---
+
+    fun applyScriptableIk(chain: IkChainKind, targetWorld: Vec3) {
+        val node = selectedRiggedNode() ?: run {
+            notify("Select a rigged character first")
+            return
+        }
+        if (isNodeLocked(node.id)) {
+            notify("Layer is locked on timeline")
+            return
+        }
+        val frame = _uiState.value.scene.timeline.currentFrame.toInt()
+        var summary = "Chain ${chain.shortLabel} not found on '${node.name}'"
+        mutateScene { doc ->
+            val (updated, res) = IkSolverEngine.applySolveIkToScene(
+                scene = doc,
+                nodeId = node.id,
+                chainRaw = chain.name,
+                targetWorld = targetWorld,
+                frame = frame
+            )
+            if (res != null) {
+                summary = "${res.solverType} IK (${chain.shortLabel} @F$frame) • err ${"%.2f".format(res.errorMeters)}m"
+            }
+            updated
+        }
+        notify(summary)
+    }
+
+    fun applyLimbPin(chain: IkChainKind, pinWorld: Vec3, durationFrames: Int = 30) {
+        val node = selectedRiggedNode() ?: run {
+            notify("Select a rigged character first")
+            return
+        }
+        if (isNodeLocked(node.id)) {
+            notify("Layer is locked on timeline")
+            return
+        }
+        val startFrame = _uiState.value.scene.timeline.currentFrame.toInt()
+        val endFrame = (startFrame + durationFrames.coerceIn(6, 240)).coerceAtMost(6000)
+        var summary = "Chain ${chain.shortLabel} not found on '${node.name}'"
+        mutateScene { doc ->
+            val (updated, res) = LimbPinEngine.pinLimbAcrossRange(
+                scene = doc,
+                nodeId = node.id,
+                chainRaw = chain.name,
+                pinWorld = pinWorld,
+                startFrame = startFrame,
+                endFrame = endFrame
+            )
+            if (res != null) {
+                summary = "Pinned ${chain.shortLabel} F${res.startFrame}..F${res.endFrame} (${res.keyframesWritten} keys)"
+            }
+            updated
+        }
+        notify(summary)
+    }
+
+    fun applyMotionInbetween(style: InbetweenStyle, spanFrames: Int = 30, arcHeight: Float = 0.15f) {
+        val node = selectedNode() ?: run {
+            notify("Select a character or object first")
+            return
+        }
+        if (isNodeLocked(node.id)) {
+            notify("Layer is locked on timeline")
+            return
+        }
+        val curFrame = _uiState.value.scene.timeline.currentFrame.toInt()
+        val nodeKeyFrames = _uiState.value.scene.timeline.keyframes
+            .filter { it.targetNodeId == node.id }
+            .map { it.frame }
+            .distinct()
+            .sorted()
+        val nextKey = nodeKeyFrames.firstOrNull { it > curFrame + 1 }
+        val startFrame = curFrame
+        val endFrame = (nextKey ?: (curFrame + spanFrames.coerceIn(6, 180))).coerceAtLeast(startFrame + 2)
+        var summary = "In-Between applied (${style.label})"
+        mutateScene { doc ->
+            val (updated, res) = MotionInbetweenEngine.generateInbetween(
+                scene = doc,
+                nodeId = node.id,
+                startFrame = startFrame,
+                endFrame = endFrame,
+                style = style,
+                arcHeight = arcHeight
+            )
+            if (res != null) {
+                summary = "In-Between ${res.style.label} F${res.startFrame}..F${res.endFrame} (${res.keyframesWritten} keys)"
+            }
+            updated
+        }
+        notify(summary)
+    }
+
+    fun verifySelectedRig() {
+        val node = selectedNode() ?: run {
+            notify("Select a rigged character first")
+            return
+        }
+        val report = AutoRigEngine.verifyRig(node)
+        notify(report.summary)
     }
 
     // --- Pro Pose Library (Save, Reuse, Blend, Mirror, Keyframe on Timeline) ---
@@ -3126,7 +3253,7 @@ class StudioAppViewModel(application: Application) : AndroidViewModel(applicatio
                     vaultAssets = vaultIndex
                 )
             }
-            val engineLabel = if (result.usedNativePocketPy) "PocketPy" else "Sandbox"
+            val engineLabel = if (result.usedNativePocketPy) "PocketPy 2.2.0 (MIT)" else "Sandbox"
             if (result.ok) {
                 val stats = "${result.appliedOps} / ${NativePythonBridge.MAX_SCRIPT_COMMANDS} ops • ${result.elapsedMs} ms • $engineLabel"
                 _uiState.update { state ->
@@ -3223,7 +3350,8 @@ class StudioAppViewModel(application: Application) : AndroidViewModel(applicatio
             }
             if (result.ok) {
                 val kb = (result.totalBytes / 1024L).coerceAtLeast(1L)
-                notify("Skill ZIP ready: ${result.zipFile?.name ?: mode.zipFileName} (${result.capturedViews.size} views • ${kb} KB)")
+                val viewSuffix = if (result.capturedViews.isNotEmpty()) "${result.capturedViews.size} views • " else "Clean Core • "
+                notify("Skill ZIP ready: ${result.zipFile?.name ?: mode.zipFileName} (${viewSuffix}${kb} KB)")
                 onReadyToShare(result)
             } else {
                 notify("Skill ZIP error: ${result.error ?: "unknown error"}")
@@ -4830,6 +4958,49 @@ class StudioAppViewModel(application: Application) : AndroidViewModel(applicatio
         mutateScene(recordUndo = false) { doc ->
             doc.copy(skyConfig = doc.skyConfig.copy(colorGrading = config.clamped()))
         }
+    }
+
+    fun updateProceduralHdri(config: ProceduralHdriConfig) {
+        val safe = config.clamped()
+        mutateScene(recordUndo = false) { doc ->
+            doc.copy(
+                skyConfig = doc.skyConfig.copy(
+                    sunElevationDeg = if (safe.enabled) safe.sunElevationDeg else doc.skyConfig.sunElevationDeg,
+                    exposure = if (safe.enabled) safe.exposure else doc.skyConfig.exposure,
+                    proceduralHdri = safe
+                )
+            )
+        }
+    }
+
+    fun applyStudioLookdevPreset(preset: ProceduralHdriPreset) {
+        mutateScene(recordUndo = true) { doc ->
+            ProceduralHdriEngine.applyStudioLookdev(doc, preset)
+        }
+        notify("Applied Studio Lookdev: ${preset.displayName} (${_uiState.value.scene.skyConfig.proceduralHdri.tonemap.displayName})")
+    }
+
+    fun autoFitSelectedNode(
+        category: AutoFitCategory = AutoFitCategory.AUTO,
+        avoidOverlap: Boolean = true
+    ) {
+        val sel = selectedNode() ?: run {
+            notify("Select a 3D object first to run Smart Auto-Fit")
+            return
+        }
+        var summary = ""
+        mutateScene(recordUndo = true) { doc ->
+            val res = AutoFitEngine.autoFitNode(
+                scene = doc,
+                nodeId = sel.id,
+                category = category,
+                targetSurface = "AUTO",
+                avoidOverlap = avoidOverlap
+            )
+            summary = res.summary
+            res.scene
+        }
+        if (summary.isNotBlank()) notify(summary)
     }
 
     // --- Helpers ---

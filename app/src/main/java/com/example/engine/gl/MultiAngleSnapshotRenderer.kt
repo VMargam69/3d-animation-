@@ -4,6 +4,7 @@ import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
+import android.graphics.Path
 import android.graphics.RectF
 import android.opengl.EGL14
 import android.opengl.EGLConfig
@@ -27,8 +28,8 @@ import java.io.ByteArrayOutputStream
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.util.Locale
-import kotlin.math.PI
 import kotlin.math.abs
+import kotlin.math.atan2
 import kotlin.math.cos
 import kotlin.math.max
 import kotlin.math.min
@@ -53,12 +54,42 @@ data class CapturedShotSummary(
     val usedHardwareGl: Boolean
 )
 
+enum class CalloutMarginSide {
+    LEFT,
+    RIGHT,
+    TOP_SKY
+}
+
+data class CalloutAnchorInput(
+    val id: String,
+    val label: String,
+    val anchorX: Float,
+    val anchorY: Float,
+    val textWidth: Float,
+    val isSelected: Boolean = false
+)
+
+data class CalloutPlacement(
+    val id: String,
+    val label: String,
+    val anchorX: Float,
+    val anchorY: Float,
+    val elbowX: Float,
+    val elbowY: Float,
+    val boxLeft: Float,
+    val boxTop: Float,
+    val boxRight: Float,
+    val boxBottom: Float,
+    val side: CalloutMarginSide,
+    val isSelected: Boolean = false
+)
+
 /**
  * Low-RAM (< 15 MB peak) sequential multi-angle 3D screenshot capture pipeline.
  *
  * Uses ONE reused 1280x720 offscreen OpenGL ES 3.0 Pbuffer + ONE reused Bitmap,
- * draws crisp annotated HUD overlays (angle badge, metric scale bar, 3D axis compass,
- * hero callout labels, and vertical height ruler for character turnarounds),
+ * draws crisp architectural callout leader lines routed to outer screen margins
+ * (zero overlap over 3D hero models, clamped >= 16px from frame edges),
  * compresses immediately to JPEG (quality = 82), streams into ZipOutputStream,
  * and recycles the temporary Bitmap in `finally`.
  */
@@ -69,10 +100,217 @@ object MultiAngleSnapshotRenderer {
     const val JPEG_QUALITY: Int = 82
     const val MAX_TOTAL_SHOTS: Int = 10
     const val MIN_HERO_HEIGHT_FRACTION: Float = 0.06f
+    const val EDGE_PADDING_PX: Float = 16f
+    const val CALLOUT_BOX_HEIGHT_PX: Float = 28f
+    const val CALLOUT_VERTICAL_GAP_PX: Float = 8f
+
+    /**
+     * Pure deterministic architectural callout layout solver (100% JVM-testable).
+     *
+     * Routes callout labels to Left / Right outer margins (or Top Sky margin when
+     * side columns are full / height ruler occupies right edge) with strict
+     * non-overlapping vertical collision avoidance and >= 16px screen edge clamping.
+     */
+    fun computeCalloutLayout(
+        anchors: List<CalloutAnchorInput>,
+        width: Float = CAPTURE_WIDTH.toFloat(),
+        height: Float = CAPTURE_HEIGHT.toFloat(),
+        hasHeightRuler: Boolean = false
+    ): List<CalloutPlacement> {
+        if (anchors.isEmpty()) return emptyList()
+
+        val pad = EDGE_PADDING_PX
+        val boxH = CALLOUT_BOX_HEIGHT_PX
+        val vGap = CALLOUT_VERTICAL_GAP_PX
+        val maxColBoxW = (width * 0.31f).coerceIn(180f, 390f)
+        val leftMinY = 76f
+        val leftMaxY = height - 84f
+        val rightMinY = 76f
+        val rightMaxY = height - 124f
+
+        val leftInputs = ArrayList<CalloutAnchorInput>()
+        val rightInputs = ArrayList<CalloutAnchorInput>()
+        val topSkyInputs = ArrayList<CalloutAnchorInput>()
+
+        val capped = anchors.take(8)
+        for (a in capped) {
+            when {
+                hasHeightRuler -> {
+                    if (leftInputs.size < 4) leftInputs.add(a) else topSkyInputs.add(a)
+                }
+                a.anchorX < width * 0.5f -> {
+                    if (leftInputs.size < 4) leftInputs.add(a)
+                    else if (rightInputs.size < 4) rightInputs.add(a)
+                    else topSkyInputs.add(a)
+                }
+                else -> {
+                    if (rightInputs.size < 4) rightInputs.add(a)
+                    else if (leftInputs.size < 4) leftInputs.add(a)
+                    else topSkyInputs.add(a)
+                }
+            }
+        }
+
+        val placements = ArrayList<CalloutPlacement>(capped.size)
+
+        // Layout Left margin column
+        placements.addAll(
+            layoutMarginColumn(
+                items = leftInputs,
+                side = CalloutMarginSide.LEFT,
+                canvasWidth = width,
+                minY = leftMinY,
+                maxY = leftMaxY,
+                maxBoxW = maxColBoxW,
+                boxH = boxH,
+                vGap = vGap,
+                pad = pad
+            )
+        )
+
+        // Layout Right margin column
+        placements.addAll(
+            layoutMarginColumn(
+                items = rightInputs,
+                side = CalloutMarginSide.RIGHT,
+                canvasWidth = width,
+                minY = rightMinY,
+                maxY = rightMaxY,
+                maxBoxW = maxColBoxW,
+                boxH = boxH,
+                vGap = vGap,
+                pad = pad
+            )
+        )
+
+        // Layout optional Top Sky margin (horizontal non-overlapping shelf)
+        if (topSkyInputs.isNotEmpty()) {
+            val skyTop = pad + 4f
+            val skyBot = skyTop + boxH
+            var cursorX = (width * 0.34f).coerceAtLeast(pad)
+            val rightLimit = (if (hasHeightRuler) width - 148f else width - pad)
+            for (item in topSkyInputs.sortedBy { it.anchorX }) {
+                val boxW = (item.textWidth + 18f).coerceIn(110f, 240f)
+                if (cursorX + boxW > rightLimit) break
+                val bLeft = cursorX.coerceIn(pad, width - pad - boxW)
+                val bRight = (bLeft + boxW).coerceAtMost(width - pad)
+                val midX = (bLeft + bRight) * 0.5f
+                placements.add(
+                    CalloutPlacement(
+                        id = item.id,
+                        label = item.label,
+                        anchorX = item.anchorX.coerceIn(pad, width - pad),
+                        anchorY = item.anchorY.coerceIn(pad, height - pad),
+                        elbowX = midX,
+                        elbowY = skyBot + 12f,
+                        boxLeft = bLeft,
+                        boxTop = skyTop,
+                        boxRight = bRight,
+                        boxBottom = skyBot,
+                        side = CalloutMarginSide.TOP_SKY,
+                        isSelected = item.isSelected
+                    )
+                )
+                cursorX = bRight + 10f
+            }
+        }
+
+        return placements
+    }
+
+    private fun layoutMarginColumn(
+        items: List<CalloutAnchorInput>,
+        side: CalloutMarginSide,
+        canvasWidth: Float,
+        minY: Float,
+        maxY: Float,
+        maxBoxW: Float,
+        boxH: Float,
+        vGap: Float,
+        pad: Float
+    ): List<CalloutPlacement> {
+        if (items.isEmpty()) return emptyList()
+        val sorted = items.sortedBy { it.anchorY }
+        val tops = FloatArray(sorted.size) { idx ->
+            (sorted[idx].anchorY - boxH * 0.5f).coerceIn(minY, (maxY - boxH).coerceAtLeast(minY))
+        }
+
+        // Forward pass: push overlapping boxes downward
+        for (i in 1 until tops.size) {
+            val minAllowed = tops[i - 1] + boxH + vGap
+            if (tops[i] < minAllowed) {
+                tops[i] = minAllowed
+            }
+        }
+
+        // Backward pass: clamp last box inside maxY and push upward without overlapping
+        val lastMaxTop = (maxY - boxH).coerceAtLeast(minY)
+        if (tops.last() > lastMaxTop) {
+            tops[tops.lastIndex] = lastMaxTop
+            for (i in tops.lastIndex - 1 downTo 0) {
+                val maxAllowed = tops[i + 1] - boxH - vGap
+                if (tops[i] > maxAllowed) {
+                    tops[i] = maxAllowed
+                }
+            }
+        }
+
+        // Final top clamp guard
+        if (tops.first() < minY) {
+            tops[0] = minY
+            for (i in 1 until tops.size) {
+                val minAllowed = tops[i - 1] + boxH + vGap
+                if (tops[i] < minAllowed) {
+                    tops[i] = minAllowed
+                }
+            }
+        }
+
+        val out = ArrayList<CalloutPlacement>(sorted.size)
+        for (i in sorted.indices) {
+            val item = sorted[i]
+            val bTop = tops[i]
+            val bBottom = bTop + boxH
+            if (bBottom > maxY + 1f) continue
+            val desiredW = (item.textWidth + 18f).coerceIn(112f, maxBoxW)
+            val bLeft: Float
+            val bRight: Float
+            val elbowX: Float
+            val boxCenterY = (bTop + bBottom) * 0.5f
+            if (side == CalloutMarginSide.LEFT) {
+                bLeft = pad
+                bRight = (pad + desiredW).coerceAtMost(canvasWidth - pad)
+                elbowX = (bRight + 22f).coerceAtMost(max(bRight + 10f, item.anchorX - 10f))
+            } else {
+                bRight = canvasWidth - pad
+                bLeft = (bRight - desiredW).coerceAtLeast(pad)
+                elbowX = (bLeft - 22f).coerceAtLeast(min(bLeft - 10f, item.anchorX + 10f))
+            }
+            out.add(
+                CalloutPlacement(
+                    id = item.id,
+                    label = item.label,
+                    anchorX = item.anchorX.coerceIn(pad, canvasWidth - pad),
+                    anchorY = item.anchorY.coerceIn(pad, maxY),
+                    elbowX = elbowX,
+                    elbowY = boxCenterY,
+                    boxLeft = bLeft,
+                    boxTop = bTop,
+                    boxRight = bRight,
+                    boxBottom = bBottom,
+                    side = side,
+                    isSelected = item.isSelected
+                )
+            )
+        }
+        return out
+    }
 
     /**
      * Deterministically plans 6 wide views + up to 4 smart extra close-ups (strictly <= 10 total).
-     * Pure Kotlin math — 100% testable on JVM without EGL.
+     * Wide views always frame the full scene including Ground, Road, Bank, River, and Terrain.
+     * Focus views prioritize Characters -> Selected Object -> Hero Vehicles/Buildings/Bridges,
+     * and frame any environment corridor (Road/River/Bank/Terrain) from an elevated 45° overview.
      */
     fun planShotList(
         scene: SceneDocument,
@@ -125,7 +363,7 @@ object MultiAngleSnapshotRenderer {
             )
         )
 
-        // Smart Extra Coverage Check: find characters / hero objects occluded or < 6% frame height
+        // Smart Extra Coverage Check: prioritize Characters -> Selected -> Hero Structures/Vehicles
         val heroCandidates = selectHeroFocusCandidates(scene, selectedNodeId)
         val extraShots = ArrayList<MultiAngleShotSpec>()
         val aspect = CAPTURE_WIDTH.toFloat() / CAPTURE_HEIGHT.toFloat()
@@ -134,58 +372,108 @@ object MultiAngleSnapshotRenderer {
             if (wideShots.size + extraShots.size >= MAX_TOTAL_SHOTS) break
             val needsCloseup = needsExtraFocusShot(hero, scene, wideShots, aspect)
             if (needsCloseup) {
-                val b = ProjectTelemetryBuilder.computeNodeWorldBounds(hero)
-                val h = (b.max.y - b.min.y).coerceAtLeast(0.5f)
-                val w = (b.max.x - b.min.x).coerceAtLeast(0.5f)
-                val d = (b.max.z - b.min.z).coerceAtLeast(0.5f)
-                val focusCenter = Vec3((b.min.x + b.max.x) * 0.5f, (b.min.y + b.max.y) * 0.5f, (b.min.z + b.max.z) * 0.5f)
-                val focusDist = (max(h, max(w, d)) * 1.65f).coerceIn(1.6f, 24.0f)
-                val safeSlug = hero.name.lowercase(Locale.US).replace(Regex("[^a-z0-9]+"), "_").trim('_').take(18).ifBlank { "hero" }
                 val idx = wideShots.size + extraShots.size + 1
-                extraShots.add(
-                    MultiAngleShotSpec(
-                        fileName = String.format(Locale.US, "%02d_focus_%s.jpg", idx, safeSlug),
-                        badgeLabel = "FOCUS: ${hero.name.take(20).uppercase(Locale.US)}",
-                        camera = ViewportCameraState(
-                            target = focusCenter,
-                            yawDeg = 28f,
-                            pitchDeg = 14f,
-                            distance = focusDist,
-                            preset = CameraPreset.FREE
-                        ),
-                        focusNodeId = hero.id
-                    )
-                )
+                extraShots.add(buildFocusShotSpec(hero, idx))
             }
         }
 
         return (wideShots + extraShots).take(MAX_TOTAL_SHOTS)
     }
 
+    internal fun buildFocusShotSpec(hero: SceneNode, index: Int): MultiAngleShotSpec {
+        val b = ProjectTelemetryBuilder.computeNodeWorldBounds(hero)
+        val h = (b.max.y - b.min.y).coerceAtLeast(0.5f)
+        val w = (b.max.x - b.min.x).coerceAtLeast(0.5f)
+        val d = (b.max.z - b.min.z).coerceAtLeast(0.5f)
+        val focusCenter = Vec3((b.min.x + b.max.x) * 0.5f, (b.min.y + b.max.y) * 0.5f, (b.min.z + b.max.z) * 0.5f)
+        val safeSlug = hero.name.lowercase(Locale.US).replace(Regex("[^a-z0-9]+"), "_").trim('_').take(18).ifBlank { "hero" }
+
+        val isCorridor = ProjectTelemetryBuilder.isCoreEnvironmentNode(hero)
+        val yaw: Float
+        val pitch: Float
+        val focusDist: Float
+        val badge: String
+        if (isCorridor) {
+            // Elevated 45-deg Corridor Overview so roads/rivers/banks/terrains never look like blank zoomed slabs
+            yaw = 35f
+            pitch = 45f
+            focusDist = (max(w, d) * 0.92f).coerceIn(6.0f, 75.0f)
+            badge = "CORRIDOR 45°: ${hero.name.take(18).uppercase(Locale.US)}"
+        } else {
+            yaw = 28f
+            pitch = 14f
+            focusDist = (max(h, max(w, d)) * 1.65f).coerceIn(1.6f, 24.0f)
+            badge = "FOCUS: ${hero.name.take(20).uppercase(Locale.US)}"
+        }
+
+        return MultiAngleShotSpec(
+            fileName = String.format(Locale.US, "%02d_focus_%s.jpg", index, safeSlug),
+            badgeLabel = badge,
+            camera = ViewportCameraState(
+                target = focusCenter,
+                yawDeg = yaw,
+                pitchDeg = pitch,
+                distance = focusDist,
+                preset = CameraPreset.FREE
+            ),
+            focusNodeId = hero.id
+        )
+    }
+
     private fun planCharacterTurnaroundShots(
         scene: SceneDocument,
         selectedNodeId: String?
     ): List<MultiAngleShotSpec> {
-        val targetNode = scene.nodes.firstOrNull { it.id == selectedNodeId && it.nodeType != NodeType.CAMERA && it.nodeType != NodeType.LIGHT }
-            ?: scene.nodes.firstOrNull { it.skeleton != null && it.skeleton.bones.isNotEmpty() }
-            ?: scene.nodes.firstOrNull { it.nodeType != NodeType.CAMERA && it.nodeType != NodeType.LIGHT }
+        val selectedSpatial = scene.nodes.firstOrNull {
+            it.id == selectedNodeId && it.visible && it.nodeType != NodeType.CAMERA && it.nodeType != NodeType.LIGHT
+        }
+        val riggedChar = selectedSpatial?.takeIf { it.skeleton != null && it.skeleton.bones.isNotEmpty() }
+            ?: scene.nodes.firstOrNull {
+                it.visible && it.nodeType != NodeType.CAMERA && it.nodeType != NodeType.LIGHT &&
+                    it.skeleton != null && it.skeleton.bones.isNotEmpty()
+            }
+        val heroAssemblyFallback = selectedSpatial
+            ?: scene.nodes
+                .filter {
+                    it.visible && it.nodeType != NodeType.CAMERA && it.nodeType != NodeType.LIGHT &&
+                        !ProjectTelemetryBuilder.isCoreEnvironmentNode(it)
+                }
+                .maxByOrNull { ProjectTelemetryBuilder.computeNodeHeightMeters(it) }
+            ?: scene.nodes.firstOrNull { it.visible && it.nodeType != NodeType.CAMERA && it.nodeType != NodeType.LIGHT }
+
+        val targetNode = riggedChar ?: heroAssemblyFallback
+        val hasRiggedFace = riggedChar != null
 
         val center: Vec3
         val heightM: Float
         val dist: Float
-        val faceCenter: Vec3
+        val closeupTarget: Vec3
+        val closeupDist: Float
+        val closeupBadge: String
+
         if (targetNode != null) {
             val b = ProjectTelemetryBuilder.computeNodeWorldBounds(targetNode)
             heightM = (b.max.y - b.min.y).coerceIn(0.4f, 12.0f)
             val span = max(heightM, max(b.max.x - b.min.x, b.max.z - b.min.z))
             center = Vec3((b.min.x + b.max.x) * 0.5f, (b.min.y + b.max.y) * 0.5f, (b.min.z + b.max.z) * 0.5f)
             dist = (span * 1.55f).coerceIn(1.8f, 18.0f)
-            faceCenter = Vec3(center.x, b.min.y + heightM * 0.84f, center.z)
+            if (hasRiggedFace) {
+                closeupTarget = Vec3(center.x, b.min.y + heightM * 0.84f, center.z)
+                closeupDist = (heightM * 0.58f).coerceIn(0.65f, 4.0f)
+                closeupBadge = "FACE / HEAD CLOSE-UP"
+            } else {
+                // Non-rigged selected or hero assembly fallback: frame the hero cleanly instead of empty sky
+                closeupTarget = center
+                closeupDist = (span * 1.05f).coerceIn(1.2f, 14.0f)
+                closeupBadge = "HERO DETAIL: ${targetNode.name.take(16).uppercase(Locale.US)}"
+            }
         } else {
             heightM = 1.75f
             center = Vec3(0f, 0.88f, 0f)
             dist = 2.9f
-            faceCenter = Vec3(0f, 1.52f, 0f)
+            closeupTarget = Vec3(0f, 1.52f, 0f)
+            closeupDist = 1.02f
+            closeupBadge = "FACE / HEAD CLOSE-UP"
         }
 
         return listOf(
@@ -223,8 +511,8 @@ object MultiAngleSnapshotRenderer {
             ),
             MultiAngleShotSpec(
                 fileName = "05_face_closeup.jpg",
-                badgeLabel = "FACE / HEAD CLOSE-UP",
-                camera = ViewportCameraState(target = faceCenter, yawDeg = 14f, pitchDeg = 6f, distance = (heightM * 0.58f).coerceIn(0.65f, 4.0f), preset = CameraPreset.FREE),
+                badgeLabel = closeupBadge,
+                camera = ViewportCameraState(target = closeupTarget, yawDeg = 18f, pitchDeg = 10f, distance = closeupDist, preset = CameraPreset.FREE),
                 focusNodeId = targetNode?.id,
                 showHeightRuler = false,
                 heightRulerMeters = heightM
@@ -239,6 +527,24 @@ object MultiAngleSnapshotRenderer {
         )
     }
 
+    private fun heroPriorityTier(node: SceneNode, selectedNodeId: String?): Int {
+        val isRigged = node.skeleton != null && node.skeleton.bones.isNotEmpty()
+        val isSelected = node.id == selectedNodeId
+        val isEnv = ProjectTelemetryBuilder.isCoreEnvironmentNode(node)
+        val lower = node.name.lowercase(Locale.US)
+        val isHeroStructure = listOf("suv", "car", "jeep", "truck", "bus", "auto", "tractor", "bridge", "house", "temple", "mandir", "gas", "station", "boat", "throne", "hero", "bot", "mech")
+            .any { lower.contains(it) }
+        return when {
+            isRigged && isSelected -> 0
+            isRigged -> 1
+            isSelected && !isEnv -> 2
+            isHeroStructure && !isEnv -> 3
+            !isEnv -> 4
+            isSelected -> 5
+            else -> 6
+        }
+    }
+
     internal fun selectHeroFocusCandidates(scene: SceneDocument, selectedNodeId: String?): List<SceneNode> {
         val (individual, _) = ProjectTelemetryBuilder.partitionWithSmartFolding(scene.nodes, selectedNodeId)
         val riggedChars = scene.nodes.filter {
@@ -247,15 +553,25 @@ object MultiAngleSnapshotRenderer {
         }
         val combined = LinkedHashMap<String, SceneNode>()
         riggedChars.forEach { combined[it.id] = it }
+
+        // Prioritize non-environment hero nodes first
         individual
-            .filter { it.visible && it.nodeType != NodeType.CAMERA && it.nodeType != NodeType.LIGHT && !it.isWaterSurface && it.landscapeConfig == null }
+            .filter {
+                it.visible && it.nodeType != NodeType.CAMERA && it.nodeType != NodeType.LIGHT &&
+                    !ProjectTelemetryBuilder.isCoreEnvironmentNode(it)
+            }
             .forEach { combined.putIfAbsent(it.id, it) }
+
+        // Include selected environment corridor only if user explicitly selected it
+        scene.nodes.firstOrNull {
+            it.id == selectedNodeId && it.visible && it.nodeType != NodeType.CAMERA && it.nodeType != NodeType.LIGHT
+        }?.let { combined.putIfAbsent(it.id, it) }
 
         return combined.values
             .sortedWith(
-                compareByDescending<SceneNode> { it.id == selectedNodeId }
-                    .thenByDescending { it.skeleton != null && it.skeleton.bones.isNotEmpty() }
+                compareBy<SceneNode> { heroPriorityTier(it, selectedNodeId) }
                     .thenByDescending { it.facialExpression != null || it.locomotionConfig != null }
+                    .thenByDescending { ProjectTelemetryBuilder.computeNodeHeightMeters(it) }
             )
             .take(8)
     }
@@ -289,12 +605,12 @@ object MultiAngleSnapshotRenderer {
 
             val toHero = heroCenter - eye
             val depthAlongFwd = toHero.dot(fwd)
-            if (depthAlongFwd <= 0.1f) continue // Behind camera
+            if (depthAlongFwd <= 0.1f) continue
 
             val horizOffset = abs(toHero.dot(right))
             val vertOffset = abs(toHero.dot(up))
             if (horizOffset > depthAlongFwd * tanHalfFovX * 0.98f || vertOffset > depthAlongFwd * tanHalfFovY * 0.98f) {
-                continue // Outside this wide shot's frustum
+                continue
             }
 
             val visibleWorldHeight = 2f * depthAlongFwd * tanHalfFovY
@@ -356,7 +672,8 @@ object MultiAngleSnapshotRenderer {
 
     /**
      * Sequentially captures every planned shot using ONE reused 1280x720 EGL Pbuffer + Bitmap,
-     * applies crisp HUD annotations, encodes JPEG (q=82), streams via [onShotEncoded], and recycles cleanly.
+     * applies crisp architectural leader-line HUD annotations, encodes JPEG (q=82), streams
+     * via [onShotEncoded], and recycles cleanly.
      */
     fun captureSequentialShots(
         scene: SceneDocument,
@@ -385,7 +702,6 @@ object MultiAngleSnapshotRenderer {
         var flippedPixels: IntArray? = null
 
         try {
-            // Try initializing ONE reused 1280x720 OpenGL ES 3.0 offscreen Pbuffer
             try {
                 val noDisplay: EGLDisplay? = EGL14.EGL_NO_DISPLAY
                 val noContext: EGLContext? = EGL14.EGL_NO_CONTEXT
@@ -461,7 +777,7 @@ object MultiAngleSnapshotRenderer {
                     renderSoftwareWireframeFallback(bitmap, scene, shot)
                 }
 
-                // Draw crisp annotated HUD overlay directly on reused bitmap before JPEG encode
+                // Draw crisp architectural callout HUD overlay directly on reused bitmap
                 drawAnnotatedHudOverlay(bitmap, scene, shot, selectedNodeId)
 
                 jpgStream.reset()
@@ -513,9 +829,6 @@ object MultiAngleSnapshotRenderer {
         } else null
     }
 
-    /**
-     * Clean software projection fallback for headless JVM/Robolectric tests where EGL is absent.
-     */
     private fun renderSoftwareWireframeFallback(
         bitmap: Bitmap,
         scene: SceneDocument,
@@ -558,29 +871,34 @@ object MultiAngleSnapshotRenderer {
         val w = bitmap.width.toFloat()
         val h = bitmap.height.toFloat()
 
-        val pillBg = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xCC0F141D.toInt() }
+        val pillBg = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xD90F141D.toInt() }
         val pillBorder = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = 0xAA38BDF8.toInt()
+            color = 0xBB38BDF8.toInt()
             style = Paint.Style.STROKE
-            strokeWidth = 2f
+            strokeWidth = 1.8f
+        }
+        val selectedBorder = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = 0xFFF59E0B.toInt()
+            style = Paint.Style.STROKE
+            strokeWidth = 2.2f
         }
         val titlePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = Color.WHITE
-            textSize = 24f
+            textSize = 23f
             isFakeBoldText = true
         }
         val subPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = 0xFFE2E8F0.toInt()
-            textSize = 18f
+            textSize = 17f
         }
 
         // 1. Top-left Angle Badge
         val badgeText = shot.badgeLabel
         val badgeW = titlePaint.measureText(badgeText) + 32f
-        val badgeRect = RectF(20f, 18f, 20f + badgeW, 62f)
+        val badgeRect = RectF(EDGE_PADDING_PX, EDGE_PADDING_PX, EDGE_PADDING_PX + badgeW, EDGE_PADDING_PX + 44f)
         canvas.drawRoundRect(badgeRect, 10f, 10f, pillBg)
         canvas.drawRoundRect(badgeRect, 10f, 10f, pillBorder)
-        canvas.drawText(badgeText, 36f, 48f, titlePaint)
+        canvas.drawText(badgeText, badgeRect.left + 16f, badgeRect.top + 30f, titlePaint)
 
         // 2. Bottom-left Metric Scale Bar (adaptive 1m..20m)
         val scaleMeters = when {
@@ -591,17 +909,17 @@ object MultiAngleSnapshotRenderer {
             else -> 20
         }
         val barWidthPx = 150f
-        val barRect = RectF(20f, h - 68f, 20f + barWidthPx + 36f, h - 20f)
+        val barRect = RectF(EDGE_PADDING_PX, h - 68f, EDGE_PADDING_PX + barWidthPx + 36f, h - EDGE_PADDING_PX)
         canvas.drawRoundRect(barRect, 8f, 8f, pillBg)
         val barLine = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.WHITE; strokeWidth = 4f }
-        canvas.drawLine(36f, h - 34f, 36f + barWidthPx, h - 34f, barLine)
-        canvas.drawLine(36f, h - 42f, 36f, h - 28f, barLine)
-        canvas.drawLine(36f + barWidthPx, h - 42f, 36f + barWidthPx, h - 28f, barLine)
-        canvas.drawText("${scaleMeters}m SCALE", 36f, h - 46f, subPaint)
+        canvas.drawLine(32f, h - 32f, 32f + barWidthPx, h - 32f, barLine)
+        canvas.drawLine(32f, h - 40f, 32f, h - 26f, barLine)
+        canvas.drawLine(32f + barWidthPx, h - 40f, 32f + barWidthPx, h - 26f, barLine)
+        canvas.drawText("${scaleMeters}m SCALE", 32f, h - 44f, subPaint)
 
         // 3. Bottom-right 3D Axis Compass (X=Red, Y=Green, Z=Blue)
-        val cx = w - 68f
-        val cy = h - 68f
+        val cx = w - 66f
+        val cy = h - 66f
         canvas.drawCircle(cx, cy, 44f, pillBg)
         canvas.drawCircle(cx, cy, 44f, pillBorder)
         val yawRad = Math.toRadians(shot.camera.yawDeg.toDouble()).toFloat()
@@ -614,7 +932,7 @@ object MultiAngleSnapshotRenderer {
         if (shot.showHeightRuler) {
             val rx = w - 120f
             val topY = h * 0.14f
-            val botY = h * 0.84f
+            val botY = h * 0.80f
             val rulerPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xFF38BDF8.toInt(); strokeWidth = 3f }
             canvas.drawLine(rx, topY, rx, botY, rulerPaint)
             val steps = 4
@@ -627,33 +945,140 @@ object MultiAngleSnapshotRenderer {
             }
         }
 
-        // 5. Concise Hero Callout Tags (max 6 tags, de-overlapped)
+        // 5. Architectural Callout Leader Lines + Outer Margin Text Boxes (Zero Overlap over 3D Models)
         val viewProj = computeShotViewProj(shot.camera, w / h)
         val heroes = selectHeroFocusCandidates(scene, selectedNodeId).take(6)
-        val usedRects = ArrayList<RectF>()
-        val tagPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.WHITE; textSize = 15f }
+        val tagPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.WHITE
+            textSize = 14.5f
+        }
+        val anchorInputs = ArrayList<CalloutAnchorInput>(heroes.size)
         for (node in heroes) {
             val b = ProjectTelemetryBuilder.computeNodeWorldBounds(node)
-            val topCenter = Vec3((b.min.x + b.max.x) * 0.5f, b.max.y, (b.min.z + b.max.z) * 0.5f)
-            val projected = projectPoint(topCenter, viewProj, w, h) ?: continue
+            val anchor3d = Vec3(
+                (b.min.x + b.max.x) * 0.5f,
+                b.min.y + (b.max.y - b.min.y) * 0.72f,
+                (b.min.z + b.max.z) * 0.5f
+            )
+            val projected = projectPoint(anchor3d, viewProj, w, h) ?: continue
             val p = node.transform.position
             val s = node.transform.scale.y
             val nh = (b.max.y - b.min.y).coerceAtLeast(0f)
-            val label = "${node.name.take(14)} • (${ProjectTelemetryBuilder.fmt(p.x)},${ProjectTelemetryBuilder.fmt(p.y)},${ProjectTelemetryBuilder.fmt(p.z)}) • S:${ProjectTelemetryBuilder.fmt(s)} • H:${ProjectTelemetryBuilder.fmt(nh)}m"
-            val tw = tagPaint.measureText(label) + 18f
-            val tx = (projected.first - tw * 0.5f).coerceIn(16f, w - tw - 16f)
-            var ty = (projected.second - 34f).coerceIn(74f, h - 98f)
-            val rect = RectF(tx, ty, tx + tw, ty + 26f)
-            if (usedRects.any { RectF.intersects(it, rect) }) {
-                ty = (ty - 30f).coerceAtLeast(74f)
-                rect.set(tx, ty, tx + tw, ty + 26f)
-            }
-            if (usedRects.none { RectF.intersects(it, rect) }) {
-                usedRects.add(rect)
-                canvas.drawRoundRect(rect, 6f, 6f, pillBg)
-                canvas.drawText(label, tx + 9f, ty + 18f, tagPaint)
-            }
+            val prefix = if (node.id == selectedNodeId) "★ " else ""
+            val label = "$prefix${node.name.take(14)} • (${ProjectTelemetryBuilder.fmt(p.x)},${ProjectTelemetryBuilder.fmt(p.y)},${ProjectTelemetryBuilder.fmt(p.z)}) • S:${ProjectTelemetryBuilder.fmt(s)} • H:${ProjectTelemetryBuilder.fmt(nh)}m"
+            anchorInputs.add(
+                CalloutAnchorInput(
+                    id = node.id,
+                    label = label,
+                    anchorX = projected.first,
+                    anchorY = projected.second,
+                    textWidth = tagPaint.measureText(label),
+                    isSelected = node.id == selectedNodeId
+                )
+            )
         }
+
+        val placements = computeCalloutLayout(
+            anchors = anchorInputs,
+            width = w,
+            height = h,
+            hasHeightRuler = shot.showHeightRuler
+        )
+
+        val shadowLinePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = 0xAA020617.toInt()
+            strokeWidth = 4.2f
+            style = Paint.Style.STROKE
+        }
+        val leaderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            strokeWidth = 2.0f
+            style = Paint.Style.STROKE
+        }
+        val dotFillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
+        val dotRingPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.WHITE
+            strokeWidth = 2.0f
+            style = Paint.Style.STROKE
+        }
+
+        for (c in placements) {
+            val accentColor = if (c.isSelected) 0xFFF59E0B.toInt() else 0xFF38BDF8.toInt()
+            leaderPaint.color = accentColor
+            dotFillPaint.color = accentColor
+
+            val boxEdgeX = when (c.side) {
+                CalloutMarginSide.LEFT -> c.boxRight
+                CalloutMarginSide.RIGHT -> c.boxLeft
+                CalloutMarginSide.TOP_SKY -> (c.boxLeft + c.boxRight) * 0.5f
+            }
+            val boxEdgeY = when (c.side) {
+                CalloutMarginSide.TOP_SKY -> c.boxBottom
+                else -> (c.boxTop + c.boxBottom) * 0.5f
+            }
+
+            // 2-segment bent Leader Line (dark contrast underlay + crisp accent stroke)
+            val path = Path().apply {
+                moveTo(c.anchorX, c.anchorY)
+                lineTo(c.elbowX, c.elbowY)
+                lineTo(boxEdgeX, boxEdgeY)
+            }
+            canvas.drawPath(path, shadowLinePaint)
+            canvas.drawPath(path, leaderPaint)
+
+            // Crisp Target Dot + Directional Arrowhead at object anchor
+            drawAnchorArrowhead(canvas, c.anchorX, c.anchorY, c.elbowX, c.elbowY, dotFillPaint)
+            canvas.drawCircle(c.anchorX, c.anchorY, 4.5f, dotFillPaint)
+            canvas.drawCircle(c.anchorX, c.anchorY, 6.0f, dotRingPaint)
+
+            // Dark-glass Outer Margin Text Box
+            val rect = RectF(c.boxLeft, c.boxTop, c.boxRight, c.boxBottom)
+            canvas.drawRoundRect(rect, 7f, 7f, pillBg)
+            canvas.drawRoundRect(rect, 7f, 7f, if (c.isSelected) selectedBorder else pillBorder)
+
+            val availW = (rect.width() - 16f).coerceAtLeast(40f)
+            val drawnText = ellipsizeForWidth(c.label, tagPaint, availW)
+            canvas.drawText(drawnText, rect.left + 8f, rect.top + 19f, tagPaint)
+        }
+    }
+
+    private fun drawAnchorArrowhead(
+        canvas: Canvas,
+        anchorX: Float,
+        anchorY: Float,
+        fromX: Float,
+        fromY: Float,
+        fillPaint: Paint
+    ) {
+        val dx = anchorX - fromX
+        val dy = anchorY - fromY
+        val dist = sqrt(dx * dx + dy * dy)
+        if (dist < 14f) return
+        val angle = atan2(dy.toDouble(), dx.toDouble())
+        val tipBack = 7.5f
+        val arrowLen = 9.5f
+        val spread = 0.42
+        val tipX = anchorX - (cos(angle) * tipBack).toFloat()
+        val tipY = anchorY - (sin(angle) * tipBack).toFloat()
+        val leftX = tipX - (cos(angle - spread) * arrowLen).toFloat()
+        val leftY = tipY - (sin(angle - spread) * arrowLen).toFloat()
+        val rightX = tipX - (cos(angle + spread) * arrowLen).toFloat()
+        val rightY = tipY - (sin(angle + spread) * arrowLen).toFloat()
+        val arrow = Path().apply {
+            moveTo(tipX, tipY)
+            lineTo(leftX, leftY)
+            lineTo(rightX, rightY)
+            close()
+        }
+        canvas.drawPath(arrow, fillPaint)
+    }
+
+    private fun ellipsizeForWidth(text: String, paint: Paint, maxWidth: Float): String {
+        if (paint.measureText(text) <= maxWidth) return text
+        var end = text.length
+        while (end > 4 && paint.measureText(text.substring(0, end) + "…") > maxWidth) {
+            end--
+        }
+        return text.substring(0, end) + "…"
     }
 
     private fun drawAxisRay(
