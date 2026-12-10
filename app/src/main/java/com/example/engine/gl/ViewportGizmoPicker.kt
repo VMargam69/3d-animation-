@@ -11,6 +11,7 @@ import com.example.engine.model.Environment3DFactory
 import com.example.engine.model.IkLimb
 import com.example.engine.model.MaterialData
 import com.example.engine.model.Math3D
+import com.example.engine.model.NativeTurboBatchBridge
 import com.example.engine.model.NodeType
 import com.example.engine.model.SceneDocument
 import com.example.engine.model.TransformAxis
@@ -138,6 +139,8 @@ class SceneViewportPicker {
         private set
     @Volatile
     var lastCameraPos: Vec3 = Vec3(0f, 2f, 6f)
+
+    private val bvhHitScratch = FloatArray(5)
 
     /**
      * Atomically swaps pre-allocated double-buffered camera snapshots from the GL thread
@@ -713,43 +716,20 @@ class SceneViewportPicker {
             return null
         }
 
-        val verts = mesh.vertices
-        val indices = mesh.indices
-        val triCount = indices.size / 3
-        var bestT = Float.POSITIVE_INFINITY
-        val eps = 1e-6f
-
-        for (tIdx in 0 until triCount) {
-            val i0 = indices[tIdx * 3]
-            val i1 = indices[tIdx * 3 + 1]
-            val i2 = indices[tIdx * 3 + 2]
-            if (i0 < 0 || i1 < 0 || i2 < 0 || i0 >= mesh.vertexCount || i1 >= mesh.vertexCount || i2 >= mesh.vertexCount) continue
-            val v0 = Vec3(verts[i0 * 3], verts[i0 * 3 + 1], verts[i0 * 3 + 2])
-            val v1 = Vec3(verts[i1 * 3], verts[i1 * 3 + 1], verts[i1 * 3 + 2])
-            val v2 = Vec3(verts[i2 * 3], verts[i2 * 3 + 1], verts[i2 * 3 + 2])
-
-            val e1 = v1 - v0
-            val e2 = v2 - v0
-            val pVec = localDir.cross(e2)
-            val det = e1.dot(pVec)
-            if (abs(det) < eps) continue
-            val invDet = 1f / det
-            val tVec = localOrigin - v0
-            val u = tVec.dot(pVec) * invDet
-            if (u < 0f || u > 1f) continue
-            val qVec = tVec.cross(e1)
-            val v = localDir.dot(qVec) * invDet
-            if (v < 0f || u + v > 1f) continue
-            val tHit = e2.dot(qVec) * invDet
-            if (tHit > 1e-4f && tHit < bestT) {
-                bestT = tHit
+        val hitT = synchronized(bvhHitScratch) {
+            if (NativeTurboBatchBridge.raycastMeshBvh(
+                    mesh = mesh,
+                    ox = localOrigin.x, oy = localOrigin.y, oz = localOrigin.z,
+                    dx = localDir.x, dy = localDir.y, dz = localDir.z,
+                    outHit5 = bvhHitScratch
+                )
+            ) {
+                bvhHitScratch[0]
+            } else {
+                Float.NaN
             }
         }
-
-        if (bestT.isFinite()) {
-            return localOrigin + localDir * bestT
-        }
-        return null
+        return if (hitT.isFinite()) localOrigin + localDir * hitT else null
     }
 
     data class MeshSurfaceHit(
@@ -789,48 +769,31 @@ class SceneViewportPicker {
             return null
         }
 
-        val verts = mesh.vertices
         val indices = mesh.indices
         val uvs = mesh.uvs
         val hasUvs = uvs.size >= mesh.vertexCount * 2
-        val triCount = indices.size / 3
-        var bestT = Float.POSITIVE_INFINITY
+        var bestT = Float.NaN
         var bestTri = -1
         var bestBu = 0f
         var bestBv = 0f
-        val eps = 1e-6f
 
-        for (tIdx in 0 until triCount) {
-            val i0 = indices[tIdx * 3]
-            val i1 = indices[tIdx * 3 + 1]
-            val i2 = indices[tIdx * 3 + 2]
-            if (i0 < 0 || i1 < 0 || i2 < 0 || i0 >= mesh.vertexCount || i1 >= mesh.vertexCount || i2 >= mesh.vertexCount) continue
-            val v0 = Vec3(verts[i0 * 3], verts[i0 * 3 + 1], verts[i0 * 3 + 2])
-            val v1 = Vec3(verts[i1 * 3], verts[i1 * 3 + 1], verts[i1 * 3 + 2])
-            val v2 = Vec3(verts[i2 * 3], verts[i2 * 3 + 1], verts[i2 * 3 + 2])
-
-            val e1 = v1 - v0
-            val e2 = v2 - v0
-            val pVec = localDir.cross(e2)
-            val det = e1.dot(pVec)
-            if (abs(det) < eps) continue
-            val invDet = 1f / det
-            val tVec = localOrigin - v0
-            val bu = tVec.dot(pVec) * invDet
-            if (bu < 0f || bu > 1f) continue
-            val qVec = tVec.cross(e1)
-            val bv = localDir.dot(qVec) * invDet
-            if (bv < 0f || bu + bv > 1f) continue
-            val tHit = e2.dot(qVec) * invDet
-            if (tHit > 1e-4f && tHit < bestT) {
-                bestT = tHit
-                bestTri = tIdx
-                bestBu = bu
-                bestBv = bv
+        val hit = synchronized(bvhHitScratch) {
+            val ok = NativeTurboBatchBridge.raycastMeshBvh(
+                mesh = mesh,
+                ox = localOrigin.x, oy = localOrigin.y, oz = localOrigin.z,
+                dx = localDir.x, dy = localDir.y, dz = localDir.z,
+                outHit5 = bvhHitScratch
+            )
+            if (ok) {
+                bestT = bvhHitScratch[0]
+                bestTri = bvhHitScratch[1].toInt()
+                bestBu = bvhHitScratch[2]
+                bestBv = bvhHitScratch[3]
             }
+            ok
         }
 
-        if (!bestT.isFinite() || bestTri < 0) return null
+        if (!hit || !bestT.isFinite() || bestTri < 0) return null
         val hitPos = localOrigin + localDir * bestT
         var outU = 0.5f
         var outV = 0.5f

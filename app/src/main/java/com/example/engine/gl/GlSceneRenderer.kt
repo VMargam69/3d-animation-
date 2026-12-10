@@ -25,6 +25,7 @@ import com.example.engine.model.Math3D
 import com.example.engine.model.MediaPlaneData
 import com.example.engine.model.MeshData
 import com.example.engine.model.NativeMathBridge
+import com.example.engine.model.NativeTurboBatchBridge
 import com.example.engine.model.NodeType
 import com.example.engine.model.PrimitiveMeshFactory
 import com.example.engine.model.ProceduralLandscapeEngine
@@ -221,6 +222,13 @@ class GlSceneRenderer : GLSurfaceView.Renderer {
          */
         fun shouldDrawProportionalFalloffCircle(cfg: RenderConfig, forExport: Boolean): Boolean =
             !forExport && cfg.editorMode == EditorMode.EDIT && cfg.proportionalEdit.enabled
+
+        /**
+         * Returns true ONLY when the glowing Orange Selection Outline should be drawn
+         * (strictly false during MP4/PNG/Green Screen export `forExport == true`).
+         */
+        fun shouldDrawSelectionOutline(cfg: RenderConfig, forExport: Boolean): Boolean =
+            !forExport && cfg.shadingMode != ShadingMode.WIREFRAME && cfg.selectedNodeId != null
 
         /**
          * Computes the internal supersampled offscreen render resolution (up to 4K 3840x2160 / 4096px)
@@ -715,6 +723,9 @@ class GlSceneRenderer : GLSurfaceView.Renderer {
     private var cachedEvalSnapshot: CachedEvalSnapshot? = null
 
     private val frameSkinPaletteCache = HashMap<String, FloatArray>(16)
+    private val skinScratchBuffer = NativeTurboBatchBridge.SkeletonScratchBuffer()
+    private val skinPalettePool = ArrayList<FloatArray>(8)
+    private var skinPalettePoolCursor = 0
     private var lastEmittedGizmoLabels: GizmoScreenLabels? = null
 
     @Volatile
@@ -1031,7 +1042,7 @@ class GlSceneRenderer : GLSurfaceView.Renderer {
         bonePaletteUbo = dynBuf[2]
         instanceMatrixVboCapacityBytes = 0
 
-        // Bind 64-bone std140 UBO block ("BonePalette") to binding point 0 across all skinned shaders
+        // Bind 128-bone std140 UBO block ("BonePalette") to binding point 0 across all skinned shaders
         if (bonePaletteUbo != 0) {
             GLES30.glBindBuffer(GLES30.GL_UNIFORM_BUFFER, bonePaletteUbo)
             GLES30.glBufferData(
@@ -1336,6 +1347,7 @@ class GlSceneRenderer : GLSurfaceView.Renderer {
         localSphereCache.clear()
         cachedEvalSnapshot = null
         frameSkinPaletteCache.clear()
+        skinPalettePoolCursor = 0
         lastEmittedGizmoLabels = null
         skyProgram = 0
         infiniteGridProgram = 0
@@ -1379,6 +1391,7 @@ class GlSceneRenderer : GLSurfaceView.Renderer {
         meshSignatureCache.clear()
         cachedEvalSnapshot = null
         frameSkinPaletteCache.clear()
+        skinPalettePoolCursor = 0
         lastEmittedGizmoLabels = null
         skyProgram = 0
         infiniteGridProgram = 0
@@ -1482,6 +1495,7 @@ class GlSceneRenderer : GLSurfaceView.Renderer {
         if (!initialized) initGl()
         frameCounter++
         frameSkinPaletteCache.clear()
+        skinPalettePoolCursor = 0
 
         val safeW = width.coerceAtLeast(1)
         val safeH = height.coerceAtLeast(1)
@@ -2013,7 +2027,7 @@ class GlSceneRenderer : GLSurfaceView.Renderer {
         }
 
         for (entry in singleOpaqueEntries) {
-            val isSelected = !forExport && entry.node.id == cfg.selectedNodeId
+            val isSelected = !forExport && !effectiveSky.greenScreenEnabled && entry.node.id == cfg.selectedNodeId
             val selLevel = if (!isSelected) 0 else if (cfg.editorMode == EditorMode.EDIT) 2 else 1
             val drawWorld = resolveBillboardWorldMatrix(entry.node, entry.state.worldMatrix, camPos)
             if (shadingInt != 2) {
@@ -2063,11 +2077,12 @@ class GlSceneRenderer : GLSurfaceView.Renderer {
             }
         }
 
-        // 3a-outline. Crisp Glowing Orange Silhouette Outline for Selected Opaque Object
-        // Drawn BEFORE the 3D floor grid so any part submerged below Y=0 is cleanly veiled under the floor!
-        if (!forExport && shadingInt != 2 && cfg.selectedNodeId != null && outlineProgram != 0) {
+        // 3a-outline. Crisp Silhouette Outline for Low/Mid-Poly Selected Objects;
+        // High-poly meshes (> 24K tris) use the sleek 1-Pass Fresnel Silhouette Rim Glow in MESH_FRAGMENT_SHADER
+        // to stay 60 FPS with zero extruded edge/dot artifacts. Strictly skipped in export & Green Screen!
+        if (shouldDrawSelectionOutline(cfg, forExport) && !effectiveSky.greenScreenEnabled && outlineProgram != 0) {
             val selectedOpaque = opaqueDraws.firstOrNull { it.node.id == cfg.selectedNodeId }
-            if (selectedOpaque != null) {
+            if (selectedOpaque != null && selectedOpaque.mesh.triangleCount <= 24_000) {
                 val drawWorld = resolveBillboardWorldMatrix(selectedOpaque.node, selectedOpaque.state.worldMatrix, camPos)
                 drawSelectionOutlinePass(
                     cacheKey = selectedOpaque.node.sharedMeshId ?: selectedOpaque.node.id,
@@ -2084,7 +2099,7 @@ class GlSceneRenderer : GLSurfaceView.Renderer {
         }
 
         // 3a-bis. Grounded Outdoor Procedural Earth/Grass Floor OR Infinite 3D Studio Grid + 3x3 PCF Shadows
-        // Strictly skipped in #00FF00 Green Screen mode so CapCut/KineMaster chroma keying stays 100% pure green.
+        // Strictly skipped in #00FF00 Green Screen mode so external video chroma keying stays 100% pure green.
         val groundMode = when (effectiveSky.preset) {
             SkyEnvironmentPreset.STUDIO_DARK_GRID -> 0
             SkyEnvironmentPreset.VILLAGE_SUNSET -> 1
@@ -2244,10 +2259,10 @@ class GlSceneRenderer : GLSurfaceView.Renderer {
             GLES30.glUseProgram(meshProgram)
         }
 
-        // 3c. Crisp Glowing Orange Silhouette Outline for Selected Transparent Object
-        if (!forExport && shadingInt != 2 && cfg.selectedNodeId != null && outlineProgram != 0) {
+        // 3c. Crisp Silhouette Outline for Low/Mid-Poly Selected Transparent Object
+        if (shouldDrawSelectionOutline(cfg, forExport) && !effectiveSky.greenScreenEnabled && outlineProgram != 0) {
             val selectedTransparent = transparentDraws.firstOrNull { it.node.id == cfg.selectedNodeId }
-            if (selectedTransparent != null) {
+            if (selectedTransparent != null && selectedTransparent.mesh.triangleCount <= 24_000) {
                 val drawWorld = resolveBillboardWorldMatrix(selectedTransparent.node, selectedTransparent.state.worldMatrix, camPos)
                 drawSelectionOutlinePass(
                     cacheKey = selectedTransparent.node.id,
@@ -2666,8 +2681,8 @@ class GlSceneRenderer : GLSurfaceView.Renderer {
     }
 
     /**
-     * Renders a crisp, watertight 2-pass glowing orange silhouette contour around the selected
-     * 3D object (soft outer glow halo + sharp luminous core border) matching Prisma3D / Blender.
+     * Renders a crisp, watertight 2-pass glowing orange silhouette contour around low/mid-poly
+     * selected 3D objects. High-poly meshes (> 24K tris) use the 1-Pass Fresnel Silhouette Rim Glow.
      */
     private fun drawSelectionOutlinePass(
         cacheKey: String,
@@ -2709,21 +2724,13 @@ class GlSceneRenderer : GLSurfaceView.Renderer {
         val dpiScale = (minOf(viewportWidth, viewportHeight) / 420f).coerceIn(1.0f, 3.4f)
         val auraScale = (if (isEditMode) 1.15f else 1.0f) * dpiScale
 
-        // 4-Pass Progressive Feathered Warm-Orange Glow Aura (buttery luminous halo at any screen DPI)
-        GLES30.glUniform1f(uOutlinePx, 6.2f * auraScale)
-        GLES30.glUniform4f(uOutlineColor, 1.0f, 0.50f, 0.08f, 0.11f)
+        // 2-Pass Feathered Warm-Orange Silhouette Contour (outer glow + crisp core rim)
+        GLES30.glUniform1f(uOutlinePx, 3.0f * auraScale)
+        GLES30.glUniform4f(uOutlineColor, 1.0f, 0.56f, 0.12f, 0.30f)
         GLES30.glDrawElements(GLES30.GL_TRIANGLES, gpuMesh.indexCount, GLES30.GL_UNSIGNED_INT, 0)
 
-        GLES30.glUniform1f(uOutlinePx, 4.1f * auraScale)
-        GLES30.glUniform4f(uOutlineColor, 1.0f, 0.54f, 0.10f, 0.22f)
-        GLES30.glDrawElements(GLES30.GL_TRIANGLES, gpuMesh.indexCount, GLES30.GL_UNSIGNED_INT, 0)
-
-        GLES30.glUniform1f(uOutlinePx, 2.4f * auraScale)
-        GLES30.glUniform4f(uOutlineColor, 1.0f, 0.60f, 0.14f, 0.44f)
-        GLES30.glDrawElements(GLES30.GL_TRIANGLES, gpuMesh.indexCount, GLES30.GL_UNSIGNED_INT, 0)
-
-        GLES30.glUniform1f(uOutlinePx, 1.25f * auraScale)
-        GLES30.glUniform4f(uOutlineColor, 1.0f, 0.68f, 0.22f, 0.94f)
+        GLES30.glUniform1f(uOutlinePx, 1.35f * auraScale)
+        GLES30.glUniform4f(uOutlineColor, 1.0f, 0.68f, 0.22f, 0.92f)
         GLES30.glDrawElements(GLES30.GL_TRIANGLES, gpuMesh.indexCount, GLES30.GL_UNSIGNED_INT, 0)
 
         GLES30.glBindVertexArray(0)
@@ -2968,6 +2975,14 @@ class GlSceneRenderer : GLSurfaceView.Renderer {
         return SceneViewportPicker.computeGizmoBasis(node, state, cfg.transformTool)
     }
 
+    private fun acquirePooledSkinPalette(): FloatArray {
+        val idx = skinPalettePoolCursor++
+        if (idx < skinPalettePool.size) return skinPalettePool[idx]
+        val arr = FloatArray(SkeletonData.MAX_BONES * 16)
+        skinPalettePool.add(arr)
+        return arr
+    }
+
     private fun getOrComputeSkinningPalette(
         cacheKey: String,
         skeleton: SkeletonData,
@@ -2977,16 +2992,16 @@ class GlSceneRenderer : GLSurfaceView.Renderer {
         val fullKey = if (useDualQuaternion) "${cacheKey}__dqs" else cacheKey
         val existing = frameSkinPaletteCache[fullKey]
         if (existing != null) return existing
-        val baseMatrixPalette = frameSkinPaletteCache[cacheKey] ?: skeleton.computeSkinningPalette(bonePose).also {
-            frameSkinPaletteCache[cacheKey] = it
-        }
-        val computed = if (useDualQuaternion) {
-            NativeMathBridge.packDualQuatPalette(baseMatrixPalette, SkeletonData.MAX_BONES)
-        } else {
-            baseMatrixPalette
-        }
-        frameSkinPaletteCache[fullKey] = computed
-        return computed
+        val outSlot = acquirePooledSkinPalette()
+        NativeTurboBatchBridge.evaluateSkeletonBatch(
+            skeleton = skeleton,
+            poseOverrides = bonePose,
+            packDualQuat = useDualQuaternion,
+            outSkinPalette = outSlot,
+            scratch = skinScratchBuffer
+        )
+        frameSkinPaletteCache[fullKey] = outSlot
+        return outSlot
     }
 
     private fun emitGizmoLabelsIfChanged(cfg: RenderConfig, next: GizmoScreenLabels) {
@@ -3178,7 +3193,13 @@ class GlSceneRenderer : GLSurfaceView.Renderer {
             }
         }
 
-        val smoothNormArr = computePositionAveragedSmoothNormals(posArr, normArr, vc)
+        // High-poly meshes (>32K verts) already carry smooth normals and use 1-Pass Fresnel Rim Glow,
+        // so bypass the HashMap smooth-normal pass to avoid a 40+ MB GL-thread allocation spike on 60 MB imports.
+        val smoothNormArr = if (vc <= 32_000) {
+            computePositionAveragedSmoothNormals(posArr, normArr, vc)
+        } else {
+            normArr
+        }
 
         uploadFloatAttr(vbos[0], 0, 3, posArr)
         uploadFloatAttr(vbos[1], 1, 3, normArr)
@@ -3597,9 +3618,9 @@ class GlSceneRenderer : GLSurfaceView.Renderer {
         val mesh = entry.mesh
         val verts = mesh.vertices
         if (verts.isEmpty()) return false
-        var sphere = localSphereCache[mesh.version]
-        if (sphere == null) {
-            if (localSphereCache.size >= 512) {
+        var bounds = localSphereCache[mesh.version]
+        if (bounds == null || bounds.size < 10) {
+            if (localSphereCache.size >= 1024) {
                 localSphereCache.clear()
             }
             var minX = Float.POSITIVE_INFINITY
@@ -3624,37 +3645,43 @@ class GlSceneRenderer : GLSurfaceView.Renderer {
             val cx = (minX + maxX) * 0.5f
             val cy = (minY + maxY) * 0.5f
             val cz = (minZ + maxZ) * 0.5f
-            var maxDistSq = 0f
-            i = 0
-            while (i + 2 < verts.size) {
-                val dx = verts[i] - cx
-                val dy = verts[i + 1] - cy
-                val dz = verts[i + 2] - cz
-                val dSq = dx * dx + dy * dy + dz * dz
-                if (dSq > maxDistSq) maxDistSq = dSq
-                i += 3
-            }
-            val radius = kotlin.math.sqrt(maxDistSq).coerceAtLeast(0.05f)
-            sphere = floatArrayOf(cx, cy, cz, radius)
-            localSphereCache[mesh.version] = sphere
+            val hx = (maxX - minX) * 0.5f
+            val hy = (maxY - minY) * 0.5f
+            val hz = (maxZ - minZ) * 0.5f
+            val radius = kotlin.math.sqrt(hx * hx + hy * hy + hz * hz).coerceAtLeast(0.05f)
+            bounds = floatArrayOf(cx, cy, cz, radius, minX, minY, minZ, maxX, maxY, maxZ)
+            localSphereCache[mesh.version] = bounds
         }
 
-        val lcx = sphere[0]
-        val lcy = sphere[1]
-        val lcz = sphere[2]
-        val localRadius = sphere[3]
-
+        val lcx = bounds[0]
+        val lcy = bounds[1]
+        val lcz = bounds[2]
         val wm = entry.state.worldMatrix
-        val wx = wm[0] * lcx + wm[4] * lcy + wm[8] * lcz + wm[12]
-        val wy = wm[1] * lcx + wm[5] * lcy + wm[9] * lcz + wm[13]
-        val wz = wm[2] * lcx + wm[6] * lcy + wm[10] * lcz + wm[14]
 
-        val sxSq = wm[0] * wm[0] + wm[1] * wm[1] + wm[2] * wm[2]
-        val sySq = wm[4] * wm[4] + wm[5] * wm[5] + wm[6] * wm[6]
-        val szSq = wm[8] * wm[8] + wm[9] * wm[9] + wm[10] * wm[10]
-        val maxScale = kotlin.math.sqrt(maxOf(sxSq, sySq, szSq)).coerceAtLeast(0.01f)
+        // Skinned meshes can deform outside their rest AABB -> pad generously via conservative bounding sphere
+        if (entry.node.skeleton != null) {
+            val wx = wm[0] * lcx + wm[4] * lcy + wm[8] * lcz + wm[12]
+            val wy = wm[1] * lcx + wm[5] * lcy + wm[9] * lcz + wm[13]
+            val wz = wm[2] * lcx + wm[6] * lcy + wm[10] * lcz + wm[14]
+            val sxSq = wm[0] * wm[0] + wm[1] * wm[1] + wm[2] * wm[2]
+            val sySq = wm[4] * wm[4] + wm[5] * wm[5] + wm[6] * wm[6]
+            val szSq = wm[8] * wm[8] + wm[9] * wm[9] + wm[10] * wm[10]
+            val maxScale = kotlin.math.sqrt(maxOf(sxSq, sySq, szSq)).coerceAtLeast(0.01f)
+            return frustumCuller.isSphereVisible(wx, wy, wz, bounds[3] * maxScale * 1.25f)
+        }
 
-        return frustumCuller.isSphereVisible(wx, wy, wz, localRadius * maxScale * 1.15f)
+        // Arvo's zero-allocation world-space AABB transform + tight 6-plane AABB frustum cull
+        val hx = (bounds[7] - bounds[4]) * 0.5f
+        val hy = (bounds[8] - bounds[5]) * 0.5f
+        val hz = (bounds[9] - bounds[6]) * 0.5f
+        val wcx = wm[0] * lcx + wm[4] * lcy + wm[8] * lcz + wm[12]
+        val wcy = wm[1] * lcx + wm[5] * lcy + wm[9] * lcz + wm[13]
+        val wcz = wm[2] * lcx + wm[6] * lcy + wm[10] * lcz + wm[14]
+        val ex = kotlin.math.abs(wm[0]) * hx + kotlin.math.abs(wm[4]) * hy + kotlin.math.abs(wm[8]) * hz + 0.05f
+        val ey = kotlin.math.abs(wm[1]) * hx + kotlin.math.abs(wm[5]) * hy + kotlin.math.abs(wm[9]) * hz + 0.05f
+        val ez = kotlin.math.abs(wm[2]) * hx + kotlin.math.abs(wm[6]) * hy + kotlin.math.abs(wm[10]) * hz + 0.05f
+
+        return frustumCuller.isAabbVisible(wcx - ex, wcy - ey, wcz - ez, wcx + ex, wcy + ey, wcz + ez)
     }
 
     /**
@@ -4320,13 +4347,15 @@ class GlSceneRenderer : GLSurfaceView.Renderer {
             drawDynamicLines(buf, drawnVerts, viewProj, GLES30.GL_LINES, 1.5f)
         }
 
-        if (isEditMode) {
+        // Only draw per-vertex Edit Mode dots on Vertex sub-mode for lightweight meshes (<= 4,000 verts)
+        // so high-poly characters never render as a noisy orange point cloud.
+        if (isEditMode && editSubMode == EditSubMode.VERTEX && vertexCount <= 4_000) {
             val vc = vertexCount.coerceAtMost(1500)
             val ptBuf = ensureDynamicBuffer(vc * 7)
             val selV = selectedElementIndex % vc.coerceAtLeast(1)
             for (i in 0 until vc) {
                 val base = i * 3
-                val isSel = editSubMode == EditSubMode.VERTEX && i == selV
+                val isSel = i == selV
                 ptBuf.put(worldVerts[base]).put(worldVerts[base + 1]).put(worldVerts[base + 2])
                 ptBuf.put(if (isSel) 0.13f else 0.96f)
                 ptBuf.put(if (isSel) 0.83f else 0.62f)

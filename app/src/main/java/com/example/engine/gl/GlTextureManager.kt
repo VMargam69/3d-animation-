@@ -220,19 +220,27 @@ internal class GlTextureManager {
         return buf
     }
 
-    fun getOrLoadTextureFile(path: String, exportHighQuality: Boolean): Int {
+    fun getOrLoadTextureFile(
+        path: String,
+        exportHighQuality: Boolean,
+        totalRamBytes: Long = 4L * 1024L * 1024L * 1024L
+    ): Int {
         textureCache[path]?.let { return it }
         val file = File(path)
         if (!file.exists()) return 0
         val bmp = try {
             val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
             BitmapFactory.decodeFile(file.absolutePath, bounds)
-            val maxDim = maxOf(bounds.outWidth, bounds.outHeight)
-            val maxAllowedDim = if (exportHighQuality) 4096 else 1024
-            var sampleSize = 1
-            while (maxDim > 0 && (maxDim / sampleSize) > maxAllowedDim) {
-                sampleSize *= 2
+            val maxAllowedDim = if (exportHighQuality) {
+                4096
+            } else {
+                com.example.engine.io.ModelImporter.computeSafeTextureMaxDim(totalRamBytes)
             }
+            val sampleSize = com.example.engine.io.ModelImporter.computeTextureInSampleSize(
+                bounds.outWidth,
+                bounds.outHeight,
+                maxAllowedDim
+            )
             val decodeOpts = BitmapFactory.Options().apply {
                 inSampleSize = sampleSize
                 inPreferredConfig = Bitmap.Config.ARGB_8888

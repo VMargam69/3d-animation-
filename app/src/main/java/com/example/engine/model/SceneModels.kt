@@ -1188,7 +1188,7 @@ data class SkeletonData(
     val bones: List<BoneNode> = emptyList()
 ) {
     companion object {
-        const val MAX_BONES = 64
+        const val MAX_BONES = 128
         private val DOWNWARD_BONES = setOf(
             "l_upper_arm", "l_forearm", "r_upper_arm", "r_forearm",
             "l_thigh", "l_shin", "r_thigh", "r_shin"
@@ -1247,31 +1247,19 @@ data class SkeletonData(
         return cache
     }
 
-    fun computeSkinningPalette(poseOverrides: Map<String, Vec3> = emptyMap()): FloatArray {
-        val palette = FloatArray(MAX_BONES * 16)
-        for (i in 0 until MAX_BONES) {
-            val base = i * 16
-            palette[base] = 1f
-            palette[base + 5] = 1f
-            palette[base + 10] = 1f
-            palette[base + 15] = 1f
-        }
-        if (bones.isEmpty()) return palette
-
-        val restWorlds = computeBoneWorldMatrices(bones.associate { it.id to Vec3.ZERO })
-        val poseWorlds = computeBoneWorldMatrices(poseOverrides)
-
-        bones.take(MAX_BONES).forEachIndexed { idx, bone ->
-            val invBind = Math3D.invert(restWorlds[bone.id] ?: Math3D.identity())
-            val poseWorld = poseWorlds[bone.id] ?: Math3D.identity()
-            val skinMat = Math3D.multiply(poseWorld, invBind)
-            System.arraycopy(skinMat, 0, palette, idx * 16, 16)
-        }
-        return palette
-    }
+    fun computeSkinningPalette(poseOverrides: Map<String, Vec3> = emptyMap()): FloatArray =
+        NativeTurboBatchBridge.evaluateSkeletonBatch(
+            skeleton = this,
+            poseOverrides = poseOverrides,
+            packDualQuat = false
+        )
 
     fun computeDualQuatPalette(poseOverrides: Map<String, Vec3> = emptyMap()): FloatArray =
-        NativeMathBridge.packDualQuatPalette(computeSkinningPalette(poseOverrides), MAX_BONES)
+        NativeTurboBatchBridge.evaluateSkeletonBatch(
+            skeleton = this,
+            poseOverrides = poseOverrides,
+            packDualQuat = true
+        )
 }
 
 enum class RigWizardStep(val stepNumber: Int, val label: String, val shortLabel: String) {

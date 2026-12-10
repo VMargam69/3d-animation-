@@ -1,6 +1,9 @@
 package com.example.engine.io
 
+import android.app.ActivityManager
 import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.net.Uri
 import android.provider.OpenableColumns
 import com.example.engine.model.BoneNode
@@ -22,10 +25,13 @@ import com.example.engine.model.Vec3
 import org.json.JSONObject
 import org.xmlpull.v1.XmlPullParser
 import org.xmlpull.v1.XmlPullParserFactory
+import java.io.BufferedInputStream
 import java.io.BufferedReader
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.io.File
+import java.io.FileOutputStream
+import java.io.InputStream
 import java.io.InputStreamReader
 import java.net.URLDecoder
 import java.nio.ByteBuffer
@@ -39,22 +45,70 @@ import kotlin.math.min
 import kotlin.math.sqrt
 
 /**
- * Universal Offline 3D Model & Blender Asset Importer.
+ * Universal Offline 3D Model Asset Importer.
  * Supports: .glb, .vrm, .gltf, .obj (+ .mtl), .fbx (ASCII & Binary 7100-7700), .3mf (ZIP XML),
  * .stl (ASCII & Binary), .ply (ASCII & Binary LE), .dae (Collada XML), .off (Object File Format),
- * .blend (Native Blender header/DNA inspector), and .zip / .fbm.zip bundles
+ * .blend (header/DNA inspector), and .zip / .fbm.zip bundles
  * (auto-extracts mesh + .bin + .mtl + diffuse/albedo skin textures).
- * Includes an automatic triangle-budget LOD guard so massive desktop Blender models stay 60fps lag-free.
+ * Full 32-bit unsigned-int index pipeline up to 500,000+ vertices with streaming 150 MB I/O
+ * and automatic mobile texture downscaling.
  */
 object ModelImporter {
 
-    private const val MAX_TRIANGLES_MOBILE = 60_000
+    const val MAX_IMPORT_VERTICES = 500_000
+    const val MAX_IMPORT_TRIANGLES = 500_000
+    const val HIGH_POLY_ADVISORY_TRIANGLES = 80_000
+    const val RECOMMENDED_MOBILE_LOD_TRIANGLES = 60_000
+    const val TEXTURE_MAX_DIM_STANDARD = 1024
+    const val TEXTURE_MAX_DIM_HIGH_RAM = 2048
+    const val HIGH_RAM_DEVICE_BYTES = 6L * 1024L * 1024L * 1024L
+
     internal const val LARGE_HEAP_THRESHOLD_BYTES = 384L * 1024 * 1024
     internal const val LARGE_HEAP_IMPORT_LIMIT_BYTES = 150 * 1024 * 1024 // 150 MB on largeHeap devices
     internal const val LOW_RAM_IMPORT_LIMIT_BYTES = 96 * 1024 * 1024     // 96 MB on low-RAM devices
     private const val SNIFF_HEAD_BYTES = 8192
     private const val SNIFF_TAIL_BYTES = 4096
     private val WHITESPACE_REGEX = Regex("\\s+")
+
+    /** Primitive growable Float buffer — avoids boxing millions of Float objects on 60-150 MB meshes. */
+    private class FloatGrowBuf(initialCapacity: Int = 4096) {
+        var data = FloatArray(max(64, initialCapacity))
+        var size = 0
+        fun add(v: Float) {
+            if (size == data.size) {
+                data = data.copyOf(data.size + (data.size ushr 1).coerceAtLeast(1024))
+            }
+            data[size++] = v
+        }
+        fun addAll(src: FloatArray) {
+            if (src.isEmpty()) return
+            ensure(size + src.size)
+            System.arraycopy(src, 0, data, size, src.size)
+            size += src.size
+        }
+        private fun ensure(needed: Int) {
+            if (needed <= data.size) return
+            var cap = data.size
+            while (cap < needed) cap = cap + (cap ushr 1).coerceAtLeast(1024)
+            data = data.copyOf(cap)
+        }
+        fun isEmpty(): Boolean = size == 0
+        fun toFloatArray(): FloatArray = if (size == data.size) data else data.copyOf(size)
+    }
+
+    /** Primitive growable Int buffer — full 32-bit indices up to 500K+ vertices with zero boxing. */
+    private class IntGrowBuf(initialCapacity: Int = 4096) {
+        var data = IntArray(max(64, initialCapacity))
+        var size = 0
+        fun add(v: Int) {
+            if (size == data.size) {
+                data = data.copyOf(data.size + (data.size ushr 1).coerceAtLeast(1024))
+            }
+            data[size++] = v
+        }
+        fun isEmpty(): Boolean = size == 0
+        fun toIntArray(): IntArray = if (size == data.size) data else data.copyOf(size)
+    }
 
     /**
      * Computes an adaptive offline model import byte budget based on JVM max heap:
@@ -63,6 +117,96 @@ object ModelImporter {
      */
     fun computeSafeImportLimitBytes(maxHeapBytes: Long = Runtime.getRuntime().maxMemory()): Int =
         if (maxHeapBytes >= LARGE_HEAP_THRESHOLD_BYTES) LARGE_HEAP_IMPORT_LIMIT_BYTES else LOW_RAM_IMPORT_LIMIT_BYTES
+
+    /**
+     * Computes mobile-safe max texture dimension based on total system RAM:
+     * - >= 6 GB RAM: 2048x2048
+     * - < 6 GB RAM (3-4 GB phones): 1024x1024
+     */
+    fun computeSafeTextureMaxDim(totalRamBytes: Long): Int =
+        if (totalRamBytes >= HIGH_RAM_DEVICE_BYTES) TEXTURE_MAX_DIM_HIGH_RAM else TEXTURE_MAX_DIM_STANDARD
+
+    /**
+     * Resolves total physical RAM via ActivityManager when a Context is available.
+     */
+    fun resolveDeviceTotalRamBytes(context: Context?): Long {
+        if (context == null) return 4L * 1024L * 1024L * 1024L
+        return runCatching {
+            val am = context.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
+            val mi = ActivityManager.MemoryInfo()
+            am?.getMemoryInfo(mi)
+            if (mi.totalMem > 0L) mi.totalMem else 4L * 1024L * 1024L * 1024L
+        }.getOrDefault(4L * 1024L * 1024L * 1024L)
+    }
+
+    /**
+     * Computes the smallest power-of-two `BitmapFactory.Options.inSampleSize` so that
+     * `max(srcWidth, srcHeight) / inSampleSize <= maxDim`.
+     */
+    fun computeTextureInSampleSize(srcWidth: Int, srcHeight: Int, maxDim: Int): Int {
+        val safeMax = maxDim.coerceAtLeast(64)
+        val largest = max(srcWidth, srcHeight)
+        if (largest <= safeMax) return 1
+        var sample = 1
+        while ((largest / sample) > safeMax) {
+            sample *= 2
+        }
+        return sample
+    }
+
+    /**
+     * Persists an extracted texture to app storage, automatically downscaling oversized 4K/8K
+     * images with `BitmapFactory.Options.inSampleSize` so GPU VRAM stays mobile-safe.
+     */
+    private fun saveDownscaledTexture(
+        context: Context,
+        texBytes: ByteArray,
+        preferredExt: String
+    ): Pair<String, Boolean>? = runCatching {
+        val texDir = File(context.filesDir, "imported_textures").apply { mkdirs() }
+        val maxDim = computeSafeTextureMaxDim(resolveDeviceTotalRamBytes(context))
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeByteArray(texBytes, 0, texBytes.size, bounds)
+        val srcW = bounds.outWidth
+        val srcH = bounds.outHeight
+        val needsDownscale = srcW > maxDim || srcH > maxDim
+        if (needsDownscale && srcW > 0 && srcH > 0) {
+            val sample = computeTextureInSampleSize(srcW, srcH, maxDim)
+            val opts = BitmapFactory.Options().apply {
+                inSampleSize = sample
+                inPreferredConfig = Bitmap.Config.ARGB_8888
+            }
+            val decoded = BitmapFactory.decodeByteArray(texBytes, 0, texBytes.size, opts)
+            if (decoded != null) {
+                val finalBmp = if (decoded.width > maxDim || decoded.height > maxDim) {
+                    val scale = min(maxDim.toFloat() / decoded.width, maxDim.toFloat() / decoded.height)
+                    val tw = (decoded.width * scale).toInt().coerceAtLeast(16)
+                    val th = (decoded.height * scale).toInt().coerceAtLeast(16)
+                    Bitmap.createScaledBitmap(decoded, tw, th, true).also {
+                        if (it !== decoded) decoded.recycle()
+                    }
+                } else {
+                    decoded
+                }
+                val isJpeg = preferredExt.equals("jpg", true) || preferredExt.equals("jpeg", true)
+                val outExt = if (isJpeg) "jpg" else "png"
+                val texFile = File(texDir, "tex_${System.currentTimeMillis()}.$outExt")
+                FileOutputStream(texFile).use { fos ->
+                    finalBmp.compress(
+                        if (isJpeg) Bitmap.CompressFormat.JPEG else Bitmap.CompressFormat.PNG,
+                        90,
+                        fos
+                    )
+                }
+                finalBmp.recycle()
+                return@runCatching texFile.absolutePath to true
+            }
+        }
+        val safeExt = preferredExt.ifBlank { "png" }
+        val texFile = File(texDir, "tex_${System.currentTimeMillis()}.$safeExt")
+        texFile.writeBytes(texBytes)
+        texFile.absolutePath to false
+    }.getOrNull()
 
     fun importFromUri(context: Context, uri: Uri): ImportInspectionReport {
         val fileName = resolveFileName(context, uri)
@@ -78,8 +222,26 @@ object ModelImporter {
                 fileName = fileName,
                 format = ext.uppercase().ifBlank { "FILE" },
                 supported = false,
-                notes = listOf("File ($fileMb MB) exceeds $limitMb MB mobile import limit. Decimate or export as compressed .glb in Blender.")
+                notes = listOf("File ($fileMb MB) exceeds $limitMb MB mobile import limit. Reduce mesh size or export as compressed .glb.")
             )
+        }
+
+        // Streaming zero-duplication fast paths for large .glb / .vrm / .obj files (up to 150 MB)
+        if (ext == "glb" || ext == "vrm") {
+            val streamed = runCatching {
+                context.contentResolver.openInputStream(uri)?.use { raw ->
+                    parseGlbFromStream(context, fileName, BufferedInputStream(raw, 65_536), limitBytes, forceVrm = (ext == "vrm"))
+                }
+            }.getOrNull()
+            if (streamed != null) return streamed
+        }
+        if (ext == "obj") {
+            val streamed = runCatching {
+                context.contentResolver.openInputStream(uri)?.use { raw ->
+                    parseObjStream(fileName, BufferedInputStream(raw, 65_536))
+                }
+            }.getOrNull()
+            if (streamed != null) return streamed
         }
 
         var tooLarge = false
@@ -144,7 +306,7 @@ object ModelImporter {
                 fileName = fileName,
                 format = ext.uppercase().ifBlank { "FILE" },
                 supported = false,
-                notes = listOf("File exceeds $limitMb MB mobile import limit. Decimate or export as compressed .glb in Blender.")
+                notes = listOf("File exceeds $limitMb MB mobile import limit. Reduce mesh size or export as compressed .glb.")
             )
         }
         if (bytes == null || bytes.isEmpty()) {
@@ -1487,8 +1649,122 @@ object ModelImporter {
     }
 
     // -------------------------------------------------------------------------
-    // GLB / GLTF 2.0 Parser
+    // GLB / GLTF 2.0 Streaming Parser (Off-Heap Direct Buffer up to 150 MB)
     // -------------------------------------------------------------------------
+
+    private fun readFully(stream: InputStream, dest: ByteArray, len: Int): Int {
+        var off = 0
+        while (off < len) {
+            val n = stream.read(dest, off, len - off)
+            if (n <= 0) break
+            off += n
+        }
+        return off
+    }
+
+    private fun readIntoByteBuffer(stream: InputStream, chunkLen: Int): ByteBuffer? {
+        val bb = try {
+            ByteBuffer.allocateDirect(chunkLen).order(ByteOrder.LITTLE_ENDIAN)
+        } catch (_: OutOfMemoryError) {
+            try {
+                ByteBuffer.allocate(chunkLen).order(ByteOrder.LITTLE_ENDIAN)
+            } catch (_: OutOfMemoryError) {
+                return null
+            }
+        }
+        val scratch = ByteArray(65_536)
+        var remaining = chunkLen
+        while (remaining > 0) {
+            val toRead = min(scratch.size, remaining)
+            val n = stream.read(scratch, 0, toRead)
+            if (n <= 0) break
+            bb.put(scratch, 0, n)
+            remaining -= n
+        }
+        bb.flip()
+        return bb
+    }
+
+    /**
+     * Streams a `.glb` / `.vrm` directly from [stream] without duplicating the entire file
+     * into a JVM `ByteArray`. The BIN payload is streamed into an off-heap `DirectByteBuffer`
+     * so 60–150 MB assets stay well under JVM heap limits on 3–4 GB RAM phones.
+     */
+    fun parseGlbFromStream(
+        context: Context?,
+        fileName: String,
+        stream: InputStream,
+        limitBytes: Int = computeSafeImportLimitBytes(),
+        forceVrm: Boolean = false
+    ): ImportInspectionReport {
+        val defaultFmt = if (forceVrm) "VRM" else "GLB"
+        val hdr = ByteArray(12)
+        if (readFully(stream, hdr, 12) < 12) {
+            return ImportInspectionReport(fileName, defaultFmt, false, notes = listOf("$defaultFmt file is truncated or corrupt."))
+        }
+        val hbb = ByteBuffer.wrap(hdr).order(ByteOrder.LITTLE_ENDIAN)
+        val magic = hbb.int
+        if (magic != 0x46546C67) { // 'glTF'
+            return ImportInspectionReport(fileName, defaultFmt, false, notes = listOf("Invalid GLB magic header."))
+        }
+        val version = hbb.int
+        val totalLen = hbb.int
+        if (version != 2) {
+            return ImportInspectionReport(fileName, defaultFmt, false, notes = listOf("Only glTF 2.0 binary (.glb/.vrm) is supported (found v$version)."))
+        }
+        if (totalLen > limitBytes) {
+            val limitMb = limitBytes / (1024 * 1024)
+            return ImportInspectionReport(fileName, defaultFmt, false, notes = listOf("File exceeds $limitMb MB mobile import limit."))
+        }
+
+        var jsonText: String? = null
+        var binBuffer: ByteBuffer? = null
+        var bytesConsumed = 12L
+        val chunkHdr = ByteArray(8)
+
+        while (readFully(stream, chunkHdr, 8) == 8) {
+            bytesConsumed += 8L
+            val cbb = ByteBuffer.wrap(chunkHdr).order(ByteOrder.LITTLE_ENDIAN)
+            val chunkLen = cbb.int
+            val chunkType = cbb.int
+            if (chunkLen < 0 || bytesConsumed + chunkLen > limitBytes.toLong()) break
+            when (chunkType) {
+                0x4E4F534A -> {
+                    val jsonBytes = ByteArray(chunkLen)
+                    val got = readFully(stream, jsonBytes, chunkLen)
+                    bytesConsumed += got
+                    jsonText = String(jsonBytes, 0, got, Charsets.UTF_8)
+                }
+                0x004E4942 -> {
+                    val bb = readIntoByteBuffer(stream, chunkLen)
+                    if (bb == null) {
+                        return ImportInspectionReport(fileName, defaultFmt, false, notes = listOf("Insufficient memory to load binary mesh buffer."))
+                    }
+                    bytesConsumed += bb.limit()
+                    binBuffer = bb
+                }
+                else -> {
+                    var left = chunkLen.toLong()
+                    while (left > 0) {
+                        val skipped = stream.skip(left)
+                        if (skipped <= 0) break
+                        left -= skipped
+                        bytesConsumed += skipped
+                    }
+                }
+            }
+        }
+        if (jsonText == null) {
+            return ImportInspectionReport(fileName, defaultFmt, false, notes = listOf("$defaultFmt contains no JSON scene chunk."))
+        }
+        val root = runCatching { JSONObject(jsonText) }.getOrNull()
+            ?: return ImportInspectionReport(fileName, defaultFmt, false, notes = listOf("$defaultFmt JSON scene chunk is malformed."))
+        val extObj = root.optJSONObject("extensions")
+        val isVrm = forceVrm || (extObj != null && (extObj.has("VRM") || extObj.has("VRMC_vrm")))
+        val resolvedFormat = if (isVrm) "VRM" else "GLB"
+        val buffers = resolveGltfBuffers(root, glbBinBuffer = binBuffer, externalFiles = emptyMap())
+        return buildFromGltf(context, fileName, resolvedFormat, root, buffers, emptyMap(), isVrm = isVrm)
+    }
 
     private fun parseGlb(
         context: Context?,
@@ -1512,18 +1788,21 @@ object ModelImporter {
         }
 
         var jsonText: String? = null
-        var binData: ByteArray? = null
+        var binSlice: ByteBuffer? = null
 
         while (bb.remaining() >= 8) {
             val chunkLen = bb.int
             val chunkType = bb.int
             if (chunkLen < 0 || chunkLen > bb.remaining()) break
-            val chunkBytes = ByteArray(chunkLen)
-            bb.get(chunkBytes)
+            val chunkStart = bb.position()
             when (chunkType) {
-                0x4E4F534A -> jsonText = String(chunkBytes, Charsets.UTF_8)
-                0x004E4942 -> binData = chunkBytes
+                0x4E4F534A -> jsonText = String(bytes, chunkStart, chunkLen, Charsets.UTF_8)
+                0x004E4942 -> {
+                    // Zero-copy slice into existing bytes array (avoids 2x RAM duplication)
+                    binSlice = ByteBuffer.wrap(bytes, chunkStart, chunkLen).slice().order(ByteOrder.LITTLE_ENDIAN)
+                }
             }
+            bb.position(chunkStart + chunkLen)
         }
         if (jsonText == null) {
             return ImportInspectionReport(fileName, defaultFmt, false, notes = listOf("$defaultFmt contains no JSON scene chunk."))
@@ -1533,7 +1812,7 @@ object ModelImporter {
         val extObj = root.optJSONObject("extensions")
         val isVrm = forceVrm || (extObj != null && (extObj.has("VRM") || extObj.has("VRMC_vrm")))
         val resolvedFormat = if (isVrm) "VRM" else "GLB"
-        val buffers = resolveGltfBuffers(root, glbBinChunk = binData, externalFiles = emptyMap())
+        val buffers = resolveGltfBuffers(root, glbBinBuffer = binSlice, externalFiles = emptyMap())
         return buildFromGltf(context, fileName, resolvedFormat, root, buffers, emptyMap(), isVrm = isVrm)
     }
 
@@ -1548,7 +1827,7 @@ object ModelImporter {
             ?: return ImportInspectionReport(fileName, "GLTF", false, notes = listOf("Invalid glTF JSON file."))
         val extObj = root.optJSONObject("extensions")
         val isVrm = extObj != null && (extObj.has("VRM") || extObj.has("VRMC_vrm"))
-        val buffers = resolveGltfBuffers(root, glbBinChunk = null, externalFiles = externalFiles)
+        val buffers = resolveGltfBuffers(root, glbBinBuffer = null, externalFiles = externalFiles)
         return buildFromGltf(context, fileName, if (isVrm) "VRM" else "GLTF", root, buffers, externalFiles, isVrm = isVrm)
     }
 
@@ -1565,26 +1844,31 @@ object ModelImporter {
 
     private fun resolveGltfBuffers(
         root: JSONObject,
-        glbBinChunk: ByteArray?,
+        glbBinBuffer: ByteBuffer?,
         externalFiles: Map<String, ByteArray>
-    ): List<ByteArray> {
+    ): List<ByteBuffer> {
+        val emptyBuf = ByteBuffer.allocate(0).order(ByteOrder.LITTLE_ENDIAN)
         val buffersJson = root.optJSONArray("buffers")
         if (buffersJson == null || buffersJson.length() == 0) {
-            return if (glbBinChunk != null) listOf(glbBinChunk) else emptyList()
+            return if (glbBinBuffer != null) listOf(glbBinBuffer) else emptyList()
         }
-        val out = ArrayList<ByteArray>(buffersJson.length())
+        val out = ArrayList<ByteBuffer>(buffersJson.length())
         for (i in 0 until buffersJson.length()) {
             val bufObj = buffersJson.optJSONObject(i)
             val uri = bufObj?.optString("uri", "")?.trim() ?: ""
-            val resolved: ByteArray = when {
-                uri.isEmpty() && i == 0 && glbBinChunk != null -> glbBinChunk
+            val resolved: ByteBuffer = when {
+                uri.isEmpty() && i == 0 && glbBinBuffer != null -> glbBinBuffer
                 uri.startsWith("data:", ignoreCase = true) && uri.contains(",") -> {
                     val b64 = uri.substringAfter(",")
-                    runCatching { android.util.Base64.decode(b64, android.util.Base64.DEFAULT) }
+                    val decoded = runCatching { android.util.Base64.decode(b64, android.util.Base64.DEFAULT) }
                         .getOrElse { ByteArray(0) }
+                    ByteBuffer.wrap(decoded).order(ByteOrder.LITTLE_ENDIAN)
                 }
-                uri.isNotEmpty() -> resolveExternalFile(uri, externalFiles) ?: ByteArray(0)
-                else -> ByteArray(0)
+                uri.isNotEmpty() -> {
+                    val extBytes = resolveExternalFile(uri, externalFiles) ?: ByteArray(0)
+                    ByteBuffer.wrap(extBytes).order(ByteOrder.LITTLE_ENDIAN)
+                }
+                else -> emptyBuf
             }
             out.add(resolved)
         }
@@ -1705,7 +1989,7 @@ object ModelImporter {
         fileName: String,
         format: String,
         root: JSONObject,
-        buffers: List<ByteArray>,
+        buffers: List<ByteBuffer>,
         externalFiles: Map<String, ByteArray> = emptyMap(),
         isVrm: Boolean = false
     ): ImportInspectionReport {
@@ -1717,6 +2001,7 @@ object ModelImporter {
         val bufferViews = root.optJSONArray("bufferViews")
         val meshesJson = root.optJSONArray("meshes")
         val materialsJson = root.optJSONArray("materials")
+        val texturesJson = root.optJSONArray("textures")
         val nodesJson = root.optJSONArray("nodes")
         val skinsJson = root.optJSONArray("skins")
         val imagesJson = root.optJSONArray("images")
@@ -1766,7 +2051,7 @@ object ModelImporter {
             }
             return ImportInspectionReport(fileName, format, false, notes = listOf("No bufferViews found inside $format file."))
         }
-        if (buffers.all { it.isEmpty() }) {
+        if (buffers.all { it.limit() == 0 }) {
             if (hasDracoMarker) {
                 return ImportInspectionReport(
                     fileName = fileName,
@@ -1779,11 +2064,9 @@ object ModelImporter {
                 fileName,
                 format,
                 false,
-                notes = listOf("External .bin buffer referenced by .gltf cannot be read via single-file pick. Export from Blender as self-contained .glb or zip the folder.")
+                notes = listOf("External .bin buffer referenced by .gltf cannot be read via single-file pick. Export as self-contained .glb or zip the folder.")
             )
         }
-
-        val byteBuffers = buffers.map { ByteBuffer.wrap(it).order(ByteOrder.LITTLE_ENDIAN) }
 
         fun readAccessorFloats(accessorIndex: Int, components: Int): FloatArray? {
             if (accessorIndex < 0 || accessorIndex >= accessors.length()) return null
@@ -1792,9 +2075,9 @@ object ModelImporter {
             if (bvIdx < 0 || bvIdx >= bufferViews.length()) return null
             val bv = bufferViews.optJSONObject(bvIdx) ?: return null
             val bufIdx = bv.optInt("buffer", 0)
-            val bin = buffers.getOrNull(bufIdx) ?: return null
-            if (bin.isEmpty()) return null
-            val bb = byteBuffers[bufIdx]
+            val bb = buffers.getOrNull(bufIdx) ?: return null
+            val bufLimit = bb.limit()
+            if (bufLimit == 0) return null
             val offset = (bv.optInt("byteOffset", 0) + acc.optInt("byteOffset", 0)).coerceAtLeast(0)
             val count = acc.optInt("count", 0).coerceAtLeast(0)
             val compType = acc.optInt("componentType", 5126)
@@ -1807,13 +2090,13 @@ object ModelImporter {
                 val base = offset + i * stride
                 for (c in 0 until components) {
                     val pos = base + c * compBytes
-                    if (pos < 0 || pos >= bin.size) continue
+                    if (pos < 0 || pos >= bufLimit) continue
                     out[i * components + c] = when (compType) {
-                        5126 -> if (pos + 4 <= bin.size) bb.getFloat(pos) else 0f
-                        5120 -> (bin[pos].toInt() / 127f).coerceIn(-1f, 1f)
-                        5121 -> (bin[pos].toInt() and 0xFF) / 255f
-                        5122 -> if (pos + 2 <= bin.size) (bb.getShort(pos).toInt() / 32767f).coerceIn(-1f, 1f) else 0f
-                        5123 -> if (pos + 2 <= bin.size) (bb.getShort(pos).toInt() and 0xFFFF) / 65535f else 0f
+                        5126 -> if (pos + 4 <= bufLimit) bb.getFloat(pos) else 0f
+                        5120 -> (bb.get(pos).toInt() / 127f).coerceIn(-1f, 1f)
+                        5121 -> (bb.get(pos).toInt() and 0xFF) / 255f
+                        5122 -> if (pos + 2 <= bufLimit) (bb.getShort(pos).toInt() / 32767f).coerceIn(-1f, 1f) else 0f
+                        5123 -> if (pos + 2 <= bufLimit) (bb.getShort(pos).toInt() and 0xFFFF) / 65535f else 0f
                         else -> 0f
                     }
                 }
@@ -1828,9 +2111,9 @@ object ModelImporter {
             if (bvIdx < 0 || bvIdx >= bufferViews.length()) return null
             val bv = bufferViews.optJSONObject(bvIdx) ?: return null
             val bufIdx = bv.optInt("buffer", 0)
-            val bin = buffers.getOrNull(bufIdx) ?: return null
-            if (bin.isEmpty()) return null
-            val bb = byteBuffers[bufIdx]
+            val bb = buffers.getOrNull(bufIdx) ?: return null
+            val bufLimit = bb.limit()
+            if (bufLimit == 0) return null
             val offset = (bv.optInt("byteOffset", 0) + acc.optInt("byteOffset", 0)).coerceAtLeast(0)
             val count = acc.optInt("count", 0).coerceAtLeast(0)
             val compType = acc.optInt("componentType", 5123)
@@ -1843,9 +2126,9 @@ object ModelImporter {
                 val base = offset + i * stride
                 for (c in 0 until components) {
                     val pos = base + c * compBytes
-                    if (pos < 0 || pos + compBytes > bin.size) continue
+                    if (pos < 0 || pos + compBytes > bufLimit) continue
                     out[i * components + c] = when (compType) {
-                        5121 -> bin[pos].toInt() and 0xFF
+                        5121 -> bb.get(pos).toInt() and 0xFF
                         5123 -> bb.getShort(pos).toInt() and 0xFFFF
                         5125 -> bb.getInt(pos)
                         else -> 0
@@ -1859,19 +2142,23 @@ object ModelImporter {
             if (bufferViewIndex < 0 || bufferViewIndex >= bufferViews.length()) return null
             val bv = bufferViews.optJSONObject(bufferViewIndex) ?: return null
             val bufIdx = bv.optInt("buffer", 0)
-            val bin = buffers.getOrNull(bufIdx) ?: return null
+            val bb = buffers.getOrNull(bufIdx) ?: return null
             val byteOffset = bv.optInt("byteOffset", 0)
             val byteLength = bv.optInt("byteLength", 0)
-            if (byteOffset < 0 || byteLength <= 0 || byteOffset + byteLength > bin.size) return null
-            return bin.copyOfRange(byteOffset, byteOffset + byteLength)
+            if (byteOffset < 0 || byteLength <= 0 || byteOffset + byteLength > bb.limit()) return null
+            val dup = bb.duplicate()
+            dup.position(byteOffset)
+            val out = ByteArray(byteLength)
+            dup.get(out)
+            return out
         }
 
-        val allVerts = ArrayList<Float>()
-        val allNorms = ArrayList<Float>()
-        val allUvs = ArrayList<Float>()
-        val allIndices = ArrayList<Int>()
-        val allJIdx = ArrayList<Int>()
-        val allJWgt = ArrayList<Float>()
+        val allVerts = FloatGrowBuf(16_384)
+        val allNorms = FloatGrowBuf(16_384)
+        val allUvs = FloatGrowBuf(8_192)
+        val allIndices = IntGrowBuf(16_384)
+        val allJIdx = IntGrowBuf(16_384)
+        val allJWgt = FloatGrowBuf(16_384)
         var importedPrimitives = 0
         var dracoDecodedPrimitives = 0
         var dracoSkippedPrimitives = 0
@@ -1952,7 +2239,7 @@ object ModelImporter {
 
                 val baseV = allVerts.size / 3
                 if (isIdentity) {
-                    positions.forEach { allVerts.add(it) }
+                    allVerts.addAll(positions)
                     for (i in 0 until vc * 3) allNorms.add(resolvedNormals.getOrElse(i) { 0f })
                 } else {
                     val m0 = worldMat[0]; val m1 = worldMat[1]; val m2 = worldMat[2]
@@ -2018,43 +2305,35 @@ object ModelImporter {
             return ImportInspectionReport(fileName, format, false, notes = listOf("No valid vertex positions found in $format."))
         }
 
-        val hasSkin = skinsJson != null && skinsJson.length() > 0 && nodesJson != null
-        val finalMesh: MeshData = if (!hasSkin && allIndices.size / 3 > MAX_TRIANGLES_MOBILE) {
-            val budgeted = enforceMobileTriangleBudget(
-                allVerts.toFloatArray(),
-                allNorms.toFloatArray(),
-                allUvs.toFloatArray(),
-                allIndices.toIntArray()
-            )
-            if (budgeted.wasDecimated) {
-                notes += "Smart LOD optimization applied to high-poly $format mesh for smooth mobile rendering."
+        val vertsArr = allVerts.toFloatArray()
+        val normsArr = allNorms.toFloatArray()
+        val uvsArr = allUvs.toFloatArray()
+        val idxArr = allIndices.toIntArray()
+        val normVerts = normalizeAndGroundVertices(vertsArr)
+        var finalMesh = MeshData(
+            vertices = normVerts,
+            normals = normsArr,
+            uvs = uvsArr,
+            indices = idxArr,
+            jointIndices = allJIdx.toIntArray(),
+            jointWeights = allJWgt.toFloatArray()
+        )
+        var allZeroNorms = true
+        for (n in normsArr) {
+            if (n != 0f) {
+                allZeroNorms = false
+                break
             }
-            val grounded = normalizeAndGroundVertices(budgeted.vertices)
-            var m = MeshData(
-                vertices = grounded,
-                normals = budgeted.normals,
-                uvs = budgeted.uvs,
-                indices = budgeted.indices
-            )
-            if (budgeted.normals.all { it == 0f }) m = MeshEditingOps.recomputeNormals(m)
-            m
-        } else {
-            val normVerts = normalizeAndGroundVertices(allVerts.toFloatArray())
-            var m = MeshData(
-                vertices = normVerts,
-                normals = allNorms.toFloatArray(),
-                uvs = allUvs.toFloatArray(),
-                indices = allIndices.toIntArray(),
-                jointIndices = allJIdx.toIntArray(),
-                jointWeights = allJWgt.toFloatArray()
-            )
-            if (allNorms.all { it == 0f }) m = MeshEditingOps.recomputeNormals(m)
-            m
+        }
+        if (allZeroNorms) finalMesh = MeshEditingOps.recomputeNormals(finalMesh)
+        if (finalMesh.triangleCount > HIGH_POLY_ADVISORY_TRIANGLES) {
+            notes += "High-poly $format mesh (${finalMesh.triangleCount} tris) imported solid at full 32-bit detail. Tap 'Optimize Mesh to 60K Tris (60 FPS)' anytime for faster mobile animation."
         }
 
         var baseColor = 0xFFD8DEE9L
         var roughness = 0.5f
         var metallic = 0.1f
+        var preferredBaseColorImageIdx = -1
         if (materialsJson != null && materialsJson.length() > 0) {
             val mat0 = materialsJson.getJSONObject(0)
             val pbr = mat0.optJSONObject("pbrMetallicRoughness")
@@ -2068,6 +2347,11 @@ object ModelImporter {
                     val b = (bcf.getDouble(2) * 255).toInt().coerceIn(0, 255)
                     baseColor = (0xFFL shl 24) or (r.toLong() shl 16) or (g.toLong() shl 8) or b.toLong()
                 }
+                val bct = pbr.optJSONObject("baseColorTexture")
+                val texIdx = bct?.optInt("index", -1) ?: -1
+                if (texIdx >= 0 && texturesJson != null && texIdx < texturesJson.length()) {
+                    preferredBaseColorImageIdx = texturesJson.optJSONObject(texIdx)?.optInt("source", -1) ?: -1
+                }
             }
         }
 
@@ -2076,19 +2360,13 @@ object ModelImporter {
         if (imagesJson != null && imagesJson.length() > 0) {
             textureCount = imagesJson.length()
             if (context != null) {
-                val img0 = imagesJson.getJSONObject(0)
+                val imgIdx = if (preferredBaseColorImageIdx in 0 until imagesJson.length()) preferredBaseColorImageIdx else 0
+                val img0 = imagesJson.getJSONObject(imgIdx)
                 val bvIdx = img0.optInt("bufferView", -1)
                 var texBytes: ByteArray? = null
                 var texExt = if (img0.optString("mimeType", "").contains("jpeg", ignoreCase = true)) "jpg" else "png"
                 if (bvIdx >= 0 && bvIdx < bufferViews.length()) {
-                    val bv = bufferViews.getJSONObject(bvIdx)
-                    val bufIdx = bv.optInt("buffer", 0)
-                    val bin = buffers.getOrNull(bufIdx)
-                    val off = bv.optInt("byteOffset", 0)
-                    val len = bv.optInt("byteLength", 0)
-                    if (bin != null && off >= 0 && len > 0 && off + len <= bin.size) {
-                        texBytes = bin.copyOfRange(off, off + len)
-                    }
+                    texBytes = readBufferViewSlice(bvIdx)
                 } else {
                     val uri = img0.optString("uri", "").trim()
                     if (uri.startsWith("data:", ignoreCase = true) && uri.contains(",")) {
@@ -2103,12 +2381,14 @@ object ModelImporter {
                     }
                 }
                 if (texBytes != null && texBytes.isNotEmpty()) {
-                    val texDir = File(context.filesDir, "imported_textures").apply { mkdirs() }
-                    val texFile = File(texDir, "tex_${System.currentTimeMillis()}.$texExt")
-                    runCatching {
-                        texFile.writeBytes(texBytes)
-                        extractedTexturePath = texFile.absolutePath
-                        notes += "Extracted embedded/paired skin/albedo texture to local offline storage."
+                    val saved = saveDownscaledTexture(context, texBytes, texExt)
+                    if (saved != null) {
+                        extractedTexturePath = saved.first
+                        notes += if (saved.second) {
+                            "Extracted and auto-downscaled embedded albedo texture for mobile GPU VRAM safety."
+                        } else {
+                            "Extracted embedded/paired skin/albedo texture to local offline storage."
+                        }
                     }
                 }
             }
@@ -2189,23 +2469,27 @@ object ModelImporter {
     }
 
     // -------------------------------------------------------------------------
-    // High-Speed Streaming OBJ Parser (+ Vertex Color + Smart LOD Budget)
+    // High-Speed Streaming OBJ Parser (Primitive Buffers + Vertex Dedup, 500K+)
     // -------------------------------------------------------------------------
 
-    private fun parseObj(fileName: String, bytes: ByteArray): ImportInspectionReport {
-        val rawV = ArrayList<Float>(4096)
-        val rawVc = ArrayList<Float>()
-        val rawVt = ArrayList<Float>(4096)
-        val rawVn = ArrayList<Float>(4096)
-        val outV = ArrayList<Float>(8192)
-        val outN = ArrayList<Float>(8192)
-        val outUv = ArrayList<Float>(4096)
-        val outC = ArrayList<Float>()
-        val outI = ArrayList<Int>(8192)
+    private fun parseObj(fileName: String, bytes: ByteArray): ImportInspectionReport =
+        parseObjStream(fileName, ByteArrayInputStream(bytes))
+
+    fun parseObjStream(fileName: String, stream: InputStream): ImportInspectionReport {
+        val rawV = FloatGrowBuf(8_192)
+        val rawVc = FloatGrowBuf(64)
+        val rawVt = FloatGrowBuf(8_192)
+        val rawVn = FloatGrowBuf(8_192)
+        val outV = FloatGrowBuf(16_384)
+        val outN = FloatGrowBuf(16_384)
+        val outUv = FloatGrowBuf(8_192)
+        val outC = FloatGrowBuf(64)
+        val outI = IntGrowBuf(16_384)
+        val vertDedup = HashMap<Long, Int>(8_192)
         var hasInlineColors = false
         var groupCount = 0
 
-        BufferedReader(InputStreamReader(ByteArrayInputStream(bytes), Charsets.UTF_8)).use { reader ->
+        BufferedReader(InputStreamReader(stream, Charsets.UTF_8), 65_536).use { reader ->
             var isFirstLine = true
             var rawLine = reader.readLine()
             while (rawLine != null) {
@@ -2267,7 +2551,9 @@ object ModelImporter {
                                 val vCount = rawV.size / 3
                                 val vtCount = rawVt.size / 2
                                 val vnCount = rawVn.size / 3
-                                val parsedVerts = ArrayList<Triple<Int, Int, Int>>(parts.size - 1)
+                                val polyCount = parts.size - 1
+                                val faceVerts = IntArray(polyCount)
+                                var faceLen = 0
                                 var faceValid = true
                                 for (k in 1 until parts.size) {
                                     val tok = parts[k]
@@ -2287,34 +2573,41 @@ object ModelImporter {
                                     }
                                     val vtIdx = vtRaw?.let { resolveObjIndex(it, vtCount) } ?: -1
                                     val vnIdx = vnRaw?.let { resolveObjIndex(it, vnCount) } ?: -1
-                                    parsedVerts.add(Triple(vIdx, vtIdx, vnIdx))
-                                }
-                                if (faceValid && parsedVerts.size >= 3) {
-                                    val faceVerts = IntArray(parsedVerts.size)
-                                    for (k in parsedVerts.indices) {
-                                        val (vIdx, vtIdx, vnIdx) = parsedVerts[k]
-                                        val idx = outV.size / 3
-                                        outV.add(rawV[vIdx * 3]); outV.add(rawV[vIdx * 3 + 1]); outV.add(rawV[vIdx * 3 + 2])
+
+                                    val canDedup = vIdx < 0x1FFFFF && vtIdx < 0x1FFFFE && vnIdx < 0x1FFFFE
+                                    val key = if (canDedup) {
+                                        (vIdx.toLong() shl 42) or ((vtIdx + 1).toLong() shl 21) or (vnIdx + 1).toLong()
+                                    } else -1L
+                                    val existing = if (canDedup) vertDedup[key] else null
+                                    val idx = if (existing != null) {
+                                        existing
+                                    } else {
+                                        val ni = outV.size / 3
+                                        outV.add(rawV.data[vIdx * 3]); outV.add(rawV.data[vIdx * 3 + 1]); outV.add(rawV.data[vIdx * 3 + 2])
                                         if (vtIdx in 0 until vtCount) {
-                                            outUv.add(rawVt[vtIdx * 2]); outUv.add(rawVt[vtIdx * 2 + 1])
+                                            outUv.add(rawVt.data[vtIdx * 2]); outUv.add(rawVt.data[vtIdx * 2 + 1])
                                         } else {
                                             outUv.add(0f); outUv.add(0f)
                                         }
                                         if (vnIdx in 0 until vnCount) {
-                                            outN.add(rawVn[vnIdx * 3]); outN.add(rawVn[vnIdx * 3 + 1]); outN.add(rawVn[vnIdx * 3 + 2])
+                                            outN.add(rawVn.data[vnIdx * 3]); outN.add(rawVn.data[vnIdx * 3 + 1]); outN.add(rawVn.data[vnIdx * 3 + 2])
                                         } else {
                                             outN.add(0f); outN.add(0f); outN.add(0f)
                                         }
                                         if (hasInlineColors) {
                                             if (vIdx >= 0 && vIdx * 3 + 2 < rawVc.size) {
-                                                outC.add(rawVc[vIdx * 3]); outC.add(rawVc[vIdx * 3 + 1]); outC.add(rawVc[vIdx * 3 + 2])
+                                                outC.add(rawVc.data[vIdx * 3]); outC.add(rawVc.data[vIdx * 3 + 1]); outC.add(rawVc.data[vIdx * 3 + 2])
                                             } else {
                                                 outC.add(1f); outC.add(1f); outC.add(1f)
                                             }
                                         }
-                                        faceVerts[k] = idx
+                                        if (canDedup) vertDedup[key] = ni
+                                        ni
                                     }
-                                    for (t in 1 until faceVerts.size - 1) {
+                                    faceVerts[faceLen++] = idx
+                                }
+                                if (faceValid && faceLen >= 3) {
+                                    for (t in 1 until faceLen - 1) {
                                         outI.add(faceVerts[0]); outI.add(faceVerts[t]); outI.add(faceVerts[t + 1])
                                     }
                                 }
@@ -2330,7 +2623,7 @@ object ModelImporter {
             return ImportInspectionReport(fileName, "OBJ", false, notes = listOf("No triangle faces parsed from OBJ file."))
         }
 
-        val (vArr, nArr, uvArr, iArr, decimated) = enforceMobileTriangleBudget(
+        val (vArr, nArr, uvArr, iArr, highPolyAdvisory) = enforceMobileTriangleBudget(
             outV.toFloatArray(), outN.toFloatArray(), outUv.toFloatArray(), outI.toIntArray()
         )
         val normalized = normalizeAndGroundVertices(vArr)
@@ -2339,8 +2632,8 @@ object ModelImporter {
             normals = nArr,
             uvs = uvArr,
             indices = iArr,
-            colors = if (!decimated && hasInlineColors && outC.size == normalized.size) outC.toFloatArray() else FloatArray(normalized.size) { 1f },
-            useVertexColors = !decimated && hasInlineColors && outC.size == normalized.size
+            colors = if (hasInlineColors && outC.size == normalized.size) outC.toFloatArray() else FloatArray(normalized.size) { 1f },
+            useVertexColors = hasInlineColors && outC.size == normalized.size
         )
         if (rawVn.isEmpty()) mesh = MeshEditingOps.recomputeNormals(mesh)
 
@@ -2362,7 +2655,9 @@ object ModelImporter {
         notes += "Wavefront OBJ imported cleanly (${max(1, groupCount)} object group(s))."
         if (skeleton != null) notes += "Detected humanoid silhouette and auto-bound 11-bone IK rig."
         else notes += "Use Rig / IK panel -> Attach Humanoid Rig to animate this mesh."
-        if (decimated) notes += "Smart LOD optimization applied to high-poly Blender mesh for lag-free 60 FPS playback."
+        if (highPolyAdvisory) {
+            notes += "High-poly mesh (${mesh.triangleCount} tris) imported solid at full 32-bit detail. Tap 'Optimize Mesh to 60K Tris (60 FPS)' anytime for faster animation."
+        }
 
         return ImportInspectionReport(
             fileName = fileName,
@@ -2461,7 +2756,7 @@ object ModelImporter {
     }
 
     // -------------------------------------------------------------------------
-    // Geometry Optimization, Helpers & LOD Budget Guard
+    // 32-Bit Geometry Integrity & Non-Destructive High-Poly Guard (Up to 500K)
     // -------------------------------------------------------------------------
 
     private data class BudgetedGeometry(
@@ -2472,53 +2767,53 @@ object ModelImporter {
         val wasDecimated: Boolean
     )
 
+    /**
+     * Validates full 32-bit unsigned-int triangle indices (supporting 500,000+ vertices without
+     * 16-bit wraparound or destructive strided face dropping). Never deletes random triangles!
+     * Returns `wasDecimated = true` as a high-poly advisory flag when `triCount > 80,000` so the
+     * UI can offer optional 1-Tap C++ QEM LOD decimation while rendering the full solid mesh.
+     */
     private fun enforceMobileTriangleBudget(
         verts: FloatArray,
         norms: FloatArray,
         uvs: FloatArray,
         indices: IntArray
     ): BudgetedGeometry {
+        val vc = verts.size / 3
         val triCount = indices.size / 3
-        if (triCount <= MAX_TRIANGLES_MOBILE) {
+        if (vc <= 0 || triCount <= 0) {
             return BudgetedGeometry(verts, norms, uvs, indices, wasDecimated = false)
         }
-        // Uniform strided face sampling + vertex compaction keeps shape faithful while capping GPU work
-        val step = triCount.toFloat() / MAX_TRIANGLES_MOBILE.toFloat()
-        val keptIndices = IntArray(MAX_TRIANGLES_MOBILE * 3)
-        val remap = HashMap<Int, Int>(MAX_TRIANGLES_MOBILE * 2)
-        val newV = ArrayList<Float>(MAX_TRIANGLES_MOBILE * 3)
-        val newN = ArrayList<Float>(MAX_TRIANGLES_MOBILE * 3)
-        val newUv = ArrayList<Float>(MAX_TRIANGLES_MOBILE * 2)
-        val vc = verts.size / 3
-
-        for (outT in 0 until MAX_TRIANGLES_MOBILE) {
-            val srcT = (outT * step).toInt().coerceAtMost(triCount - 1)
-            for (k in 0..2) {
-                val oldIdx = indices[srcT * 3 + k].coerceIn(0, vc - 1)
-                val mapped = remap.getOrPut(oldIdx) {
-                    val ni = newV.size / 3
-                    newV.add(verts[oldIdx * 3]); newV.add(verts[oldIdx * 3 + 1]); newV.add(verts[oldIdx * 3 + 2])
-                    if (oldIdx * 3 + 2 < norms.size) {
-                        newN.add(norms[oldIdx * 3]); newN.add(norms[oldIdx * 3 + 1]); newN.add(norms[oldIdx * 3 + 2])
-                    } else {
-                        newN.add(0f); newN.add(1f); newN.add(0f)
-                    }
-                    if (oldIdx * 2 + 1 < uvs.size) {
-                        newUv.add(uvs[oldIdx * 2]); newUv.add(uvs[oldIdx * 2 + 1])
-                    } else {
-                        newUv.add(0f); newUv.add(0f)
-                    }
-                    ni
+        val cappedTris = min(triCount, MAX_IMPORT_TRIANGLES)
+        var needsIndexFix = cappedTris < triCount
+        if (!needsIndexFix) {
+            for (idx in indices) {
+                if (idx < 0 || idx >= vc) {
+                    needsIndexFix = true
+                    break
                 }
-                keptIndices[outT * 3 + k] = mapped
             }
         }
+        val safeIndices = if (!needsIndexFix) {
+            indices
+        } else {
+            val out = IntGrowBuf(cappedTris * 3)
+            for (t in 0 until cappedTris) {
+                val a = indices[t * 3]
+                val b = indices[t * 3 + 1]
+                val c = indices[t * 3 + 2]
+                if (a in 0 until vc && b in 0 until vc && c in 0 until vc && a != b && b != c && a != c) {
+                    out.add(a); out.add(b); out.add(c)
+                }
+            }
+            out.toIntArray()
+        }
         return BudgetedGeometry(
-            vertices = newV.toFloatArray(),
-            normals = newN.toFloatArray(),
-            uvs = newUv.toFloatArray(),
-            indices = keptIndices,
-            wasDecimated = true
+            vertices = verts,
+            normals = norms,
+            uvs = uvs,
+            indices = safeIndices,
+            wasDecimated = (safeIndices.size / 3) > HIGH_POLY_ADVISORY_TRIANGLES
         )
     }
 

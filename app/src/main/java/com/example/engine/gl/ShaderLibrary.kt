@@ -668,7 +668,7 @@ uniform mat4 uView;
 uniform mat4 uProjection;
 uniform int uUseSkinning;
 layout(std140) uniform BonePalette {
-    mat4 uBoneMatrices[64];
+    mat4 uBoneMatrices[128];
 };
 uniform vec2 uViewportSize;
 uniform float uOutlinePx;
@@ -683,19 +683,19 @@ void main() {
         if (wSum > 0.0001) {
             vec4 w = aJointWeights / wSum;
             skinMat =
-                w.x * uBoneMatrices[clamp(jIdx.x, 0, 63)] +
-                w.y * uBoneMatrices[clamp(jIdx.y, 0, 63)] +
-                w.z * uBoneMatrices[clamp(jIdx.z, 0, 63)] +
-                w.w * uBoneMatrices[clamp(jIdx.w, 0, 63)];
+                w.x * uBoneMatrices[clamp(jIdx.x, 0, 127)] +
+                w.y * uBoneMatrices[clamp(jIdx.y, 0, 127)] +
+                w.z * uBoneMatrices[clamp(jIdx.z, 0, 127)] +
+                w.w * uBoneMatrices[clamp(jIdx.w, 0, 127)];
         } else {
-            skinMat = uBoneMatrices[clamp(jIdx.x, 0, 63)];
+            skinMat = uBoneMatrices[clamp(jIdx.x, 0, 127)];
         }
         localPos = skinMat * localPos;
         vec3 sn = mat3(skinMat) * localNorm;
         float sl = length(sn);
         localNorm = (sl > 0.0001) ? (sn / sl) : localNorm;
     } else if (uUseSkinning == 2) {
-        ivec4 jIdx = clamp(ivec4(aJointIndices), ivec4(0), ivec4(63));
+        ivec4 jIdx = clamp(ivec4(aJointIndices), ivec4(0), ivec4(127));
         vec4 w = aJointWeights;
         float wSum = w.x + w.y + w.z + w.w;
         w = (wSum > 0.0001) ? (w / wSum) : vec4(1.0, 0.0, 0.0, 0.0);
@@ -759,7 +759,7 @@ uniform mat4 uModel;
 uniform mat4 uLightSpaceMatrix;
 uniform int uUseSkinning;
 layout(std140) uniform BonePalette {
-    mat4 uBoneMatrices[64];
+    mat4 uBoneMatrices[128];
 };
 
 void main() {
@@ -771,16 +771,16 @@ void main() {
         if (wSum > 0.0001) {
             vec4 w = aJointWeights / wSum;
             skinMat =
-                w.x * uBoneMatrices[clamp(jIdx.x, 0, 63)] +
-                w.y * uBoneMatrices[clamp(jIdx.y, 0, 63)] +
-                w.z * uBoneMatrices[clamp(jIdx.z, 0, 63)] +
-                w.w * uBoneMatrices[clamp(jIdx.w, 0, 63)];
+                w.x * uBoneMatrices[clamp(jIdx.x, 0, 127)] +
+                w.y * uBoneMatrices[clamp(jIdx.y, 0, 127)] +
+                w.z * uBoneMatrices[clamp(jIdx.z, 0, 127)] +
+                w.w * uBoneMatrices[clamp(jIdx.w, 0, 127)];
         } else {
-            skinMat = uBoneMatrices[clamp(jIdx.x, 0, 63)];
+            skinMat = uBoneMatrices[clamp(jIdx.x, 0, 127)];
         }
         localPos = skinMat * localPos;
     } else if (uUseSkinning == 2) {
-        ivec4 jIdx = clamp(ivec4(aJointIndices), ivec4(0), ivec4(63));
+        ivec4 jIdx = clamp(ivec4(aJointIndices), ivec4(0), ivec4(127));
         vec4 w = aJointWeights;
         float wSum = w.x + w.y + w.z + w.w;
         w = (wSum > 0.0001) ? (w / wSum) : vec4(1.0, 0.0, 0.0, 0.0);
@@ -852,7 +852,7 @@ uniform mat4 uLightSpaceMatrix;
 uniform int uUseSkinning;
 uniform int uWeightHeatmapBone;
 layout(std140) uniform BonePalette {
-    mat4 uBoneMatrices[64];
+    mat4 uBoneMatrices[128];
 };
 
 out vec3 vWorldPos;
@@ -874,19 +874,19 @@ void main() {
         if (wSum > 0.0001) {
             vec4 w = aJointWeights / wSum;
             skinMat =
-                w.x * uBoneMatrices[clamp(jIdx.x, 0, 63)] +
-                w.y * uBoneMatrices[clamp(jIdx.y, 0, 63)] +
-                w.z * uBoneMatrices[clamp(jIdx.z, 0, 63)] +
-                w.w * uBoneMatrices[clamp(jIdx.w, 0, 63)];
+                w.x * uBoneMatrices[clamp(jIdx.x, 0, 127)] +
+                w.y * uBoneMatrices[clamp(jIdx.y, 0, 127)] +
+                w.z * uBoneMatrices[clamp(jIdx.z, 0, 127)] +
+                w.w * uBoneMatrices[clamp(jIdx.w, 0, 127)];
         } else {
-            skinMat = uBoneMatrices[clamp(jIdx.x, 0, 63)];
+            skinMat = uBoneMatrices[clamp(jIdx.x, 0, 127)];
         }
         localPos = skinMat * localPos;
         vec3 skinnedN = mat3(skinMat) * localNorm;
         float sLen = length(skinnedN);
         localNorm = (sLen > 0.0001) ? (skinnedN / sLen) : localNorm;
     } else if (uUseSkinning == 2) {
-        ivec4 jIdx = clamp(ivec4(aJointIndices), ivec4(0), ivec4(63));
+        ivec4 jIdx = clamp(ivec4(aJointIndices), ivec4(0), ivec4(127));
         vec4 w = aJointWeights;
         float wSum = w.x + w.y + w.z + w.w;
         w = (wSum > 0.0001) ? (w / wSum) : vec4(1.0, 0.0, 0.0, 0.0);
@@ -1802,9 +1802,11 @@ void main() {
         lit += sssTint * albedo * fresnelRim * sss * 0.18;
     }
 
-    // Subtle warm edge accent (paired with the dedicated multi-pass orange glow silhouette outline)
+    // 1-Pass Fresnel Silhouette Rim Glow for selected meshes (zero extra geometry passes,
+    // cleanly bypassed when uIsSelected == 0 during video export or #00FF00 Green Screen)
     if (uIsSelected > 0) {
-        float rimBoost = (uIsSelected == 2) ? (0.02 + pow(1.0 - NdotV, 2.4) * 0.42) : (0.008 + fresnelRim * 0.12);
+        float selFresnel = pow(clamp(1.0 - NdotV, 0.0, 1.0), 2.35);
+        float rimBoost = (uIsSelected == 2) ? (0.02 + selFresnel * 0.62) : (0.01 + selFresnel * 0.36);
         lit += selectionOrange * rimBoost;
     }
 

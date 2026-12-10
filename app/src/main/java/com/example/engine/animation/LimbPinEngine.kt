@@ -48,8 +48,8 @@ object LimbPinEngine {
         val chain = IkSolverEngine.resolveBoneChain(skel, chainRaw)
         if (chain.isEmpty()) return scene to null
 
-        val sFrame = startFrame.coerceIn(0, 6000)
-        val eFrame = endFrame.coerceIn(sFrame, 6000)
+        val sFrame = startFrame.coerceIn(0, 18_000)
+        val eFrame = endFrame.coerceIn(sFrame, 18_000)
         val span = eFrame - sFrame
         val step = when {
             span <= 24 -> 1

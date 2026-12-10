@@ -649,8 +649,8 @@ object ProceduralGeometryNodes {
     ): ParticleBakeResult {
         val safeCount = count.coerceIn(2, 120)
         val safeRadius = if (areaRadius.isFinite()) areaRadius.coerceIn(0.5f, 40f) else 4.0f
-        val safeStart = startFrame.coerceIn(0, 5990)
-        val safeEnd = endFrame.coerceIn(safeStart + 4, 6000)
+        val safeStart = startFrame.coerceIn(0, 17_990)
+        val safeEnd = endFrame.coerceIn(safeStart + 4, 18_000)
         val rng = DeterministicGeoRng(seed.toLong() * 79L + preset.ordinal * 613L)
 
         // Single shared MeshData & MaterialData for 100% GPU instancing eligibility!
@@ -778,8 +778,8 @@ object ProceduralGeometryNodes {
         autoOrient: Boolean = true
     ): List<Keyframe> {
         if (pathPoints.size < 2) return emptyList()
-        val safeStart = startFrame.coerceIn(0, 5990)
-        val safeEnd = endFrame.coerceIn(safeStart + 2, 6000)
+        val safeStart = startFrame.coerceIn(0, 17_990)
+        val safeEnd = endFrame.coerceIn(safeStart + 2, 18_000)
         val span = safeEnd - safeStart
         val segments = min(span, max(8, min(64, pathPoints.size * 8)))
 

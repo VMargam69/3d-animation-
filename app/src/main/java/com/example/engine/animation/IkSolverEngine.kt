@@ -659,7 +659,7 @@ object IkSolverEngine {
     ): Pair<SceneDocument, ChainIkSolveResult?> {
         val node = scene.nodes.firstOrNull { it.id == nodeId } ?: return scene to null
         val skel = node.skeleton ?: return scene to null
-        val safeFrame = frame.coerceIn(0, 6000)
+        val safeFrame = frame.coerceIn(0, 18_000)
 
         val evaluated = AnimationEvaluator.evaluate(scene, safeFrame.toFloat())
         val nodeState = evaluated.nodeStates[node.id]
@@ -955,7 +955,7 @@ object IkSolverEngine {
     ): Pair<SceneDocument, ChainIkSolveResult?> {
         val node = scene.nodes.firstOrNull { it.id == nodeId } ?: return scene to null
         val skel = node.skeleton ?: return scene to null
-        val evalFrame = if (frame >= 0) frame.coerceIn(0, 6000).toFloat() else scene.timeline.currentFrame
+        val evalFrame = if (frame >= 0) frame.coerceIn(0, 18_000).toFloat() else scene.timeline.currentFrame
 
         val evaluated = AnimationEvaluator.evaluate(scene, evalFrame)
         val nodeState = evaluated.nodeStates[node.id]
@@ -994,7 +994,7 @@ object IkSolverEngine {
         val updatedKeyframes = scene.timeline.keyframes.toMutableList()
         var newTotalFrames = scene.timeline.totalFrames
         if (frame >= 0) {
-            val safeFrame = frame.coerceIn(0, 6000)
+            val safeFrame = frame.coerceIn(0, 18_000)
             for ((boneId, rotDeg) in result.boneRotations) {
                 upsertBoneKeyframe(updatedKeyframes, node.id, boneId, safeFrame, rotDeg)
             }

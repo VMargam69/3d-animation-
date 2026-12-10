@@ -33,6 +33,7 @@ object NativePythonBridge {
 
     const val MAX_SCRIPT_COMMANDS: Int = 500
     const val DEFAULT_TIMEOUT_MS: Long = 2000L
+    const val MAX_TIMEOUT_MS: Long = 30_000L
 
     private const val MAX_LOG_LINES = 200
     private const val MAX_FALLBACK_STEPS = 50_000
@@ -58,7 +59,7 @@ object NativePythonBridge {
         activeNodeName: String = ""
     ): PythonExecutionResult {
         val safeMax = maxCommands.coerceIn(1, MAX_SCRIPT_COMMANDS)
-        val safeTimeout = timeoutMs.coerceIn(50L, 5000L)
+        val safeTimeout = timeoutMs.coerceIn(50L, MAX_TIMEOUT_MS)
         if (sourceCode.isBlank()) {
             return PythonExecutionResult(
                 ok = false,
@@ -2532,6 +2533,67 @@ object NativePythonBridge {
                     .put("object_name", strArg(1, "object_name", ""))
                     .put("visible", boolArg(2, "visible", true))
                     .put("render_enabled", boolArg(3, "render_enabled", true))
+            }
+            // Phase E: Pro Character Modeling & Modifier Engine (8 new; 205 -> 213)
+            "subdivide_smooth" -> {
+                cmd.put("object_name", strArg(0, "object_name", ""))
+                    .put("levels", intArg(1, "levels", 2))
+            }
+            "add_solidify" -> {
+                cmd.put("object_name", strArg(0, "object_name", ""))
+                    .put("thickness", numArg(1, "thickness", 0.02))
+                    .put("offset", numArg(2, "offset", 0.0))
+            }
+            "apply_mirror_weld" -> {
+                cmd.put("object_name", strArg(0, "object_name", ""))
+                    .put("axis", strArg(1, "axis", "X"))
+                    .put("merge_threshold", numArg(2, "merge_threshold", 0.002))
+            }
+            "skin_from_bones" -> {
+                val nm = strArg(0, "name", "OrganicCharacter")
+                cmd.put("name", nm)
+                    .put("points_csv", strArg(1, "points_csv", ""))
+                    .put("smoothness", numArg(2, "smoothness", 0.12))
+                    .put("resolution", intArg(3, "resolution", 36))
+                retVal = nm
+            }
+            "shrinkwrap_to" -> {
+                cmd.put("object_name", strArg(0, "object_name", ""))
+                    .put("target_name", strArg(1, "target_name", ""))
+                    .put("offset", numArg(2, "offset", 0.008))
+            }
+            "add_curve_tube" -> {
+                val nm = strArg(0, "name", "CurveTube")
+                cmd.put("name", nm)
+                    .put("points_csv", strArg(1, "points_csv", ""))
+                    .put("segments", intArg(2, "segments", 16))
+                    .put("radial_sides", intArg(3, "radial_sides", 10))
+                    .put("taper", boolArg(4, "taper", true))
+                    .put("profile", strArg(5, "profile", "ROUND"))
+                retVal = nm
+            }
+            "boolean_remesh" -> {
+                cmd.put("target_name", strArg(0, "target_name", ""))
+                    .put("cutter_name", strArg(1, "cutter_name", ""))
+                    .put("mode", strArg(2, "mode", "UNION"))
+                    .put("smooth_k", numArg(3, "smooth_k", 0.05))
+                    .put("resolution", intArg(4, "resolution", 40))
+            }
+            "deform_and_clean" -> {
+                cmd.put("object_name", strArg(0, "object_name", ""))
+                    .put("deform_type", strArg(1, "deform_type", "NONE"))
+                    .put("amount", numArg(2, "amount", 0.0))
+                    .put("axis", strArg(3, "axis", "Y"))
+                    .put("smoothing_angle_deg", numArg(4, "smoothing_angle_deg", 60.0))
+                    .put("sub_op", strArg(5, "op", "NONE"))
+            }
+            "set_timeline_duration" -> {
+                cmd.put("seconds", numArg(0, "seconds", 30.0))
+                    .put("fps", intArg(1, "fps", 30L))
+            }
+            "optimize_mesh_lod" -> {
+                cmd.put("object_name", strArg(0, "object_name", ""))
+                    .put("target_tris", intArg(1, "target_tris", 60000L))
             }
             else -> {
                 val closest = findClosestDpyOp(op)

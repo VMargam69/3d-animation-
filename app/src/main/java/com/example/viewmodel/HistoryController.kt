@@ -10,7 +10,7 @@ import com.example.engine.model.SceneDocument
 class HistoryController {
 
     companion object {
-        const val MAX_UNDO_STEPS = 25
+        const val MAX_UNDO_STEPS = 50
         private const val MODERATE_TRIM_UNDO_LIMIT = 8
         private const val CRITICAL_TRIM_UNDO_LIMIT = 3
     }

@@ -172,6 +172,7 @@ import com.example.ui.theme.SurfaceElevated
 import com.example.ui.theme.TextMuted
 import com.example.ui.theme.TextPrimary
 import com.example.ui.theme.TextSecondary
+import com.example.engine.io.ModelImporter
 import com.example.engine.model.MaterialData
 import com.example.engine.model.SceneNode
 import com.example.viewmodel.EditorModalSheet
@@ -203,6 +204,7 @@ fun EditorScreen(
     var smoothnessBarOpen by remember { mutableStateOf(false) }
     var skyBarOpen by remember { mutableStateOf(false) }
     var zenMode by remember { mutableStateOf(false) }
+    var dismissedHighPolyNodeId by remember { mutableStateOf<String?>(null) }
     var compactPortraitPanel by remember { mutableStateOf(false) }
     val skyPanoramaPickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickVisualMedia()
@@ -255,6 +257,33 @@ fun EditorScreen(
                 gizmoLabelsState.value = next
             }
         }
+    }
+    val phaseD2Actions = remember(viewModel) {
+        PhaseD2WorkshopActions(
+            onToggleTexturePaint = viewModel::toggleTexturePaint,
+            onUpdateTexturePaintConfig = viewModel::updateTexturePaintConfig,
+            onUndoTexturePaintStroke = viewModel::undoTexturePaintStrokeOnSelected,
+            onClearTexturePaintMask = viewModel::clearTexturePaintMaskOnSelected,
+            onUpdateProportionalEdit = viewModel::updateProportionalEditConfig,
+            onSetPrecisionOrientation = viewModel::setPrecisionTransformOrientation,
+            onSetPrecisionRotateAxis = viewModel::setPrecisionRotateAxis,
+            onApplyPrecisionTransform = viewModel::applyPrecisionTransformOnSelected,
+            onAutoUvPack = viewModel::autoUvPackSelected,
+            onApplyMeshEditOp = viewModel::applyMeshEditOpOnSelected,
+            onBakeHighToLow = viewModel::bakeHighToLowOnSelected
+        )
+    }
+    val phaseEActions = remember(viewModel) {
+        PhaseEModelingActions(
+            onSubdivideSmooth = viewModel::applySubdivideSmoothOnSelected,
+            onSolidify = viewModel::applySolidifyOnSelected,
+            onMirrorWeld = viewModel::applyMirrorWeldOnSelected,
+            onSkinFromBones = viewModel::generateSkinFromBonesNode,
+            onShrinkwrap = viewModel::applyShrinkwrapOnSelected,
+            onAddCurveTube = viewModel::addCurveTubeNode,
+            onBooleanRemesh = viewModel::applyBooleanRemeshOnSelected,
+            onDeformAndClean = viewModel::applyDeformAndCleanOnSelected
+        )
     }
 
     LaunchedEffect(state.selectedNodeId, state.transformTool) {
@@ -591,6 +620,60 @@ fun EditorScreen(
                     }
                 }
             } else {
+                // Optional non-blocking High-Poly Mobile LOD Banner (shown when selected mesh > 80K tris)
+                val selMeshTris = selectedNode?.mesh?.triangleCount ?: 0
+                if (selectedNode != null &&
+                    selMeshTris > ModelImporter.HIGH_POLY_ADVISORY_TRIANGLES &&
+                    dismissedHighPolyNodeId != selectedNode.id &&
+                    !hasBottomDrawer
+                ) {
+                    val trisK = (selMeshTris / 1000f).roundToInt()
+                    StudioGlassSurface(
+                        panelStyle = panelStyle,
+                        shape = RoundedCornerShape(999.dp),
+                        accentBorderColor = KeyframeAmber.copy(alpha = 0.75f),
+                        modifier = Modifier
+                            .align(Alignment.TopCenter)
+                            .then(topInsetModifier)
+                            .padding(top = 52.dp, start = 12.dp, end = 12.dp)
+                            .testTag("high_poly_optimize_banner")
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.AutoFixHigh,
+                                contentDescription = "High-poly mesh advisory",
+                                tint = KeyframeAmber,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Text(
+                                text = "${trisK}K tris • Optimize to 60K (60 FPS)",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = TextPrimary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier
+                                    .clickable {
+                                        viewModel.optimizeSelectedMeshLod(ModelImporter.RECOMMENDED_MOBILE_LOD_TRIANGLES)
+                                    }
+                                    .testTag("high_poly_optimize_action_button")
+                            )
+                            Text(
+                                text = "✕",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = TextMuted,
+                                modifier = Modifier
+                                    .clickable { dismissedHighPolyNodeId = selectedNode.id }
+                                    .padding(horizontal = 4.dp)
+                                    .testTag("high_poly_optimize_dismiss_button")
+                            )
+                        }
+                    }
+                }
+
                 // Minimal Floating Top HUD Row (Left: Back + Project + FPS | Right: Shading, Export, Settings, Outliner)
                 Row(
                     modifier = Modifier
@@ -1112,6 +1195,24 @@ fun EditorScreen(
                     }
                 }
 
+            // Phase E: Clean 4-Icon Vertical Left Selection Mode Rail (Object / Face / Edge / Vertex)
+            val activeSelectionMode = when {
+                state.editorMode != EditorMode.EDIT -> com.example.viewmodel.ViewportSelectionMode.OBJECT
+                state.editSubMode == EditSubMode.FACE -> com.example.viewmodel.ViewportSelectionMode.FACE
+                state.editSubMode == EditSubMode.EDGE -> com.example.viewmodel.ViewportSelectionMode.EDGE
+                else -> com.example.viewmodel.ViewportSelectionMode.VERTEX
+            }
+            if (!zenMode && selectedNode?.mesh != null) {
+                ViewportLeftSelectionModeRail(
+                    activeMode = activeSelectionMode,
+                    onSelectMode = viewModel::setViewportSelectionMode,
+                    panelStyle = panelStyle,
+                    modifier = Modifier
+                        .align(Alignment.CenterStart)
+                        .padding(start = 8.dp)
+                )
+            }
+
             // Floating Undo / Redo tucked cleanly at viewport bottom-left (right of docked rail, above timeline)
             if (!hasBottomDrawer) {
                 Row(
@@ -1283,10 +1384,11 @@ fun EditorScreen(
                     .padding(bottom = if (!isWideBottomHud && showCoordPill) 96.dp else 52.dp)
             )
 
-            // Non-Blocking Bottom Modeling Strip with inline rename pill + full Modeling/Object actions
+            // Non-Blocking Bottom Modeling Strip with inline rename pill + contextual Object/Face/Edge/Vertex actions
             if (state.editorMode == EditorMode.EDIT && !state.materialStripOpen && !smoothnessBarOpen && !skyBarOpen) {
                 ModelingBottomActionStrip(
                     activeTool = state.transformTool,
+                    selectionMode = activeSelectionMode,
                     nodeName = selectedNode?.name,
                     nodeVisible = selectedNode?.visible ?: true,
                     onRenameNode = { newName ->
@@ -1297,8 +1399,22 @@ fun EditorScreen(
                     onExtrude = { viewModel.extrudeSelectedFace() },
                     onInset = { viewModel.insetSelectedFace() },
                     onBevel = viewModel::bevelSelectedMesh,
-                    onMirrorX = viewModel::mirrorSelectedMesh,
-                    onSubdivide = viewModel::subdivideSelectedMesh,
+                    onMirrorX = { viewModel.applyMirrorWeldOnSelected("X", 0.002f) },
+                    onSubdivide = { viewModel.applySubdivideSmoothOnSelected(1) },
+                    onSolidify = { viewModel.applySolidifyOnSelected(0.025f, 0f) },
+                    onLoopCut = { viewModel.applyMeshEditOpOnSelected(com.example.engine.model.MeshEditOpKind.LOOP_CUT, 0f) },
+                    onDissolve = {
+                        viewModel.applyDeformAndCleanOnSelected(
+                            op = com.example.engine.model.ModelingSubOp.DISSOLVE
+                        )
+                    },
+                    onLineCut = {
+                        viewModel.applyDeformAndCleanOnSelected(
+                            axis = "Y",
+                            op = com.example.engine.model.ModelingSubOp.LINE_CUT
+                        )
+                    },
+                    onOpenModifiers = { viewModel.openInspector(InspectorTab.MODEL) },
                     onOpenMaterial = {
                         skyBarOpen = false
                         smoothnessBarOpen = false
@@ -1608,17 +1724,8 @@ fun EditorScreen(
                     recordUndo = true
                 )
             },
-            onToggleTexturePaint = viewModel::toggleTexturePaint,
-            onUpdateTexturePaintConfig = viewModel::updateTexturePaintConfig,
-            onUndoTexturePaintStroke = viewModel::undoTexturePaintStrokeOnSelected,
-            onClearTexturePaintMask = viewModel::clearTexturePaintMaskOnSelected,
-            onUpdateProportionalEdit = viewModel::updateProportionalEditConfig,
-            onSetPrecisionOrientation = viewModel::setPrecisionTransformOrientation,
-            onSetPrecisionRotateAxis = viewModel::setPrecisionRotateAxis,
-            onApplyPrecisionTransform = viewModel::applyPrecisionTransformOnSelected,
-            onAutoUvPack = viewModel::autoUvPackSelected,
-            onApplyMeshEditOp = viewModel::applyMeshEditOpOnSelected,
-            onBakeHighToLow = viewModel::bakeHighToLowOnSelected,
+            phaseD2Actions = phaseD2Actions,
+            phaseEActions = phaseEActions,
             panelStyle = panelStyle,
             isPortraitDocked = isPortraitDocked,
             isCompactHeight = compactPortraitPanel,
@@ -1659,6 +1766,7 @@ fun EditorScreen(
             onUpdateClip = viewModel::updateClip,
             onDeleteClip = viewModel::deleteClip,
             onZoomTimeline = viewModel::adjustTimelineZoom,
+            onSetTimelineDurationSeconds = { sec -> viewModel.setTimelineDurationSeconds(sec) },
             onRenameSelectedNode = { newName ->
                 state.selectedNodeId?.let { id -> viewModel.renameNode(id, newName) }
             },
@@ -1857,6 +1965,7 @@ fun EditorScreen(
                 panelStyle = panelStyle,
                 aspectRatioPreset = state.scene.aspectRatioPreset,
                 onSelectAspectRatio = viewModel::setAspectRatioPreset,
+                onSetTimelineDurationSeconds = { sec -> viewModel.setTimelineDurationSeconds(sec) },
                 hideStatusBar = hideStatusBar
             )
         }

@@ -32,6 +32,7 @@ import com.example.engine.model.RenderQuality
 import com.example.engine.model.SceneDocument
 import com.example.engine.model.ShadingMode
 import com.example.engine.model.VideoCodec
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
@@ -77,13 +78,104 @@ internal data class EncoderAttemptSpec(
     val maxBitrateCap: Int? = null
 )
 
+data class ExportProgressInfo(
+    val currentFrame: Int,
+    val totalFrames: Int,
+    val fraction: Float,
+    val etaSeconds: Int
+) {
+    fun formatSummary(): String = VideoExporter.formatExportProgressLine(
+        currentFrame = currentFrame,
+        totalFrames = totalFrames,
+        fraction = fraction,
+        etaSeconds = etaSeconds
+    )
+}
+
+/**
+ * Zero-allocation-per-frame progress and ETA estimator for long-form (up to 5-minute / 18,000-frame)
+ * streaming MediaCodec exports. Uses an exponential moving average of frame render duration to
+ * produce smooth, non-jittery ETA estimates without retaining any frame buffers in RAM.
+ */
+class StreamingExportProgressTracker(
+    val totalFrames: Int,
+    private val startTimeMs: Long = System.currentTimeMillis()
+) {
+    private val safeTotal = totalFrames.coerceAtLeast(1)
+    private var lastFrameIdx = 0
+    private var lastReportMs = startTimeMs
+    private var smoothedMsPerFrame = 0.0
+
+    fun recordFrame(completedFrames: Int, nowMs: Long = System.currentTimeMillis()): ExportProgressInfo {
+        val clampedDone = completedFrames.coerceIn(0, safeTotal)
+        val elapsedTotalMs = (nowMs - startTimeMs).coerceAtLeast(1L)
+        val deltaFrames = (clampedDone - lastFrameIdx).coerceAtLeast(1)
+        val deltaMs = (nowMs - lastReportMs).coerceAtLeast(1L)
+        val instantMsPerFrame = deltaMs.toDouble() / deltaFrames.toDouble()
+        val avgMsPerFrame = if (clampedDone > 0) elapsedTotalMs.toDouble() / clampedDone.toDouble() else instantMsPerFrame
+        smoothedMsPerFrame = if (smoothedMsPerFrame <= 0.0) {
+            avgMsPerFrame
+        } else {
+            smoothedMsPerFrame * 0.72 + instantMsPerFrame * 0.28
+        }
+        lastFrameIdx = clampedDone
+        lastReportMs = nowMs
+
+        val remainingFrames = (safeTotal - clampedDone).coerceAtLeast(0)
+        val blendedMsPerFrame = (smoothedMsPerFrame * 0.65 + avgMsPerFrame * 0.35).coerceAtLeast(1.0)
+        val etaSec = if (remainingFrames <= 0) {
+            0
+        } else {
+            ((remainingFrames * blendedMsPerFrame) / 1000.0).roundToInt().coerceAtLeast(1)
+        }
+        val fraction = (clampedDone.toFloat() / safeTotal.toFloat()).coerceIn(0f, 1f)
+        return ExportProgressInfo(
+            currentFrame = clampedDone,
+            totalFrames = safeTotal,
+            fraction = fraction,
+            etaSeconds = etaSec
+        )
+    }
+}
+
 object VideoExporter {
+
+    const val MAX_TIMELINE_SECONDS = 300
+    const val MAX_TIMELINE_FRAMES = 18_000
+    val DURATION_PRESET_SECONDS = listOf(10, 30, 60, 180, 300)
 
     private const val EGL_RECORDABLE_ANDROID = 0x3142
     private const val EGL_OPENGL_ES3_BIT_KHR = 0x0040
     private const val EOS_DRAIN_TIMEOUT_MS = 5_500L
     internal const val SOFTWARE_AVC_CODEC_C2 = "c2.android.avc.encoder"
     internal const val SOFTWARE_AVC_CODEC_OMX = "OMX.google.h264.encoder"
+
+    fun formatDurationPresetLabel(seconds: Int): String = when {
+        seconds >= 60 && seconds % 60 == 0 -> "${seconds / 60}m"
+        seconds >= 60 -> String.format(Locale.US, "%d:%02d", seconds / 60, seconds % 60)
+        else -> "${seconds}s"
+    }
+
+    fun formatEtaClock(etaSeconds: Int): String {
+        if (etaSeconds < 0) return "--:--"
+        val mins = etaSeconds / 60
+        val secs = etaSeconds % 60
+        return String.format(Locale.US, "%02d:%02d", mins, secs)
+    }
+
+    fun formatExportProgressLine(
+        currentFrame: Int,
+        totalFrames: Int,
+        fraction: Float,
+        etaSeconds: Int
+    ): String {
+        val pct = (fraction.coerceIn(0f, 1f) * 100f).roundToInt()
+        val safeTotal = totalFrames.coerceAtLeast(1)
+        val safeCurr = currentFrame.coerceIn(0, safeTotal)
+        val formattedCurr = String.format(Locale.US, "%,d", safeCurr)
+        val formattedTotal = String.format(Locale.US, "%,d", safeTotal)
+        return "Frame $formattedCurr / $formattedTotal • $pct% • ETA ${formatEtaClock(etaSeconds)}"
+    }
 
     /**
      * Resolves the internal SSAA supersampling multiplier from the chosen Render Algorithm and Quality tier.
@@ -283,13 +375,16 @@ object VideoExporter {
         context: Context,
         scene: SceneDocument,
         request: VideoExportRequest,
-        onProgress: (Float) -> Unit
+        onProgress: (Float) -> Unit,
+        onProgressInfo: ((ExportProgressInfo) -> Unit)? = null
     ): Result<Pair<Uri, String>> = withContext(Dispatchers.Default) {
-        runCatching {
+        try {
+            Result.success(run {
             val fps = request.fps.coerceIn(15, 60)
-            val startF = request.startFrame.coerceAtLeast(0)
-            val endF = request.endFrame.coerceAtLeast(startF + 1)
+            val startF = request.startFrame.coerceIn(0, MAX_TIMELINE_FRAMES - 1)
+            val endF = request.endFrame.coerceIn(startF + 1, MAX_TIMELINE_FRAMES)
             val totalFrames = (endF - startF + 1).coerceAtLeast(1)
+            val progressTracker = StreamingExportProgressTracker(totalFrames)
 
             val tempFile = File(context.cacheDir, "export_${System.currentTimeMillis()}.mp4")
             val muxedTempFile = File(context.cacheDir, "export_mux_${System.currentTimeMillis()}.mp4")
@@ -401,7 +496,9 @@ object VideoExporter {
                         EGLExt.eglPresentationTimeANDROID(eglDisplay, eglSurface, ptsNs)
                         EGL14.eglSwapBuffers(eglDisplay, eglSurface)
                         drainEncoder(false)
-                        onProgress((i + 1).toFloat() / totalFrames.toFloat())
+                        val info = progressTracker.recordFrame(i + 1)
+                        onProgress(info.fraction)
+                        onProgressInfo?.invoke(info)
                     }
                     drainEncoder(true)
                 } finally {
@@ -435,6 +532,11 @@ object VideoExporter {
                 runCatching { if (tempFile.exists()) tempFile.delete() }
                 runCatching { if (muxedTempFile.exists()) muxedTempFile.delete() }
             }
+            })
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (t: Throwable) {
+            Result.failure(t)
         }
     }
 
@@ -446,13 +548,16 @@ object VideoExporter {
         context: Context,
         scene: SceneDocument,
         request: VideoExportRequest,
-        onProgress: (Float) -> Unit
+        onProgress: (Float) -> Unit,
+        onProgressInfo: ((ExportProgressInfo) -> Unit)? = null
     ): Result<Pair<Uri, String>> = withContext(Dispatchers.Default) {
-        runCatching {
+        try {
+            Result.success(run {
             val (width, height) = resolveTargetDimensions(request)
-            val startF = request.startFrame.coerceAtLeast(0)
-            val endF = request.endFrame.coerceAtLeast(startF)
+            val startF = request.startFrame.coerceIn(0, MAX_TIMELINE_FRAMES - 1)
+            val endF = request.endFrame.coerceIn(startF, MAX_TIMELINE_FRAMES)
             val totalFrames = (endF - startF + 1).coerceAtLeast(1)
+            val progressTracker = StreamingExportProgressTracker(totalFrames)
 
             val tempZip = File(context.cacheDir, "seq_${System.currentTimeMillis()}.zip")
             try {
@@ -546,12 +651,14 @@ object VideoExporter {
 
                             imgBytesOut.reset()
                             bitmap.compress(compressFormat, imgQuality, imgBytesOut)
-                            val entryName = String.format(Locale.US, "frame_%04d.%s", startF + i, request.imageCodec.extension)
+                            val entryName = String.format(Locale.US, "frame_%05d.%s", startF + i, request.imageCodec.extension)
                             zos.putNextEntry(ZipEntry(entryName))
                             zos.write(imgBytesOut.toByteArray())
                             zos.closeEntry()
 
-                            onProgress((i + 1).toFloat() / totalFrames.toFloat())
+                            val info = progressTracker.recordFrame(i + 1)
+                            onProgress(info.fraction)
+                            onProgressInfo?.invoke(info)
                         }
                     }
                 } finally {
@@ -574,6 +681,11 @@ object VideoExporter {
             } finally {
                 runCatching { if (tempZip.exists()) tempZip.delete() }
             }
+            })
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (t: Throwable) {
+            Result.failure(t)
         }
     }
 

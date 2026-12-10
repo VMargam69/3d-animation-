@@ -88,11 +88,17 @@ class ExportController(
         val doc = uiState.value.scene
         val currentShading = uiState.value.shadingMode
 
+        val expectedFrames = (cfg.endFrame.coerceAtLeast(cfg.startFrame + 1) - cfg.startFrame.coerceAtLeast(0) + 1)
+            .coerceIn(1, VideoExporter.MAX_TIMELINE_FRAMES)
+
         uiState.update {
             it.copy(
                 exportState = cfg.copy(
                     isExporting = true,
                     progress = 0f,
+                    currentExportFrame = 0,
+                    totalExportFrames = expectedFrames,
+                    etaSeconds = -1,
                     completedUri = null,
                     completedFileName = null,
                     errorMessage = null
@@ -124,6 +130,18 @@ class ExportController(
                         request = exportReq,
                         onProgress = { pct ->
                             uiState.update { s -> s.copy(exportState = s.exportState.copy(progress = pct)) }
+                        },
+                        onProgressInfo = { info ->
+                            uiState.update { s ->
+                                s.copy(
+                                    exportState = s.exportState.copy(
+                                        progress = info.fraction,
+                                        currentExportFrame = info.currentFrame,
+                                        totalExportFrames = info.totalFrames,
+                                        etaSeconds = info.etaSeconds
+                                    )
+                                )
+                            }
                         }
                     )
                     ExportFormat.IMAGE_SEQUENCE -> VideoExporter.exportToImageSequence(
@@ -132,6 +150,18 @@ class ExportController(
                         request = exportReq,
                         onProgress = { pct ->
                             uiState.update { s -> s.copy(exportState = s.exportState.copy(progress = pct)) }
+                        },
+                        onProgressInfo = { info ->
+                            uiState.update { s ->
+                                s.copy(
+                                    exportState = s.exportState.copy(
+                                        progress = info.fraction,
+                                        currentExportFrame = info.currentFrame,
+                                        totalExportFrames = info.totalFrames,
+                                        etaSeconds = info.etaSeconds
+                                    )
+                                )
+                            }
                         }
                     )
                     ExportFormat.GLB,
@@ -156,6 +186,8 @@ class ExportController(
                             exportState = it.exportState.copy(
                                 isExporting = false,
                                 progress = 1f,
+                                currentExportFrame = it.exportState.totalExportFrames,
+                                etaSeconds = 0,
                                 completedUri = uri,
                                 completedFileName = name
                             )
@@ -168,6 +200,7 @@ class ExportController(
                         it.copy(
                             exportState = it.exportState.copy(
                                 isExporting = false,
+                                etaSeconds = -1,
                                 errorMessage = err.message ?: "Export failed on this device"
                             )
                         )
@@ -180,7 +213,17 @@ class ExportController(
     fun cancelExport() {
         exportJob?.cancel()
         exportJob = null
-        uiState.update { it.copy(exportState = it.exportState.copy(isExporting = false, progress = 0f)) }
+        uiState.update {
+            it.copy(
+                exportState = it.exportState.copy(
+                    isExporting = false,
+                    progress = 0f,
+                    currentExportFrame = 0,
+                    etaSeconds = -1
+                )
+            )
+        }
+        onNotify("Render cancelled — temp files cleaned up")
     }
 
     fun release() {

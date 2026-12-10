@@ -129,7 +129,9 @@ import com.example.engine.model.SkeletonData
 import com.example.engine.model.SkinPreset
 import com.example.engine.model.TreeStyle
 import com.example.engine.model.MeshEditOpKind
+import com.example.engine.model.NativeModelingBridge
 import com.example.engine.model.NativeUvBakerBridge
+import com.example.engine.io.VideoExporter
 import com.example.engine.model.ProportionalAndMeshEditEngine
 import com.example.engine.model.ProportionalEditConfig
 import com.example.engine.model.TexturePaintBrush
@@ -1853,7 +1855,7 @@ class StudioAppViewModel(application: Application) : AndroidViewModel(applicatio
             )
         }
         val startFrame = _uiState.value.scene.timeline.currentFrame.toInt()
-        val endFrame = (startFrame + durationFrames.coerceIn(6, 240)).coerceAtMost(6000)
+        val endFrame = (startFrame + durationFrames.coerceIn(6, 240)).coerceAtMost(VideoExporter.MAX_TIMELINE_FRAMES)
         var summary = "Chain ${chain.shortLabel} not found on '${node.name}'"
         mutateScene { doc ->
             val (updated, res) = LimbPinEngine.pinLimbAcrossRange(
@@ -2065,11 +2067,67 @@ class StudioAppViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     fun adjustTimelineZoom(factor: Float) = mutateScene(recordUndo = false) { doc ->
-        doc.copy(timeline = doc.timeline.copy(zoom = (doc.timeline.zoom * factor).coerceIn(0.5f, 3.0f)))
+        doc.copy(timeline = doc.timeline.copy(zoom = (doc.timeline.zoom * factor).coerceIn(0.5f, 8.0f)))
     }
 
-    fun setTimelineDuration(totalFrames: Int, fps: Int) = mutateScene { doc ->
-        doc.copy(timeline = doc.timeline.copy(totalFrames = totalFrames.coerceIn(30, 1200), fps = fps.coerceIn(15, 60)))
+    fun setTimelineDuration(totalFrames: Int, fps: Int) {
+        val safeFps = fps.coerceIn(15, 60)
+        val safeFrames = totalFrames.coerceIn(30, VideoExporter.MAX_TIMELINE_FRAMES)
+        mutateScene { doc ->
+            val clampedCurrent = doc.timeline.currentFrame.coerceIn(0f, safeFrames.toFloat())
+            doc.copy(
+                timeline = doc.timeline.copy(
+                    totalFrames = safeFrames,
+                    fps = safeFps,
+                    currentFrame = clampedCurrent
+                )
+            )
+        }
+        _uiState.update { s ->
+            val exp = s.exportState
+            s.copy(
+                exportState = exp.copy(
+                    fps = safeFps,
+                    startFrame = exp.startFrame.coerceIn(0, (safeFrames - 1).coerceAtLeast(0)),
+                    endFrame = safeFrames
+                )
+            )
+        }
+    }
+
+    fun setTimelineDurationSeconds(seconds: Float, fps: Int = _uiState.value.scene.timeline.fps) {
+        val safeFps = fps.coerceIn(15, 60)
+        val clampedSec = seconds.coerceIn(1f, VideoExporter.MAX_TIMELINE_SECONDS.toFloat())
+        val frames = (clampedSec * safeFps).roundToInt().coerceIn(30, VideoExporter.MAX_TIMELINE_FRAMES)
+        setTimelineDuration(frames, safeFps)
+        val label = VideoExporter.formatDurationPresetLabel(clampedSec.roundToInt())
+        notify("Timeline set to $label ($frames frames @ ${safeFps} FPS)")
+    }
+
+    fun optimizeSelectedMeshLod(targetTris: Int = ModelImporter.RECOMMENDED_MOBILE_LOD_TRIANGLES) {
+        val node = selectedNode() ?: run {
+            notify("Select a 3D mesh object first")
+            return
+        }
+        val mesh = node.mesh ?: run {
+            notify("Selected node has no mesh geometry")
+            return
+        }
+        val beforeTris = mesh.triangleCount
+        val safeTarget = targetTris.coerceIn(500, 120_000)
+        if (beforeTris <= safeTarget) {
+            notify("${node.name} is already mobile-ready ($beforeTris tris)")
+            return
+        }
+        val optimized = NativeModelingBridge.optimizeMeshLod(mesh, safeTarget)
+        mutateScene { doc ->
+            doc.copy(
+                nodes = doc.nodes.map { n ->
+                    if (n.id == node.id) n.copy(mesh = optimized) else n
+                }
+            )
+        }
+        notify("Optimized ${node.name}: $beforeTris → ${optimized.triangleCount} tris (UVs & Rig preserved • 1-Tap Undo)")
     }
 
     fun toggleTrackVisibility(nodeId: String) = mutateScene { doc ->
@@ -5084,7 +5142,7 @@ class StudioAppViewModel(application: Application) : AndroidViewModel(applicatio
         val sel = selectedNode() ?: return
         val docNow = _uiState.value.scene
         val fStart = docNow.timeline.currentFrame.roundToInt().coerceAtLeast(0)
-        val fEnd = (fStart + durationFrames.coerceIn(12, 360)).coerceAtMost(6000)
+        val fEnd = (fStart + durationFrames.coerceIn(12, 360)).coerceAtMost(VideoExporter.MAX_TIMELINE_FRAMES)
         val walkRes = ActionLocomotionEngine.generateWalkToTarget(
             node = sel,
             targetX = targetX,
@@ -6324,6 +6382,171 @@ class StudioAppViewModel(application: Application) : AndroidViewModel(applicatio
             if (clean in st.customCollections) st else st.copy(customCollections = st.customCollections + clean)
         }
         notify("Collection '$clean' created")
+    }
+
+    // --- Phase E: Pro Character Modeling, Modifiers & 4-Icon Selection Mode Rail ---
+
+    fun setViewportSelectionMode(mode: ViewportSelectionMode) {
+        _uiState.update { st ->
+            when (mode) {
+                ViewportSelectionMode.OBJECT -> st.copy(editorMode = EditorMode.OBJECT)
+                ViewportSelectionMode.FACE -> st.copy(editorMode = EditorMode.EDIT, editSubMode = EditSubMode.FACE, selectedElementIndex = 0)
+                ViewportSelectionMode.EDGE -> st.copy(editorMode = EditorMode.EDIT, editSubMode = EditSubMode.EDGE, selectedElementIndex = 0)
+                ViewportSelectionMode.VERTEX -> st.copy(editorMode = EditorMode.EDIT, editSubMode = EditSubMode.VERTEX, selectedElementIndex = 0)
+            }
+        }
+    }
+
+    fun applySubdivideSmoothOnSelected(levels: Int = 1) {
+        val sel = selectedNode() ?: return notify("Select a mesh first")
+        val mesh = sel.mesh ?: return notify("Selected object has no mesh")
+        val nextMesh = com.example.engine.model.NativeModelingBridge.subdivideSmooth(mesh, levels)
+        mutateScene(recordUndo = true) { doc ->
+            doc.copy(nodes = doc.nodes.map { if (it.id == sel.id) it.copy(mesh = nextMesh) else it })
+        }
+        notify("Subdivided ${sel.name} (L${levels.coerceIn(1, 3)} · ${nextMesh.triangleCount} tris)")
+    }
+
+    fun applySolidifyOnSelected(thickness: Float = 0.025f, offset: Float = 0f) {
+        val sel = selectedNode() ?: return notify("Select a mesh first")
+        val mesh = sel.mesh ?: return notify("Selected object has no mesh")
+        val nextMesh = com.example.engine.model.NativeModelingBridge.solidify(mesh, thickness, offset)
+        mutateScene(recordUndo = true) { doc ->
+            doc.copy(nodes = doc.nodes.map { if (it.id == sel.id) it.copy(mesh = nextMesh) else it })
+        }
+        notify("Solidified ${sel.name} (${"%.3f".format(thickness)}m · ${nextMesh.triangleCount} tris)")
+    }
+
+    fun applyMirrorWeldOnSelected(axis: String = "X", mergeThreshold: Float = 0.002f) {
+        val sel = selectedNode() ?: return notify("Select a mesh first")
+        val mesh = sel.mesh ?: return notify("Selected object has no mesh")
+        val nextMesh = com.example.engine.model.NativeModelingBridge.mirrorWeld(mesh, axis, mergeThreshold)
+        mutateScene(recordUndo = true) { doc ->
+            doc.copy(nodes = doc.nodes.map { if (it.id == sel.id) it.copy(mesh = nextMesh) else it })
+        }
+        notify("Mirror-Welded ${sel.name} across $axis (${nextMesh.triangleCount} tris)")
+    }
+
+    fun generateSkinFromBonesNode(
+        pointsCsv: String,
+        smoothness: Float = 0.12f,
+        resolution: Int = 36,
+        useSelectedSkeleton: Boolean = false
+    ) {
+        val sel = selectedNode()
+        val pts = if (useSelectedSkeleton && sel?.skeleton != null) {
+            com.example.engine.model.NativeModelingBridge.extractSkeletonBonePoints(sel.skeleton)
+        } else {
+            com.example.engine.model.NativeModelingBridge.parsePointsCsv(pointsCsv)
+        }
+        val mesh = com.example.engine.model.NativeModelingBridge.skinFromBones(pts, smoothness, resolution)
+        val newId = "skin_${java.util.UUID.randomUUID().toString().take(8)}"
+        val node = SceneNode(
+            id = newId,
+            name = if (useSelectedSkeleton && sel != null) "${sel.name}_Skin" else "OrganicCharacter",
+            nodeType = NodeType.MESH,
+            mesh = mesh,
+            material = MaterialData(baseColor = 0xFFE6C2A8L, roughness = 0.55f),
+            layerName = "Character"
+        )
+        mutateScene(recordUndo = true) { doc ->
+            doc.copy(nodes = doc.nodes + node)
+        }
+        selectNode(newId)
+        notify("Generated organic mesh (${mesh.triangleCount} tris)")
+    }
+
+    fun applyShrinkwrapOnSelected(targetNodeId: String, offset: Float = 0.008f) {
+        val sel = selectedNode() ?: return notify("Select a clothing/armor mesh first")
+        val tgt = _uiState.value.scene.nodes.firstOrNull { it.id == targetNodeId } ?: return notify("Target mesh not found")
+        if (sel.mesh == null || tgt.mesh == null) return notify("Both objects need valid meshes")
+        val snapped = com.example.engine.model.NativeModelingBridge.shrinkwrapNodeToTarget(sel, tgt, offset)
+        mutateScene(recordUndo = true) { doc ->
+            doc.copy(nodes = doc.nodes.map { if (it.id == sel.id) it.copy(mesh = snapped) else it })
+        }
+        notify("Shrinkwrapped ${sel.name} onto ${tgt.name}")
+    }
+
+    fun addCurveTubeNode(
+        name: String,
+        pointsCsv: String,
+        segments: Int = 18,
+        radialSides: Int = 10,
+        taper: Boolean = true,
+        profile: com.example.engine.model.CurveTubeProfile = com.example.engine.model.CurveTubeProfile.ROUND
+    ) {
+        val pts = com.example.engine.model.NativeModelingBridge.parsePointsCsv(pointsCsv, defaultRadius = 0.06f)
+        val mesh = com.example.engine.model.NativeModelingBridge.buildCurveTube(pts, segments, radialSides, taper, profile)
+        val newId = "curve_${java.util.UUID.randomUUID().toString().take(8)}"
+        val node = SceneNode(
+            id = newId,
+            name = name.ifBlank { "CurveTube" },
+            nodeType = NodeType.MESH,
+            mesh = mesh,
+            material = MaterialData(baseColor = 0xFF3B2F2FL, roughness = 0.48f),
+            layerName = "Character"
+        )
+        mutateScene(recordUndo = true) { doc ->
+            doc.copy(nodes = doc.nodes + node)
+        }
+        selectNode(newId)
+        notify("Created ${node.name} (${mesh.triangleCount} tris)")
+    }
+
+    fun applyBooleanRemeshOnSelected(
+        cutterNodeId: String?,
+        mode: com.example.engine.model.BooleanRemeshMode,
+        smoothK: Float = 0.05f,
+        resolution: Int = 36
+    ) {
+        val sel = selectedNode() ?: return notify("Select a target mesh first")
+        if (sel.mesh == null) return notify("Selected object has no mesh")
+        val cutter = cutterNodeId?.let { cid -> _uiState.value.scene.nodes.firstOrNull { it.id == cid } }
+        if (mode != com.example.engine.model.BooleanRemeshMode.REMESH && cutter?.mesh == null) {
+            return notify("Select a cutter mesh for SDF ${mode.label}")
+        }
+        val nextMesh = com.example.engine.model.NativeModelingBridge.booleanRemeshNodes(sel, cutter, mode, smoothK, resolution)
+        mutateScene(recordUndo = true) { doc ->
+            doc.copy(nodes = doc.nodes.map { if (it.id == sel.id) it.copy(mesh = nextMesh) else it })
+        }
+        notify("SDF ${mode.label} complete (${nextMesh.triangleCount} tris)")
+    }
+
+    fun applyDeformAndCleanOnSelected(
+        deformType: com.example.engine.model.ModelingDeformType = com.example.engine.model.ModelingDeformType.NONE,
+        amount: Float = 0f,
+        axis: String = "Y",
+        smoothingAngleDeg: Float = 60f,
+        op: com.example.engine.model.ModelingSubOp = com.example.engine.model.ModelingSubOp.NONE
+    ) {
+        val sel = selectedNode() ?: return notify("Select a mesh first")
+        val mesh = sel.mesh ?: return notify("Selected object has no mesh")
+        val nextMesh = com.example.engine.model.NativeModelingBridge.deformAndClean(
+            mesh = mesh,
+            deformType = deformType,
+            amount = amount,
+            axis = axis,
+            smoothingAngleDeg = smoothingAngleDeg,
+            op = op
+        )
+        mutateScene(recordUndo = true) { doc ->
+            doc.copy(
+                nodes = doc.nodes.map { n ->
+                    if (n.id == sel.id) {
+                        n.copy(
+                            mesh = nextMesh,
+                            material = n.material.copy(smoothnessAngle = smoothingAngleDeg.coerceIn(0f, 180f))
+                        )
+                    } else n
+                }
+            )
+        }
+        val desc = when {
+            op != com.example.engine.model.ModelingSubOp.NONE -> op.label
+            deformType != com.example.engine.model.ModelingDeformType.NONE -> "${deformType.label} ($axis)"
+            else -> "Smooth ${smoothingAngleDeg.toInt()}°"
+        }
+        notify("$desc applied (${nextMesh.triangleCount} tris)")
     }
 
     // --- Helpers ---

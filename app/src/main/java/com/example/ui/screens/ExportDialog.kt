@@ -95,6 +95,7 @@ fun ExportStudioDialog(
     panelStyle: PanelStyle = PanelStyle.SOLID,
     aspectRatioPreset: AspectRatioPreset = AspectRatioPreset.RATIO_16_9,
     onSelectAspectRatio: (AspectRatioPreset) -> Unit = {},
+    onSetTimelineDurationSeconds: ((Float) -> Unit)? = null,
     hideStatusBar: Boolean = false
 ) {
     BackHandler {
@@ -555,6 +556,54 @@ fun ExportStudioDialog(
                         // 4. Frame Range & Pipeline Summary Card
                         item(key = "section_frame_range") {
                             ExportSectionCard(borderColor = cardBorderColor) {
+                                if (onSetTimelineDurationSeconds != null) {
+                                    val currentSec = (totalFrames.toFloat() / state.fps.coerceAtLeast(1).toFloat())
+                                        .coerceIn(1f, VideoExporter.MAX_TIMELINE_SECONDS.toFloat())
+                                    Text(
+                                        text = "Video Duration (Up to 5 Min Streaming MP4)",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = StudioCyan
+                                    )
+                                    Row(
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) {
+                                        VideoExporter.DURATION_PRESET_SECONDS.forEach { presetSec ->
+                                            val isSelected = kotlin.math.abs(currentSec - presetSec.toFloat()) < 0.75f
+                                            StudioFilterChip(
+                                                label = VideoExporter.formatDurationPresetLabel(presetSec),
+                                                selected = isSelected,
+                                                onClick = {
+                                                    if (!state.isExporting) {
+                                                        onSetTimelineDurationSeconds(presetSec.toFloat())
+                                                    }
+                                                },
+                                                accentColor = if (presetSec >= 180) KeyframeAmber else ElectricIndigo,
+                                                modifier = Modifier
+                                                    .weight(1f)
+                                                    .testTag("export_duration_${presetSec}s")
+                                            )
+                                        }
+                                    }
+                                    StudioProSlider(
+                                        label = "Length",
+                                        value = currentSec,
+                                        valueRange = 1f..VideoExporter.MAX_TIMELINE_SECONDS.toFloat(),
+                                        onValueChange = { secVal ->
+                                            if (!state.isExporting) {
+                                                onSetTimelineDurationSeconds(secVal.roundToInt().toFloat())
+                                            }
+                                        },
+                                        accentColor = StudioSliderAccents.LightingRig,
+                                        valueText = "${VideoExporter.formatEtaClock(currentSec.roundToInt())} (${totalFrames}f)",
+                                        defaultValue = 30f,
+                                        enabled = !state.isExporting,
+                                        labelWidth = 64.dp,
+                                        modifier = Modifier.testTag("export_duration_slider")
+                                    )
+                                    HorizontalDivider(color = HairlineBorder.copy(alpha = 0.6f))
+                                }
+
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
                                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -566,7 +615,7 @@ fun ExportStudioDialog(
                                         color = TextPrimary
                                     )
                                     Text(
-                                        String.format(Locale.US, "%.2fs", frameCount / state.fps.toFloat()),
+                                        VideoExporter.formatEtaClock((frameCount / state.fps.coerceAtLeast(1).toFloat()).roundToInt()),
                                         style = MaterialTheme.typography.labelMedium.copy(fontFamily = MonoFontFamily),
                                         color = StudioCyan
                                     )
@@ -577,20 +626,22 @@ fun ExportStudioDialog(
                                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
+                                    val stepSize = if (totalFrames >= 1800) 60 else 10
+                                    val stepLbl = if (stepSize >= 60) "60" else "10"
                                     Text("In", style = MaterialTheme.typography.labelSmall, color = TextMuted, modifier = Modifier.width(20.dp))
-                                    SmallStepButton("-10") {
-                                        update(startFrame = (state.startFrame - 10).coerceAtLeast(0))
+                                    SmallStepButton("-$stepLbl") {
+                                        update(startFrame = (state.startFrame - stepSize).coerceAtLeast(0))
                                     }
-                                    SmallStepButton("+10") {
-                                        update(startFrame = (state.startFrame + 10).coerceAtMost((clampedEnd - 1).coerceAtLeast(0)))
+                                    SmallStepButton("+$stepLbl") {
+                                        update(startFrame = (state.startFrame + stepSize).coerceAtMost((clampedEnd - 1).coerceAtLeast(0)))
                                     }
                                     Spacer(Modifier.width(4.dp))
                                     Text("Out", style = MaterialTheme.typography.labelSmall, color = TextMuted, modifier = Modifier.width(24.dp))
-                                    SmallStepButton("-10") {
-                                        update(endFrame = (clampedEnd - 10).coerceAtLeast(state.startFrame + 1))
+                                    SmallStepButton("-$stepLbl") {
+                                        update(endFrame = (clampedEnd - stepSize).coerceAtLeast(state.startFrame + 1))
                                     }
-                                    SmallStepButton("+10") {
-                                        update(endFrame = (clampedEnd + 10).coerceAtMost(totalFrames.coerceAtLeast(state.startFrame + 1)))
+                                    SmallStepButton("+$stepLbl") {
+                                        update(endFrame = (clampedEnd + stepSize).coerceAtMost(totalFrames.coerceAtLeast(state.startFrame + 1)))
                                     }
                                     Spacer(Modifier.weight(1f))
                                     SmallStepButton("Full") {
@@ -665,17 +716,47 @@ fun ExportStudioDialog(
                     if (state.isExporting) {
                         item(key = "section_progress") {
                             ExportSectionCard(borderColor = StudioCyan.copy(alpha = 0.55f)) {
+                                val displayTotal = state.totalExportFrames.coerceAtLeast(frameCount)
+                                val progressLine = VideoExporter.formatExportProgressLine(
+                                    currentFrame = state.currentExportFrame,
+                                    totalFrames = displayTotal,
+                                    fraction = state.progress,
+                                    etaSeconds = state.etaSeconds
+                                )
                                 LinearProgressIndicator(
                                     progress = { state.progress.coerceIn(0f, 1f) },
-                                    modifier = Modifier.fillMaxWidth().height(8.dp),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(8.dp)
+                                        .testTag("export_streaming_progress_bar"),
                                     color = StudioCyan,
                                     trackColor = HairlineBorder
                                 )
-                                Text(
-                                    text = "Rendering locally... ${(state.progress * 100).toInt()}%",
-                                    style = MaterialTheme.typography.labelSmall.copy(fontFamily = MonoFontFamily),
-                                    color = StudioCyan
-                                )
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        text = progressLine,
+                                        style = MaterialTheme.typography.labelSmall.copy(fontFamily = MonoFontFamily),
+                                        color = StudioCyan,
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .testTag("export_streaming_progress_text")
+                                    )
+                                    Spacer(Modifier.width(8.dp))
+                                    OutlinedButton(
+                                        onClick = onCancelExport,
+                                        border = BorderStroke(1.dp, DangerRed),
+                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                        modifier = Modifier
+                                            .heightIn(min = 36.dp)
+                                            .testTag("export_inline_cancel_button")
+                                    ) {
+                                        Text("Cancel", style = MaterialTheme.typography.labelSmall, color = DangerRed)
+                                    }
+                                }
                             }
                         }
                     }

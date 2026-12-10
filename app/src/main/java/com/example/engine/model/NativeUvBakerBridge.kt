@@ -33,9 +33,11 @@ data class HighToLowBakeResult(
 /**
  * JNI bridge + deterministic JVM/Robolectric mirror for:
  * 1. 1-Click Smart Auto-UV Unwrap & Skyline Bin Packer (`uv_baker.cpp`)
- * 2. Mobile High-to-Low Normal, AO & Albedo Baker (`uv_baker.cpp`, <= 50K tris cap)
+ * 2. Mobile High-to-Low Normal, AO & Albedo Baker (`uv_baker.cpp`, <= 150K source tris)
  */
 object NativeUvBakerBridge {
+
+    const val MAX_HIGH_POLY_BAKE_TRIS = 150_000
 
     private val nativeLoaded: Boolean = try {
         System.loadLibrary("draftrig_native")
@@ -669,7 +671,7 @@ object NativeUvBakerBridge {
         val invZ = if (ext.z > 1e-5f) gridRes / ext.z else 1f
         val cells = Array(gridRes * gridRes * gridRes) { ArrayList<Int>(4) }
 
-        val stride = if (highTriCount > 50_000) (highTriCount + 49_999) / 50_000 else 1
+        val stride = if (highTriCount > MAX_HIGH_POLY_BAKE_TRIS) (highTriCount + MAX_HIGH_POLY_BAKE_TRIS - 1) / MAX_HIGH_POLY_BAKE_TRIS else 1
         for (t in 0 until highTriCount step stride) {
             val i0 = highMesh.indices[t * 3].coerceIn(0, highVCount - 1)
             val i1 = highMesh.indices[t * 3 + 1].coerceIn(0, highVCount - 1)

@@ -19,3 +19,18 @@
 # If you keep the line number information, uncomment this to
 # hide the original source file name.
 #-renamesourcefileattribute SourceFile
+
+# Preserve @Keep annotated classes and all JNI native entrypoints for libdraftrig_native.so
+-keep @androidx.annotation.Keep class * { *; }
+-keepclasseswithmembernames,includedescriptorclasses class * {
+    native <methods>;
+}
+-keep class com.example.engine.model.NativeTurboBatchBridge { *; }
+-keep class com.example.engine.model.NativeMathBridge { *; }
+-keep class com.example.engine.model.NativeModelingBridge { *; }
+-keep class com.example.engine.model.NativeUvBakerBridge { *; }
+-keep class com.example.engine.gl.NativePbrBakerBridge { *; }
+-keep class com.example.engine.scripting.NativePythonBridge { *; }
+-keep class com.example.engine.io.NativeDracoBridge { *; }
+-keep class com.example.engine.physics.NativePhysicsBridge { *; }
+

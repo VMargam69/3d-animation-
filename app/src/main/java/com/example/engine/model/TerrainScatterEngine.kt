@@ -15,14 +15,14 @@ import kotlin.math.sqrt
  * Deterministic PCG (Procedural Content Generation) Biome Scatter, Snap-to-Terrain,
  * and Terrain-Follow Path Motion engine.
  *
- * - Strictly caps scattered count at [MAX_SCATTER_COUNT] (300) per call to protect 3-4 GB RAM phones.
+ * - Strictly caps scattered count at [MAX_SCATTER_COUNT] (2,000) instanced objects per call.
  * - Uses Linked Instancing (`sharedMeshId`) so GPU instancing renders entire forests/grass fields
  *   in minimal draw calls.
  * - Uses seeded blue-noise minimum-spacing rejection so objects distribute organically without stacking.
  */
 object TerrainScatterEngine {
 
-    const val MAX_SCATTER_COUNT = 300
+    const val MAX_SCATTER_COUNT = 2_000
 
     data class ScatterConfig(
         val count: Int = 60,

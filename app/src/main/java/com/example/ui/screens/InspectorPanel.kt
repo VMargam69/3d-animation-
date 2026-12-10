@@ -293,17 +293,8 @@ fun StudioInspectorPanel(
     onUpdateWeightPaintConfig: ((com.example.engine.model.WeightPaintConfig) -> com.example.engine.model.WeightPaintConfig) -> Unit = {},
     onSetWeightHeatmapEnabled: (Boolean, String?) -> Unit = { _, _ -> },
     onApplyWeightBrushAtActiveJoint: () -> Unit = {},
-    onToggleTexturePaint: (Boolean) -> Unit = {},
-    onUpdateTexturePaintConfig: ((com.example.engine.model.TexturePaintConfig) -> com.example.engine.model.TexturePaintConfig) -> Unit = {},
-    onUndoTexturePaintStroke: () -> Unit = {},
-    onClearTexturePaintMask: () -> Unit = {},
-    onUpdateProportionalEdit: ((com.example.engine.model.ProportionalEditConfig) -> com.example.engine.model.ProportionalEditConfig) -> Unit = {},
-    onSetPrecisionOrientation: (com.example.engine.model.TransformOrientation) -> Unit = {},
-    onSetPrecisionRotateAxis: (com.example.engine.model.TransformAxis) -> Unit = {},
-    onApplyPrecisionTransform: (Vec3, com.example.engine.model.TransformAxis, Float, com.example.engine.model.TransformOrientation) -> Unit = { _, _, _, _ -> },
-    onAutoUvPack: (Int, Int, Int) -> Unit = { _, _, _ -> },
-    onApplyMeshEditOp: (com.example.engine.model.MeshEditOpKind, Float) -> Unit = { _, _ -> },
-    onBakeHighToLow: (String, String, Int, Boolean, Boolean, Boolean) -> Unit = { _, _, _, _, _, _ -> },
+    phaseD2Actions: PhaseD2WorkshopActions = PhaseD2WorkshopActions(),
+    phaseEActions: PhaseEModelingActions = PhaseEModelingActions(),
     panelStyle: PanelStyle = PanelStyle.SOLID,
     isPortraitDocked: Boolean = false,
     isCompactHeight: Boolean = false,
@@ -505,10 +496,10 @@ fun StudioInspectorPanel(
                         proportionalConfig = state.scene.proportionalEdit,
                         precisionOrientation = state.precisionTransformOrientation,
                         precisionRotateAxis = state.precisionRotateAxis,
-                        onUpdateProportional = onUpdateProportionalEdit,
-                        onSetPrecisionOrientation = onSetPrecisionOrientation,
-                        onSetPrecisionRotateAxis = onSetPrecisionRotateAxis,
-                        onApplyPrecisionTransform = onApplyPrecisionTransform
+                        onUpdateProportional = phaseD2Actions.onUpdateProportionalEdit,
+                        onSetPrecisionOrientation = phaseD2Actions.onSetPrecisionOrientation,
+                        onSetPrecisionRotateAxis = phaseD2Actions.onSetPrecisionRotateAxis,
+                        onApplyPrecisionTransform = phaseD2Actions.onApplyPrecisionTransform
                     )
                     InspectorTab.MODEL -> ModelingInspectorContent(
                         node = selectedNode,
@@ -536,9 +527,10 @@ fun StudioInspectorPanel(
                         lastUvStats = state.lastUvPackStats,
                         bakeInProgress = state.bakeInProgress,
                         lastBakeSummary = state.lastBakeSummary,
-                        onAutoUvPack = onAutoUvPack,
-                        onApplyMeshEditOp = onApplyMeshEditOp,
-                        onBakeHighToLow = onBakeHighToLow
+                        onAutoUvPack = phaseD2Actions.onAutoUvPack,
+                        onApplyMeshEditOp = phaseD2Actions.onApplyMeshEditOp,
+                        onBakeHighToLow = phaseD2Actions.onBakeHighToLow,
+                        phaseEActions = phaseEActions
                     )
                     InspectorTab.MATERIAL -> MaterialInspectorContent(
                         node = selectedNode,
@@ -552,10 +544,10 @@ fun StudioInspectorPanel(
                         onSetLightMask = onSetLightMask,
                         onUpdateToonShader = onUpdateToonShader,
                         texturePaintConfig = state.texturePaintConfig,
-                        onToggleTexturePaint = onToggleTexturePaint,
-                        onUpdateTexturePaintConfig = onUpdateTexturePaintConfig,
-                        onUndoTexturePaintStroke = onUndoTexturePaintStroke,
-                        onClearTexturePaintMask = onClearTexturePaintMask
+                        onToggleTexturePaint = phaseD2Actions.onToggleTexturePaint,
+                        onUpdateTexturePaintConfig = phaseD2Actions.onUpdateTexturePaintConfig,
+                        onUndoTexturePaintStroke = phaseD2Actions.onUndoTexturePaintStroke,
+                        onClearTexturePaintMask = phaseD2Actions.onClearTexturePaintMask
                     )
                     InspectorTab.LIGHT_CAM -> LightCameraInspectorContent(
                         node = selectedNode,
@@ -1243,7 +1235,8 @@ private fun ModelingInspectorContent(
     lastBakeSummary: String? = null,
     onAutoUvPack: (Int, Int, Int) -> Unit = { _, _, _ -> },
     onApplyMeshEditOp: (com.example.engine.model.MeshEditOpKind, Float) -> Unit = { _, _ -> },
-    onBakeHighToLow: (String, String, Int, Boolean, Boolean, Boolean) -> Unit = { _, _, _, _, _, _ -> }
+    onBakeHighToLow: (String, String, Int, Boolean, Boolean, Boolean) -> Unit = { _, _, _, _, _, _ -> },
+    phaseEActions: PhaseEModelingActions = PhaseEModelingActions()
 ) {
     Text("Add 3D Primitive", style = MaterialTheme.typography.titleSmall, color = TextPrimary)
     val prims = PrimitiveKind.entries.filter { it != PrimitiveKind.CUSTOM }
@@ -1368,6 +1361,18 @@ private fun ModelingInspectorContent(
         onAutoUvPack = onAutoUvPack,
         onApplyMeshEditOp = onApplyMeshEditOp,
         onBakeHighToLow = onBakeHighToLow
+    )
+    PhaseEProModifiersCard(
+        node = node,
+        allNodes = allNodes,
+        onSubdivideSmooth = phaseEActions.onSubdivideSmooth,
+        onSolidify = phaseEActions.onSolidify,
+        onMirrorWeld = phaseEActions.onMirrorWeld,
+        onSkinFromBones = phaseEActions.onSkinFromBones,
+        onShrinkwrap = phaseEActions.onShrinkwrap,
+        onAddCurveTube = phaseEActions.onAddCurveTube,
+        onBooleanRemesh = phaseEActions.onBooleanRemesh,
+        onDeformAndClean = phaseEActions.onDeformAndClean
     )
 }
 

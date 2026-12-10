@@ -74,7 +74,7 @@ data class CharacterPhysicsBakeResult(
  */
 object CharacterClothVbdEngine {
 
-    const val MAX_SIM_VERTS_PER_GARMENT = 2500
+    const val MAX_SIM_VERTS_PER_GARMENT = 4000
     const val MAX_TOTAL_ACTIVE_CLOTH_VERTS = 4000
     const val FIXED_DT = 1f / 60f
 

@@ -31,35 +31,35 @@ class ModularArchitectureTest {
         SceneDocument(projectId = "scene_$index", projectName = "Snapshot $index")
 
     @Test
-    fun historyControllerCapsUndoAt25AndPreservesLifoOrder() {
+    fun historyControllerCapsUndoAt50AndPreservesLifoOrder() {
         val history = HistoryController()
         assertFalse(history.canUndo)
         assertFalse(history.canRedo)
 
-        for (i in 0 until 35) {
+        for (i in 0 until 65) {
             history.pushUndo(snapshot(i))
         }
 
         assertEquals(HistoryController.MAX_UNDO_STEPS, history.undoStackSize)
-        assertEquals(25, history.undoStackSize)
+        assertEquals(50, history.undoStackSize)
         assertEquals(0, history.redoStackSize)
         assertTrue(history.canUndo)
         assertFalse(history.canRedo)
 
-        // Most recent snapshot (34) must pop first; oldest 10 (0..9) were evicted.
+        // Most recent snapshot (64) must pop first; oldest 15 (0..14) were evicted.
         val firstPopped = history.undo(snapshot(99))
         assertNotNull(firstPopped)
-        assertEquals("scene_34", firstPopped!!.projectId)
-        assertEquals(24, history.undoStackSize)
+        assertEquals("scene_64", firstPopped!!.projectId)
+        assertEquals(49, history.undoStackSize)
         assertEquals(1, history.redoStackSize)
 
         var lastPopped: SceneDocument? = firstPopped
         while (history.canUndo) {
             lastPopped = history.undo(snapshot(100))
         }
-        assertEquals("scene_10", lastPopped?.projectId)
+        assertEquals("scene_15", lastPopped?.projectId)
         assertEquals(0, history.undoStackSize)
-        assertEquals(25, history.redoStackSize)
+        assertEquals(50, history.redoStackSize)
         assertNull(history.undo(snapshot(101)))
     }
 
@@ -95,7 +95,7 @@ class ModularArchitectureTest {
         assertNull(history.redo(snapshot(999)))
 
         // Redo stack is also bounded to MAX_UNDO_STEPS
-        for (i in 0 until 32) {
+        for (i in 0 until 60) {
             history.pushRedo(snapshot(i))
         }
         assertEquals(HistoryController.MAX_UNDO_STEPS, history.redoStackSize)

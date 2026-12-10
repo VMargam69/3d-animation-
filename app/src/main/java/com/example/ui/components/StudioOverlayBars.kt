@@ -27,7 +27,11 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.RotateRight
 import androidx.compose.material.icons.rounded.AccessibilityNew
 import androidx.compose.material.icons.rounded.AspectRatio
+import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.BlurOn
+import androidx.compose.material.icons.rounded.ContentCut
+import androidx.compose.material.icons.rounded.RemoveCircleOutline
+import androidx.compose.material.icons.rounded.Straighten
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.ChevronLeft
 import androidx.compose.material.icons.rounded.Close
@@ -712,6 +716,7 @@ fun InlineSkyQuickBar(
 @Composable
 fun ModelingBottomActionStrip(
     activeTool: TransformTool,
+    selectionMode: com.example.viewmodel.ViewportSelectionMode = com.example.viewmodel.ViewportSelectionMode.FACE,
     nodeName: String? = null,
     nodeVisible: Boolean = true,
     onRenameNode: ((String) -> Unit)? = null,
@@ -722,6 +727,11 @@ fun ModelingBottomActionStrip(
     onBevel: () -> Unit,
     onMirrorX: () -> Unit,
     onSubdivide: () -> Unit,
+    onSolidify: (() -> Unit)? = null,
+    onLoopCut: (() -> Unit)? = null,
+    onDissolve: (() -> Unit)? = null,
+    onLineCut: (() -> Unit)? = null,
+    onOpenModifiers: (() -> Unit)? = null,
     onOpenMaterial: (() -> Unit)? = null,
     onCopyNode: (() -> Unit)? = null,
     onToggleVisibility: (() -> Unit)? = null,
@@ -817,51 +827,137 @@ fun ModelingBottomActionStrip(
                     onClick = { onSelectTool(TransformTool.SCALE) },
                     testTag = "model_strip_scale"
                 )
-                ModelingStripButton(
-                    icon = Icons.Rounded.BlurOn,
-                    label = "Smooth",
-                    selected = false,
-                    accent = StudioCyan,
-                    onClick = onOpenSmoothness,
-                    testTag = "model_strip_smooth"
-                )
-                ModelingStripButton(
-                    icon = Icons.Rounded.UnfoldMore,
-                    label = "Extrude",
-                    selected = false,
-                    accent = KeyframeAmber,
-                    onClick = onExtrude,
-                    testTag = "model_strip_extrude"
-                )
-                ModelingStripButton(
-                    icon = Icons.Rounded.Layers,
-                    label = "Inset",
-                    selected = false,
-                    onClick = onInset,
-                    testTag = "model_strip_inset"
-                )
-                ModelingStripButton(
-                    icon = Icons.Rounded.RoundedCorner,
-                    label = "Bevel",
-                    selected = false,
-                    onClick = onBevel,
-                    testTag = "model_strip_bevel"
-                )
-                ModelingStripButton(
-                    icon = Icons.Rounded.Flip,
-                    label = "Mirror",
-                    selected = false,
-                    accent = StudioCyan,
-                    onClick = onMirrorX,
-                    testTag = "model_strip_mirror"
-                )
-                ModelingStripButton(
-                    icon = Icons.Rounded.Grid4x4,
-                    label = "Subdiv",
-                    selected = false,
-                    onClick = onSubdivide,
-                    testTag = "model_strip_subdivide"
-                )
+                when (selectionMode) {
+                    com.example.viewmodel.ViewportSelectionMode.FACE -> {
+                        ModelingStripButton(
+                            icon = Icons.Rounded.UnfoldMore,
+                            label = "Extrude",
+                            selected = false,
+                            accent = KeyframeAmber,
+                            onClick = onExtrude,
+                            testTag = "model_strip_extrude"
+                        )
+                        ModelingStripButton(
+                            icon = Icons.Rounded.Layers,
+                            label = "Inset",
+                            selected = false,
+                            onClick = onInset,
+                            testTag = "model_strip_inset"
+                        )
+                        if (onSolidify != null) {
+                            ModelingStripButton(
+                                icon = Icons.Rounded.AutoAwesome,
+                                label = "Solidify",
+                                selected = false,
+                                accent = StudioCyan,
+                                onClick = onSolidify,
+                                testTag = "model_strip_solidify"
+                            )
+                        }
+                        ModelingStripButton(
+                            icon = Icons.Rounded.Grid4x4,
+                            label = "Subdiv",
+                            selected = false,
+                            onClick = onSubdivide,
+                            testTag = "model_strip_subdivide"
+                        )
+                    }
+                    com.example.viewmodel.ViewportSelectionMode.EDGE -> {
+                        ModelingStripButton(
+                            icon = Icons.Rounded.RoundedCorner,
+                            label = "Bevel",
+                            selected = false,
+                            accent = KeyframeAmber,
+                            onClick = onBevel,
+                            testTag = "model_strip_bevel"
+                        )
+                        if (onLoopCut != null) {
+                            ModelingStripButton(
+                                icon = Icons.Rounded.Straighten,
+                                label = "Loop Cut",
+                                selected = false,
+                                accent = StudioCyan,
+                                onClick = onLoopCut,
+                                testTag = "model_strip_loop_cut"
+                            )
+                        }
+                        if (onDissolve != null) {
+                            ModelingStripButton(
+                                icon = Icons.Rounded.RemoveCircleOutline,
+                                label = "Dissolve",
+                                selected = false,
+                                accent = DangerRed,
+                                onClick = onDissolve,
+                                testTag = "model_strip_dissolve"
+                            )
+                        }
+                    }
+                    com.example.viewmodel.ViewportSelectionMode.VERTEX -> {
+                        ModelingStripButton(
+                            icon = Icons.Rounded.BlurOn,
+                            label = "Smooth°",
+                            selected = false,
+                            accent = StudioCyan,
+                            onClick = onOpenSmoothness,
+                            testTag = "model_strip_smooth"
+                        )
+                        if (onLineCut != null) {
+                            ModelingStripButton(
+                                icon = Icons.Rounded.ContentCut,
+                                label = "Line Cut",
+                                selected = false,
+                                accent = KeyframeAmber,
+                                onClick = onLineCut,
+                                testTag = "model_strip_line_cut"
+                            )
+                        }
+                        if (onDissolve != null) {
+                            ModelingStripButton(
+                                icon = Icons.Rounded.RemoveCircleOutline,
+                                label = "Dissolve",
+                                selected = false,
+                                onClick = onDissolve,
+                                testTag = "model_strip_dissolve"
+                            )
+                        }
+                    }
+                    com.example.viewmodel.ViewportSelectionMode.OBJECT -> {
+                        ModelingStripButton(
+                            icon = Icons.Rounded.Flip,
+                            label = "Mirror",
+                            selected = false,
+                            accent = StudioCyan,
+                            onClick = onMirrorX,
+                            testTag = "model_strip_mirror"
+                        )
+                        ModelingStripButton(
+                            icon = Icons.Rounded.Grid4x4,
+                            label = "Subdiv",
+                            selected = false,
+                            onClick = onSubdivide,
+                            testTag = "model_strip_subdivide"
+                        )
+                        if (onSolidify != null) {
+                            ModelingStripButton(
+                                icon = Icons.Rounded.Layers,
+                                label = "Solidify",
+                                selected = false,
+                                onClick = onSolidify,
+                                testTag = "model_strip_solidify"
+                            )
+                        }
+                    }
+                }
+                if (onOpenModifiers != null) {
+                    ModelingStripButton(
+                        icon = Icons.Rounded.AutoAwesome,
+                        label = "Modifiers",
+                        selected = false,
+                        accent = KeyframeAmber,
+                        onClick = onOpenModifiers,
+                        testTag = "model_strip_modifiers"
+                    )
+                }
                 if (onOpenMaterial != null) {
                     ModelingStripButton(
                         icon = Icons.Rounded.Palette,

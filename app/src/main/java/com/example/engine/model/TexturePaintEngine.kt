@@ -296,8 +296,6 @@ object TexturePaintEngine {
         prevUv: Pair<Float, Float>?
     ): Int {
         val size = buf.size
-        val cx = (centerU.coerceIn(0f, 1f) * (size - 1))
-        val cy = (centerV.coerceIn(0f, 1f) * (size - 1))
         val strength = config.strength.coerceIn(0.05f, 1f)
         val hardness = config.hardness.coerceIn(0.05f, 1f)
 
@@ -310,111 +308,38 @@ object TexturePaintEngine {
             return applyUvIslandFill(buf, mesh, hitTriIndex, tr, tg, tb, strength)
         }
 
-        val rInt = ceil(radiusPx).toInt().coerceAtLeast(1)
-        val minX = (floor(cx).toInt() - rInt).coerceIn(0, size - 1)
-        val maxX = (ceil(cx).toInt() + rInt).coerceIn(0, size - 1)
-        val minY = (floor(cy).toInt() - rInt).coerceIn(0, size - 1)
-        val maxY = (ceil(cy).toInt() + rInt).coerceIn(0, size - 1)
-
-        // Snapshot patch for BLUR / SMEAR / CLONE so reading neighbors isn't contaminated mid-dab
-        val needsSrcCopy = config.brush == TexturePaintBrush.BLUR ||
-            config.brush == TexturePaintBrush.SMEAR ||
-            config.brush == TexturePaintBrush.CLONE
-        val srcPixels = if (needsSrcCopy) buf.pixels.copyOf() else buf.pixels
-
         val smearDx = if (prevUv != null) (centerU - prevUv.first) * (size - 1) else 0f
         val smearDy = if (prevUv != null) (centerV - prevUv.second) * (size - 1) else 0f
         val cloneOffX = ((config.cloneAnchorU - centerU) * (size - 1)).roundToInt()
         val cloneOffY = ((config.cloneAnchorV - centerV) * (size - 1)).roundToInt()
-
-        var modified = 0
-        for (py in minY..maxY) {
-            val dy = py - cy
-            for (px in minX..maxX) {
-                val dx = px - cx
-                val dist = sqrt(dx * dx + dy * dy)
-                if (dist > radiusPx) continue
-                val normD = dist / radiusPx
-                val falloff = if (normD <= hardness) {
-                    1f
-                } else {
-                    val t = ((normD - hardness) / max(1e-4f, 1f - hardness)).coerceIn(0f, 1f)
-                    1f - t * t * (3f - 2f * t)
-                }
-                val alpha = (falloff * strength).coerceIn(0f, 1f)
-                if (alpha <= 0.002f) continue
-
-                val idx = py * size + px
-                if (config.brush == TexturePaintBrush.MASK) {
-                    val curM = buf.mask[idx].toInt() and 0xFF
-                    val nextM = (curM + (alpha * 255f).roundToInt()).coerceIn(0, 255)
-                    buf.mask[idx] = nextM.toByte()
-                    // Subtle visual tint on masked pixels so user sees mask feedback cleanly
-                    val orig = buf.pixels[idx]
-                    val or = (orig ushr 16) and 0xFF
-                    val og = (orig ushr 8) and 0xFF
-                    val ob = orig and 0xFF
-                    val tintA = alpha * 0.28f
-                    buf.pixels[idx] = packArgb(
-                        (or * (1f - tintA) + 45f * tintA).roundToInt(),
-                        (og * (1f - tintA) + 40f * tintA).roundToInt(),
-                        (ob * (1f - tintA) + 75f * tintA).roundToInt()
-                    )
-                    modified++
-                    continue
-                }
-
-                // Respect mask protection channel for all paint brushes!
-                val maskVal = (buf.mask[idx].toInt() and 0xFF) / 255f
-                val effAlpha = alpha * (1f - maskVal)
-                if (effAlpha <= 0.002f) continue
-
-                val dst = buf.pixels[idx]
-                val dr = (dst ushr 16) and 0xFF
-                val dg = (dst ushr 8) and 0xFF
-                val db = dst and 0xFF
-
-                val (sr, sg, sb) = when (config.brush) {
-                    TexturePaintBrush.BRUSH -> Triple(tr, tg, tb)
-                    TexturePaintBrush.BLUR -> {
-                        var sumR = 0; var sumG = 0; var sumB = 0; var cnt = 0
-                        for (oy in -1..1) for (ox in -1..1) {
-                            val sx = (px + ox).coerceIn(0, size - 1)
-                            val sy = (py + oy).coerceIn(0, size - 1)
-                            val sp = srcPixels[sy * size + sx]
-                            sumR += (sp ushr 16) and 0xFF
-                            sumG += (sp ushr 8) and 0xFF
-                            sumB += sp and 0xFF
-                            cnt++
-                        }
-                        Triple(sumR / cnt, sumG / cnt, sumB / cnt)
-                    }
-                    TexturePaintBrush.SMEAR -> {
-                        val stepX = if (abs(smearDx) > 0.1f) smearDx.coerceIn(-radiusPx * 0.5f, radiusPx * 0.5f) else 2f
-                        val stepY = if (abs(smearDy) > 0.1f) smearDy.coerceIn(-radiusPx * 0.5f, radiusPx * 0.5f) else 0f
-                        val sx = (px - stepX).roundToInt().coerceIn(0, size - 1)
-                        val sy = (py - stepY).roundToInt().coerceIn(0, size - 1)
-                        val sp = srcPixels[sy * size + sx]
-                        Triple((sp ushr 16) and 0xFF, (sp ushr 8) and 0xFF, sp and 0xFF)
-                    }
-                    TexturePaintBrush.CLONE -> {
-                        val sx = (px + cloneOffX).coerceIn(0, size - 1)
-                        val sy = (py + cloneOffY).coerceIn(0, size - 1)
-                        val sp = srcPixels[sy * size + sx]
-                        Triple((sp ushr 16) and 0xFF, (sp ushr 8) and 0xFF, sp and 0xFF)
-                    }
-                }
-
-                val nr = (dr * (1f - effAlpha) + sr * effAlpha).roundToInt()
-                val ng = (dg * (1f - effAlpha) + sg * effAlpha).roundToInt()
-                val nb = (db * (1f - effAlpha) + sb * effAlpha).roundToInt()
-                buf.pixels[idx] = packArgb(nr, ng, nb)
-                modified++
-            }
+        val brushCode = when (config.brush) {
+            TexturePaintBrush.BRUSH -> NativeTurboBatchBridge.TEX_BRUSH_DRAW
+            TexturePaintBrush.BLUR -> NativeTurboBatchBridge.TEX_BRUSH_BLUR
+            TexturePaintBrush.SMEAR -> NativeTurboBatchBridge.TEX_BRUSH_SMEAR
+            TexturePaintBrush.CLONE -> NativeTurboBatchBridge.TEX_BRUSH_CLONE
+            TexturePaintBrush.MASK -> NativeTurboBatchBridge.TEX_BRUSH_MASK
+            TexturePaintBrush.FILL -> NativeTurboBatchBridge.TEX_BRUSH_DRAW
         }
-
+        val dirtyRect = IntArray(4)
+        val modified = NativeTurboBatchBridge.applyTexturePaintBatch(
+            pixels = buf.pixels,
+            mask = buf.mask,
+            size = size,
+            centerU = centerU,
+            centerV = centerV,
+            radiusPx = radiusPx,
+            strength = strength,
+            hardness = hardness,
+            brushType = brushCode,
+            targetRgb = targetRgb,
+            smearDx = smearDx,
+            smearDy = smearDy,
+            cloneOffX = cloneOffX,
+            cloneOffY = cloneOffY,
+            outDirtyRect4 = dirtyRect
+        )
         if (modified > 0) {
-            buf.markDirty(minX, minY, maxX, maxY)
+            buf.markDirty(dirtyRect[0], dirtyRect[1], dirtyRect[2], dirtyRect[3])
         }
         return modified
     }

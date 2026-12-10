@@ -82,6 +82,7 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.data.PanelStyle
+import com.example.engine.io.VideoExporter
 import com.example.engine.model.AnimationClipTrack
 import com.example.engine.model.EasingCurve
 import com.example.engine.model.InterpolationType
@@ -89,6 +90,8 @@ import com.example.engine.model.Keyframe
 import com.example.engine.model.SceneDocument
 import com.example.engine.model.SceneNode
 import com.example.ui.components.StudioGlassSurface
+import com.example.ui.components.StudioProSlider
+import com.example.ui.components.StudioSliderAccents
 import com.example.ui.theme.CharcoalCanvas
 import com.example.ui.theme.DangerRed
 import com.example.ui.theme.ElectricIndigo
@@ -134,6 +137,7 @@ fun BottomTimelinePanel(
     onUpdateClip: (AnimationClipTrack) -> Unit,
     onDeleteClip: (String) -> Unit,
     onZoomTimeline: (Float) -> Unit,
+    onSetTimelineDurationSeconds: (Float) -> Unit = {},
     onRenameSelectedNode: (String) -> Unit = {},
     hidePlayButton: Boolean = false,
     panelStyle: PanelStyle = PanelStyle.SOLID,
@@ -141,6 +145,7 @@ fun BottomTimelinePanel(
 ) {
     val tl = scene.timeline
     var isExpanded by remember { mutableStateOf(false) }
+    var durationCustomOpen by remember { mutableStateOf(false) }
     var renameDialogOpen by remember { mutableStateOf(false) }
     var renameDraft by remember { mutableStateOf("") }
     val selectedNodeObj = remember(scene.nodes, selectedNodeId) {
@@ -151,8 +156,16 @@ fun BottomTimelinePanel(
     var selectedClipId by remember { mutableStateOf<String?>(null) }
     val selectedClip = tl.clips.firstOrNull { it.id == selectedClipId }
     val density = LocalDensity.current
-    val pxPerFrame = with(density) { (7.5f * tl.zoom).dp.toPx() }
-    val trackWidthDp = ((tl.totalFrames + 12) * 7.5f * tl.zoom).dp
+    // Adaptive base scale keeps 5-minute (9,000f / 18,000f) timelines within smooth GPU Canvas bounds
+    val baseDpPerFrame = if (tl.totalFrames <= 480) {
+        7.5f
+    } else {
+        (3600f / tl.totalFrames.coerceAtLeast(1)).coerceIn(0.24f, 7.5f)
+    }
+    val maxDpPerFrame = (12000f / (tl.totalFrames + 12).coerceAtLeast(1)).coerceIn(0.18f, 22f)
+    val dpPerFrame = (baseDpPerFrame * tl.zoom).coerceIn(0.18f, maxDpPerFrame)
+    val pxPerFrame = with(density) { dpPerFrame.dp.toPx() }
+    val trackWidthDp = ((tl.totalFrames + 12) * dpPerFrame).coerceIn(320f, 12000f).dp
 
     val currentFrameInt = tl.currentFrame.roundToInt()
     val sec = tl.currentFrame / tl.fps.coerceAtLeast(1)
@@ -343,18 +356,34 @@ fun BottomTimelinePanel(
                                     }
                                 }
 
-                                // Top dot-spaced second ruler (• • • 1s • • • 2s • • • 3s)
+                                // Top dot-spaced second/minute ruler (auto-strides cleanly from 4s up to 5:00)
                                 val fpsVal = tl.fps.coerceAtLeast(10)
                                 val totalSeconds = (tl.totalFrames / fpsVal).coerceAtLeast(1)
                                 val pxPerSec = size.width / (total / fpsVal.toFloat()).coerceAtLeast(0.5f)
-                                val labelStride = kotlin.math.max(1, kotlin.math.ceil(44f / pxPerSec.coerceAtLeast(1f)).toInt())
+                                val rawStride = kotlin.math.ceil(48f / pxPerSec.coerceAtLeast(0.5f)).toInt().coerceAtLeast(1)
+                                val labelStride = when {
+                                    rawStride <= 1 -> 1
+                                    rawStride <= 2 -> 2
+                                    rawStride <= 5 -> 5
+                                    rawStride <= 10 -> 10
+                                    rawStride <= 15 -> 15
+                                    rawStride <= 30 -> 30
+                                    else -> 60
+                                }
+                                val dotStride = kotlin.math.max(1, labelStride / 2)
                                 val subDots = if (pxPerSec >= 56f) 4 else if (pxPerSec >= 28f) 2 else 1
 
-                                for (s in 0..totalSeconds) {
+                                var s = 0
+                                while (s <= totalSeconds) {
                                     val sx = ((s * fpsVal) / total).coerceIn(0f, 1f) * size.width
-                                    if (s > 0 && s % labelStride == 0 && sx > 12f && sx < size.width - 12f) {
+                                    if (s > 0 && s % labelStride == 0 && sx > 14f && sx < size.width - 14f) {
+                                        val lbl = if (totalSeconds >= 60) {
+                                            String.format(Locale.US, "%d:%02d", s / 60, s % 60)
+                                        } else {
+                                            "${s}s"
+                                        }
                                         drawContext.canvas.nativeCanvas.drawText(
-                                            "${s}s",
+                                            lbl,
                                             sx,
                                             rulerY + 3f,
                                             rulerTextPaint
@@ -366,7 +395,7 @@ fun BottomTimelinePanel(
                                             center = Offset(sx, rulerY)
                                         )
                                     }
-                                    if (s < totalSeconds && subDots > 1) {
+                                    if (dotStride == 1 && s < totalSeconds && subDots > 1) {
                                         for (dIdx in 1 until subDots) {
                                             val df = s * fpsVal + (fpsVal * dIdx.toFloat() / subDots.toFloat())
                                             val dx = (df / total) * size.width
@@ -379,6 +408,7 @@ fun BottomTimelinePanel(
                                             }
                                         }
                                     }
+                                    s += dotStride
                                 }
 
                                 // Subtle separator below ruler
@@ -715,6 +745,76 @@ fun BottomTimelinePanel(
                     }
                 }
 
+            // 5-Minute Studio Duration Strip (10s / 30s / 1m / 3m / 5m + Custom 1s..300s slider)
+            val currentDurationSec = (tl.totalFrames.toFloat() / tl.fps.coerceAtLeast(1).toFloat())
+                .coerceIn(1f, VideoExporter.MAX_TIMELINE_SECONDS.toFloat())
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(Color.White.copy(alpha = 0.03f))
+                    .padding(horizontal = 10.dp, vertical = 4.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                ) {
+                    Text(
+                        text = "Len ${VideoExporter.formatEtaClock(currentDurationSec.roundToInt())}",
+                        style = MaterialTheme.typography.labelSmall.copy(fontFamily = MonoFontFamily),
+                        color = StudioCyan
+                    )
+                    VideoExporter.DURATION_PRESET_SECONDS.forEach { presetSec ->
+                        val active = kotlin.math.abs(currentDurationSec - presetSec.toFloat()) < 0.75f
+                        val lbl = VideoExporter.formatDurationPresetLabel(presetSec)
+                        Surface(
+                            onClick = { onSetTimelineDurationSeconds(presetSec.toFloat()) },
+                            shape = RoundedCornerShape(6.dp),
+                            color = if (active) ElectricIndigo else SurfaceCard,
+                            border = BorderStroke(1.dp, if (active) StudioCyan else HairlineBorder),
+                            modifier = Modifier.testTag("timeline_duration_preset_${presetSec}s")
+                        ) {
+                            Text(
+                                text = lbl,
+                                style = MaterialTheme.typography.labelSmall.copy(fontFamily = MonoFontFamily),
+                                color = if (active) TextPrimary else TextSecondary,
+                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp)
+                            )
+                        }
+                    }
+                    Surface(
+                        onClick = { durationCustomOpen = !durationCustomOpen },
+                        shape = RoundedCornerShape(6.dp),
+                        color = if (durationCustomOpen) StudioCyan.copy(alpha = 0.22f) else SurfaceCard,
+                        border = BorderStroke(1.dp, if (durationCustomOpen) StudioCyan else HairlineBorder),
+                        modifier = Modifier.testTag("timeline_duration_custom_toggle")
+                    ) {
+                        Text(
+                            text = if (durationCustomOpen) "Hide" else "Custom",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (durationCustomOpen) StudioCyan else TextSecondary,
+                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp)
+                        )
+                    }
+                }
+                if (durationCustomOpen) {
+                    StudioProSlider(
+                        label = "Duration",
+                        value = currentDurationSec,
+                        valueRange = 1f..VideoExporter.MAX_TIMELINE_SECONDS.toFloat(),
+                        onValueChange = { onSetTimelineDurationSeconds(it.roundToInt().toFloat()) },
+                        accentColor = StudioSliderAccents.LightingRig,
+                        valueText = "${VideoExporter.formatEtaClock(currentDurationSec.roundToInt())} (${tl.totalFrames}f)",
+                        defaultValue = 30f,
+                        labelWidth = 62.dp,
+                        modifier = Modifier.testTag("timeline_duration_slider")
+                    )
+                }
+            }
+
             // Contextual Selected Keyframe Edit Bar + Pro Easing Curves
             if (selectedKeyframeId != null || hasCopiedKeyframe) {
                 val selKf = tl.keyframes.firstOrNull { it.id == selectedKeyframeId }
@@ -875,63 +975,101 @@ fun BottomTimelinePanel(
                 ) {
                     Text("LAYERS (${scene.nodes.size})", style = MaterialTheme.typography.labelSmall, color = TextMuted)
                 }
-                Box(
+                BoxWithConstraints(
                     modifier = Modifier
                         .weight(1f)
                         .fillMaxHeight()
-                        .horizontalScroll(horizontalScrollState)
                 ) {
+                    val rulerViewportPx = with(density) { maxWidth.toPx() }.coerceAtLeast(120f)
                     Box(
                         modifier = Modifier
-                            .width(trackWidthDp)
-                            .fillMaxHeight()
-                            .pointerInput(tl.totalFrames, pxPerFrame) {
-                                detectTapGestures { offset ->
-                                    onScrubFrame((offset.x / pxPerFrame).coerceIn(0f, tl.totalFrames.toFloat()))
-                                }
-                            }
-                            .pointerInput(tl.totalFrames, pxPerFrame) {
-                                detectDragGestures { change, _ ->
-                                    change.consume()
-                                    onScrubFrame((change.position.x / pxPerFrame).coerceIn(0f, tl.totalFrames.toFloat()))
-                                }
-                            }
+                            .fillMaxSize()
+                            .horizontalScroll(horizontalScrollState)
                     ) {
-                        Canvas(modifier = Modifier.fillMaxSize()) {
-                            for (f in 0..tl.totalFrames step 5) {
-                                val x = f * pxPerFrame
-                                val isMajor = f % 10 == 0
-                                drawLine(
-                                    color = if (isMajor) TextSecondary else HairlineBorder,
-                                    start = Offset(x, if (isMajor) 8f else 15f),
-                                    end = Offset(x, size.height),
-                                    strokeWidth = if (isMajor) 1.5f else 1f
+                        Box(
+                            modifier = Modifier
+                                .width(trackWidthDp)
+                                .fillMaxHeight()
+                                .pointerInput(tl.totalFrames, pxPerFrame) {
+                                    detectTapGestures { offset ->
+                                        onScrubFrame((offset.x / pxPerFrame).coerceIn(0f, tl.totalFrames.toFloat()))
+                                    }
+                                }
+                                .pointerInput(tl.totalFrames, pxPerFrame) {
+                                    detectDragGestures { change, _ ->
+                                        change.consume()
+                                        onScrubFrame((change.position.x / pxPerFrame).coerceIn(0f, tl.totalFrames.toFloat()))
+                                    }
+                                }
+                        ) {
+                            // Virtualized 60 FPS Culled Ruler: draws ONLY visible ticks & MM:SS labels (00:00 -> 05:00)
+                            Canvas(modifier = Modifier.fillMaxSize()) {
+                                val scrollPx = horizontalScrollState.value.toFloat()
+                                val visLeftPx = (scrollPx - 96f).coerceAtLeast(0f)
+                                val visRightPx = (scrollPx + rulerViewportPx + 96f).coerceAtMost(size.width)
+                                val safePxPerF = pxPerFrame.coerceAtLeast(0.05f)
+                                val minLabelPx = 64f
+                                val rawStep = kotlin.math.ceil(minLabelPx / safePxPerF).toInt().coerceAtLeast(1)
+                                val fpsVal = tl.fps.coerceAtLeast(15)
+                                val majorStep = when {
+                                    rawStep <= 10 -> 10
+                                    rawStep <= 30 -> 30
+                                    rawStep <= 60 -> 60
+                                    rawStep <= 150 -> 150
+                                    rawStep <= 300 -> 300
+                                    rawStep <= 600 -> 600
+                                    else -> 900
+                                }
+                                val minorStep = (majorStep / 2).coerceAtLeast(5)
+                                val firstVisibleFrame = ((visLeftPx / safePxPerF).toInt() / minorStep) * minorStep
+                                val lastVisibleFrame = kotlin.math.min(
+                                    tl.totalFrames,
+                                    ((visRightPx / safePxPerF).toInt() + minorStep)
                                 )
+                                val useTimeLabels = tl.totalFrames >= fpsVal * 30
+                                var f = firstVisibleFrame.coerceAtLeast(0)
+                                while (f <= lastVisibleFrame) {
+                                    val x = f * safePxPerF
+                                    val isMajor = f % majorStep == 0
+                                    drawLine(
+                                        color = if (isMajor) TextSecondary else HairlineBorder,
+                                        start = Offset(x, if (isMajor) 8f else 16f),
+                                        end = Offset(x, size.height),
+                                        strokeWidth = if (isMajor) 1.5f else 1f
+                                    )
+                                    if (isMajor) {
+                                        val label = if (useTimeLabels) {
+                                            val totalSec = f / fpsVal
+                                            String.format(Locale.US, "%02d:%02d", totalSec / 60, totalSec % 60)
+                                        } else {
+                                            "F$f"
+                                        }
+                                        drawContext.canvas.nativeCanvas.drawText(
+                                            label,
+                                            x + 18f,
+                                            13f,
+                                            rulerTextPaint
+                                        )
+                                    }
+                                    f += minorStep
+                                }
                             }
-                        }
-                        for (f in 0..tl.totalFrames step 10) {
-                            Text(
-                                text = "$f",
-                                style = MaterialTheme.typography.labelSmall.copy(fontFamily = MonoFontFamily),
-                                color = TextMuted,
-                                modifier = Modifier.offset { IntOffset((f * pxPerFrame + 3f).roundToInt(), 2) }
+                            // Playhead handle cap on ruler
+                            Box(
+                                modifier = Modifier
+                                    .offset { IntOffset(playheadX - 6, 0) }
+                                    .size(12.dp)
+                                    .clip(RoundedCornerShape(3.dp))
+                                    .background(StudioCyan)
+                            )
+                            Box(
+                                modifier = Modifier
+                                    .offset { IntOffset(playheadX - 1, 0) }
+                                    .width(2.dp)
+                                    .fillMaxHeight()
+                                    .background(StudioCyan)
                             )
                         }
-                        // Playhead handle cap on ruler
-                        Box(
-                            modifier = Modifier
-                                .offset { IntOffset(playheadX - 6, 0) }
-                                .size(12.dp)
-                                .clip(RoundedCornerShape(3.dp))
-                                .background(StudioCyan)
-                        )
-                        Box(
-                            modifier = Modifier
-                                .offset { IntOffset(playheadX - 1, 0) }
-                                .width(2.dp)
-                                .fillMaxHeight()
-                                .background(StudioCyan)
-                        )
                     }
                 }
             }

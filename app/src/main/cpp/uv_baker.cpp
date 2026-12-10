@@ -9,7 +9,7 @@
 
 namespace {
 
-constexpr int kMaxHighBakeTris = 50000;
+constexpr int kMaxHighBakeTris = 150000;
 
 struct Vec3f {
     float x = 0.0f;

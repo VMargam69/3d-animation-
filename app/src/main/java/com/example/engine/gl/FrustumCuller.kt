@@ -62,6 +62,38 @@ class FrustumCuller {
     }
 
     /**
+     * Zero-allocation 6-plane Axis-Aligned Bounding Box (AABB) frustum visibility test using
+     * the positive-vertex (p-vertex) method. Returns `false` only when the AABB lies completely
+     * outside at least one frustum plane. Conservative: returns `true` for invalid inputs or
+     * uninitialized frustum.
+     */
+    fun isAabbVisible(
+        minX: Float,
+        minY: Float,
+        minZ: Float,
+        maxX: Float,
+        maxY: Float,
+        maxZ: Float
+    ): Boolean {
+        if (!valid) return true
+        if (!minX.isFinite() || !minY.isFinite() || !minZ.isFinite() ||
+            !maxX.isFinite() || !maxY.isFinite() || !maxZ.isFinite()
+        ) return true
+        for (i in 0 until 6) {
+            val b = i * 4
+            val nx = planes[b]
+            val ny = planes[b + 1]
+            val nz = planes[b + 2]
+            val d = planes[b + 3]
+            val px = if (nx >= 0f) maxX else minX
+            val py = if (ny >= 0f) maxY else minY
+            val pz = if (nz >= 0f) maxZ else minZ
+            if (nx * px + ny * py + nz * pz + d < 0f) return false
+        }
+        return true
+    }
+
+    /**
      * Zero-allocation draw-distance culling check.
      * - Returns `true` whenever [cullDistance] `<= 0f` (distance culling disabled / always visible).
      * - Returns `false` when the bounding sphere's nearest point lies beyond [cullDistance] from
@@ -97,6 +129,44 @@ class FrustumCuller {
         out4[1] = planes[b + 1]
         out4[2] = planes[b + 2]
         out4[3] = planes[b + 3]
+    }
+
+    /**
+     * Copies all 6 normalized frustum planes (24 floats) into [out24] with zero heap allocations.
+     */
+    fun copyAllPlanes(out24: FloatArray) {
+        if (out24.size < 24) return
+        System.arraycopy(planes, 0, out24, 0, 24)
+    }
+
+    /**
+     * Evaluates a full batch of scene object TRS matrices, parent-child hierarchies, and 6-plane
+     * AABB frustum visibility tests in a single C++17 JNI call (with pure-Kotlin parity fallback).
+     */
+    fun batchTransformAndCull(
+        count: Int,
+        scratch: com.example.engine.model.NativeTurboBatchBridge.SceneCullScratchBuffer
+    ): Int {
+        if (count <= 0) return 0
+        scratch.ensureCapacity(count)
+        if (!valid) {
+            for (i in 0 until 24) scratch.frustumPlanes24[i] = 0f
+            // Neutral plane with positive d keeps all objects visible when frustum is uninitialized
+            for (p in 0 until 6) scratch.frustumPlanes24[p * 4 + 3] = 1f
+        } else {
+            System.arraycopy(planes, 0, scratch.frustumPlanes24, 0, 24)
+        }
+        return com.example.engine.model.NativeTurboBatchBridge.batchTransformAndCull(
+            count = count,
+            parentIndices = scratch.parentIndices,
+            positions = scratch.positions,
+            rotationsDeg = scratch.rotationsDeg,
+            scales = scratch.scales,
+            localBoundsMinMax = scratch.localBoundsMinMax,
+            frustumPlanes24 = scratch.frustumPlanes24,
+            outWorldMatrices = scratch.outWorldMatrices,
+            outVisible = scratch.outVisible
+        )
     }
 
     fun isValid(): Boolean = valid

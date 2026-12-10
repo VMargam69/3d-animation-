@@ -26,11 +26,11 @@ data class SculptResult(
 /**
  * Lightweight mobile-safe X-Mirror Symmetry Sculpt Engine.
  * Supports GRAB, SMOOTH, INFLATE, and PINCH brushes with exact X-axis mirror symmetry
- * and a hard vertex cap of [MAX_SCULPT_VERTICES] (25,000) to protect mobile RAM & 60 FPS UX.
+ * and a hard vertex cap of [MAX_SCULPT_VERTICES] (60,000) to protect mobile RAM & 60 FPS UX.
  */
 object SymmetrySculptEngine {
 
-    const val MAX_SCULPT_VERTICES = 25_000
+    const val MAX_SCULPT_VERTICES = 60_000
 
     fun applyBrush(
         mesh: MeshData,

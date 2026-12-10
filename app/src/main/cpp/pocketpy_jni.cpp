@@ -4172,6 +4172,182 @@ static bool dpy_organize_collection(int /*argc*/, py_StackRef argv) {
     return true;
 }
 
+// Phase E: Pro Character Modeling & Modifier Engine (8 new; 205 -> 213)
+static bool dpy_subdivide_smooth(int /*argc*/, py_StackRef argv) {
+    std::string objectName;
+    int64_t levels = 2;
+    if (!readStringArg(py_arg(0), &objectName)) return false;
+    if (!readIntArg(py_arg(1), &levels)) return false;
+
+    std::ostringstream oss;
+    oss << "{\"op\":\"subdivide_smooth\",\"object_name\":" << jsonQuoted(objectName)
+        << ",\"levels\":" << levels << "}";
+    if (!checkGuardsAndPush(activeCtx(), oss.str())) return false;
+    py_newnone(py_retval());
+    return true;
+}
+
+static bool dpy_add_solidify(int /*argc*/, py_StackRef argv) {
+    std::string objectName;
+    double thickness = 0.02, offset = 0.0;
+    if (!readStringArg(py_arg(0), &objectName)) return false;
+    if (!readFloatArg(py_arg(1), &thickness)) return false;
+    if (!readFloatArg(py_arg(2), &offset)) return false;
+
+    std::ostringstream oss;
+    oss << "{\"op\":\"add_solidify\",\"object_name\":" << jsonQuoted(objectName)
+        << ",\"thickness\":" << jsonNum(thickness)
+        << ",\"offset\":" << jsonNum(offset) << "}";
+    if (!checkGuardsAndPush(activeCtx(), oss.str())) return false;
+    py_newnone(py_retval());
+    return true;
+}
+
+static bool dpy_apply_mirror_weld(int /*argc*/, py_StackRef argv) {
+    std::string objectName, axis;
+    double mergeThreshold = 0.002;
+    if (!readStringArg(py_arg(0), &objectName)) return false;
+    if (!readStringArg(py_arg(1), &axis)) return false;
+    if (!readFloatArg(py_arg(2), &mergeThreshold)) return false;
+
+    std::ostringstream oss;
+    oss << "{\"op\":\"apply_mirror_weld\",\"object_name\":" << jsonQuoted(objectName)
+        << ",\"axis\":" << jsonQuoted(axis)
+        << ",\"merge_threshold\":" << jsonNum(mergeThreshold) << "}";
+    if (!checkGuardsAndPush(activeCtx(), oss.str())) return false;
+    py_newnone(py_retval());
+    return true;
+}
+
+static bool dpy_skin_from_bones(int /*argc*/, py_StackRef argv) {
+    std::string name, pointsCsv;
+    double smoothness = 0.12;
+    int64_t resolution = 36;
+    if (!readStringArg(py_arg(0), &name)) return false;
+    if (!readStringArg(py_arg(1), &pointsCsv)) return false;
+    if (!readFloatArg(py_arg(2), &smoothness)) return false;
+    if (!readIntArg(py_arg(3), &resolution)) return false;
+
+    std::ostringstream oss;
+    oss << "{\"op\":\"skin_from_bones\",\"name\":" << jsonQuoted(name)
+        << ",\"points_csv\":" << jsonQuoted(pointsCsv)
+        << ",\"smoothness\":" << jsonNum(smoothness)
+        << ",\"resolution\":" << resolution << "}";
+    if (!checkGuardsAndPush(activeCtx(), oss.str())) return false;
+    py_newstr(py_retval(), name.c_str());
+    return true;
+}
+
+static bool dpy_shrinkwrap_to(int /*argc*/, py_StackRef argv) {
+    std::string objectName, targetName;
+    double offset = 0.008;
+    if (!readStringArg(py_arg(0), &objectName)) return false;
+    if (!readStringArg(py_arg(1), &targetName)) return false;
+    if (!readFloatArg(py_arg(2), &offset)) return false;
+
+    std::ostringstream oss;
+    oss << "{\"op\":\"shrinkwrap_to\",\"object_name\":" << jsonQuoted(objectName)
+        << ",\"target_name\":" << jsonQuoted(targetName)
+        << ",\"offset\":" << jsonNum(offset) << "}";
+    if (!checkGuardsAndPush(activeCtx(), oss.str())) return false;
+    py_newnone(py_retval());
+    return true;
+}
+
+static bool dpy_add_curve_tube(int /*argc*/, py_StackRef argv) {
+    std::string name, pointsCsv, profile;
+    int64_t segments = 16, radialSides = 10;
+    bool taper = true;
+    if (!readStringArg(py_arg(0), &name)) return false;
+    if (!readStringArg(py_arg(1), &pointsCsv)) return false;
+    if (!readIntArg(py_arg(2), &segments)) return false;
+    if (!readIntArg(py_arg(3), &radialSides)) return false;
+    if (!readBoolArg(py_arg(4), &taper)) return false;
+    if (!readStringArg(py_arg(5), &profile)) return false;
+
+    std::ostringstream oss;
+    oss << "{\"op\":\"add_curve_tube\",\"name\":" << jsonQuoted(name)
+        << ",\"points_csv\":" << jsonQuoted(pointsCsv)
+        << ",\"segments\":" << segments
+        << ",\"radial_sides\":" << radialSides
+        << ",\"taper\":" << (taper ? "true" : "false")
+        << ",\"profile\":" << jsonQuoted(profile) << "}";
+    if (!checkGuardsAndPush(activeCtx(), oss.str())) return false;
+    py_newstr(py_retval(), name.c_str());
+    return true;
+}
+
+static bool dpy_boolean_remesh(int /*argc*/, py_StackRef argv) {
+    std::string targetName, cutterName, mode;
+    double smoothK = 0.05;
+    int64_t resolution = 40;
+    if (!readStringArg(py_arg(0), &targetName)) return false;
+    if (!readStringArg(py_arg(1), &cutterName)) return false;
+    if (!readStringArg(py_arg(2), &mode)) return false;
+    if (!readFloatArg(py_arg(3), &smoothK)) return false;
+    if (!readIntArg(py_arg(4), &resolution)) return false;
+
+    std::ostringstream oss;
+    oss << "{\"op\":\"boolean_remesh\",\"target_name\":" << jsonQuoted(targetName)
+        << ",\"cutter_name\":" << jsonQuoted(cutterName)
+        << ",\"mode\":" << jsonQuoted(mode)
+        << ",\"smooth_k\":" << jsonNum(smoothK)
+        << ",\"resolution\":" << resolution << "}";
+    if (!checkGuardsAndPush(activeCtx(), oss.str())) return false;
+    py_newnone(py_retval());
+    return true;
+}
+
+static bool dpy_deform_and_clean(int /*argc*/, py_StackRef argv) {
+    std::string objectName, deformType, axis, subOp;
+    double amount = 0.0, smoothingAngleDeg = 60.0;
+    if (!readStringArg(py_arg(0), &objectName)) return false;
+    if (!readStringArg(py_arg(1), &deformType)) return false;
+    if (!readFloatArg(py_arg(2), &amount)) return false;
+    if (!readStringArg(py_arg(3), &axis)) return false;
+    if (!readFloatArg(py_arg(4), &smoothingAngleDeg)) return false;
+    if (!readStringArg(py_arg(5), &subOp)) return false;
+
+    std::ostringstream oss;
+    oss << "{\"op\":\"deform_and_clean\",\"object_name\":" << jsonQuoted(objectName)
+        << ",\"deform_type\":" << jsonQuoted(deformType)
+        << ",\"amount\":" << jsonNum(amount)
+        << ",\"axis\":" << jsonQuoted(axis)
+        << ",\"smoothing_angle_deg\":" << jsonNum(smoothingAngleDeg)
+        << ",\"sub_op\":" << jsonQuoted(subOp) << "}";
+    if (!checkGuardsAndPush(activeCtx(), oss.str())) return false;
+    py_newnone(py_retval());
+    return true;
+}
+
+static bool dpy_set_timeline_duration(int /*argc*/, py_StackRef argv) {
+    double seconds = 30.0;
+    int64_t fps = 30;
+    if (!readFloatArg(py_arg(0), &seconds)) return false;
+    if (!readIntArg(py_arg(1), &fps)) return false;
+
+    std::ostringstream oss;
+    oss << "{\"op\":\"set_timeline_duration\",\"seconds\":" << jsonNum(seconds)
+        << ",\"fps\":" << fps << "}";
+    if (!checkGuardsAndPush(activeCtx(), oss.str())) return false;
+    py_newnone(py_retval());
+    return true;
+}
+
+static bool dpy_optimize_mesh_lod(int /*argc*/, py_StackRef argv) {
+    std::string objectName;
+    int64_t targetTris = 60000;
+    if (!readStringArg(py_arg(0), &objectName)) return false;
+    if (!readIntArg(py_arg(1), &targetTris)) return false;
+
+    std::ostringstream oss;
+    oss << "{\"op\":\"optimize_mesh_lod\",\"object_name\":" << jsonQuoted(objectName)
+        << ",\"target_tris\":" << targetTris << "}";
+    if (!checkGuardsAndPush(activeCtx(), oss.str())) return false;
+    py_newnone(py_retval());
+    return true;
+}
+
 static int levenshteinDist(const std::string& a, const std::string& b) {
     const size_t n = a.size();
     const size_t m = b.size();
@@ -4537,6 +4713,20 @@ void hardenSandboxAndRegisterDpy() {
     py_bind(dpy, "set_proportional_edit(enabled=True, radius=0.15, falloff='SMOOTH', connected_only=False, mirror=False)", dpy_set_proportional_edit);
     py_bind(dpy, "organize_collection(collection_name='Props', object_name='', visible=True, render_enabled=True)", dpy_organize_collection);
 
+    // Phase E: Pro Character Modeling & Modifier Engine (8 new; 205 -> 213)
+    py_bind(dpy, "subdivide_smooth(object_name='', levels=2)", dpy_subdivide_smooth);
+    py_bind(dpy, "add_solidify(object_name='', thickness=0.02, offset=0.0)", dpy_add_solidify);
+    py_bind(dpy, "apply_mirror_weld(object_name='', axis='X', merge_threshold=0.002)", dpy_apply_mirror_weld);
+    py_bind(dpy, "skin_from_bones(name='OrganicCharacter', points_csv='', smoothness=0.12, resolution=36)", dpy_skin_from_bones);
+    py_bind(dpy, "shrinkwrap_to(object_name='', target_name='', offset=0.008)", dpy_shrinkwrap_to);
+    py_bind(dpy, "add_curve_tube(name='CurveTube', points_csv='', segments=16, radial_sides=10, taper=True, profile='ROUND')", dpy_add_curve_tube);
+    py_bind(dpy, "boolean_remesh(target_name='', cutter_name='', mode='UNION', smooth_k=0.05, resolution=40)", dpy_boolean_remesh);
+    py_bind(dpy, "deform_and_clean(object_name='', deform_type='NONE', amount=0.0, axis='Y', smoothing_angle_deg=60.0, op='NONE')", dpy_deform_and_clean);
+
+    // High-Capacity Studio Limits Upgrade: 5-Minute Timeline & UV-Preserving QEM LOD (2 new; 213 -> 215)
+    py_bind(dpy, "set_timeline_duration(seconds=30.0, fps=30)", dpy_set_timeline_duration);
+    py_bind(dpy, "optimize_mesh_lod(object_name='', target_tris=60000)", dpy_optimize_mesh_lod);
+
     // Attach Pythonic _DpyHandle, dpy.get(name), and dpy.active() helpers inside `dpy`
     if (!py_exec(kDpyPythonHelpers, "<dpy_helpers>", EXEC_MODE, dpy)) {
         py_clearexc(nullptr);
@@ -4595,7 +4785,7 @@ std::string executeDraftRigPythonUtf8(
 
     ScriptRunContext ctx;
     ctx.maxCommands = std::clamp<int>(maxCommands, 1, 500);
-    ctx.timeoutMs = std::clamp<int64_t>(timeoutMs, 50, 5000);
+    ctx.timeoutMs = std::clamp<int64_t>(timeoutMs, 50, 30000);
     ctx.startTime = std::chrono::steady_clock::now();
 
     py_setvmctx(&ctx);
@@ -4647,6 +4837,9 @@ std::string executeDraftRigPythonUtf8(
                             "paint_bone_weight", "set_weight_heatmap_mode",
                             "auto_uv_pack", "paint_texture_3d", "mesh_edit_op",
                             "bake_high_to_low", "set_proportional_edit", "organize_collection",
+                            "subdivide_smooth", "add_solidify", "apply_mirror_weld", "skin_from_bones",
+                            "shrinkwrap_to", "add_curve_tube", "boolean_remesh", "deform_and_clean",
+                            "set_timeline_duration", "optimize_mesh_lod",
                             "add_water_lake", "add_landscape", "set_weather_preset", "clear_scene"
                         };
                         std::string best = "add_primitive";

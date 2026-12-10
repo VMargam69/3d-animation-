@@ -4,6 +4,7 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.util.LruCache
+import com.example.engine.model.NativeTurboBatchBridge
 import com.example.engine.model.StudioVaultMaterial
 import com.example.engine.model.ThumbnailStyle
 import com.example.engine.model.VaultPbrParams
@@ -469,12 +470,46 @@ object MaterialThumbnailRenderer {
     // 1. TRUE 3D DRAPED CLOTH MESH RASTERIZER (28x28 Verlet + 2x2 AA Z-Buffer)
     // =========================================================================
 
+    private fun packPbrParams10(params: VaultPbrParams): FloatArray = floatArrayOf(
+        params.metallic,
+        params.bumpScale,
+        params.triplanarScale,
+        params.roughness,
+        params.clearcoat,
+        params.clearcoatRoughness,
+        params.sssStrength,
+        ((params.sssColor ushr 16) and 0xFF) / 255f,
+        ((params.sssColor ushr 8) and 0xFF) / 255f,
+        (params.sssColor and 0xFF) / 255f
+    )
+
     private fun renderDrapedClothMeshBitmap(
         baked: BakedPbrTextureSet,
         params: VaultPbrParams,
         outSize: Int
     ): Bitmap {
         val mesh = clothMesh
+        if (NativeTurboBatchBridge.isNativeLoaded) {
+            val nativePixels = IntArray(outSize * outSize)
+            if (NativeTurboBatchBridge.tryRasterizeMaterialThumbnailNative(
+                    mode = NativeTurboBatchBridge.THUMB_MODE_DRAPED_CLOTH,
+                    outSize = outSize,
+                    texSize = baked.size,
+                    albedo = baked.albedoPixels,
+                    normal = baked.normalPixels,
+                    rah = baked.roughAoHeightPixels,
+                    pbrParams10 = packPbrParams10(params),
+                    posX = mesh.posX, posY = mesh.posY, posZ = mesh.posZ,
+                    normX = mesh.normX, normY = mesh.normY, normZ = mesh.normZ,
+                    tanX = mesh.tanX, tanY = mesh.tanY, tanZ = mesh.tanZ,
+                    u = mesh.uCoord, v = mesh.vCoord, foldAo = mesh.foldAo,
+                    indices = mesh.indices,
+                    outArgb = nativePixels
+                )
+            ) {
+                return Bitmap.createBitmap(nativePixels, outSize, outSize, Bitmap.Config.ARGB_8888)
+            }
+        }
         // 2x2 supersampling buffer for silky-smooth anti-aliased hanging folds & silhouette edges
         val ss = if (outSize <= 180) 2 else 1
         val w = outSize * ss
@@ -686,6 +721,20 @@ object MaterialThumbnailRenderer {
         size: Int
     ): Bitmap {
         val pixels = IntArray(size * size)
+        if (NativeTurboBatchBridge.isNativeLoaded &&
+            NativeTurboBatchBridge.tryRasterizeMaterialThumbnailNative(
+                mode = NativeTurboBatchBridge.THUMB_MODE_LIT_SPHERE,
+                outSize = size,
+                texSize = baked.size,
+                albedo = baked.albedoPixels,
+                normal = baked.normalPixels,
+                rah = baked.roughAoHeightPixels,
+                pbrParams10 = packPbrParams10(params),
+                outArgb = pixels
+            )
+        ) {
+            return Bitmap.createBitmap(pixels, size, size, Bitmap.Config.ARGB_8888)
+        }
         val radius = 0.84f
         val invSize = 2.0f / (size - 1).coerceAtLeast(1)
         val halfStep = invSize * 0.25f

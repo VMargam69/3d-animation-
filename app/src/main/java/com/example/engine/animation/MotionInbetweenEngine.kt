@@ -71,8 +71,8 @@ object MotionInbetweenEngine {
         arcHeight: Float = 0.15f
     ): Pair<SceneDocument, MotionInbetweenResult?> {
         val node = scene.nodes.firstOrNull { it.id == nodeId } ?: return scene to null
-        val sFrame = startFrame.coerceIn(0, 6000)
-        val eFrame = endFrame.coerceIn(sFrame + 2, 6000)
+        val sFrame = startFrame.coerceIn(0, 18_000)
+        val eFrame = endFrame.coerceIn(sFrame + 2, 18_000)
         val safeArc = arcHeight.coerceIn(-2.0f, 3.0f)
 
         val evalStart = AnimationEvaluator.evaluate(scene, sFrame.toFloat()).nodeStates[nodeId]

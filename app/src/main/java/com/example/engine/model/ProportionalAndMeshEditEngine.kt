@@ -59,8 +59,6 @@ object ProportionalAndMeshEditEngine {
             cz += mesh.vertices[vi * 3 + 2]
         }
         val pivot = Vec3(cx / validSeeds.size, cy / validSeeds.size, cz / validSeeds.size)
-        val mirrorPivot = Vec3(-pivot.x, pivot.y, pivot.z)
-        val mirrorDelta = Vec3(-delta.x, delta.y, delta.z)
 
         // Connected-component mask when connectedOnly == true
         val allowedMask: BooleanArray? = if (config.enabled && config.connectedOnly) {
@@ -77,54 +75,25 @@ object ProportionalAndMeshEditEngine {
 
         val outVerts = mesh.vertices.copyOf()
         val radius = config.radius.coerceAtLeast(1e-4f)
+        val seedBytes = ByteArray(vCount)
+        for (vi in validSeeds) seedBytes[vi] = 1
+        val allowedBytes = allowedMask?.let { m -> ByteArray(vCount) { if (m[it]) 1 else 0 } }
+        val mirrorAllowedBytes = mirrorAllowedMask?.let { m -> ByteArray(vCount) { if (m[it]) 1 else 0 } }
 
-        for (i in 0 until vCount) {
-            val px = mesh.vertices[i * 3]
-            val py = mesh.vertices[i * 3 + 1]
-            val pz = mesh.vertices[i * 3 + 2]
-            val p = Vec3(px, py, pz)
-
-            var dx = 0f; var dy = 0f; var dz = 0f
-            var primaryW = 0f
-
-            if (i in validSeeds) {
-                primaryW = 1f
-            } else if (config.enabled && (allowedMask == null || allowedMask[i])) {
-                val dist = (p - pivot).length()
-                primaryW = evaluateFalloff(dist, radius, config.falloff)
-            }
-
-            if (primaryW > 0f) {
-                dx += delta.x * primaryW
-                dy += delta.y * primaryW
-                dz += delta.z * primaryW
-            }
-
-            if (config.mirrorX) {
-                val mirrorAllowed = mirrorAllowedMask == null || mirrorAllowedMask[i]
-                if (mirrorAllowed) {
-                    val mDist = (p - mirrorPivot).length()
-                    val mw = if (config.enabled) {
-                        evaluateFalloff(mDist, radius, config.falloff)
-                    } else if (mDist < 0.02f) {
-                        1f
-                    } else {
-                        0f
-                    }
-                    // Avoid double-moving center-seam vertices on X=0
-                    val effectiveMw = if (abs(px) < 1e-3f) 0f else mw * (1f - primaryW)
-                    if (effectiveMw > 0f) {
-                        dx += mirrorDelta.x * effectiveMw
-                        dy += mirrorDelta.y * effectiveMw
-                        dz += mirrorDelta.z * effectiveMw
-                    }
-                }
-            }
-
-            outVerts[i * 3] = px + dx
-            outVerts[i * 3 + 1] = py + dy
-            outVerts[i * 3 + 2] = pz + dz
-        }
+        NativeTurboBatchBridge.applyProportionalEditBatch(
+            verts = mesh.vertices,
+            vCount = vCount,
+            seedMask = seedBytes,
+            allowedMask = allowedBytes,
+            mirrorAllowedMask = mirrorAllowedBytes,
+            pivot = pivot,
+            delta = delta,
+            radius = radius,
+            falloff = config.falloff,
+            enabled = config.enabled,
+            mirrorX = config.mirrorX,
+            outVerts = outVerts
+        )
 
         return MeshEditingOps.recomputeNormals(
             mesh.copy(

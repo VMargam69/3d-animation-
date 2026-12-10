@@ -210,7 +210,7 @@ data class ExportUiState(
     val resolution: ExportResolution = ExportResolution.FHD_1080,
     val fps: Int = 30,
     val startFrame: Int = 0,
-    val endFrame: Int = 120,
+    val endFrame: Int = 150,
     val quality: RenderQuality = RenderQuality.HIGH,
     val imageCodec: ImageSequenceCodec = ImageSequenceCodec.JPEG,
     val videoCodec: VideoCodec = VideoCodec.AUTO,
@@ -220,6 +220,9 @@ data class ExportUiState(
     val cinemaTone: Boolean = RenderAlgorithmMode.CINEMA_PRO.cinemaToneDefault,
     val isExporting: Boolean = false,
     val progress: Float = 0f,
+    val currentExportFrame: Int = 0,
+    val totalExportFrames: Int = 0,
+    val etaSeconds: Int = -1,
     val completedUri: Uri? = null,
     val completedFileName: String? = null,
     val errorMessage: String? = null
@@ -228,6 +231,13 @@ data class ExportUiState(
 enum class ReferencePinMode(val label: String) {
     CORNER_PIP("Corner PiP"),
     FULL_GHOST("Full Ghost")
+}
+
+enum class ViewportSelectionMode(val label: String) {
+    OBJECT("Object"),
+    FACE("Face"),
+    EDGE("Edge"),
+    VERTEX("Vertex")
 }
 
 data class StudioUiState(

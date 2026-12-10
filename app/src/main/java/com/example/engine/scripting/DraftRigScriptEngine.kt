@@ -364,7 +364,7 @@ print("Directed A-to-Z Desi Village Story (180f @ 30fps)")
 object DraftRigScriptEngine {
 
     private const val MAX_ARRAY_COUNT = 128
-    private const val MAX_SCATTER_COUNT = 200
+    private const val MAX_SCATTER_COUNT = 2_000
     private const val MAX_TERRAIN_RES = 48
     private const val MIN_TERRAIN_RES = 4
     private const val MAX_ORBIT_SAMPLES = 96
@@ -449,7 +449,12 @@ object DraftRigScriptEngine {
         "paint_bone_weight", "set_weight_heatmap_mode",
         // Phase D2: Auto-UV Packer, 3D Texture Paint, Mesh Edit Ops, High-to-Low Baker, Proportional Edit & Collection Outliner (6 new; 199 -> 205)
         "auto_uv_pack", "paint_texture_3d", "mesh_edit_op",
-        "bake_high_to_low", "set_proportional_edit", "organize_collection"
+        "bake_high_to_low", "set_proportional_edit", "organize_collection",
+        // Phase E: Pro Character Modeling & Modifier Engine (8 new; 205 -> 213)
+        "subdivide_smooth", "add_solidify", "apply_mirror_weld", "skin_from_bones",
+        "shrinkwrap_to", "add_curve_tube", "boolean_remesh", "deform_and_clean",
+        // High-Capacity Studio Limits Upgrade (2 new; 213 -> 215)
+        "set_timeline_duration", "optimize_mesh_lod"
     )
 
     fun runScript(
@@ -639,7 +644,7 @@ object DraftRigScriptEngine {
             interp: InterpolationType,
             boneId: String? = null
         ) {
-            val safeFrame = frame.coerceIn(0, 6000)
+            val safeFrame = frame.coerceIn(0, 18_000)
             if (safeFrame > totalFrames) totalFrames = safeFrame
             keyframes.removeAll {
                 it.targetNodeId == nodeId &&
@@ -1073,7 +1078,7 @@ object DraftRigScriptEngine {
                             val cz = j.optFloat("centerZ", 0f)
                             val radius = j.optFloat("radius", 6f).coerceIn(0.1f, 200f)
                             val startFrame = j.optInt("startFrame", 0).coerceIn(0, 5990)
-                            val endFrame = j.optInt("endFrame", 120).coerceIn(startFrame + 2, 6000)
+                            val endFrame = j.optInt("endFrame", 120).coerceIn(startFrame + 2, 18_000)
                             val loops = j.optFloat("loops", 1f).coerceIn(-10f, 10f)
 
                             val span = endFrame - startFrame
@@ -1135,7 +1140,7 @@ object DraftRigScriptEngine {
                         val camIdx = findCameraIndex(j.optString("camName", ""))
                         if (camIdx >= 0) {
                             val camNode = nodes[camIdx]
-                            val frame = j.optInt("frame", 0).coerceIn(0, 6000)
+                            val frame = j.optInt("frame", 0).coerceIn(0, 18_000)
                             val blend = j.optInt("blendFrames", 0).coerceIn(0, 120)
                             if (frame > totalFrames) totalFrames = frame
                             cameraCuts.removeAll { it.frame == frame }
@@ -1418,7 +1423,7 @@ object DraftRigScriptEngine {
                         val startFrame = j.optInt("start_frame", 0)
                         val endFrame = j.optInt("end_frame", 90)
                         val seed = j.optInt("seed", 13)
-                        if (endFrame > totalFrames) totalFrames = endFrame.coerceAtMost(6000)
+                        if (endFrame > totalFrames) totalFrames = endFrame.coerceAtMost(18_000)
                         val baked = ProceduralGeometryNodes.createParticleEffectNodes(
                             preset = preset,
                             count = count,
@@ -1438,7 +1443,7 @@ object DraftRigScriptEngine {
                         if (idx >= 0 && pts.size >= 2) {
                             val nodeId = nodes[idx].id
                             val startFrame = j.optInt("start_frame", 0).coerceIn(0, 5990)
-                            val endFrame = j.optInt("end_frame", 90).coerceIn(startFrame + 2, 6000)
+                            val endFrame = j.optInt("end_frame", 90).coerceIn(startFrame + 2, 18_000)
                             val autoOrient = j.optBoolean("auto_orient", true)
                             if (endFrame > totalFrames) totalFrames = endFrame
                             val generated = ProceduralGeometryNodes.generateFollowPathKeyframes(
@@ -1493,8 +1498,15 @@ object DraftRigScriptEngine {
                     }
 
                     "set_timeline" -> {
-                        totalFrames = j.optInt("total_frames", 180).coerceIn(30, 1800)
+                        totalFrames = j.optInt("total_frames", 180).coerceIn(30, 18_000)
                         fps = j.optInt("fps", 30).coerceIn(15, 60)
+                    }
+
+                    "set_timeline_duration" -> {
+                        val seconds = j.optDouble("seconds", 30.0).toFloat().coerceIn(1f, 300f)
+                        fps = j.optInt("fps", fps).coerceIn(15, 60)
+                        totalFrames = kotlin.math.round(seconds * fps).toInt().coerceIn(30, 18_000)
+                        commandLogs.add("TIMELINE_DURATION: ${seconds}s @ ${fps}fps ($totalFrames frames)")
                     }
 
                     "set_sky" -> {
@@ -1584,11 +1596,11 @@ object DraftRigScriptEngine {
                             val nodeId = nodes[idx].id
                             val rawPreset = j.optString("preset_id", "fb_walk").trim()
                             val resolved = resolveAnimationPreset(rawPreset)
-                            val startFrame = j.optInt("start_frame", 0).coerceIn(0, 6000)
+                            val startFrame = j.optInt("start_frame", 0).coerceIn(0, 18_000)
                             val duration = j.optInt("duration", resolved.defaultDuration).coerceIn(6, 3000)
                             val loop = j.optBoolean("loop", true)
                             if (startFrame + duration > totalFrames) {
-                                totalFrames = (startFrame + duration).coerceAtMost(6000)
+                                totalFrames = (startFrame + duration).coerceAtMost(18_000)
                             }
                             clips.add(
                                 AnimationClipTrack(
@@ -1612,7 +1624,7 @@ object DraftRigScriptEngine {
                             if (skel != null && skel.bones.isNotEmpty()) {
                                 val rawBone = j.optString("bone", "").ifBlank { j.optString("bone_name", "head") }
                                 val boneId = skel.findBone(rawBone)?.id ?: normalizeBoneId(rawBone, skel)
-                                val frame = j.optInt("frame", 0).coerceIn(0, 6000)
+                                val frame = j.optInt("frame", 0).coerceIn(0, 18_000)
                                 val rot = Vec3(j.optFloat("rx", 0f), j.optFloat("ry", 0f), j.optFloat("rz", 0f))
                                 upsertVec3Keyframe(
                                     nodeId = node.id,
@@ -1640,10 +1652,10 @@ object DraftRigScriptEngine {
                         if (idx >= 0) {
                             val nodeId = nodes[idx].id
                             val mood = j.optString("mood", "HAPPY").trim()
-                            val startFrame = j.optInt("start_frame", 0).coerceIn(0, 6000)
+                            val startFrame = j.optInt("start_frame", 0).coerceIn(0, 18_000)
                             val duration = j.optInt("duration", 90).coerceIn(6, 3000)
                             if (startFrame + duration > totalFrames) {
-                                totalFrames = (startFrame + duration).coerceAtMost(6000)
+                                totalFrames = (startFrame + duration).coerceAtMost(18_000)
                             }
                             val sel = resolveExpressionSelection(mood)
                             clips.add(
@@ -1701,7 +1713,7 @@ object DraftRigScriptEngine {
                                 nodes[camIdx] = camNode.copy(camera = camData.copy(fov = fov))
                             }
                             if (frame >= 0) {
-                                val safeFrame = frame.coerceIn(0, 6000)
+                                val safeFrame = frame.coerceIn(0, 18_000)
                                 if (safeFrame > totalFrames) totalFrames = safeFrame
                                 keyframes.removeAll {
                                     it.targetNodeId == camNode.id &&
@@ -1769,7 +1781,7 @@ object DraftRigScriptEngine {
                         if (idx >= 0) {
                             val node = nodes[idx]
                             val visible = j.optBoolean("visible", true)
-                            val frame = j.optInt("frame", 0).coerceIn(0, 6000)
+                            val frame = j.optInt("frame", 0).coerceIn(0, 18_000)
                             if (frame > totalFrames) totalFrames = frame
                             if (frame == 0) {
                                 nodes[idx] = node.copy(visible = visible)
@@ -1796,7 +1808,7 @@ object DraftRigScriptEngine {
                         val idx = findNodeIndex(j.optString("name", ""))
                         if (idx >= 0) {
                             val nodeId = nodes[idx].id
-                            val frame = j.optInt("frame", 0).coerceIn(0, 6000)
+                            val frame = j.optInt("frame", 0).coerceIn(0, 18_000)
                             val pos = Vec3(j.optFloat("x", 0f), j.optFloat("y", 0f), j.optFloat("z", 0f))
                             val rot = Vec3(j.optFloat("rx", 0f), j.optFloat("ry", 0f), j.optFloat("rz", 0f))
                             val scl = Vec3(
@@ -1812,7 +1824,7 @@ object DraftRigScriptEngine {
 
                     "bake_physics" -> {
                         val startFrame = j.optInt("start_frame", 0).coerceIn(0, 5990)
-                        val endFrame = j.optInt("end_frame", 120).coerceIn(startFrame + 2, 6000)
+                        val endFrame = j.optInt("end_frame", 120).coerceIn(startFrame + 2, 18_000)
                         if (endFrame > totalFrames) totalFrames = endFrame
                         val snapshot = scene.copy(
                             nodes = nodes.toList(),
@@ -1840,7 +1852,7 @@ object DraftRigScriptEngine {
                             val targetId = nodes[idx].id
                             val impulseMag = j.optFloat("impulse", 3.5f).coerceIn(0f, 40f)
                             val startFrame = j.optInt("start_frame", 0).coerceIn(0, 5990)
-                            val endFrame = j.optInt("end_frame", 120).coerceIn(startFrame + 2, 6000)
+                            val endFrame = j.optInt("end_frame", 120).coerceIn(startFrame + 2, 18_000)
                             if (endFrame > totalFrames) totalFrames = endFrame
                             val snapshot = scene.copy(
                                 nodes = nodes.toList(),
@@ -2976,7 +2988,7 @@ object DraftRigScriptEngine {
                         val idx = findNodeIndex(j.optString("name", ""))
                         if (idx >= 0) {
                             val nodeId = nodes[idx].id
-                            val frame = j.optInt("frame", 0).coerceIn(0, 6000)
+                            val frame = j.optInt("frame", 0).coerceIn(0, 18_000)
                             val curve = EasingCurve.fromString(j.optString("easing", "EASE_IN_OUT"))
                             val legacyInterp = when (curve) {
                                 EasingCurve.LINEAR -> InterpolationType.LINEAR
@@ -3192,8 +3204,8 @@ object DraftRigScriptEngine {
                         if (objIdx >= 0 && tIdx >= 0 && objIdx != tIdx) {
                             val node = nodes[objIdx]
                             val terrain = nodes[tIdx]
-                            val sf = j.optInt("start_frame", 0).coerceIn(0, 6000)
-                            val ef = j.optInt("end_frame", 90).coerceIn(sf + 1, 6000)
+                            val sf = j.optInt("start_frame", 0).coerceIn(0, 18_000)
+                            val ef = j.optInt("end_frame", 90).coerceIn(sf + 1, 18_000)
                             if (ef > totalFrames) totalFrames = ef
                             val generated = TerrainScatterEngine.buildTerrainFollowKeyframes(
                                 node = node,
@@ -3262,7 +3274,7 @@ object DraftRigScriptEngine {
                             val node = nodes[idx]
                             val skel = node.skeleton
                             if (skel != null && skel.bones.isNotEmpty()) {
-                                val frame = j.optInt("frame", 0).coerceIn(0, 6000)
+                                val frame = j.optInt("frame", 0).coerceIn(0, 18_000)
                                 for (bone in skel.bones) {
                                     upsertVec3Keyframe(
                                         nodeId = node.id,
@@ -3309,8 +3321,8 @@ object DraftRigScriptEngine {
                         val idx = findNodeIndex(nodeKey)
                         if (idx >= 0) {
                             val node = nodes[idx]
-                            val sf = j.optInt("start_frame", 0).coerceIn(0, 6000)
-                            val ef = j.optInt("end_frame", 90).coerceIn(sf + 2, 6000)
+                            val sf = j.optInt("start_frame", 0).coerceIn(0, 18_000)
+                            val ef = j.optInt("end_frame", 90).coerceIn(sf + 2, 18_000)
                             if (ef > totalFrames) totalFrames = ef
                             val generated = CreatureMotionEngine.animateBoneWave(
                                 node = node,
@@ -3334,8 +3346,8 @@ object DraftRigScriptEngine {
                         val idx = findNodeIndex(nodeKey)
                         if (idx >= 0) {
                             val node = nodes[idx]
-                            val sf = j.optInt("start_frame", 0).coerceIn(0, 6000)
-                            val ef = j.optInt("end_frame", 90).coerceIn(sf + 2, 6000)
+                            val sf = j.optInt("start_frame", 0).coerceIn(0, 18_000)
+                            val ef = j.optInt("end_frame", 90).coerceIn(sf + 2, 18_000)
                             if (ef > totalFrames) totalFrames = ef
                             val generated = CreatureMotionEngine.animateWingFlap(
                                 node = node,
@@ -3358,8 +3370,8 @@ object DraftRigScriptEngine {
                         val idx = findNodeIndex(nodeKey)
                         if (idx >= 0) {
                             val node = nodes[idx]
-                            val sf = j.optInt("start_frame", 0).coerceIn(0, 6000)
-                            val ef = j.optInt("end_frame", 90).coerceIn(sf + 2, 6000)
+                            val sf = j.optInt("start_frame", 0).coerceIn(0, 18_000)
+                            val ef = j.optInt("end_frame", 90).coerceIn(sf + 2, 18_000)
                             if (ef > totalFrames) totalFrames = ef
                             val generated = CreatureMotionEngine.animateQuadrupedWalk(
                                 node = node,
@@ -3483,7 +3495,7 @@ object DraftRigScriptEngine {
                         val targetZ = j.optFloat("target_z", 0f)
                         val style = LocomotionStyle.fromString(j.optString("style", "NORMAL"))
                         val startFrame = j.optInt("start_frame", 0).coerceIn(0, 5990)
-                        val endFrame = j.optInt("end_frame", 90).coerceIn(startFrame + 2, 6000)
+                        val endFrame = j.optInt("end_frame", 90).coerceIn(startFrame + 2, 18_000)
                         val idx = findNodeIndex(name)
                         if (idx >= 0) {
                             if (endFrame > totalFrames) totalFrames = endFrame
@@ -3522,7 +3534,7 @@ object DraftRigScriptEngine {
                                 scene = liveScene,
                                 fps = fps
                             )
-                            if (res.endFrame > totalFrames) totalFrames = res.endFrame.coerceAtMost(6000)
+                            if (res.endFrame > totalFrames) totalFrames = res.endFrame.coerceAtMost(18_000)
                             res.updatedNodes.forEach { (id, updated) ->
                                 val uIdx = nodes.indexOfFirst { it.id == id }
                                 if (uIdx >= 0) nodes[uIdx] = updated
@@ -3552,7 +3564,7 @@ object DraftRigScriptEngine {
                                 scene = liveScene,
                                 fps = fps
                             )
-                            if (res.endFrame > totalFrames) totalFrames = res.endFrame.coerceAtMost(6000)
+                            if (res.endFrame > totalFrames) totalFrames = res.endFrame.coerceAtMost(18_000)
                             val merged = ActionLocomotionEngine.mergeKeyframes(keyframes, res.keyframes)
                             keyframes.clear()
                             keyframes.addAll(merged)
@@ -3583,7 +3595,7 @@ object DraftRigScriptEngine {
                                 scene = liveScene,
                                 fps = fps
                             )
-                            if (res.endFrame > totalFrames) totalFrames = res.endFrame.coerceAtMost(6000)
+                            if (res.endFrame > totalFrames) totalFrames = res.endFrame.coerceAtMost(18_000)
                             val merged = ActionLocomotionEngine.mergeKeyframes(keyframes, res.keyframes)
                             keyframes.clear()
                             keyframes.addAll(merged)
@@ -3808,8 +3820,8 @@ object DraftRigScriptEngine {
                     }
 
                     "add_camera_shot" -> {
-                        val startFrame = j.optInt("start_frame", 0).coerceIn(0, 6000)
-                        val endFrame = j.optInt("end_frame", startFrame + 60).coerceIn(startFrame, 6000)
+                        val startFrame = j.optInt("start_frame", 0).coerceIn(0, 18_000)
+                        val endFrame = j.optInt("end_frame", startFrame + 60).coerceIn(startFrame, 18_000)
                         val cx = j.optFloat("cam_x", 0f)
                         val cy = j.optFloat("cam_y", 2f)
                         val cz = j.optFloat("cam_z", 6f)
@@ -3955,8 +3967,8 @@ object DraftRigScriptEngine {
 
                     "animate_assembly" -> {
                         val prefix = j.optString("prefix", "")
-                        val startFrame = j.optInt("start_frame", 0).coerceIn(0, 6000)
-                        val endFrame = j.optInt("end_frame", startFrame + 90).coerceIn(startFrame + 2, 6000)
+                        val startFrame = j.optInt("start_frame", 0).coerceIn(0, 18_000)
+                        val endFrame = j.optInt("end_frame", startFrame + 90).coerceIn(startFrame + 2, 18_000)
                         val explodeDist = j.optFloat("explode_dist", 2.5f)
                         val builtKeys = ModularAssemblyEngine.buildAssemblyExplosionKeyframes(
                             nodes = nodes,
@@ -3979,7 +3991,7 @@ object DraftRigScriptEngine {
                         val px = j.optFloat("pole_x", 0f)
                         val py = j.optFloat("pole_y", 0f)
                         val pz = j.optFloat("pole_z", 0f)
-                        val frame = j.optInt("frame", 0).coerceIn(0, 6000)
+                        val frame = j.optInt("frame", 0).coerceIn(0, 18_000)
                         val targetIdx = findNodeIndex(targetName)
                         val targetNode = if (targetIdx >= 0) nodes[targetIdx] else null
                         if (targetNode == null || targetNode.skeleton == null) {
@@ -4030,8 +4042,8 @@ object DraftRigScriptEngine {
                         val pinX = j.optFloat("pin_x", 0f)
                         val pinY = j.optFloat("pin_y", 0f)
                         val pinZ = j.optFloat("pin_z", 0f)
-                        val startFrame = j.optInt("start_frame", 0).coerceIn(0, 6000)
-                        val endFrame = j.optInt("end_frame", 60).coerceIn(startFrame, 6000)
+                        val startFrame = j.optInt("start_frame", 0).coerceIn(0, 18_000)
+                        val endFrame = j.optInt("end_frame", 60).coerceIn(startFrame, 18_000)
                         val targetIdx = findNodeIndex(targetName)
                         val targetNode = if (targetIdx >= 0) nodes[targetIdx] else null
                         if (targetNode == null || targetNode.skeleton == null) {
@@ -4077,8 +4089,8 @@ object DraftRigScriptEngine {
 
                     "inbetween_pose" -> {
                         val targetName = j.optString("node_name", "").ifBlank { j.optString("name", "") }
-                        val startFrame = j.optInt("start_frame", 0).coerceIn(0, 6000)
-                        val endFrame = j.optInt("end_frame", startFrame + 30).coerceIn(startFrame + 2, 6000)
+                        val startFrame = j.optInt("start_frame", 0).coerceIn(0, 18_000)
+                        val endFrame = j.optInt("end_frame", startFrame + 30).coerceIn(startFrame + 2, 18_000)
                         val style = InbetweenStyle.fromString(j.optString("style", "SMOOTH"))
                         val arcHeight = j.optFloat("arc_height", 0.15f)
                         val targetIdx = findNodeIndex(targetName)
@@ -4326,6 +4338,12 @@ object DraftRigScriptEngine {
                             renderDisabledLayers = renderDisabledLayers,
                             getProportionalEdit = { proportionalEdit },
                             setProportionalEdit = { proportionalEdit = it },
+                            findNodeIndex = ::findNodeIndex,
+                            commandLogs = commandLogs
+                        ) || handlePhaseECommand(
+                            op = cmd.op,
+                            j = j,
+                            nodes = nodes,
                             findNodeIndex = ::findNodeIndex,
                             commandLogs = commandLogs
                         )
@@ -5074,6 +5092,190 @@ object DraftRigScriptEngine {
                     if (renderEnabled) renderDisabledLayers.remove(colName) else renderDisabledLayers.add(colName)
                 }
                 commandLogs.add("ORGANIZE_COLLECTION[$colName]: object=${objName.ifBlank { "<group>" }} visible=$visible render=$renderEnabled")
+            }
+
+            else -> return false
+        }
+        return true
+    }
+
+    private fun handlePhaseECommand(
+        op: String,
+        j: JSONObject,
+        nodes: MutableList<SceneNode>,
+        findNodeIndex: (String) -> Int,
+        commandLogs: MutableList<String>
+    ): Boolean {
+        when (op) {
+            "subdivide_smooth" -> {
+                val objName = j.optString("object_name", "").trim()
+                val levels = j.optInt("levels", 2).coerceIn(1, 3)
+                val idx = if (objName.isNotEmpty()) findNodeIndex(objName) else nodes.indexOfLast { it.mesh != null }
+                if (idx >= 0) {
+                    val mesh = nodes[idx].mesh ?: return true
+                    val nextMesh = com.example.engine.model.NativeModelingBridge.subdivideSmooth(mesh, levels)
+                    nodes[idx] = nodes[idx].copy(mesh = nextMesh)
+                    commandLogs.add("SUBDIVIDE_SMOOTH[${nodes[idx].name}]: levels=$levels tris=${nextMesh.triangleCount}")
+                }
+            }
+
+            "add_solidify" -> {
+                val objName = j.optString("object_name", "").trim()
+                val thickness = j.optFloat("thickness", 0.02f)
+                val offset = j.optFloat("offset", 0.0f)
+                val idx = if (objName.isNotEmpty()) findNodeIndex(objName) else nodes.indexOfLast { it.mesh != null }
+                if (idx >= 0) {
+                    val mesh = nodes[idx].mesh ?: return true
+                    val nextMesh = com.example.engine.model.NativeModelingBridge.solidify(mesh, thickness, offset)
+                    nodes[idx] = nodes[idx].copy(mesh = nextMesh)
+                    commandLogs.add("ADD_SOLIDIFY[${nodes[idx].name}]: thickness=$thickness offset=$offset tris=${nextMesh.triangleCount}")
+                }
+            }
+
+            "apply_mirror_weld" -> {
+                val objName = j.optString("object_name", "").trim()
+                val axis = j.optString("axis", "X").trim().ifBlank { "X" }
+                val mergeThreshold = j.optFloat("merge_threshold", 0.002f)
+                val idx = if (objName.isNotEmpty()) findNodeIndex(objName) else nodes.indexOfLast { it.mesh != null }
+                if (idx >= 0) {
+                    val mesh = nodes[idx].mesh ?: return true
+                    val nextMesh = com.example.engine.model.NativeModelingBridge.mirrorWeld(mesh, axis, mergeThreshold)
+                    nodes[idx] = nodes[idx].copy(mesh = nextMesh)
+                    commandLogs.add("APPLY_MIRROR_WELD[${nodes[idx].name}]: axis=$axis tris=${nextMesh.triangleCount}")
+                }
+            }
+
+            "skin_from_bones" -> {
+                val name = j.optString("name", "OrganicCharacter").trim().ifBlank { "OrganicCharacter" }
+                val pointsCsv = j.optString("points_csv", "").trim()
+                val smoothness = j.optFloat("smoothness", 0.12f)
+                val resolution = j.optInt("resolution", 36).coerceIn(24, 48)
+                val pts = if (pointsCsv.isNotBlank()) {
+                    com.example.engine.model.NativeModelingBridge.parsePointsCsv(pointsCsv)
+                } else {
+                    val rigged = nodes.lastOrNull { it.skeleton != null }
+                    if (rigged?.skeleton != null) {
+                        com.example.engine.model.NativeModelingBridge.extractSkeletonBonePoints(rigged.skeleton)
+                    } else {
+                        com.example.engine.model.NativeModelingBridge.parsePointsCsv(
+                            "0,0.95,0,0.18;0,1.3,0,0.22;0,1.62,0,0.15;-0.24,1.35,0,0.09;0.24,1.35,0,0.09"
+                        )
+                    }
+                }
+                val mesh = com.example.engine.model.NativeModelingBridge.skinFromBones(pts, smoothness, resolution)
+                val node = SceneNode(
+                    id = "skin_${java.util.UUID.randomUUID().toString().take(8)}",
+                    name = name,
+                    nodeType = NodeType.MESH,
+                    mesh = mesh,
+                    material = MaterialData(baseColor = 0xFFE6C2A8L, roughness = 0.55f),
+                    layerName = "Character"
+                )
+                val existingIdx = findNodeIndex(name)
+                if (existingIdx >= 0) nodes[existingIdx] = node.copy(id = nodes[existingIdx].id) else nodes.add(node)
+                commandLogs.add("SKIN_FROM_BONES[$name]: smoothness=$smoothness res=$resolution tris=${mesh.triangleCount}")
+            }
+
+            "shrinkwrap_to" -> {
+                val objName = j.optString("object_name", "").trim()
+                val tgtName = j.optString("target_name", "").trim()
+                val offset = j.optFloat("offset", 0.008f)
+                val srcIdx = if (objName.isNotEmpty()) findNodeIndex(objName) else -1
+                val tgtIdx = if (tgtName.isNotEmpty()) findNodeIndex(tgtName) else -1
+                if (srcIdx >= 0 && tgtIdx >= 0 && srcIdx != tgtIdx) {
+                    val snapped = com.example.engine.model.NativeModelingBridge.shrinkwrapNodeToTarget(
+                        nodes[srcIdx],
+                        nodes[tgtIdx],
+                        offset
+                    )
+                    nodes[srcIdx] = nodes[srcIdx].copy(mesh = snapped)
+                    commandLogs.add("SHRINKWRAP_TO[${nodes[srcIdx].name} -> ${nodes[tgtIdx].name}]: offset=$offset")
+                }
+            }
+
+            "add_curve_tube" -> {
+                val name = j.optString("name", "CurveTube").trim().ifBlank { "CurveTube" }
+                val pointsCsv = j.optString("points_csv", "").trim()
+                val segments = j.optInt("segments", 16).coerceIn(4, 96)
+                val radialSides = j.optInt("radial_sides", 10).coerceIn(4, 24)
+                val taper = j.optBoolean("taper", true)
+                val profile = com.example.engine.model.CurveTubeProfile.fromString(j.optString("profile", "ROUND"))
+                val pts = com.example.engine.model.NativeModelingBridge.parsePointsCsv(pointsCsv, defaultRadius = 0.06f)
+                val mesh = com.example.engine.model.NativeModelingBridge.buildCurveTube(pts, segments, radialSides, taper, profile)
+                val node = SceneNode(
+                    id = "curve_${java.util.UUID.randomUUID().toString().take(8)}",
+                    name = name,
+                    nodeType = NodeType.MESH,
+                    mesh = mesh,
+                    material = MaterialData(baseColor = 0xFF3B2F2FL, roughness = 0.48f),
+                    layerName = "Character"
+                )
+                val existingIdx = findNodeIndex(name)
+                if (existingIdx >= 0) nodes[existingIdx] = node.copy(id = nodes[existingIdx].id) else nodes.add(node)
+                commandLogs.add("ADD_CURVE_TUBE[$name]: segs=$segments sides=$radialSides taper=$taper profile=${profile.name} tris=${mesh.triangleCount}")
+            }
+
+            "boolean_remesh" -> {
+                val tgtName = j.optString("target_name", "").trim()
+                val cutName = j.optString("cutter_name", "").trim()
+                val mode = com.example.engine.model.BooleanRemeshMode.fromString(j.optString("mode", "UNION"))
+                val smoothK = j.optFloat("smooth_k", 0.05f)
+                val resolution = j.optInt("resolution", 40).coerceIn(24, 48)
+                val tgtIdx = if (tgtName.isNotEmpty()) findNodeIndex(tgtName) else nodes.indexOfLast { it.mesh != null }
+                val cutIdx = if (cutName.isNotEmpty()) findNodeIndex(cutName) else -1
+                if (tgtIdx >= 0 && nodes[tgtIdx].mesh != null) {
+                    val cutter = if (cutIdx >= 0 && cutIdx != tgtIdx) nodes[cutIdx] else null
+                    val nextMesh = com.example.engine.model.NativeModelingBridge.booleanRemeshNodes(
+                        targetNode = nodes[tgtIdx],
+                        cutterNode = cutter,
+                        mode = mode,
+                        smoothK = smoothK,
+                        resolution = resolution
+                    )
+                    nodes[tgtIdx] = nodes[tgtIdx].copy(mesh = nextMesh)
+                    commandLogs.add("BOOLEAN_REMESH[${nodes[tgtIdx].name}]: mode=${mode.name} tris=${nextMesh.triangleCount}")
+                }
+            }
+
+            "deform_and_clean" -> {
+                val objName = j.optString("object_name", "").trim()
+                val deformType = com.example.engine.model.ModelingDeformType.fromString(j.optString("deform_type", "NONE"))
+                val amount = j.optFloat("amount", 0.0f)
+                val axis = j.optString("axis", "Y").trim().ifBlank { "Y" }
+                val smoothingAngleDeg = j.optFloat("smoothing_angle_deg", 60.0f).coerceIn(0f, 180f)
+                val subOp = com.example.engine.model.ModelingSubOp.fromString(
+                    j.optString("sub_op", j.optString("op_mode", "NONE"))
+                )
+                val idx = if (objName.isNotEmpty()) findNodeIndex(objName) else nodes.indexOfLast { it.mesh != null }
+                if (idx >= 0) {
+                    val mesh = nodes[idx].mesh ?: return true
+                    val nextMesh = com.example.engine.model.NativeModelingBridge.deformAndClean(
+                        mesh = mesh,
+                        deformType = deformType,
+                        amount = amount,
+                        axis = axis,
+                        smoothingAngleDeg = smoothingAngleDeg,
+                        op = subOp
+                    )
+                    nodes[idx] = nodes[idx].copy(
+                        mesh = nextMesh,
+                        material = nodes[idx].material.copy(smoothnessAngle = smoothingAngleDeg)
+                    )
+                    commandLogs.add("DEFORM_AND_CLEAN[${nodes[idx].name}]: deform=${deformType.name} subOp=${subOp.name} angle=$smoothingAngleDeg tris=${nextMesh.triangleCount}")
+                }
+            }
+
+            "optimize_mesh_lod" -> {
+                val objName = j.optString("object_name", "").trim()
+                val targetTris = j.optInt("target_tris", 60_000).coerceIn(500, 120_000)
+                val idx = if (objName.isNotEmpty()) findNodeIndex(objName) else nodes.indexOfLast { it.mesh != null }
+                if (idx >= 0) {
+                    val mesh = nodes[idx].mesh ?: return true
+                    val beforeTris = mesh.triangleCount
+                    val optimized = com.example.engine.model.NativeModelingBridge.optimizeMeshLod(mesh, targetTris)
+                    nodes[idx] = nodes[idx].copy(mesh = optimized)
+                    commandLogs.add("OPTIMIZE_MESH_LOD[${nodes[idx].name}]: $beforeTris -> ${optimized.triangleCount} tris (target=$targetTris)")
+                }
             }
 
             else -> return false

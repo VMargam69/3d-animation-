@@ -67,8 +67,8 @@ dpy.add_character(name='$name', style='desi_hero', x=0.0, y=0.0, z=0.0)
         assertEquals(5, rigResult.fingerCountPerHand)
         assertEquals(baseBones + 30, skel.bones.size)
         assertTrue(
-            "Total bones (${skel.bones.size}) must stay within 64-bone GPU UBO budget",
-            skel.bones.size <= SkeletonData.MAX_BONES && SkeletonData.MAX_BONES == 64
+            "Total bones (${skel.bones.size}) must stay within 128-bone GPU UBO budget",
+            skel.bones.size <= SkeletonData.MAX_BONES && SkeletonData.MAX_BONES == 128
         )
         assertEquals(5, rigged.handFingerCount)
         assertEquals(35f, rigged.thumbAngleDeg, 1e-3f)
@@ -329,11 +329,11 @@ dpy.add_character(name='$name', style='desi_hero', x=0.0, y=0.0, z=0.0)
     }
 
     @Test
-    fun test7_dpyPhaseD1ScriptEndToEndAnd205FourWaySync() {
-        // 1. Exact 205 commands across DpyApiRegistry, DraftRigScriptEngine, and C++ pocketpy_jni.cpp
-        assertEquals(205, DpyApiRegistry.allCommands.size)
-        assertEquals(205, DpyApiRegistry.allOps.size)
-        assertEquals(205, DraftRigScriptEngine.SUPPORTED_OPS.size)
+    fun test7_dpyPhaseD1ScriptEndToEndAnd215FourWaySync() {
+        // 1. Exact 215 commands across DpyApiRegistry, DraftRigScriptEngine, and C++ pocketpy_jni.cpp
+        assertEquals(215, DpyApiRegistry.allCommands.size)
+        assertEquals(215, DpyApiRegistry.allOps.size)
+        assertEquals(215, DraftRigScriptEngine.SUPPORTED_OPS.size)
         assertEquals(DpyApiRegistry.allOps, DraftRigScriptEngine.SUPPORTED_OPS)
 
         val phaseD1Ops = listOf(
@@ -356,7 +356,7 @@ dpy.add_character(name='$name', style='desi_hero', x=0.0, y=0.0, z=0.0)
         val cppText = cppFile.readText()
         val bindRegex = Regex("""py_bind\(\s*dpy\s*,\s*"([^"]+)"\s*,""")
         val matches = bindRegex.findAll(cppText).toList()
-        assertEquals("C++ pocketpy_jni.cpp must bind exactly 205 ops", 205, matches.size)
+        assertEquals("C++ pocketpy_jni.cpp must bind exactly 215 ops", 215, matches.size)
         val cppOps = matches.map { it.groupValues[1].substringBefore('(') }.toSet()
         assertEquals("C++ py_bind ops must match DpyApiRegistry 1:1", DpyApiRegistry.allOps, cppOps)
         for (m in matches) {

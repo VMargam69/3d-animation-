@@ -4,6 +4,7 @@ import com.example.engine.model.BoneNode
 import com.example.engine.model.CalibratePreviewMotion
 import com.example.engine.model.JointPlacementMode
 import com.example.engine.model.MeshData
+import com.example.engine.model.NativeTurboBatchBridge
 import com.example.engine.model.PoseOffsetBodyPart
 import com.example.engine.model.SceneNode
 import com.example.engine.model.SkeletonData
@@ -876,6 +877,43 @@ object GuidedRigAndWeightPaintEngine {
         strokeStart: Vec3?,
         neighbors: Array<IntArray>?
     ): Int {
+        val normDir = if (dragDir.length() > 1e-4f) dragDir.normalized() else Vec3(0f, 1f, 0f)
+        val gradStart = strokeStart ?: (center - normDir * radius)
+
+        // Dispatch to C++17 batch weight paint kernel (DRAW / SUBTRACT / GRADIENT always,
+        // and BLUR / SMEAR on native Android or dense > 4,096-vertex meshes).
+        val useBatchKernel = when (brush) {
+            WeightPaintBrush.DRAW,
+            WeightPaintBrush.SUBTRACT,
+            WeightPaintBrush.GRADIENT -> true
+            WeightPaintBrush.BLUR,
+            WeightPaintBrush.SMEAR -> NativeTurboBatchBridge.isNativeLoaded || vCount > 4096 || neighbors == null
+        }
+        if (useBatchKernel) {
+            val brushCode = when (brush) {
+                WeightPaintBrush.DRAW -> NativeTurboBatchBridge.WEIGHT_BRUSH_DRAW
+                WeightPaintBrush.SUBTRACT -> NativeTurboBatchBridge.WEIGHT_BRUSH_SUBTRACT
+                WeightPaintBrush.BLUR -> NativeTurboBatchBridge.WEIGHT_BRUSH_BLUR
+                WeightPaintBrush.SMEAR -> NativeTurboBatchBridge.WEIGHT_BRUSH_SMEAR
+                WeightPaintBrush.GRADIENT -> NativeTurboBatchBridge.WEIGHT_BRUSH_GRADIENT
+            }
+            return NativeTurboBatchBridge.applyWeightPaintBatch(
+                verts = verts,
+                vCount = vCount,
+                jointIndices = outIdx,
+                jointWeights = outWgt,
+                boneIndex = boneIndex,
+                brushType = brushCode,
+                center = center,
+                radius = radius,
+                strength = strength,
+                targetWeight = targetWeight,
+                autoNormalize = autoNormalize,
+                dragDir = normDir,
+                strokeStart = gradStart
+            )
+        }
+
         val rSq = radius * radius
         // Snapshot current weight for target bone so BLUR/SMEAR read consistently
         val origWeights = if (brush == WeightPaintBrush.BLUR || brush == WeightPaintBrush.SMEAR) {
@@ -884,8 +922,6 @@ object GuidedRigAndWeightPaintEngine {
             null
         }
 
-        val normDir = if (dragDir.length() > 1e-4f) dragDir.normalized() else Vec3(0f, 1f, 0f)
-        val gradStart = strokeStart ?: (center - normDir * radius)
         val gradVec = center - gradStart
         val gradLenSq = max(gradVec.dot(gradVec), 1e-5f)
 

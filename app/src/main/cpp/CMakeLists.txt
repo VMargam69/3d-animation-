@@ -91,6 +91,8 @@ add_library(
     cloth_vbd_dat.cpp
     physics_chain.cpp
     uv_baker.cpp
+    modeling_modifiers.cpp
+    turbo_batch_engine.cpp
 )
 
 set_source_files_properties(
@@ -101,8 +103,15 @@ set_source_files_properties(
     cloth_vbd_dat.cpp
     physics_chain.cpp
     uv_baker.cpp
+    modeling_modifiers.cpp
     PROPERTIES
     COMPILE_OPTIONS "-fno-fast-math;-ffunction-sections;-fdata-sections"
+)
+
+set_source_files_properties(
+    turbo_batch_engine.cpp
+    PROPERTIES
+    COMPILE_OPTIONS "-O3;-Wall;-Wextra;-Werror;-fno-fast-math;-ffunction-sections;-fdata-sections"
 )
 
 target_include_directories(
