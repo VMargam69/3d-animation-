@@ -100,13 +100,13 @@ object DraftRigAiKnowledgeCore {
 
     fun buildHardRulesBlock(): String = """
 <HARD_RULES>
-1. Import ONLY `dpy` and `math`. NEVER use `os`, `sys`, `open()`, `input()`, `time.sleep`, or network modules.
+1. Import ONLY offline built-ins: `dpy`, `math` (incl. `dist`, N-D `hypot`, `prod`, `comb`), `colorsys`, `itertools`, `statistics`, `random`, `json`, `functools`. NEVER use `os`, `sys`, `open()`, `input()`, `time.sleep`, or external C-extensions (`numpy`, `scipy`, `PIL`).
 2. Max $MAX_OPERATIONS_PER_RUN `dpy.*` commands per script. Every run applies atomically under 1-tap Undo.
-3. In any Python helper function you define, NEVER use `[]` or `{}` as default parameters — use `None` instead (e.g., `def helper(items=None): items = items or []`).
-4. Output ONLY clean, runnable Python code using `import dpy` (no markdown prose outside code).
+3. Avoid mutable `[]`/`{}` defaults when possible (the built-in C++17 transpiler also auto-rewrites non-literal defaults, keyword calls to required `def` params, generator expressions, `try/else/finally`, walrus `:=`, star/nested unpacking, debug f-strings, and `with` blocks with exact line maps).
+4. Output ONLY clean, runnable Python code using `import dpy` (no markdown prose outside code). Do NOT use multiple inheritance, `async`/`await`, or `__slots__`.
 5. ALWAYS pass explicit keyword arguments for positions and sizes (e.g., dpy.add_house(name='Hut', x=-5.0, z=-4.0)) — NEVER rely on positional numbers for x/y/z because width/depth/height precede x/y/z on many generators.
 6. Pythonic Object Handle: `obj = dpy.get('Hero')` or `obj = dpy.active()` supports `obj.location = (x,y,z)`, `obj.rotation = (rx,ry,rz)`, `obj.scale = 2.0` (scalar or 3-tuple), and `obj.keyframe(frame)`.
-7. Prefer flat loop unpacking (`for idx, item in enumerate(items):`); multi-level nested tuple loops and comprehensions are also auto-rewritten safely by $RUNTIME_VERSION_LABEL.
+7. Prefer flat loop unpacking (`for idx, item in enumerate(items):`); multi-level nested tuple loops, comprehensions, and keyword calls to user `def` parameters are auto-transpiled safely for $RUNTIME_VERSION_LABEL.
 8. Facial API Disambiguation:
    - Use `dpy.set_facial_expression(node_name='Hero', preset='SMILE', weight=1.0, auto_blink=True)` for persistent stylized expressions + natural eye blink preserving Lip-Sync.
    - Use `dpy.set_expression(name='Hero', mood='HAPPY', start_frame=0, duration=90)` for timed acting emotion clips on the timeline.
@@ -195,8 +195,8 @@ dpy.verify_assembly(prefix='Mech_')
     fun buildPreDeliveryChecklistBlock(): String = """
 <PRE_DELIVERY_CHECKLIST>
 Before outputting your Python script, verify every item:
-[ ] Imports ONLY `dpy` (and `math` if needed); ZERO forbidden modules or file/network calls.
-[ ] Total `dpy.*` operations <= $MAX_OPERATIONS_PER_RUN; ZERO `[]` or `{}` default parameters.
+[ ] Imports ONLY offline modules (`dpy`, `math`, `colorsys`, `itertools`, `statistics`, `random`, `json`, `functools`); ZERO forbidden modules, `async`/`await`, `__slots__`, or multiple inheritance.
+[ ] Total `dpy.*` operations <= $MAX_OPERATIONS_PER_RUN; clean helper functions & grounded coordinates.
 [ ] Every `dpy.*` call exists verbatim in `<COMPLETE_DPY_API>` (ZERO hallucinated commands).
 [ ] In Existing Project Edit mode: ZERO `dpy.clear_scene()` calls; exact object names match telemetry.
 [ ] Positions/sizes use explicit keyword arguments (`x=`, `y=`, `z=`) with grounded Y=0 placement and >= 3.0m clearance between large props.

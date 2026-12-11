@@ -2040,9 +2040,15 @@ class GlSceneRenderer : GLSurfaceView.Renderer {
                     isSelectedNode = isSelected,
                     isExporting = forExport
                 )
+                val activeDrawMesh = resolveDrawMeshForDistance(entry, camPos, isSelected || forExport)
+                val activeCacheKey = if (activeDrawMesh !== entry.mesh) {
+                    "${entry.node.sharedMeshId ?: entry.node.id}__lod_proxy"
+                } else {
+                    entry.node.sharedMeshId ?: entry.node.id
+                }
                 drawMeshSolidCached(
-                    cacheKey = entry.node.sharedMeshId ?: entry.node.id,
-                    mesh = entry.mesh,
+                    cacheKey = activeCacheKey,
+                    mesh = activeDrawMesh,
                     worldMatrix = drawWorld,
                     material = entry.node.material,
                     skeleton = entry.node.skeleton,
@@ -3713,6 +3719,46 @@ class GlSceneRenderer : GLSurfaceView.Renderer {
             camZ = camPos.z,
             cullDistance = maxDist
         )
+    }
+
+    /**
+     * Zero-allocation Distance-LOD selector: swaps to `node.proxyMesh` when camera distance
+     * exceeds `node.lodDistance` (default 80m for Smart City chunks), keeping full detail for
+     * selected nodes and export passes.
+     */
+    private fun resolveDrawMeshForDistance(
+        entry: MeshDrawEntry,
+        camPos: Vec3,
+        forceFullDetail: Boolean
+    ): MeshData {
+        val proxy = entry.node.proxyMesh
+        val lodDist = entry.node.lodDistance
+        if (forceFullDetail || proxy == null || lodDist <= 0f) return entry.mesh
+        val wm = entry.state.worldMatrix
+        val sphere = localSphereCache[entry.mesh.version]
+        val lcx = sphere?.get(0) ?: 0f
+        val lcy = sphere?.get(1) ?: 0f
+        val lcz = sphere?.get(2) ?: 0f
+        val localRadius = sphere?.get(3) ?: 1f
+        val wx = wm[0] * lcx + wm[4] * lcy + wm[8] * lcz + wm[12]
+        val wy = wm[1] * lcx + wm[5] * lcy + wm[9] * lcz + wm[13]
+        val wz = wm[2] * lcx + wm[6] * lcy + wm[10] * lcz + wm[14]
+        val sxSq = wm[0] * wm[0] + wm[1] * wm[1] + wm[2] * wm[2]
+        val sySq = wm[4] * wm[4] + wm[5] * wm[5] + wm[6] * wm[6]
+        val szSq = wm[8] * wm[8] + wm[9] * wm[9] + wm[10] * wm[10]
+        val maxScale = kotlin.math.sqrt(maxOf(sxSq, sySq, szSq)).coerceAtLeast(0.01f)
+        val lodState = frustumCuller.classifyDistanceLod(
+            cx = wx,
+            cy = wy,
+            cz = wz,
+            radius = localRadius * maxScale,
+            camX = camPos.x,
+            camY = camPos.y,
+            camZ = camPos.z,
+            lodDistance = lodDist,
+            farCullDistance = if (entry.node.cullDistance > 0f) entry.node.cullDistance else 0f
+        )
+        return if (lodState == com.example.engine.model.NativeTurboV2Bridge.LOD_PROXY) proxy else entry.mesh
     }
 
     private fun uploadInstanceMatrices(matrices: List<FloatArray>): Int {

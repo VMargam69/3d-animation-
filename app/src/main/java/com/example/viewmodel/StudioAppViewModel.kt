@@ -2681,6 +2681,17 @@ class StudioAppViewModel(application: Application) : AndroidViewModel(applicatio
 
     fun importExternalModel(uri: Uri, addToCurrentScene: Boolean) {
         safeLaunch("Import failed") {
+            val preInfo = withContext(Dispatchers.IO) {
+                com.example.engine.io.CityStreamingEngine.inspectUriForSmartCityGuard(
+                    context = getApplication(),
+                    uri = uri,
+                    addToCurrentScene = addToCurrentScene
+                )
+            }
+            if (preInfo != null && preInfo.requiresGuardSheet) {
+                _uiState.update { it.copy(pendingSmartCityImport = preInfo) }
+                return@safeLaunch
+            }
             val report = withContext(Dispatchers.IO) {
                 try {
                     ModelImporter.importFromUri(getApplication(), uri)
@@ -2695,19 +2706,64 @@ class StudioAppViewModel(application: Application) : AndroidViewModel(applicatio
                     )
                 }
             }
-            if (report.supported && report.importedNode != null) {
-                repository.saveCustomNodeToLibrary(
-                    node = report.importedNode,
-                    assetCategory = if (report.boneCount > 0) AssetCategory.CHARACTERS else AssetCategory.MODELS,
-                    characterCategory = CharacterCategory.BLENDER
-                )
-                if (addToCurrentScene && _uiState.value.destination == AppDestination.EDITOR) {
-                    mutateScene { it.copy(nodes = it.nodes + report.importedNode) }
-                    selectNode(report.importedNode.id)
+            finalizeImportedReport(report, addToCurrentScene)
+        }
+    }
+
+    fun dismissSmartCityImport() {
+        _uiState.update { it.copy(pendingSmartCityImport = null) }
+    }
+
+    fun confirmSmartCityImport(
+        preset: com.example.engine.io.SmartCityImportPreset,
+        lodDistanceM: Float,
+        farCullDistanceM: Float,
+        dedupTextures: Boolean
+    ) {
+        val pending = _uiState.value.pendingSmartCityImport ?: return
+        _uiState.update { it.copy(pendingSmartCityImport = null) }
+        safeLaunch("Smart City import failed") {
+            val report = withContext(Dispatchers.IO) {
+                try {
+                    com.example.engine.io.CityStreamingEngine.streamImportLargeScene(
+                        context = getApplication(),
+                        uri = pending.uri,
+                        preset = preset,
+                        lodDistanceM = lodDistanceM,
+                        farCullDistanceM = farCullDistanceM,
+                        dedupTextures = dedupTextures
+                    )
+                } catch (ce: CancellationException) {
+                    throw ce
+                } catch (t: Throwable) {
+                    com.example.engine.model.ImportInspectionReport(
+                        fileName = pending.fileName,
+                        format = pending.format,
+                        supported = false,
+                        notes = listOf("Smart City streaming failed: ${t.message ?: "corrupted or unsupported file"}")
+                    )
                 }
             }
-            _uiState.update { it.copy(importReport = report) }
+            finalizeImportedReport(report, pending.addToCurrentScene)
         }
+    }
+
+    private suspend fun finalizeImportedReport(
+        report: com.example.engine.model.ImportInspectionReport,
+        addToCurrentScene: Boolean
+    ) {
+        if (report.supported && report.importedNode != null) {
+            repository.saveCustomNodeToLibrary(
+                node = report.importedNode,
+                assetCategory = if (report.boneCount > 0) AssetCategory.CHARACTERS else AssetCategory.MODELS,
+                characterCategory = CharacterCategory.BLENDER
+            )
+            if (addToCurrentScene && _uiState.value.destination == AppDestination.EDITOR) {
+                mutateScene { it.copy(nodes = it.nodes + report.importedNode) }
+                selectNode(report.importedNode.id)
+            }
+        }
+        _uiState.update { it.copy(importReport = report) }
     }
 
     fun updateCreatorSpec(transform: (CharacterBuildSpec) -> CharacterBuildSpec) {

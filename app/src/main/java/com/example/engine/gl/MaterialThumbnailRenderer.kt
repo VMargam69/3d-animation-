@@ -720,6 +720,22 @@ object MaterialThumbnailRenderer {
         params: VaultPbrParams,
         size: Int
     ): Bitmap {
+        if (com.example.engine.model.NativeTurboV2Bridge.isNativeLoaded) {
+            val directBmp = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
+            if (com.example.engine.model.NativeTurboV2Bridge.tryRasterizeSwatchToBitmapNative(
+                    bitmap = directBmp,
+                    texSize = baked.size,
+                    albedo = baked.albedoPixels,
+                    normal = baked.normalPixels,
+                    rah = baked.roughAoHeightPixels,
+                    roughnessBase = params.roughness,
+                    metallicBase = params.metallic
+                )
+            ) {
+                return directBmp
+            }
+            directBmp.recycle()
+        }
         val pixels = IntArray(size * size)
         if (NativeTurboBatchBridge.isNativeLoaded &&
             NativeTurboBatchBridge.tryRasterizeMaterialThumbnailNative(

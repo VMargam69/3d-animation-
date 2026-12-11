@@ -469,6 +469,14 @@ private fun DraftRigStudioRoot(
         }
     }
 
+    state.pendingSmartCityImport?.let { preInfo ->
+        com.example.ui.screens.SmartCityImportSheet(
+            info = preInfo,
+            onConfirm = viewModel::confirmSmartCityImport,
+            onDismiss = viewModel::dismissSmartCityImport
+        )
+    }
+
     state.importReport?.let { report ->
         ImportInspectionDialog(
             report = report,

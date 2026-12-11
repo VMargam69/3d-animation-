@@ -745,6 +745,9 @@ object SceneSerializer {
         if (node.cullDistance > 0f) {
             put("cullDistance", safeDouble(node.cullDistance, 0.0))
         }
+        if (node.lodDistance > 0f) {
+            put("lodDistance", safeDouble(node.lodDistance, 0.0))
+        }
         if (node.attachedToNodeId != null) put("attachedToNodeId", node.attachedToNodeId)
         if (node.attachedBoneName != null) put("attachedBoneName", node.attachedBoneName)
         if (node.socketOffsetPos != Vec3.ZERO) put("socketOffsetPos", vec3ToJson(node.socketOffsetPos))
@@ -1250,6 +1253,7 @@ object SceneSerializer {
             ambientParticles = ambientParticles,
             proceduralMotion = proceduralMotion,
             cullDistance = o.optDouble("cullDistance", 0.0).toFloat().coerceAtLeast(0f),
+            lodDistance = o.optDouble("lodDistance", 0.0).toFloat().coerceAtLeast(0f),
             attachedToNodeId = optNullableString(o, "attachedToNodeId"),
             attachedBoneName = optNullableString(o, "attachedBoneName"),
             socketOffsetPos = jsonToVec3(o.optJSONArray("socketOffsetPos"), Vec3.ZERO),

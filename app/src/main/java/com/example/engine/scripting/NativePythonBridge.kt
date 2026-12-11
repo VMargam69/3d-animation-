@@ -1,5 +1,6 @@
 package com.example.engine.scripting
 
+import androidx.annotation.Keep
 import org.json.JSONArray
 import org.json.JSONObject
 import kotlin.math.PI
@@ -22,13 +23,18 @@ data class PythonExecutionResult(
     val logs: List<String> = emptyList(),
     val commands: List<JSONObject> = emptyList(),
     val elapsedMs: Long = 0L,
-    val usedNativePocketPy: Boolean = false
+    val usedNativePocketPy: Boolean = false,
+    val warnings: List<PythonTranspileWarning> = emptyList(),
+    val transpileCacheHit: Boolean = false,
+    val transpileUs: Long = 0L
 )
 
 /**
- * Sandboxed JNI bridge to PocketPy v2.2.0 (`libdraftrig_native.so`) with a deterministic
- * pure-Kotlin fallback interpreter for JVM Robolectric unit tests when `.so` is absent.
+ * Sandboxed JNI bridge to PocketPy v2.2.0 (`libdraftrig_native.so`) backed by the C++17
+ * Single-Pass Lexer + Mini-AST Transpiler (`draftrig_py_transpiler.cpp`), with a deterministic
+ * pure-Kotlin fallback interpreter for headless JVM Robolectric unit tests when `.so` is absent.
  */
+@Keep
 object NativePythonBridge {
 
     const val MAX_SCRIPT_COMMANDS: Int = 500
@@ -38,6 +44,13 @@ object NativePythonBridge {
     private const val MAX_LOG_LINES = 200
     private const val MAX_FALLBACK_STEPS = 50_000
 
+    private const val DPY_REQ_SENTINEL = "__DPY_REQ_9f8e7d__"
+    private const val DPY_DEF_SENTINEL = "__DPY_DEF_9f8e7d__"
+
+    private val ALLOWED_MODULES = setOf(
+        "dpy", "math", "colorsys", "itertools", "statistics", "random", "json", "functools"
+    )
+
     val isPocketPyAvailable: Boolean = try {
         System.loadLibrary("draftrig_native")
         true
@@ -45,12 +58,45 @@ object NativePythonBridge {
         false
     }
 
+    @Keep
     @JvmStatic
     private external fun nativeExecuteDraftRigPython(
         sourceUtf8: ByteArray,
         maxCommands: Int,
         timeoutMs: Long
     ): ByteArray
+
+    @Keep
+    @JvmStatic
+    private external fun nativeExecuteDraftRigPythonWithActive(
+        sourceUtf8: ByteArray,
+        maxCommands: Int,
+        timeoutMs: Long,
+        activeNodeNameUtf8: ByteArray
+    ): ByteArray
+
+    @Keep
+    @JvmStatic
+    private external fun nativeTranspileDraftRigPython(
+        sourceUtf8: ByteArray
+    ): ByteArray
+
+    /**
+     * Transpiles CPython 3 source for PocketPy v2.2.0 via the C++17 native transpiler on Android
+     * (with 16-entry FNV-1a64 LRU cache), or pure-JVM parity fallback on headless Robolectric.
+     */
+    fun transpile(sourceCode: String): PythonTranspileResult {
+        if (sourceCode.isEmpty()) return PythonTranspileResult(code = "")
+        if (isPocketPyAvailable) {
+            try {
+                val rawBytes = nativeTranspileDraftRigPython(sourceCode.toByteArray(Charsets.UTF_8))
+                return parseTranspileJson(String(rawBytes, Charsets.UTF_8))
+            } catch (_: UnsatisfiedLinkError) {
+                // Fall back cleanly on JVM or partial native linkage
+            }
+        }
+        return PythonSyntaxCompatRewriter.transpileCached(sourceCode)
+    }
 
     fun execute(
         sourceCode: String,
@@ -68,44 +114,74 @@ object NativePythonBridge {
             )
         }
 
-        val compatSource = PythonSyntaxCompatRewriter.rewrite(sourceCode)
-
+        // Single Source of Truth: On Android native, pass RAW unmodified `sourceCode` straight to
+        // C++17 `draftrig_py_transpiler` (ZERO Kotlin double-rewriting & ZERO line-offset prefix).
         if (isPocketPyAvailable) {
             try {
-                val effectiveSource = if (activeNodeName.isNotBlank()) {
-                    val escaped = activeNodeName
-                        .replace("\\", "\\\\")
-                        .replace("\"", "\\\"")
-                        .replace("\n", "")
-                        .replace("\r", "")
-                    "import dpy\ndpy._active_name = \"$escaped\"\n$compatSource"
-                } else {
-                    compatSource
-                }
-                val rawBytes = nativeExecuteDraftRigPython(
-                    effectiveSource.toByteArray(Charsets.UTF_8),
+                val rawBytes = nativeExecuteDraftRigPythonWithActive(
+                    sourceCode.toByteArray(Charsets.UTF_8),
                     safeMax,
-                    safeTimeout
+                    safeTimeout,
+                    activeNodeName.toByteArray(Charsets.UTF_8)
                 )
-                return parseNativeJsonResponse(String(rawBytes, Charsets.UTF_8))
+                return parseNativeJsonResponse(String(rawBytes, Charsets.UTF_8), sourceCode)
             } catch (_: UnsatisfiedLinkError) {
                 // Fall back cleanly on JVM or partial native linkage
             } catch (t: Throwable) {
                 return PythonExecutionResult(
                     ok = false,
-                    error = t.message ?: "Native PocketPy execution failed",
+                    error = PythonErrorTranslator.translate(
+                        rawError = t.message ?: "Native PocketPy execution failed",
+                        originalSource = sourceCode
+                    ),
                     usedNativePocketPy = true
                 )
             }
         }
-        return evaluateKotlinFallback(compatSource, safeMax, safeTimeout, activeNodeName)
+        return evaluateKotlinFallback(sourceCode, safeMax, safeTimeout, activeNodeName)
     }
 
-    private fun parseNativeJsonResponse(rawJson: String): PythonExecutionResult {
+    private fun parseTranspileJson(rawJson: String): PythonTranspileResult {
+        val root = JSONObject(rawJson)
+        val code = root.optString("code", "")
+        val lineMapArr = root.optJSONArray("lineMap")
+        val lineMap = ArrayList<Int>(lineMapArr?.length() ?: 0)
+        if (lineMapArr != null) {
+            for (i in 0 until lineMapArr.length()) {
+                lineMap.add(lineMapArr.optInt(i, i + 1))
+            }
+        }
+        val warnArr = root.optJSONArray("warnings")
+        val warnings = ArrayList<PythonTranspileWarning>(warnArr?.length() ?: 0)
+        if (warnArr != null) {
+            for (i in 0 until warnArr.length()) {
+                warnArr.optJSONObject(i)?.let { w ->
+                    warnings.add(
+                        PythonTranspileWarning(
+                            line = w.optInt("line", 1),
+                            code = w.optString("code", ""),
+                            message = w.optString("message", "")
+                        )
+                    )
+                }
+            }
+        }
+        return PythonTranspileResult(
+            code = code,
+            lineMap = lineMap,
+            warnings = warnings,
+            cacheHit = root.optBoolean("cacheHit", false),
+            elapsedUs = root.optLong("elapsedUs", 0L)
+        )
+    }
+
+    private fun parseNativeJsonResponse(rawJson: String, originalSource: String): PythonExecutionResult {
         val root = JSONObject(rawJson)
         val ok = root.optBoolean("ok", false)
-        val error = root.optString("error", "")
+        val rawError = root.optString("error", "")
         val elapsedMs = root.optLong("elapsedMs", 0L)
+        val cacheHit = root.optBoolean("cacheHit", false)
+        val transpileUs = root.optLong("transpileUs", 0L)
 
         val logsArr = root.optJSONArray("logs")
         val logs = ArrayList<String>(logsArr?.length() ?: 0)
@@ -123,19 +199,67 @@ object NativePythonBridge {
             }
         }
 
+        val lineMapArr = root.optJSONArray("lineMap")
+        val lineMap = ArrayList<Int>(lineMapArr?.length() ?: 0)
+        if (lineMapArr != null) {
+            for (i in 0 until lineMapArr.length()) {
+                lineMap.add(lineMapArr.optInt(i, i + 1))
+            }
+        }
+
+        val warnArr = root.optJSONArray("warnings")
+        val warnings = ArrayList<PythonTranspileWarning>(warnArr?.length() ?: 0)
+        if (warnArr != null) {
+            for (i in 0 until warnArr.length()) {
+                warnArr.optJSONObject(i)?.let { w ->
+                    warnings.add(
+                        PythonTranspileWarning(
+                            line = w.optInt("line", 1),
+                            code = w.optString("code", ""),
+                            message = w.optString("message", "")
+                        )
+                    )
+                }
+            }
+        }
+
+        val friendlyError = if (!ok && rawError.isNotBlank()) {
+            PythonErrorTranslator.translate(
+                rawError = rawError,
+                lineMap = lineMap,
+                originalSource = originalSource,
+                alreadyRemapped = true
+            )
+        } else {
+            rawError
+        }
+
         return PythonExecutionResult(
             ok = ok,
-            error = error,
+            error = friendlyError,
             logs = logs,
             commands = if (ok) commands else emptyList(),
             elapsedMs = elapsedMs,
-            usedNativePocketPy = true
+            usedNativePocketPy = true,
+            warnings = warnings,
+            transpileCacheHit = cacheHit,
+            transpileUs = transpileUs
         )
     }
 
     // ---------- Pure-Kotlin Deterministic Fallback Interpreter (JVM Tests) ----------
 
     private data class LogicalLine(val lineNo: Int, val indent: Int, val text: String)
+
+    private data class FallbackParam(val name: String, val defaultExpr: String?)
+
+    private data class FallbackFunction(
+        val name: String,
+        val params: List<FallbackParam>,
+        val bodyLines: List<LogicalLine>
+    )
+
+    private class ReturnSignal(val value: Any?) : RuntimeException()
 
     private class ScriptAbortException(message: String) : RuntimeException(message)
 
@@ -151,7 +275,11 @@ object NativePythonBridge {
         val deadlineNs: Long,
         val activeNodeName: String = ""
     ) {
-        val vars = LinkedHashMap<String, Any?>()
+        val vars = LinkedHashMap<String, Any?>().apply {
+            put("_DPY_REQ", DPY_REQ_SENTINEL)
+            put("_DPY_DEF", DPY_DEF_SENTINEL)
+        }
+        val functions = LinkedHashMap<String, FallbackFunction>()
         val logs = ArrayList<String>()
         val commands = ArrayList<JSONObject>()
         var steps = 0
@@ -186,9 +314,15 @@ object NativePythonBridge {
             activeNodeName = activeNodeName
         )
 
+        val transpiled = PythonSyntaxCompatRewriter.transpileCached(sourceCode)
+        for (w in transpiled.warnings) {
+            if (env.logs.size < MAX_LOG_LINES) {
+                env.logs.add("[Transpiler Warning L${w.line}] ${w.message}")
+            }
+        }
+
         return try {
-            val compatSource = PythonSyntaxCompatRewriter.rewrite(sourceCode)
-            val lines = tokenizeLogicalLines(compatSource)
+            val lines = tokenizeLogicalLines(transpiled.code)
             execBlock(lines, 0, lines.size, env)
             val elapsedMs = ((System.nanoTime() - startNs) / 1_000_000L).coerceAtLeast(0L)
             PythonExecutionResult(
@@ -196,27 +330,46 @@ object NativePythonBridge {
                 logs = env.logs,
                 commands = env.commands,
                 elapsedMs = elapsedMs,
-                usedNativePocketPy = false
+                usedNativePocketPy = false,
+                warnings = transpiled.warnings,
+                transpileCacheHit = transpiled.cacheHit,
+                transpileUs = transpiled.elapsedUs
             )
         } catch (e: ScriptAbortException) {
             val elapsedMs = ((System.nanoTime() - startNs) / 1_000_000L).coerceAtLeast(0L)
             PythonExecutionResult(
                 ok = false,
-                error = e.message ?: "Script error",
+                error = PythonErrorTranslator.translate(
+                    rawError = e.message ?: "Script error",
+                    lineMap = transpiled.lineMap,
+                    originalSource = sourceCode,
+                    alreadyRemapped = false
+                ),
                 logs = env.logs,
                 commands = emptyList(),
                 elapsedMs = elapsedMs,
-                usedNativePocketPy = false
+                usedNativePocketPy = false,
+                warnings = transpiled.warnings,
+                transpileCacheHit = transpiled.cacheHit,
+                transpileUs = transpiled.elapsedUs
             )
         } catch (t: Throwable) {
             val elapsedMs = ((System.nanoTime() - startNs) / 1_000_000L).coerceAtLeast(0L)
             PythonExecutionResult(
                 ok = false,
-                error = t.message ?: "Syntax or runtime error",
+                error = PythonErrorTranslator.translate(
+                    rawError = t.message ?: "Syntax or runtime error",
+                    lineMap = transpiled.lineMap,
+                    originalSource = sourceCode,
+                    alreadyRemapped = false
+                ),
                 logs = env.logs,
                 commands = emptyList(),
                 elapsedMs = elapsedMs,
-                usedNativePocketPy = false
+                usedNativePocketPy = false,
+                warnings = transpiled.warnings,
+                transpileCacheHit = transpiled.cacheHit,
+                transpileUs = transpiled.elapsedUs
             )
         }
     }
@@ -334,7 +487,7 @@ object NativePythonBridge {
                 stmt.startsWith("import ") -> {
                     val mods = stmt.removePrefix("import ").split(',').map { it.trim().substringBefore(" as ").trim() }
                     for (m in mods) {
-                        if (m != "dpy" && m != "math") {
+                        if (m !in ALLOWED_MODULES) {
                             throw ScriptAbortException("ImportError at line ${line.lineNo}: module '$m' is disabled in DraftRig sandbox")
                         }
                     }
@@ -343,10 +496,49 @@ object NativePythonBridge {
 
                 stmt.startsWith("from ") -> {
                     val mod = stmt.removePrefix("from ").substringBefore(" import ").trim()
-                    if (mod != "dpy" && mod != "math") {
+                    if (mod !in ALLOWED_MODULES) {
                         throw ScriptAbortException("ImportError at line ${line.lineNo}: module '$mod' is disabled in DraftRig sandbox")
                     }
                     idx++
+                }
+
+                stmt.startsWith("def ") && stmt.endsWith(":") -> {
+                    val header = stmt.removePrefix("def ").removeSuffix(":").trim()
+                    val lp = header.indexOf('(')
+                    val rp = header.lastIndexOf(')')
+                    if (lp <= 0 || rp <= lp) {
+                        throw ScriptAbortException("SyntaxError at line ${line.lineNo}: invalid def header")
+                    }
+                    val fnName = header.substring(0, lp).trim()
+                    val paramsRaw = header.substring(lp + 1, rp).trim()
+                    val params = if (paramsRaw.isEmpty()) emptyList() else splitTopLevel(paramsRaw, ',')
+                        .filter { it.isNotEmpty() && !it.startsWith("*") && it != "/" }
+                        .map { rawP ->
+                            val eq = findTopLevelAssignment(rawP)
+                            if (eq > 0) {
+                                FallbackParam(
+                                    name = rawP.substring(0, eq).substringBefore(':').trim(),
+                                    defaultExpr = rawP.substring(eq + 1).trim()
+                                )
+                            } else {
+                                FallbackParam(name = rawP.substringBefore(':').trim(), defaultExpr = null)
+                            }
+                        }
+                    val bodyStart = idx + 1
+                    val bodyEnd = findBlockEnd(lines, bodyStart, line.indent)
+                    env.functions[fnName] = FallbackFunction(fnName, params, lines.subList(bodyStart, bodyEnd))
+                    idx = bodyEnd
+                }
+
+                stmt == "return" || stmt.startsWith("return ") -> {
+                    val expr = stmt.removePrefix("return").trim()
+                    val value = if (expr.isEmpty()) null else evalExpr(expr, env, line.lineNo)
+                    throw ReturnSignal(value)
+                }
+
+                stmt.startsWith("raise ") -> {
+                    val msg = stmt.removePrefix("raise ").trim()
+                    throw ScriptAbortException("$msg at line ${line.lineNo}")
                 }
 
                 stmt.startsWith("for ") && stmt.endsWith(":") -> {
@@ -385,6 +577,16 @@ object NativePythonBridge {
                         execBlock(lines, bodyStart, bodyEnd, env)
                     }
                     idx = bodyEnd
+                }
+
+                stmt.startsWith("if ") && findTopLevelColon(stmt) > 0 -> {
+                    val colon = findTopLevelColon(stmt)
+                    val condExpr = stmt.substring(3, colon).trim()
+                    val inlineBody = stmt.substring(colon + 1).trim()
+                    if (toBool(evalExpr(condExpr, env, line.lineNo))) {
+                        execBlock(listOf(LogicalLine(line.lineNo, line.indent, inlineBody)), 0, 1, env)
+                    }
+                    idx++
                 }
 
                 else -> {
@@ -551,6 +753,20 @@ object NativePythonBridge {
             (s.startsWith("'") && s.endsWith("'") && isSingleStringLiteral(s))
         ) {
             return unescapeString(s.substring(1, s.length - 1))
+        }
+
+        // Identity comparison (`is` / `is not`) for `_DPY_REQ` / `_DPY_DEF` / `None`
+        val isNotPos = findTopLevelOperator(s, " is not ", rightToLeft = false)
+        if (isNotPos > 0) {
+            val l = evalExpr(s.substring(0, isNotPos), env, lineNo)
+            val r = evalExpr(s.substring(isNotPos + 8), env, lineNo)
+            return l !== r
+        }
+        val isPos = findTopLevelOperator(s, " is ", rightToLeft = false)
+        if (isPos > 0) {
+            val l = evalExpr(s.substring(0, isPos), env, lineNo)
+            val r = evalExpr(s.substring(isPos + 4), env, lineNo)
+            return l === r
         }
 
         // Comparisons (lowest precedence)
@@ -782,6 +998,136 @@ object NativePythonBridge {
             "math.floor" -> return floor(toDouble(posArgs.firstOrNull(), lineNo)).toLong()
             "math.ceil" -> return ceil(toDouble(posArgs.firstOrNull(), lineNo)).toLong()
             "math.trunc" -> return truncate(toDouble(posArgs.firstOrNull(), lineNo)).toLong()
+            "math.dist" -> {
+                val p = (posArgs.getOrNull(0) as? List<*>) ?: emptyList<Any?>()
+                val q = (posArgs.getOrNull(1) as? List<*>) ?: emptyList<Any?>()
+                var acc = 0.0
+                for (i in 0 until min(p.size, q.size)) {
+                    val d = toDouble(p[i], lineNo) - toDouble(q[i], lineNo)
+                    acc += d * d
+                }
+                return sqrt(acc)
+            }
+            "math.hypot" -> {
+                var acc = 0.0
+                for (a in posArgs) {
+                    val v = toDouble(a, lineNo)
+                    acc += v * v
+                }
+                return sqrt(acc)
+            }
+            "math.prod" -> {
+                val seq = posArgs.firstOrNull() as? List<*> ?: emptyList<Any?>()
+                var acc = kwArgs["start"]?.let { toDouble(it, lineNo) } ?: posArgs.getOrNull(1)?.let { toDouble(it, lineNo) } ?: 1.0
+                for (item in seq) acc *= toDouble(item, lineNo)
+                return acc
+            }
+            "math.comb" -> {
+                val nVal = toLong(posArgs.getOrNull(0), lineNo)
+                var kVal = toLong(posArgs.getOrNull(1), lineNo)
+                if (kVal < 0L || kVal > nVal) return 0L
+                if (kVal > nVal - kVal) kVal = nVal - kVal
+                var num = 1L
+                for (i in 1L..kVal) num = (num * (nVal - kVal + i)) / i
+                return num
+            }
+            "colorsys.rgb_to_hsv" -> {
+                val r = toDouble(posArgs.getOrNull(0), lineNo)
+                val g = toDouble(posArgs.getOrNull(1), lineNo)
+                val b = toDouble(posArgs.getOrNull(2), lineNo)
+                val hi = max(r, max(g, b))
+                val lo = min(r, min(g, b))
+                val span = hi - lo
+                if (span == 0.0) return listOf(0.0, 0.0, hi)
+                val s = span / hi
+                val rawH = when (hi) {
+                    r -> (g - b) / span
+                    g -> 2.0 + (b - r) / span
+                    else -> 4.0 + (r - g) / span
+                }
+                val h = ((rawH / 6.0) % 1.0 + 1.0) % 1.0
+                return listOf(h, s, hi)
+            }
+            "colorsys.hsv_to_rgb" -> {
+                val h = ((toDouble(posArgs.getOrNull(0), lineNo) % 1.0) + 1.0) % 1.0
+                val s = toDouble(posArgs.getOrNull(1), lineNo)
+                val v = toDouble(posArgs.getOrNull(2), lineNo)
+                if (s == 0.0) return listOf(v, v, v)
+                val hf = h * 6.0
+                val sec = floor(hf).toInt() % 6
+                val f = hf - floor(hf)
+                val p = v * (1.0 - s)
+                val q = v * (1.0 - s * f)
+                val t = v * (1.0 - s * (1.0 - f))
+                return when (sec) {
+                    0 -> listOf(v, t, p)
+                    1 -> listOf(q, v, p)
+                    2 -> listOf(p, v, t)
+                    3 -> listOf(p, q, v)
+                    4 -> listOf(t, p, v)
+                    else -> listOf(v, p, q)
+                }
+            }
+            "statistics.mean" -> {
+                val vals = (posArgs.firstOrNull() as? List<*>).orEmpty().map { toDouble(it, lineNo) }
+                if (vals.isEmpty()) throw ScriptAbortException("ValueError at line $lineNo: mean requires data")
+                return vals.sum() / vals.size
+            }
+            "statistics.median" -> {
+                val vals = (posArgs.firstOrNull() as? List<*>).orEmpty().map { toDouble(it, lineNo) }.sorted()
+                if (vals.isEmpty()) throw ScriptAbortException("ValueError at line $lineNo: median requires data")
+                val mid = vals.size / 2
+                return if (vals.size % 2 == 1) vals[mid] else 0.5 * (vals[mid - 1] + vals[mid])
+            }
+            "statistics.variance" -> {
+                val vals = (posArgs.firstOrNull() as? List<*>).orEmpty().map { toDouble(it, lineNo) }
+                if (vals.size < 2) throw ScriptAbortException("ValueError at line $lineNo: variance requires >=2 values")
+                val avg = vals.sum() / vals.size
+                return vals.sumOf { (it - avg) * (it - avg) } / (vals.size - 1)
+            }
+            "statistics.stdev" -> {
+                val vals = (posArgs.firstOrNull() as? List<*>).orEmpty().map { toDouble(it, lineNo) }
+                if (vals.size < 2) throw ScriptAbortException("ValueError at line $lineNo: stdev requires >=2 values")
+                val avg = vals.sum() / vals.size
+                return sqrt(vals.sumOf { (it - avg) * (it - avg) } / (vals.size - 1))
+            }
+            "itertools.chain" -> {
+                val out = ArrayList<Any?>()
+                for (a in posArgs) {
+                    (a as? List<*>)?.let { out.addAll(it) }
+                }
+                return out
+            }
+            "itertools.product" -> {
+                val rep = kwArgs["repeat"]?.let { toLong(it, lineNo).toInt() } ?: 1
+                val pools = ArrayList<List<Any?>>()
+                repeat(rep.coerceAtLeast(0)) {
+                    for (a in posArgs) pools.add((a as? List<*>) ?: emptyList<Any?>())
+                }
+                var out: List<List<Any?>> = listOf(emptyList())
+                for (pool in pools) {
+                    val next = ArrayList<List<Any?>>()
+                    for (pref in out) for (item in pool) next.add(pref + item)
+                    out = next
+                }
+                return out
+            }
+            "sum" -> {
+                val seq = posArgs.firstOrNull() as? List<*> ?: emptyList<Any?>()
+                var acc = kwArgs["start"]?.let { toDouble(it, lineNo) } ?: posArgs.getOrNull(1)?.let { toDouble(it, lineNo) } ?: 0.0
+                for (item in seq) {
+                    acc += when (item) {
+                        is Boolean -> if (item) 1.0 else 0.0
+                        else -> toDouble(item, lineNo)
+                    }
+                }
+                return acc
+            }
+            "_dpy_bytes_repeat" -> {
+                val s = formatPythonValue(posArgs.getOrNull(0))
+                val n = toLong(posArgs.getOrNull(1), lineNo).toInt().coerceAtLeast(0)
+                return s.repeat(n)
+            }
             "enumerate" -> {
                 val seq = posArgs.firstOrNull() as? List<*>
                     ?: throw ScriptAbortException("TypeError at line $lineNo: enumerate() expects a sequence")
@@ -803,7 +1149,10 @@ object NativePythonBridge {
                 return seq.toList()
             }
             "round" -> return toDouble(posArgs.firstOrNull(), lineNo).roundToLong()
-            "int" -> return toLong(posArgs.firstOrNull(), lineNo)
+            "int" -> {
+                val a = posArgs.firstOrNull()
+                return if (a is Boolean) (if (a) 1L else 0L) else toLong(a, lineNo)
+            }
             "float" -> return toDouble(posArgs.firstOrNull(), lineNo)
             "str" -> return formatPythonValue(posArgs.firstOrNull())
             "len" -> return when (val a = posArgs.firstOrNull()) {
@@ -813,6 +1162,32 @@ object NativePythonBridge {
             }
             "min" -> return posArgs.map { toDouble(it, lineNo) }.minOrNull() ?: 0.0
             "max" -> return posArgs.map { toDouble(it, lineNo) }.maxOrNull() ?: 0.0
+        }
+
+        // User-defined Python functions (`def foo(...):`) with positional + keyword arg binding
+        env.functions[fnName]?.let { fn ->
+            val savedVars = LinkedHashMap(env.vars)
+            try {
+                for (i in fn.params.indices) {
+                    val p = fn.params[i]
+                    val value = when {
+                        i < posArgs.size -> posArgs[i]
+                        kwArgs.containsKey(p.name) -> kwArgs[p.name]
+                        p.defaultExpr != null -> evalExpr(p.defaultExpr, env, lineNo)
+                        else -> throw ScriptAbortException("TypeError at line $lineNo: ${fn.name}() missing required argument: '${p.name}'")
+                    }
+                    env.vars[p.name] = value
+                }
+                return try {
+                    execBlock(fn.bodyLines, 0, fn.bodyLines.size, env)
+                    null
+                } catch (ret: ReturnSignal) {
+                    ret.value
+                }
+            } finally {
+                env.vars.clear()
+                env.vars.putAll(savedVars)
+            }
         }
 
         if (fnName.startsWith("dpy.")) {
@@ -858,6 +1233,25 @@ object NativePythonBridge {
         }
 
         throw ScriptAbortException("NameError at line $lineNo: unknown function '$fnName'")
+    }
+
+    private fun findTopLevelColon(stmt: String): Int {
+        var depth = 0
+        var inS = false
+        var inD = false
+        for (i in stmt.indices) {
+            val c = stmt[i]
+            if (c == '\'' && !inD) inS = !inS
+            else if (c == '"' && !inS) inD = !inD
+            else if (!inS && !inD) {
+                when (c) {
+                    '(', '[', '{' -> depth++
+                    ')', ']', '}' -> depth--
+                    ':' -> if (depth == 0) return i
+                }
+            }
+        }
+        return -1
     }
 
     private fun evalDpyCommand(
@@ -2594,6 +2988,19 @@ object NativePythonBridge {
             "optimize_mesh_lod" -> {
                 cmd.put("object_name", strArg(0, "object_name", ""))
                     .put("target_tris", intArg(1, "target_tris", 60000L))
+            }
+            "import_large_scene" -> {
+                cmd.put("file_path", strArg(0, "file_path", ""))
+                    .put("preset", strArg(1, "preset", "SMART_CITY_60FPS"))
+                    .put("lod_distance", numArg(2, "lod_distance", 80.0))
+                    .put("far_cull", numArg(3, "far_cull", 400.0))
+                    .put("dedup_textures", boolArg(4, "dedup_textures", true))
+            }
+            "set_scene_lod" -> {
+                cmd.put("layer_name", strArg(0, "layer_name", ""))
+                    .put("lod_distance", numArg(1, "lod_distance", 80.0))
+                    .put("far_cull", numArg(2, "far_cull", 400.0))
+                    .put("enabled", boolArg(3, "enabled", true))
             }
             else -> {
                 val closest = findClosestDpyOp(op)

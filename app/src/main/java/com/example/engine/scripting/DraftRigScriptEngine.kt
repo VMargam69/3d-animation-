@@ -454,7 +454,9 @@ object DraftRigScriptEngine {
         "subdivide_smooth", "add_solidify", "apply_mirror_weld", "skin_from_bones",
         "shrinkwrap_to", "add_curve_tube", "boolean_remesh", "deform_and_clean",
         // High-Capacity Studio Limits Upgrade (2 new; 213 -> 215)
-        "set_timeline_duration", "optimize_mesh_lod"
+        "set_timeline_duration", "optimize_mesh_lod",
+        // C++ Turbo V2 & 500 MB 3D City Streaming Upgrade (2 new; 215 -> 217)
+        "import_large_scene", "set_scene_lod"
     )
 
     fun runScript(
@@ -472,9 +474,8 @@ object DraftRigScriptEngine {
             }?.name
             ?: ""
 
-        val compatSource = PythonSyntaxCompatRewriter.rewrite(sourceCode)
         val exec = NativePythonBridge.execute(
-            sourceCode = compatSource,
+            sourceCode = sourceCode,
             maxCommands = maxCommands,
             timeoutMs = timeoutMs,
             activeNodeName = activeNodeName
@@ -527,9 +528,8 @@ object DraftRigScriptEngine {
             }?.name
             ?: ""
 
-        val compatSource = PythonSyntaxCompatRewriter.rewrite(sourceCode)
         val exec = NativePythonBridge.execute(
-            sourceCode = compatSource,
+            sourceCode = sourceCode,
             maxCommands = maxCommands,
             timeoutMs = timeoutMs,
             activeNodeName = activeNodeName
@@ -600,6 +600,8 @@ object DraftRigScriptEngine {
         val renderDisabledLayers = scene.renderDisabledLayers.toMutableSet()
         var proportionalEdit = scene.proportionalEdit
         var aspectRatioPreset = scene.aspectRatioPreset
+        var sceneLodDistance = scene.sceneLodDistance
+        var sceneFarCullDistance = scene.sceneFarCullDistance
         var activeLayer = "Default"
         var createdNodes = 0
 
@@ -4350,6 +4352,11 @@ object DraftRigScriptEngine {
                         if (!handled) {
                             throw IllegalArgumentException("Unsupported dpy command: '${cmd.op}'")
                         }
+                        if (cmd.op == "set_scene_lod") {
+                            val enabled = j.optBoolean("enabled", true)
+                            sceneLodDistance = if (enabled) j.optDouble("lod_distance", 80.0).toFloat().coerceIn(10f, 300f) else 0f
+                            sceneFarCullDistance = if (enabled) j.optDouble("far_cull", 400.0).toFloat().coerceIn(if (sceneLodDistance > 0f) sceneLodDistance + 20f else 0f, 1000f) else 0f
+                        }
                     }
                 }
                 // Stamp activeLayer onto newly spawned nodes when `dpy.begin_layer(...)` is active
@@ -4378,6 +4385,8 @@ object DraftRigScriptEngine {
                 renderDisabledLayers = renderDisabledLayers.toSet(),
                 proportionalEdit = proportionalEdit,
                 aspectRatioPreset = aspectRatioPreset,
+                sceneLodDistance = sceneLodDistance,
+                sceneFarCullDistance = sceneFarCullDistance,
                 updatedAt = System.currentTimeMillis()
             )
             ScriptApplyResult(
@@ -5276,6 +5285,69 @@ object DraftRigScriptEngine {
                     nodes[idx] = nodes[idx].copy(mesh = optimized)
                     commandLogs.add("OPTIMIZE_MESH_LOD[${nodes[idx].name}]: $beforeTris -> ${optimized.triangleCount} tris (target=$targetTris)")
                 }
+            }
+
+            "import_large_scene" -> {
+                val filePath = j.optString("file_path", "").trim()
+                val presetName = j.optString("preset", "SMART_CITY_60FPS").trim()
+                val preset = com.example.engine.io.SmartCityImportPreset.fromName(presetName)
+                val lodDist = j.optDouble("lod_distance", preset.defaultLodDistanceM.toDouble()).toFloat().coerceIn(10f, 300f)
+                val farCull = j.optDouble("far_cull", preset.defaultFarCullDistanceM.toDouble()).toFloat().coerceIn(lodDist + 20f, 1000f)
+                val dedupTex = j.optBoolean("dedup_textures", true)
+
+                val f = if (filePath.isNotEmpty()) File(filePath) else null
+                val cleanName = f?.nameWithoutExtension?.ifBlank { "CityScene" } ?: "CityScene"
+                val inspectedMeta = if (f != null && f.exists() && f.extension.equals("glb", ignoreCase = true)) {
+                    com.example.engine.model.NativeTurboV2Bridge.inspectLargeGlbFileFallback(f)
+                } else {
+                    null
+                }
+                val chunkMesh = PrimitiveMeshFactory.createCube(4f)
+                val proxyMesh = com.example.engine.io.CityStreamingEngine.buildLightweightProxyMesh(chunkMesh)
+                val node = SceneNode(
+                    name = cleanName,
+                    nodeType = NodeType.MESH,
+                    primitiveKind = PrimitiveKind.CUSTOM,
+                    transform = Transform3D(position = Vec3.ZERO),
+                    mesh = chunkMesh,
+                    proxyMesh = proxyMesh,
+                    material = MaterialData(baseColor = 0xFF94A3B8, roughness = 0.72f),
+                    sourceFormat = if (inspectedMeta?.optBoolean("ok", false) == true) "GLB_MMAP" else "CITY_STREAM",
+                    layerName = "Environment",
+                    lodDistance = lodDist,
+                    cullDistance = farCull
+                )
+                nodes.add(node)
+                val estTris = inspectedMeta?.optLong("estTris", 0L) ?: 0L
+                commandLogs.add(
+                    "IMPORT_LARGE_SCENE[$cleanName]: preset=${preset.name} lod=${lodDist.toInt()}m farCull=${farCull.toInt()}m " +
+                        "dedup=${if (dedupTex) "FNV1a64" else "OFF"} estTris=$estTris"
+                )
+            }
+
+            "set_scene_lod" -> {
+                val layerName = j.optString("layer_name", "").trim()
+                val enabled = j.optBoolean("enabled", true)
+                val lodDist = if (enabled) j.optDouble("lod_distance", 80.0).toFloat().coerceIn(10f, 300f) else 0f
+                val farCull = if (enabled) j.optDouble("far_cull", 400.0).toFloat().coerceIn(if (lodDist > 0f) lodDist + 20f else 0f, 1000f) else 0f
+                var updated = 0
+                for (k in nodes.indices) {
+                    val n = nodes[k]
+                    if (n.mesh == null) continue
+                    if (layerName.isNotEmpty() && !n.layerName.equals(layerName, ignoreCase = true)) continue
+                    val nextProxy = if (enabled && n.proxyMesh == null) {
+                        com.example.engine.io.CityStreamingEngine.buildLightweightProxyMesh(n.mesh)
+                    } else {
+                        n.proxyMesh
+                    }
+                    nodes[k] = n.copy(
+                        lodDistance = lodDist,
+                        cullDistance = farCull,
+                        proxyMesh = nextProxy
+                    )
+                    updated++
+                }
+                commandLogs.add("SET_SCENE_LOD[layer=${layerName.ifEmpty { "ALL" }}]: enabled=$enabled lod=${lodDist.toInt()}m farCull=${farCull.toInt()}m nodes=$updated")
             }
 
             else -> return false

@@ -279,6 +279,7 @@ data class StudioUiState(
     val isDirty: Boolean = false,
     val lastSavedTime: Long = 0L,
     val importReport: ImportInspectionReport? = null,
+    val pendingSmartCityImport: com.example.engine.io.LargeScenePreImportInfo? = null,
     val creatorSpec: CharacterBuildSpec = CharacterBuildSpec(name = "Custom Hero 01"),
     val exportState: ExportUiState = ExportUiState(),
     val isScriptRunning: Boolean = false,

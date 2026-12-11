@@ -300,7 +300,10 @@ object SkillPackageExporter {
     fun buildFullApiReferenceMarkdown(): String {
         val sb = StringBuilder(24_576)
         sb.appendLine("# DraftRig 3D Complete `dpy` API Reference (${DpyApiRegistry.allCommands.size} Commands)")
-        sb.appendLine("Runtime: ${DraftRigAiKnowledgeCore.RUNTIME_VERSION_LABEL} • Max ${DraftRigAiKnowledgeCore.MAX_OPERATIONS_PER_RUN} ops per run")
+        sb.appendLine("Runtime: ${DraftRigAiKnowledgeCore.RUNTIME_VERSION_LABEL} + C++17 CPython Transpiler • Max ${DraftRigAiKnowledgeCore.MAX_OPERATIONS_PER_RUN} ops per run")
+        sb.appendLine("Offline Stdlib Shims: `math` (`dist`, N-D `hypot`, `prod`, `comb`), `colorsys`, `itertools`, `statistics`, `random`, `json`, `functools`.")
+        sb.appendLine("Auto-Transpiled CPython Features: keyword calls to required `def` params, non-literal defaults, generator expressions, `try/except/else/finally`, walrus `:=`, middle star & nested tuple unpacking, `match` var conflicts, `with` early-exit safety, debug f-strings, literal bool arithmetic & `bytes * n`.")
+        sb.appendLine("Unsupported Sandbox Limits: multiple inheritance, `async`/`await`, `__slots__`, external C-extensions (`numpy`, `scipy`, `PIL`), file/network I/O.")
         sb.appendLine()
         val grouped = DpyApiRegistry.allCommands.groupBy { it.category }
         for ((cat, list) in grouped) {

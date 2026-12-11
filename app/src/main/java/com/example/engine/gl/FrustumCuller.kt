@@ -120,6 +120,35 @@ class FrustumCuller {
     }
 
     /**
+     * Zero-allocation Distance-LOD & Far-Culling classifier:
+     * - `0` (`LOD_FULL`): within [lodDistance] (default 80m)
+     * - `1` (`LOD_PROXY`): beyond [lodDistance] and within [farCullDistance] (default 400m)
+     * - `2` (`LOD_CULLED`): beyond [farCullDistance]
+     */
+    fun classifyDistanceLod(
+        cx: Float,
+        cy: Float,
+        cz: Float,
+        radius: Float,
+        camX: Float,
+        camY: Float,
+        camZ: Float,
+        lodDistance: Float = 80f,
+        farCullDistance: Float = 400f
+    ): Byte {
+        if (!cx.isFinite() || !cy.isFinite() || !cz.isFinite()) return 0
+        val r = if (radius.isFinite() && radius > 0f) radius else 0f
+        val dx = cx - camX
+        val dy = cy - camY
+        val dz = cz - camZ
+        val dist = sqrt(dx * dx + dy * dy + dz * dz)
+        val effDist = if (dist > r) dist - r else 0f
+        if (farCullDistance > 0f && effDist > farCullDistance) return 2
+        if (lodDistance > 0f && effDist > lodDistance) return 1
+        return 0
+    }
+
+    /**
      * Copies normalized plane `planeIndex` (`0..5`) into `out4` without allocating.
      */
     fun copyPlane(planeIndex: Int, out4: FloatArray) {

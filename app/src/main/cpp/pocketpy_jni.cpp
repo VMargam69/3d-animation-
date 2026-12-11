@@ -2,7 +2,7 @@
 #include <jni.h>
 #endif
 #include <pocketpy.h>
-#include "pk_compat_rewriter.hpp"
+#include "draftrig_py_transpiler.h"
 
 #include <algorithm>
 #include <chrono>
@@ -4348,6 +4348,49 @@ static bool dpy_optimize_mesh_lod(int /*argc*/, py_StackRef argv) {
     return true;
 }
 
+static bool dpy_import_large_scene(int /*argc*/, py_StackRef argv) {
+    std::string filePath;
+    std::string preset;
+    double lodDistance = 80.0;
+    double farCull = 400.0;
+    bool dedupTextures = true;
+    if (!readStringArg(py_arg(0), &filePath)) return false;
+    if (!readStringArg(py_arg(1), &preset)) return false;
+    if (!readFloatArg(py_arg(2), &lodDistance)) return false;
+    if (!readFloatArg(py_arg(3), &farCull)) return false;
+    if (!readBoolArg(py_arg(4), &dedupTextures)) return false;
+
+    std::ostringstream oss;
+    oss << "{\"op\":\"import_large_scene\",\"file_path\":" << jsonQuoted(filePath)
+        << ",\"preset\":" << jsonQuoted(preset)
+        << ",\"lod_distance\":" << jsonNum(lodDistance)
+        << ",\"far_cull\":" << jsonNum(farCull)
+        << ",\"dedup_textures\":" << (dedupTextures ? "true" : "false") << "}";
+    if (!checkGuardsAndPush(activeCtx(), oss.str())) return false;
+    py_newnone(py_retval());
+    return true;
+}
+
+static bool dpy_set_scene_lod(int /*argc*/, py_StackRef argv) {
+    std::string layerName;
+    double lodDistance = 80.0;
+    double farCull = 400.0;
+    bool enabled = true;
+    if (!readStringArg(py_arg(0), &layerName)) return false;
+    if (!readFloatArg(py_arg(1), &lodDistance)) return false;
+    if (!readFloatArg(py_arg(2), &farCull)) return false;
+    if (!readBoolArg(py_arg(3), &enabled)) return false;
+
+    std::ostringstream oss;
+    oss << "{\"op\":\"set_scene_lod\",\"layer_name\":" << jsonQuoted(layerName)
+        << ",\"lod_distance\":" << jsonNum(lodDistance)
+        << ",\"far_cull\":" << jsonNum(farCull)
+        << ",\"enabled\":" << (enabled ? "true" : "false") << "}";
+    if (!checkGuardsAndPush(activeCtx(), oss.str())) return false;
+    py_newnone(py_retval());
+    return true;
+}
+
 static int levenshteinDist(const std::string& a, const std::string& b) {
     const size_t n = a.size();
     const size_t m = b.size();
@@ -4727,6 +4770,10 @@ void hardenSandboxAndRegisterDpy() {
     py_bind(dpy, "set_timeline_duration(seconds=30.0, fps=30)", dpy_set_timeline_duration);
     py_bind(dpy, "optimize_mesh_lod(object_name='', target_tris=60000)", dpy_optimize_mesh_lod);
 
+    // C++ Turbo V2 & 500 MB 3D City Streaming Upgrade (2 new; 215 -> 217)
+    py_bind(dpy, "import_large_scene(file_path='', preset='SMART_CITY_60FPS', lod_distance=80.0, far_cull=400.0, dedup_textures=True)", dpy_import_large_scene);
+    py_bind(dpy, "set_scene_lod(layer_name='', lod_distance=80.0, far_cull=400.0, enabled=True)", dpy_set_scene_lod);
+
     // Attach Pythonic _DpyHandle, dpy.get(name), and dpy.active() helpers inside `dpy`
     if (!py_exec(kDpyPythonHelpers, "<dpy_helpers>", EXEC_MODE, dpy)) {
         py_clearexc(nullptr);
@@ -4736,11 +4783,417 @@ void hardenSandboxAndRegisterDpy() {
     py_setglobal(py_name("dpy"), dpy);
 }
 
+// ---------- VM-Start CPython Runtime Compatibility Shim (loaded once per VM init/reset) ----------
+
+static const char* kCpythonBuiltinsShim = R"PY(
+_DPY_REQ = "__DPY_REQ_9f8e7d__"
+_DPY_DEF = "__DPY_DEF_9f8e7d__"
+
+def _dpy_bytes_repeat(buf, count):
+    n = int(count)
+    if n <= 0 or len(buf) == 0:
+        return b""
+    chunks = []
+    acc = buf
+    while n > 0:
+        if n & 1:
+            chunks.append(acc)
+        n >>= 1
+        if n > 0:
+            acc = acc + acc
+    out = chunks[0]
+    for i in range(1, len(chunks)):
+        out = out + chunks[i]
+    return out
+
+_dpy_orig_sum = sum
+def sum(iterable, start=0):
+    acc = int(start) if isinstance(start, bool) else start
+    for item in iterable:
+        acc = acc + (int(item) if isinstance(item, bool) else item)
+    return acc
+)PY";
+
+static const char* kColorsysShim = R"PY(
+def rgb_to_hsv(r, g, b):
+    hi = max(r, g, b)
+    lo = min(r, g, b)
+    span = hi - lo
+    if span == 0.0:
+        return (0.0, 0.0, hi)
+    s = span / hi
+    if r == hi:
+        h = (g - b) / span
+    elif g == hi:
+        h = 2.0 + (b - r) / span
+    else:
+        h = 4.0 + (r - g) / span
+    h = (h / 6.0) % 1.0
+    return (h, s, hi)
+
+def hsv_to_rgb(h, s, v):
+    if s == 0.0:
+        return (v, v, v)
+    hf = (h % 1.0) * 6.0
+    sector = int(hf) % 6
+    frac = hf - int(hf)
+    p = v * (1.0 - s)
+    q = v * (1.0 - s * frac)
+    t = v * (1.0 - s * (1.0 - frac))
+    if sector == 0:
+        return (v, t, p)
+    if sector == 1:
+        return (q, v, p)
+    if sector == 2:
+        return (p, v, t)
+    if sector == 3:
+        return (p, q, v)
+    if sector == 4:
+        return (t, p, v)
+    return (v, p, q)
+
+def rgb_to_hls(r, g, b):
+    hi = max(r, g, b)
+    lo = min(r, g, b)
+    lum = 0.5 * (hi + lo)
+    span = hi - lo
+    if span == 0.0:
+        return (0.0, lum, 0.0)
+    sat = span / (hi + lo) if lum <= 0.5 else span / (2.0 - hi - lo)
+    if r == hi:
+        hue = (g - b) / span
+    elif g == hi:
+        hue = 2.0 + (b - r) / span
+    else:
+        hue = 4.0 + (r - g) / span
+    hue = (hue / 6.0) % 1.0
+    return (hue, lum, sat)
+
+def _hls_channel(m1, m2, hue):
+    h = hue % 1.0
+    if h < 1.0 / 6.0:
+        return m1 + (m2 - m1) * 6.0 * h
+    if h < 0.5:
+        return m2
+    if h < 2.0 / 3.0:
+        return m1 + (m2 - m1) * (2.0 / 3.0 - h) * 6.0
+    return m1
+
+def hls_to_rgb(h, l, s):
+    if s == 0.0:
+        return (l, l, l)
+    m2 = l * (1.0 + s) if l <= 0.5 else (l + s - l * s)
+    m1 = 2.0 * l - m2
+    return (
+        _hls_channel(m1, m2, h + 1.0 / 3.0),
+        _hls_channel(m1, m2, h),
+        _hls_channel(m1, m2, h - 1.0 / 3.0),
+    )
+)PY";
+
+static const char* kMathExtrasShim = R"PY(
+import math as _m
+
+def _dpy_dist(p, q):
+    if len(p) != len(q):
+        raise ValueError("math.dist() points must have identical dimensions")
+    total = 0.0
+    for i in range(len(p)):
+        d = p[i] - q[i]
+        total += d * d
+    return _m.sqrt(total)
+
+def _dpy_hypot(*coords):
+    total = 0.0
+    for v in coords:
+        total += v * v
+    return _m.sqrt(total)
+
+def _dpy_prod(values, start=1):
+    res = start
+    for v in values:
+        res *= v
+    return res
+
+def _dpy_comb(n, k):
+    ni = int(n)
+    ki = int(k)
+    if ni < 0 or ki < 0:
+        raise ValueError("math.comb() requires non-negative integers")
+    if ki > ni:
+        return 0
+    if ki > ni - ki:
+        ki = ni - ki
+    num = 1
+    for i in range(1, ki + 1):
+        num = (num * (ni - ki + i)) // i
+    return num
+
+if not hasattr(_m, "dist"):
+    _m.dist = _dpy_dist
+_m.hypot = _dpy_hypot
+if not hasattr(_m, "prod"):
+    _m.prod = _dpy_prod
+if not hasattr(_m, "comb"):
+    _m.comb = _dpy_comb
+)PY";
+
+static const char* kItertoolsShim = R"PY(
+def product(*iterables, **kw):
+    rep = int(kw.get("repeat", 1))
+    pools = [list(it) for it in iterables] * rep
+    out = [[]]
+    for pool in pools:
+        next_out = []
+        for prefix in out:
+            for item in pool:
+                next_out.append(prefix + [item])
+        out = next_out
+    return [tuple(row) for row in out]
+
+class _ChainFn:
+    def __call__(self, *iterables):
+        for it in iterables:
+            for item in it:
+                yield item
+    def from_iterable(self, iterables):
+        for it in iterables:
+            for item in it:
+                yield item
+
+chain = _ChainFn()
+
+def combinations(iterable, r):
+    items = list(iterable)
+    n = len(items)
+    k = int(r)
+    if k < 0 or k > n:
+        return
+    idx = list(range(k))
+    yield tuple([items[i] for i in idx])
+    while True:
+        pos = k - 1
+        while pos >= 0 and idx[pos] == pos + n - k:
+            pos -= 1
+        if pos < 0:
+            return
+        idx[pos] += 1
+        for j in range(pos + 1, k):
+            idx[j] = idx[j - 1] + 1
+        yield tuple([items[i] for i in idx])
+
+def permutations(iterable, r=None):
+    items = list(iterable)
+    n = len(items)
+    k = n if r is None else int(r)
+    if k < 0 or k > n:
+        return
+    used = [False] * n
+    cur = []
+    out = []
+    def _dfs():
+        if len(cur) == k:
+            out.append(tuple(cur))
+            return
+        for i in range(n):
+            if not used[i]:
+                used[i] = True
+                cur.append(items[i])
+                _dfs()
+                cur.pop()
+                used[i] = False
+    _dfs()
+    for row in out:
+        yield row
+
+def islice(iterable, *args):
+    nargs = len(args)
+    if nargs == 1:
+        start, stop, step = 0, args[0], 1
+    elif nargs == 2:
+        start, stop, step = args[0], args[1], 1
+    elif nargs == 3:
+        start, stop, step = args[0], args[1], args[2]
+    else:
+        raise TypeError("islice expected 2 to 4 arguments")
+    start = 0 if start is None else int(start)
+    step = 1 if step is None else int(step)
+    if step <= 0:
+        raise ValueError("islice step must be positive")
+    idx = 0
+    next_emit = start
+    for item in iterable:
+        if stop is not None and idx >= stop:
+            break
+        if idx == next_emit:
+            yield item
+            next_emit += step
+        idx += 1
+
+def repeat(obj, times=None):
+    if times is None:
+        while True:
+            yield obj
+    else:
+        for _ in range(int(times)):
+            yield obj
+
+def cycle(iterable):
+    saved = []
+    for item in iterable:
+        yield item
+        saved.append(item)
+    if len(saved) == 0:
+        return
+    while True:
+        for item in saved:
+            yield item
+
+def count(start=0, step=1):
+    cur = start
+    while True:
+        yield cur
+        cur += step
+
+def zip_longest(*iterables, **kw):
+    fillvalue = kw.get("fillvalue", None)
+    lists = [list(it) for it in iterables]
+    if len(lists) == 0:
+        return
+    max_len = 0
+    for lst in lists:
+        if len(lst) > max_len:
+            max_len = len(lst)
+    for i in range(max_len):
+        row = []
+        for lst in lists:
+            row.append(lst[i] if i < len(lst) else fillvalue)
+        yield tuple(row)
+)PY";
+
+static const char* kStatisticsShim = R"PY(
+import math as _m
+
+def mean(data):
+    vals = list(data)
+    if len(vals) == 0:
+        raise ValueError("mean requires at least one data point")
+    total = 0.0
+    for v in vals:
+        total += v
+    return total / len(vals)
+
+def median(data):
+    vals = sorted(list(data))
+    n = len(vals)
+    if n == 0:
+        raise ValueError("no median for empty data")
+    mid = n // 2
+    if n % 2 == 1:
+        return vals[mid]
+    return 0.5 * (vals[mid - 1] + vals[mid])
+
+def variance(data, xbar=None):
+    vals = list(data)
+    n = len(vals)
+    if n < 2:
+        raise ValueError("variance requires at least two data points")
+    avg = mean(vals) if xbar is None else xbar
+    acc = 0.0
+    for v in vals:
+        d = v - avg
+        acc += d * d
+    return acc / (n - 1)
+
+def stdev(data, xbar=None):
+    return _m.sqrt(variance(data, xbar))
+)PY";
+
+void installCpythonCompatShim() {
+    // 1. Install transpiler sentinels, _dpy_bytes_repeat, and bool-safe sum into builtins
+    if (py_GlobalRef builtins = py_getmodule("builtins")) {
+        if (!py_exec(kCpythonBuiltinsShim, "<dpy_builtins_shim>", EXEC_MODE, builtins)) {
+            py_clearexc(nullptr);
+        }
+        // Mirror sentinels in __main__ globals for direct fast lookup
+        if (py_ItemRef req = py_getdict(builtins, py_name("_DPY_REQ"))) {
+            py_setglobal(py_name("_DPY_REQ"), req);
+        }
+        if (py_ItemRef def = py_getdict(builtins, py_name("_DPY_DEF"))) {
+            py_setglobal(py_name("_DPY_DEF"), def);
+        }
+        if (py_ItemRef br = py_getdict(builtins, py_name("_dpy_bytes_repeat"))) {
+            py_setglobal(py_name("_dpy_bytes_repeat"), br);
+        }
+    }
+
+    // 2. Extend `math` module with dist, N-D hypot, prod, comb
+    if (py_GlobalRef mathMod = py_getmodule("math")) {
+        if (!py_exec(kMathExtrasShim, "<dpy_math_shim>", EXEC_MODE, mathMod)) {
+            py_clearexc(nullptr);
+        }
+    }
+
+    // 3. Register missing 3D stdlib modules ONLY if absent
+    if (py_getmodule("colorsys") == nullptr) {
+        py_GlobalRef cs = py_newmodule("colorsys");
+        if (!py_exec(kColorsysShim, "<dpy_colorsys_shim>", EXEC_MODE, cs)) {
+            py_clearexc(nullptr);
+        }
+    }
+    if (py_getmodule("itertools") == nullptr) {
+        py_GlobalRef it = py_newmodule("itertools");
+        if (!py_exec(kItertoolsShim, "<dpy_itertools_shim>", EXEC_MODE, it)) {
+            py_clearexc(nullptr);
+        }
+    }
+    if (py_getmodule("statistics") == nullptr) {
+        py_GlobalRef st = py_newmodule("statistics");
+        if (!py_exec(kStatisticsShim, "<dpy_statistics_shim>", EXEC_MODE, st)) {
+            py_clearexc(nullptr);
+        }
+    }
+}
+
+std::string remapTracebackLines(const std::string& rawError, const std::vector<int>& lineMap) {
+    if (rawError.empty() || lineMap.empty()) return rawError;
+    const std::string marker = "File \"draftrig_script.py\", line ";
+    std::string out;
+    out.reserve(rawError.size() + 16);
+    size_t pos = 0;
+    while (pos < rawError.size()) {
+        const size_t found = rawError.find(marker, pos);
+        if (found == std::string::npos) {
+            out.append(rawError, pos, rawError.size() - pos);
+            break;
+        }
+        out.append(rawError, pos, (found + marker.size()) - pos);
+        size_t numStart = found + marker.size();
+        size_t numEnd = numStart;
+        while (numEnd < rawError.size() && std::isdigit(static_cast<unsigned char>(rawError[numEnd])) != 0) {
+            ++numEnd;
+        }
+        if (numEnd > numStart) {
+            const int transpiledLine = std::atoi(rawError.substr(numStart, numEnd - numStart).c_str());
+            const int origLine = mapTranspiledLineToOriginal(lineMap, transpiledLine);
+            out += std::to_string(origLine);
+            pos = numEnd;
+        } else {
+            pos = numStart;
+        }
+    }
+    return out;
+}
+
 std::string buildResponseJson(
     bool ok,
     const std::string& error,
     const std::vector<std::string>& logs,
     const std::vector<std::string>& commands,
+    const std::vector<TranspileWarning>& warnings,
+    const std::vector<int>& lineMap,
+    bool cacheHit,
+    int64_t transpileUs,
     int64_t elapsedMs
 ) {
     std::ostringstream oss;
@@ -4756,20 +5209,36 @@ std::string buildResponseJson(
         if (i > 0) oss << ",";
         oss << commands[i];
     }
-    oss << "],\"elapsedMs\":" << elapsedMs << "}";
+    oss << "],\"warnings\":[";
+    for (size_t i = 0; i < warnings.size(); ++i) {
+        if (i > 0) oss << ",";
+        oss << "{\"line\":" << warnings[i].originalLine
+            << ",\"code\":" << jsonQuoted(warnings[i].code)
+            << ",\"message\":" << jsonQuoted(warnings[i].message) << "}";
+    }
+    oss << "],\"lineMap\":[";
+    for (size_t i = 0; i < lineMap.size(); ++i) {
+        if (i > 0) oss << ",";
+        oss << lineMap[i];
+    }
+    oss << "],\"cacheHit\":" << (cacheHit ? "true" : "false")
+        << ",\"transpileUs\":" << transpileUs
+        << ",\"elapsedMs\":" << elapsedMs << "}";
     return oss.str();
 }
 
 std::string executeDraftRigPythonUtf8(
     const std::string& rawCode,
     int maxCommands,
-    int64_t timeoutMs
+    int64_t timeoutMs,
+    const std::string& activeNodeName = ""
 ) {
     if (rawCode.empty()) {
-        return "{\"ok\":false,\"error\":\"Script source is empty\",\"logs\":[],\"commands\":[],\"elapsedMs\":0}";
+        return "{\"ok\":false,\"error\":\"Script source is empty\",\"logs\":[],\"commands\":[],\"warnings\":[],\"lineMap\":[],\"cacheHit\":false,\"transpileUs\":0,\"elapsedMs\":0}";
     }
 
-    const std::string code = rewriteNestedTupleForLoops(sanitizeUtf8(rawCode));
+    const TranspileResult transpiled = transpileCached(sanitizeUtf8(rawCode));
+    const std::string& code = transpiled.code;
     std::lock_guard<std::mutex> lock(g_pocketpyMutex);
 
     if (!g_pocketpyInitialized) {
@@ -4790,6 +5259,22 @@ std::string executeDraftRigPythonUtf8(
 
     py_setvmctx(&ctx);
     hardenSandboxAndRegisterDpy();
+    installCpythonCompatShim();
+
+    // Set `dpy._active_name` directly in C++ so ZERO lines are prepended to user code
+    if (!activeNodeName.empty()) {
+        if (py_GlobalRef dpyMod = py_getmodule("dpy")) {
+            const std::string cleanActive = sanitizeUtf8(activeNodeName);
+            py_newstr(py_emplacedict(dpyMod, py_name("_active_name")), cleanActive.c_str());
+        }
+    }
+
+    // Surface structured transpiler warnings into script logs
+    for (const auto& w : transpiled.warnings) {
+        if (static_cast<int>(ctx.logs.size()) < kMaxLogLines) {
+            ctx.logs.push_back("[Transpiler Warning L" + std::to_string(w.originalLine) + "] " + w.message);
+        }
+    }
 
     bool ok = false;
     std::string errorMsg;
@@ -4810,7 +5295,7 @@ std::string executeDraftRigPythonUtf8(
         } else {
             char* formatted = py_formatexc();
             if (formatted != nullptr) {
-                errorMsg = sanitizeUtf8(formatted);
+                errorMsg = remapTracebackLines(sanitizeUtf8(formatted), transpiled.lineMap);
                 py_free(formatted);
                 // Helpful Levenshtein hint if user mistyped a `dpy.<fn>` attribute
                 const size_t attrPos = errorMsg.find("has no attribute '");
@@ -4840,6 +5325,7 @@ std::string executeDraftRigPythonUtf8(
                             "subdivide_smooth", "add_solidify", "apply_mirror_weld", "skin_from_bones",
                             "shrinkwrap_to", "add_curve_tube", "boolean_remesh", "deform_and_clean",
                             "set_timeline_duration", "optimize_mesh_lod",
+                            "import_large_scene", "set_scene_lod",
                             "add_water_lake", "add_landscape", "set_weather_preset", "clear_scene"
                         };
                         std::string best = "add_primitive";
@@ -4871,12 +5357,47 @@ std::string executeDraftRigPythonUtf8(
         std::chrono::steady_clock::now() - ctx.startTime
     ).count();
 
-    return buildResponseJson(ok, errorMsg, ctx.logs, ctx.commands, elapsedMs);
+    return buildResponseJson(
+        ok,
+        errorMsg,
+        ctx.logs,
+        ctx.commands,
+        transpiled.warnings,
+        transpiled.lineMap,
+        transpiled.cacheHit,
+        transpiled.elapsedUs,
+        elapsedMs
+    );
 }
 
 } // namespace draftrig_py
 
 #ifndef DRAFTRIG_HOST_TEST
+namespace {
+
+std::string jbyteArrayToStdString(JNIEnv* env, jbyteArray arr) {
+    std::string out;
+    if (arr != nullptr) {
+        const jsize len = env->GetArrayLength(arr);
+        if (len > 0) {
+            out.resize(static_cast<size_t>(len));
+            env->GetByteArrayRegion(arr, 0, len, reinterpret_cast<jbyte*>(out.data()));
+        }
+    }
+    return out;
+}
+
+jbyteArray stdStringToJbyteArray(JNIEnv* env, const std::string& s) {
+    const jsize outLen = static_cast<jsize>(s.size());
+    jbyteArray outArr = env->NewByteArray(outLen);
+    if (outArr != nullptr && outLen > 0) {
+        env->SetByteArrayRegion(outArr, 0, outLen, reinterpret_cast<const jbyte*>(s.data()));
+    }
+    return outArr;
+}
+
+} // namespace
+
 extern "C" JNIEXPORT jbyteArray JNICALL
 Java_com_example_engine_scripting_NativePythonBridge_nativeExecuteDraftRigPython(
     JNIEnv* env,
@@ -4885,36 +5406,44 @@ Java_com_example_engine_scripting_NativePythonBridge_nativeExecuteDraftRigPython
     jint maxCommands,
     jlong timeoutMs
 ) {
-    std::string rawCode;
-    if (sourceUtf8 != nullptr) {
-        const jsize len = env->GetArrayLength(sourceUtf8);
-        if (len > 0) {
-            rawCode.resize(static_cast<size_t>(len));
-            env->GetByteArrayRegion(
-                sourceUtf8,
-                0,
-                len,
-                reinterpret_cast<jbyte*>(rawCode.data())
-            );
-        }
-    }
-
+    const std::string rawCode = jbyteArrayToStdString(env, sourceUtf8);
     const std::string response = draftrig_py::executeDraftRigPythonUtf8(
         rawCode,
         static_cast<int>(maxCommands),
-        static_cast<int64_t>(timeoutMs)
+        static_cast<int64_t>(timeoutMs),
+        ""
     );
+    return stdStringToJbyteArray(env, response);
+}
 
-    const jsize outLen = static_cast<jsize>(response.size());
-    jbyteArray outArr = env->NewByteArray(outLen);
-    if (outArr != nullptr && outLen > 0) {
-        env->SetByteArrayRegion(
-            outArr,
-            0,
-            outLen,
-            reinterpret_cast<const jbyte*>(response.data())
-        );
-    }
-    return outArr;
+extern "C" JNIEXPORT jbyteArray JNICALL
+Java_com_example_engine_scripting_NativePythonBridge_nativeExecuteDraftRigPythonWithActive(
+    JNIEnv* env,
+    jclass /*clazz*/,
+    jbyteArray sourceUtf8,
+    jint maxCommands,
+    jlong timeoutMs,
+    jbyteArray activeNodeNameUtf8
+) {
+    const std::string rawCode = jbyteArrayToStdString(env, sourceUtf8);
+    const std::string activeName = jbyteArrayToStdString(env, activeNodeNameUtf8);
+    const std::string response = draftrig_py::executeDraftRigPythonUtf8(
+        rawCode,
+        static_cast<int>(maxCommands),
+        static_cast<int64_t>(timeoutMs),
+        activeName
+    );
+    return stdStringToJbyteArray(env, response);
+}
+
+extern "C" JNIEXPORT jbyteArray JNICALL
+Java_com_example_engine_scripting_NativePythonBridge_nativeTranspileDraftRigPython(
+    JNIEnv* env,
+    jclass /*clazz*/,
+    jbyteArray sourceUtf8
+) {
+    const std::string rawCode = jbyteArrayToStdString(env, sourceUtf8);
+    const draftrig_py::TranspileResult res = draftrig_py::transpileCached(draftrig_py::sanitizeUtf8(rawCode));
+    return stdStringToJbyteArray(env, draftrig_py::transpileResultToJson(res));
 }
 #endif

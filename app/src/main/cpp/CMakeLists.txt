@@ -93,6 +93,8 @@ add_library(
     uv_baker.cpp
     modeling_modifiers.cpp
     turbo_batch_engine.cpp
+    turbo_v2_engine.cpp
+    draftrig_py_transpiler.cpp
 )
 
 set_source_files_properties(
@@ -110,6 +112,8 @@ set_source_files_properties(
 
 set_source_files_properties(
     turbo_batch_engine.cpp
+    turbo_v2_engine.cpp
+    draftrig_py_transpiler.cpp
     PROPERTIES
     COMPILE_OPTIONS "-O3;-Wall;-Wextra;-Werror;-fno-fast-math;-ffunction-sections;-fdata-sections"
 )
@@ -133,6 +137,7 @@ target_link_options(
 )
 
 find_library(log-lib log)
+find_library(jnigraphics-lib jnigraphics)
 
 if(TARGET draco_dec)
     set(DRAFTRIG_DRACO_TARGET draco_dec)
@@ -154,6 +159,7 @@ target_link_libraries(
     ${DRAFTRIG_DRACO_TARGET}
     Jolt
     pocketpy
+    ${jnigraphics-lib}
     ${log-lib}
     m
 )

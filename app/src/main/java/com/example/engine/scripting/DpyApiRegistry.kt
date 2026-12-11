@@ -642,7 +642,11 @@ object DpyApiRegistry {
 
         // High-Capacity Studio Limits Upgrade: 5-Minute Timeline & UV-Preserving QEM LOD (2 new; 213 -> 215)
         DpyCommandSpec("set_timeline_duration", "dpy.set_timeline_duration(seconds=30.0, fps=30)", CAT_STAGE, "Sets scene timeline & streaming MP4 duration directly in seconds (1..300s = up to 5 minutes / 9,000f @ 30fps or 18,000f @ 60fps)"),
-        DpyCommandSpec("optimize_mesh_lod", "dpy.optimize_mesh_lod(object_name='', target_tris=60000)", CAT_PRIMITIVES, "Runs C++ UV-preserving Quadric Error Metric (QEM) decimation on a high-poly 32-bit mesh (up to 500K tris) down to target_tris while preserving UVs, normals, and skinning weights")
+        DpyCommandSpec("optimize_mesh_lod", "dpy.optimize_mesh_lod(object_name='', target_tris=60000)", CAT_PRIMITIVES, "Runs C++ UV-preserving Quadric Error Metric (QEM) decimation on a high-poly 32-bit mesh (up to 500K tris) down to target_tris while preserving UVs, normals, and skinning weights"),
+
+        // C++ Turbo V2 & 500 MB 3D City Streaming Upgrade (2 new; 215 -> 217)
+        DpyCommandSpec("import_large_scene", "dpy.import_large_scene(file_path='', preset='SMART_CITY_60FPS', lod_distance=80.0, far_cull=400.0, dedup_textures=True)", CAT_STUDIO_PRO, "Streams a large 50..500 MB 3D city/environment (.glb/.obj) with POSIX mmap(), FNV-1a64 texture deduplication, 80m Distance-LOD proxy generation, and 400m far-culling"),
+        DpyCommandSpec("set_scene_lod", "dpy.set_scene_lod(layer_name='', lod_distance=80.0, far_cull=400.0, enabled=True)", CAT_STUDIO_PRO, "Configures Distance-LOD proxy switching (default 80m) and far-culling (default 400m) across the scene or a named layer for smooth 60 FPS large-city playback")
     )
 
     val allOps: Set<String> by lazy { allCommands.map { it.op }.toSet() }

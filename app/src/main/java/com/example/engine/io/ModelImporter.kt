@@ -190,22 +190,28 @@ object ModelImporter {
                 }
                 val isJpeg = preferredExt.equals("jpg", true) || preferredExt.equals("jpeg", true)
                 val outExt = if (isJpeg) "jpg" else "png"
-                val texFile = File(texDir, "tex_${System.currentTimeMillis()}.$outExt")
-                FileOutputStream(texFile).use { fos ->
-                    finalBmp.compress(
-                        if (isJpeg) Bitmap.CompressFormat.JPEG else Bitmap.CompressFormat.PNG,
-                        90,
-                        fos
-                    )
-                }
+                val compressedOut = ByteArrayOutputStream()
+                finalBmp.compress(
+                    if (isJpeg) Bitmap.CompressFormat.JPEG else Bitmap.CompressFormat.PNG,
+                    90,
+                    compressedOut
+                )
                 finalBmp.recycle()
-                return@runCatching texFile.absolutePath to true
+                val dedup = CityStreamingEngine.deduplicateAndPersistTexture(
+                    texDir = texDir,
+                    texBytes = compressedOut.toByteArray(),
+                    extension = outExt
+                )
+                return@runCatching dedup.filePath to true
             }
         }
         val safeExt = preferredExt.ifBlank { "png" }
-        val texFile = File(texDir, "tex_${System.currentTimeMillis()}.$safeExt")
-        texFile.writeBytes(texBytes)
-        texFile.absolutePath to false
+        val dedup = CityStreamingEngine.deduplicateAndPersistTexture(
+            texDir = texDir,
+            texBytes = texBytes,
+            extension = safeExt
+        )
+        dedup.filePath to false
     }.getOrNull()
 
     fun importFromUri(context: Context, uri: Uri): ImportInspectionReport {

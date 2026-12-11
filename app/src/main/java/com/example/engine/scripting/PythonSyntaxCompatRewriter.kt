@@ -17,6 +17,12 @@ object PythonSyntaxCompatRewriter {
 
     private const val MAX_NESTING_DEPTH = 16
 
+    /** Full 11-rule CPython-to-PocketPy transpiler parity with exact Source Line Map & warnings (JVM fallback). */
+    fun transpile(source: String): PythonTranspileResult = PythonJvmTranspilerParity.transpile(source)
+
+    /** 16-entry LRU cached variant of [transpile] for pure-JVM parity testing. */
+    fun transpileCached(source: String): PythonTranspileResult = PythonJvmTranspilerParity.transpileCached(source)
+
     private class IntRef(var value: Int)
     private class CharRef(var value: Char)
 

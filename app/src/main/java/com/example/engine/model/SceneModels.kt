@@ -1559,7 +1559,9 @@ data class SceneNode(
     val bakedNormalMapPath: String? = null,
     val bakedAoMapPath: String? = null,
     val bakedAlbedoMapPath: String? = null,
-    val uvPackStats: UvPackStats? = null
+    val uvPackStats: UvPackStats? = null,
+    val lodDistance: Float = 0f,
+    val proxyMesh: MeshData? = null
 )
 
 data class Keyframe(
@@ -1642,7 +1644,9 @@ data class SceneDocument(
     val hiddenLayers: Set<String> = emptySet(),
     val aspectRatioPreset: AspectRatioPreset = AspectRatioPreset.RATIO_16_9,
     val renderDisabledLayers: Set<String> = emptySet(),
-    val proportionalEdit: ProportionalEditConfig = ProportionalEditConfig()
+    val proportionalEdit: ProportionalEditConfig = ProportionalEditConfig(),
+    val sceneLodDistance: Float = 80f,
+    val sceneFarCullDistance: Float = 400f
 )
 
 data class ImportInspectionReport(
