@@ -46,6 +46,26 @@ enum class ClothMaterialPreset(
     }
 }
 
+enum class ClothV2ModePreset(val label: String) {
+    CLOTH("Cloth"),
+    TWO_LAYER_COAT("2-Layer Coat"),
+    SEAM_STITCH("Seam Stitch"),
+    SOFT_BODY("Soft-Body"),
+    PLASTIC_BEND("Plastic Bend");
+
+    companion object {
+        fun fromString(raw: String): ClothV2ModePreset = when (
+            raw.trim().uppercase().replace('-', '_').replace(' ', '_')
+        ) {
+            "TWO_LAYER_COAT", "2_LAYER_COAT", "COAT", "LAYERED" -> TWO_LAYER_COAT
+            "SEAM_STITCH", "SEAM", "STITCH" -> SEAM_STITCH
+            "SOFT_BODY", "SOFTBODY", "SOFT" -> SOFT_BODY
+            "PLASTIC_BEND", "PLASTIC", "PLASTICITY" -> PLASTIC_BEND
+            else -> CLOTH
+        }
+    }
+}
+
 data class ClothSimConfig(
     val preset: ClothPreset = ClothPreset.FLAG,
     val windDirection: Vec3 = Vec3(1f, 0.1f, 0.25f),
@@ -67,7 +87,18 @@ data class ClothSimConfig(
     val subSteps: Int = 3,
     val vbdIterations: Int = 4,
     val bakedStartFrame: Int = -1,
-    val bakedEndFrame: Int = -1
+    val bakedEndFrame: Int = -1,
+    // Cloth & Soft-Body Engine V2 (Zero-Clip CCD + Safeguarded Anderson-VBD + Adaptive 5-20)
+    val ccdFilterEnabled: Boolean = true,
+    val andersonAccelEnabled: Boolean = true,
+    val adaptiveItersEnabled: Boolean = true,
+    val minVbdIterations: Int = 5,
+    val maxVbdIterations: Int = 20,
+    val v2ModePreset: ClothV2ModePreset = ClothV2ModePreset.CLOTH,
+    val softBodyStiffness: Float = 0.0f,
+    val plasticity: Float = 0.0f,
+    val seamPairs: List<Int> = emptyList(),
+    val seamWarmupFrames: Int = 18
 ) {
     val isCharacterGarment: Boolean get() = !attachedCharacterNodeId.isNullOrBlank()
 }

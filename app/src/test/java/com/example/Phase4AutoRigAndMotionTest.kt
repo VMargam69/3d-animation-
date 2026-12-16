@@ -397,9 +397,9 @@ class Phase4AutoRigAndMotionTest {
 
     @Test
     fun dpy155CommandsAre4WaySyncedExecutePhase4EndToEndAndPassUiHygieneAudit() {
-        // 1. Strict 4-way sync at 217 unique ops
-        assertEquals(217, DpyApiRegistry.allCommands.size)
-        assertEquals(217, DpyApiRegistry.allOps.size)
+        // 1. Strict 4-way sync at 222 unique ops
+        assertEquals(222, DpyApiRegistry.allCommands.size)
+        assertEquals(222, DpyApiRegistry.allOps.size)
         assertEquals(DpyApiRegistry.allOps, DraftRigScriptEngine.SUPPORTED_OPS)
 
         val cppCandidates = listOf(

@@ -43,7 +43,16 @@ data class MaterialRenderSignature(
     val vaultMaterialId: String? = null,
     val proceduralSecondaryColor: Long = 0xFF888888L,
     val proceduralWeaveFreqBits: Int = 0,
-    val proceduralAnisotropyBits: Int = 0
+    val proceduralAnisotropyBits: Int = 0,
+    val emissiveMaskPath: String? = null,
+    val emissiveIntensityBits: Int = 0,
+    val flipbookRows: Int = 1,
+    val flipbookCols: Int = 1,
+    val flipbookFpsBits: Int = 0,
+    val flipbookLoopModeName: String = "LOOP",
+    val alphaCutoutEnabled: Boolean = false,
+    val alphaCutoffBits: Int = 0,
+    val doubleSided: Boolean = false
 ) {
     companion object {
         fun from(material: MaterialData): MaterialRenderSignature = MaterialRenderSignature(
@@ -79,7 +88,16 @@ data class MaterialRenderSignature(
             vaultMaterialId = material.vaultMaterialId,
             proceduralSecondaryColor = material.proceduralSecondaryColor,
             proceduralWeaveFreqBits = material.proceduralWeaveFreq.toRawBits(),
-            proceduralAnisotropyBits = material.proceduralAnisotropy.toRawBits()
+            proceduralAnisotropyBits = material.proceduralAnisotropy.toRawBits(),
+            emissiveMaskPath = material.emissiveMaskPath,
+            emissiveIntensityBits = material.emissiveIntensity.toRawBits(),
+            flipbookRows = material.flipbookRows,
+            flipbookCols = material.flipbookCols,
+            flipbookFpsBits = material.flipbookFps.toRawBits(),
+            flipbookLoopModeName = material.flipbookLoopMode.name,
+            alphaCutoutEnabled = material.alphaCutoutEnabled,
+            alphaCutoffBits = material.alphaCutoff.toRawBits(),
+            doubleSided = material.doubleSided
         )
     }
 }

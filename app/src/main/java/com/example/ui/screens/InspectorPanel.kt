@@ -295,6 +295,7 @@ fun StudioInspectorPanel(
     onApplyWeightBrushAtActiveJoint: () -> Unit = {},
     phaseD2Actions: PhaseD2WorkshopActions = PhaseD2WorkshopActions(),
     phaseEActions: PhaseEModelingActions = PhaseEModelingActions(),
+    stagePbrKitActions: StagePbrKitActions? = null,
     panelStyle: PanelStyle = PanelStyle.SOLID,
     isPortraitDocked: Boolean = false,
     isCompactHeight: Boolean = false,
@@ -471,7 +472,9 @@ fun StudioInspectorPanel(
                         onClearReferenceImage = onClearReferenceImage,
                         onUpdateColorGrading = onUpdateColorGrading,
                         onUpdateProceduralHdri = onUpdateProceduralHdri,
-                        onApplyStudioLookdev = onApplyStudioLookdev
+                        onApplyStudioLookdev = onApplyStudioLookdev,
+                        turnaroundPlanes = state.scene.turnaroundPlanes,
+                        stagePbrKitActions = stagePbrKitActions
                     )
                     InspectorTab.TRANSFORM -> TransformInspectorContent(
                         node = selectedNode,
@@ -530,7 +533,8 @@ fun StudioInspectorPanel(
                         onAutoUvPack = phaseD2Actions.onAutoUvPack,
                         onApplyMeshEditOp = phaseD2Actions.onApplyMeshEditOp,
                         onBakeHighToLow = phaseD2Actions.onBakeHighToLow,
-                        phaseEActions = phaseEActions
+                        phaseEActions = phaseEActions,
+                        stagePbrKitActions = stagePbrKitActions
                     )
                     InspectorTab.MATERIAL -> MaterialInspectorContent(
                         node = selectedNode,
@@ -547,7 +551,8 @@ fun StudioInspectorPanel(
                         onToggleTexturePaint = phaseD2Actions.onToggleTexturePaint,
                         onUpdateTexturePaintConfig = phaseD2Actions.onUpdateTexturePaintConfig,
                         onUndoTexturePaintStroke = phaseD2Actions.onUndoTexturePaintStroke,
-                        onClearTexturePaintMask = phaseD2Actions.onClearTexturePaintMask
+                        onClearTexturePaintMask = phaseD2Actions.onClearTexturePaintMask,
+                        stagePbrKitActions = stagePbrKitActions
                     )
                     InspectorTab.LIGHT_CAM -> LightCameraInspectorContent(
                         node = selectedNode,
@@ -678,7 +683,9 @@ private fun World3DInspectorContent(
     onClearReferenceImage: () -> Unit,
     onUpdateColorGrading: (ColorGradingConfig) -> Unit = {},
     onUpdateProceduralHdri: (ProceduralHdriConfig) -> Unit = {},
-    onApplyStudioLookdev: (ProceduralHdriPreset) -> Unit = {}
+    onApplyStudioLookdev: (ProceduralHdriPreset) -> Unit = {},
+    turnaroundPlanes: List<com.example.engine.model.TurnaroundPlaneConfig> = emptyList(),
+    stagePbrKitActions: StagePbrKitActions? = null
 ) {
     var include3DProps by remember { mutableStateOf(true) }
 
@@ -934,7 +941,9 @@ private fun World3DInspectorContent(
         onSetReferenceMode = onSetReferenceMode,
         onSetReferenceOpacity = onSetReferenceOpacity,
         onToggleReferenceVisible = onToggleReferenceVisible,
-        onClearReferenceImage = onClearReferenceImage
+        onClearReferenceImage = onClearReferenceImage,
+        turnaroundPlanes = turnaroundPlanes,
+        stagePbrKitActions = stagePbrKitActions
     )
 
     HorizontalDivider(color = HairlineBorder)
@@ -1236,7 +1245,8 @@ private fun ModelingInspectorContent(
     onAutoUvPack: (Int, Int, Int) -> Unit = { _, _, _ -> },
     onApplyMeshEditOp: (com.example.engine.model.MeshEditOpKind, Float) -> Unit = { _, _ -> },
     onBakeHighToLow: (String, String, Int, Boolean, Boolean, Boolean) -> Unit = { _, _, _, _, _, _ -> },
-    phaseEActions: PhaseEModelingActions = PhaseEModelingActions()
+    phaseEActions: PhaseEModelingActions = PhaseEModelingActions(),
+    stagePbrKitActions: StagePbrKitActions? = null
 ) {
     Text("Add 3D Primitive", style = MaterialTheme.typography.titleSmall, color = TextPrimary)
     val prims = PrimitiveKind.entries.filter { it != PrimitiveKind.CUSTOM }
@@ -1360,7 +1370,8 @@ private fun ModelingInspectorContent(
         lastBakeSummary = lastBakeSummary,
         onAutoUvPack = onAutoUvPack,
         onApplyMeshEditOp = onApplyMeshEditOp,
-        onBakeHighToLow = onBakeHighToLow
+        onBakeHighToLow = onBakeHighToLow,
+        stagePbrKitActions = stagePbrKitActions
     )
     PhaseEProModifiersCard(
         node = node,
@@ -1392,7 +1403,8 @@ private fun MaterialInspectorContent(
     onToggleTexturePaint: (Boolean) -> Unit = {},
     onUpdateTexturePaintConfig: ((com.example.engine.model.TexturePaintConfig) -> com.example.engine.model.TexturePaintConfig) -> Unit = {},
     onUndoTexturePaintStroke: () -> Unit = {},
-    onClearTexturePaintMask: () -> Unit = {}
+    onClearTexturePaintMask: () -> Unit = {},
+    stagePbrKitActions: StagePbrKitActions? = null
 ) {
     Button(
         onClick = onOpenMaterialLibrary,
@@ -1583,6 +1595,13 @@ private fun MaterialInspectorContent(
         onUndoStroke = onUndoTexturePaintStroke,
         onClearMask = onClearTexturePaintMask
     )
+    if (stagePbrKitActions != null) {
+        AutoPbrFlipbookCutoutCard(
+            material = node.material,
+            onUpdateMaterial = onUpdateMaterial,
+            actions = stagePbrKitActions
+        )
+    }
 }
 
 @Composable

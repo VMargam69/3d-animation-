@@ -6605,6 +6605,233 @@ class StudioAppViewModel(application: Application) : AndroidViewModel(applicatio
         notify("$desc applied (${nextMesh.triangleCount} tris)")
     }
 
+    // --- Stage 1-3: UV Paint Kit Bridge, 1-Tap Color-to-PBR, Emissive Mask & Orthographic Turnaround Planes ---
+
+    fun exportUvPaintKitForSelected(
+        resolution: Int = 1024,
+        onReady: (List<File>) -> Unit
+    ) {
+        val targetId = resolveMaterialTargetNodeId() ?: run {
+            notify("Select a 3D mesh to export its UV Paint Kit")
+            return
+        }
+        val targetNode = _uiState.value.scene.nodes.firstOrNull { it.id == targetId } ?: return
+        val mesh = targetNode.mesh ?: run {
+            notify("Selected object has no mesh geometry")
+            return
+        }
+        val clampedRes = resolution.coerceIn(256, 2048)
+        viewModelScope.launch(Dispatchers.Default) {
+            val ctx = getApplication<Application>()
+            val result = com.example.engine.gl.NativePbrUvKitBridge.exportUvPaintKitFiles(
+                context = ctx,
+                mesh = mesh,
+                material = targetNode.material,
+                nodeName = targetNode.name,
+                resolution = clampedRes,
+                gutterPx = 4
+            )
+            withContext(Dispatchers.Main) {
+                if (result != null) {
+                    notify("UV Paint Kit ready (${clampedRes}px, 2 PNGs)")
+                    onReady(listOf(result.targetColorFile, result.edgeGuideFile))
+                } else {
+                    notify("Unable to export UV Paint Kit for ${targetNode.name}")
+                }
+            }
+        }
+    }
+
+    fun importPaintedUvSheetForSelected(uri: Uri) {
+        val targetId = resolveMaterialTargetNodeId() ?: run {
+            notify("Select a 3D mesh to apply the painted UV sheet")
+            return
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            val ctx = getApplication<Application>()
+            val texDir = File(ctx.filesDir, "textures").apply { mkdirs() }
+            val outFile = File(texDir, "uv_painted_${System.currentTimeMillis()}.png")
+            val ok = runCatching {
+                ctx.contentResolver.openInputStream(uri)?.use { input ->
+                    outFile.outputStream().use { input.copyTo(it) }
+                }
+                outFile.exists() && outFile.length() > 0L
+            }.getOrDefault(false)
+            if (ok) {
+                mutateScene(recordUndo = true) { doc ->
+                    doc.copy(
+                        nodes = doc.nodes.map { n ->
+                            if (n.id == targetId) {
+                                n.copy(
+                                    material = n.material.copy(
+                                        texturePath = outFile.absolutePath,
+                                        skinPreset = null
+                                    )
+                                )
+                            } else n
+                        }
+                    )
+                }
+                notify("Applied painted UV sheet to Albedo slot")
+            } else {
+                notify("Unable to import painted UV sheet")
+            }
+        }
+    }
+
+    fun generatePbrMapsFromAlbedoForSelected(
+        bumpStrength: Float = 1.2f,
+        roughnessBias: Float = 0.5f
+    ) {
+        val targetId = resolveMaterialTargetNodeId() ?: run {
+            notify("Select a 3D mesh to auto-generate PBR maps")
+            return
+        }
+        val targetNode = _uiState.value.scene.nodes.firstOrNull { it.id == targetId } ?: return
+        val mat = targetNode.material
+        viewModelScope.launch(Dispatchers.Default) {
+            val ctx = getApplication<Application>()
+            val result = com.example.engine.gl.NativePbrUvKitBridge.generatePbrMapsForMaterial(
+                context = ctx,
+                material = mat,
+                fileStem = targetNode.name,
+                bumpStrength = bumpStrength,
+                roughnessBias = roughnessBias
+            )
+            withContext(Dispatchers.Main) {
+                if (result != null) {
+                    mutateScene(recordUndo = true) { doc ->
+                        doc.copy(
+                            nodes = doc.nodes.map { n ->
+                                if (n.id == targetId) {
+                                    n.copy(
+                                        material = n.material.copy(
+                                            heightMapPath = result.heightMapPath,
+                                            normalMapPath = result.normalMapPath,
+                                            roughnessMapPath = result.roughnessMapPath,
+                                            normalStrength = bumpStrength.coerceIn(0.1f, 3.0f),
+                                            roughness = roughnessBias.coerceIn(0.05f, 1.0f)
+                                        )
+                                    )
+                                } else n
+                            }
+                        )
+                    }
+                    notify("Auto-PBR ready (${result.width}x${result.height} in ${result.elapsedMs.toInt()}ms)")
+                } else {
+                    notify("Unable to generate PBR maps from albedo")
+                }
+            }
+        }
+    }
+
+    fun importEmissiveMaskForSelected(uri: Uri) {
+        val targetId = resolveMaterialTargetNodeId() ?: run {
+            notify("Select a 3D mesh to assign a glow mask")
+            return
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            val ctx = getApplication<Application>()
+            val texDir = File(ctx.filesDir, "textures").apply { mkdirs() }
+            val outFile = File(texDir, "emissive_mask_${System.currentTimeMillis()}.png")
+            val ok = runCatching {
+                ctx.contentResolver.openInputStream(uri)?.use { input ->
+                    outFile.outputStream().use { input.copyTo(it) }
+                }
+                outFile.exists() && outFile.length() > 0L
+            }.getOrDefault(false)
+            if (ok) {
+                mutateScene(recordUndo = true) { doc ->
+                    doc.copy(
+                        nodes = doc.nodes.map { n ->
+                            if (n.id == targetId) {
+                                n.copy(
+                                    material = n.material.copy(
+                                        emissiveMaskPath = outFile.absolutePath,
+                                        emissiveIntensity = n.material.emissiveIntensity.coerceAtLeast(1.25f)
+                                    )
+                                )
+                            } else n
+                        }
+                    )
+                }
+                notify("Applied Emissive Glow Mask")
+            } else {
+                notify("Unable to import emissive mask")
+            }
+        }
+    }
+
+    fun clearEmissiveMaskForSelected() {
+        val targetId = resolveMaterialTargetNodeId() ?: return
+        mutateScene(recordUndo = true) { doc ->
+            doc.copy(
+                nodes = doc.nodes.map { n ->
+                    if (n.id == targetId) {
+                        n.copy(material = n.material.copy(emissiveMaskPath = null))
+                    } else n
+                }
+            )
+        }
+        notify("Cleared Emissive Glow Mask")
+    }
+
+    fun loadTurnaroundPlaneFromUri(
+        slot: com.example.engine.model.TurnaroundPlaneSlot,
+        uri: Uri
+    ) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val ctx = getApplication<Application>()
+            val refDir = File(ctx.filesDir, "turnaround_planes").apply { mkdirs() }
+            val outFile = File(refDir, "turnaround_${slot.name.lowercase()}_${System.currentTimeMillis()}.png")
+            val ok = runCatching {
+                ctx.contentResolver.openInputStream(uri)?.use { input ->
+                    outFile.outputStream().use { input.copyTo(it) }
+                }
+                outFile.exists() && outFile.length() > 0L
+            }.getOrDefault(false)
+            if (ok) {
+                mutateScene(recordUndo = true) { doc ->
+                    val existing = doc.turnaroundPlanes.firstOrNull { it.slot == slot }
+                    val updated = existing?.copy(imagePath = outFile.absolutePath, visible = true)
+                        ?: com.example.engine.model.TurnaroundPlaneConfig(
+                            slot = slot,
+                            imagePath = outFile.absolutePath,
+                            opacity = 0.55f,
+                            scale = 2.4f,
+                            visible = true
+                        )
+                    doc.copy(
+                        turnaroundPlanes = doc.turnaroundPlanes.filterNot { it.slot == slot } + updated
+                    )
+                }
+                notify("Loaded ${slot.label} turnaround reference plane")
+            } else {
+                notify("Unable to load ${slot.label} turnaround sheet")
+            }
+        }
+    }
+
+    fun updateTurnaroundPlane(
+        slot: com.example.engine.model.TurnaroundPlaneSlot,
+        transform: (com.example.engine.model.TurnaroundPlaneConfig) -> com.example.engine.model.TurnaroundPlaneConfig
+    ) {
+        mutateScene(recordUndo = false) { doc ->
+            val current = doc.turnaroundPlanes.firstOrNull { it.slot == slot } ?: return@mutateScene doc
+            val next = transform(current)
+            doc.copy(
+                turnaroundPlanes = doc.turnaroundPlanes.map { if (it.slot == slot) next else it }
+            )
+        }
+    }
+
+    fun clearTurnaroundPlane(slot: com.example.engine.model.TurnaroundPlaneSlot) {
+        mutateScene(recordUndo = true) { doc ->
+            doc.copy(turnaroundPlanes = doc.turnaroundPlanes.filterNot { it.slot == slot })
+        }
+        notify("Removed ${slot.label} turnaround reference plane")
+    }
+
     // --- Helpers ---
 
     private fun selectedNode(): SceneNode? =

@@ -45,6 +45,7 @@ import com.example.engine.model.SceneNode
 import com.example.engine.physics.CharacterBodyColliderBuilder
 import com.example.engine.physics.ClothMaterialPreset
 import com.example.engine.physics.ClothSimConfig
+import com.example.engine.physics.ClothV2ModePreset
 import com.example.ui.components.StudioProSlider
 import com.example.ui.components.StudioSliderAccents
 import com.example.ui.theme.ElectricIndigo
@@ -215,7 +216,7 @@ fun CharacterClothAndChainsSection(
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     Icon(Icons.Rounded.Checkroom, contentDescription = null, tint = StudioCyan, modifier = Modifier.size(18.dp))
-                    Text("Character Garment Cloth (VBD + DAT)", style = MaterialTheme.typography.titleSmall, color = TextPrimary)
+                    Text("Cloth & Soft-Body V2 (Zero-Clip)", style = MaterialTheme.typography.titleSmall, color = TextPrimary)
                 }
 
                 // 4 Cloth Material Presets
@@ -244,14 +245,14 @@ fun CharacterClothAndChainsSection(
                     }
                 }
 
-                // Multi-Layer Index (0=Inner, 1=Mid, 2=Outer)
+                // Multi-Layer Index (0=Inner, 1=Outer, 2=Top)
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     Text("Layer", style = MaterialTheme.typography.labelMedium, color = TextSecondary)
-                    listOf(0 to "0 Base", 1 to "1 Mid", 2 to "2 Outer").forEach { (idx, label) ->
+                    listOf(0 to "0 Inner", 1 to "1 Outer", 2 to "2 Top").forEach { (idx, label) ->
                         val isSel = chosenLayer == idx
                         Surface(
                             onClick = {
@@ -362,6 +363,164 @@ fun CharacterClothAndChainsSection(
                             unit = "x",
                             defaultValue = 2.2f,
                             modifier = Modifier.testTag("cloth_tear_threshold_slider")
+                        )
+                    }
+
+                    HorizontalDivider(color = HairlineBorder)
+
+                    // Cloth & Soft-Body V2 Mode Presets
+                    Text("V2 Mode Preset", style = MaterialTheme.typography.labelMedium, color = TextSecondary)
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        ClothV2ModePreset.entries.forEach { mode ->
+                            val isModeSel = activeCloth.v2ModePreset == mode
+                            Surface(
+                                onClick = {
+                                    onUpdateCharacterCloth(true) { cfg ->
+                                        when (mode) {
+                                            ClothV2ModePreset.CLOTH -> cfg.copy(
+                                                v2ModePreset = mode,
+                                                softBodyStiffness = 0f,
+                                                plasticity = 0f
+                                            )
+                                            ClothV2ModePreset.TWO_LAYER_COAT -> cfg.copy(
+                                                v2ModePreset = mode,
+                                                layerIndex = cfg.layerIndex.coerceAtLeast(1),
+                                                ccdFilterEnabled = true
+                                            )
+                                            ClothV2ModePreset.SEAM_STITCH -> cfg.copy(
+                                                v2ModePreset = mode,
+                                                ccdFilterEnabled = true
+                                            )
+                                            ClothV2ModePreset.SOFT_BODY -> cfg.copy(
+                                                v2ModePreset = mode,
+                                                softBodyStiffness = cfg.softBodyStiffness.coerceAtLeast(0.8f),
+                                                plasticity = 0f
+                                            )
+                                            ClothV2ModePreset.PLASTIC_BEND -> cfg.copy(
+                                                v2ModePreset = mode,
+                                                softBodyStiffness = cfg.softBodyStiffness.coerceAtLeast(0.75f),
+                                                plasticity = cfg.plasticity.coerceAtLeast(0.45f)
+                                            )
+                                        }
+                                    }
+                                },
+                                shape = RoundedCornerShape(10.dp),
+                                color = if (isModeSel) ElectricIndigo else SurfaceElevated,
+                                border = BorderStroke(1.dp, if (isModeSel) StudioCyan else HairlineBorder),
+                                modifier = Modifier
+                                    .height(48.dp)
+                                    .testTag("cloth_v2_mode_${mode.name.lowercase()}")
+                            ) {
+                                Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 10.dp)) {
+                                    Text(mode.label, style = MaterialTheme.typography.labelSmall, color = TextPrimary, maxLines = 1)
+                                }
+                            }
+                        }
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text("Zero-Clip CCD Filter", style = MaterialTheme.typography.bodyMedium, color = TextPrimary)
+                        Switch(
+                            checked = activeCloth.ccdFilterEnabled,
+                            onCheckedChange = { enabled ->
+                                onUpdateCharacterCloth(true) { it.copy(ccdFilterEnabled = enabled) }
+                            },
+                            modifier = Modifier.testTag("cloth_v2_ccd_switch")
+                        )
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text("Anderson Acceleration", style = MaterialTheme.typography.bodyMedium, color = TextPrimary)
+                        Switch(
+                            checked = activeCloth.andersonAccelEnabled,
+                            onCheckedChange = { enabled ->
+                                onUpdateCharacterCloth(true) { it.copy(andersonAccelEnabled = enabled) }
+                            },
+                            modifier = Modifier.testTag("cloth_v2_anderson_switch")
+                        )
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text("Adaptive Iterations (5–20)", style = MaterialTheme.typography.bodyMedium, color = TextPrimary)
+                        Switch(
+                            checked = activeCloth.adaptiveItersEnabled,
+                            onCheckedChange = { enabled ->
+                                onUpdateCharacterCloth(true) { it.copy(adaptiveItersEnabled = enabled) }
+                            },
+                            modifier = Modifier.testTag("cloth_v2_adaptive_switch")
+                        )
+                    }
+
+                    if (activeCloth.adaptiveItersEnabled) {
+                        StudioProSlider(
+                            label = "Min Iterations",
+                            value = activeCloth.minVbdIterations.toFloat().coerceIn(3f, 10f),
+                            valueRange = 3f..10f,
+                            onValueChange = { v ->
+                                val lo = v.toInt().coerceIn(3, 10)
+                                onUpdateCharacterCloth(false) { it.copy(minVbdIterations = lo, maxVbdIterations = it.maxVbdIterations.coerceAtLeast(lo)) }
+                            },
+                            accentColor = StudioSliderAccents.WorldLandscape,
+                            valueText = "${activeCloth.minVbdIterations}",
+                            defaultValue = 5f,
+                            modifier = Modifier.testTag("cloth_v2_min_iters_slider")
+                        )
+                        StudioProSlider(
+                            label = "Max Iterations",
+                            value = activeCloth.maxVbdIterations.toFloat().coerceIn(10f, 20f),
+                            valueRange = 10f..20f,
+                            onValueChange = { v ->
+                                val hi = v.toInt().coerceIn(10, 20)
+                                onUpdateCharacterCloth(false) { it.copy(maxVbdIterations = hi.coerceAtLeast(it.minVbdIterations)) }
+                            },
+                            accentColor = StudioSliderAccents.WorldLandscape,
+                            valueText = "${activeCloth.maxVbdIterations}",
+                            defaultValue = 20f,
+                            modifier = Modifier.testTag("cloth_v2_max_iters_slider")
+                        )
+                    }
+
+                    val showSoftBodyControls = activeCloth.v2ModePreset == ClothV2ModePreset.SOFT_BODY ||
+                        activeCloth.v2ModePreset == ClothV2ModePreset.PLASTIC_BEND ||
+                        activeCloth.softBodyStiffness > 0.01f ||
+                        activeCloth.plasticity > 0.01f
+                    if (showSoftBodyControls) {
+                        StudioProSlider(
+                            label = "Soft-Body Stiffness",
+                            value = activeCloth.softBodyStiffness.coerceIn(0f, 1f),
+                            valueRange = 0f..1f,
+                            onValueChange = { v -> onUpdateCharacterCloth(false) { it.copy(softBodyStiffness = v) } },
+                            accentColor = StudioSliderAccents.WorldLandscape,
+                            valueText = "${(activeCloth.softBodyStiffness * 100f).toInt()}%",
+                            defaultValue = 0.8f,
+                            modifier = Modifier.testTag("cloth_v2_softbody_stiffness_slider")
+                        )
+                        StudioProSlider(
+                            label = "Plasticity Yield",
+                            value = activeCloth.plasticity.coerceIn(0f, 1f),
+                            valueRange = 0f..1f,
+                            onValueChange = { v -> onUpdateCharacterCloth(false) { it.copy(plasticity = v) } },
+                            accentColor = StudioSliderAccents.TransformCamera,
+                            valueText = "${(activeCloth.plasticity * 100f).toInt()}%",
+                            defaultValue = 0.0f,
+                            modifier = Modifier.testTag("cloth_v2_plasticity_slider")
                         )
                     }
                 }

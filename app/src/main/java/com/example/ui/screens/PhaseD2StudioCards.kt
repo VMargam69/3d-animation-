@@ -468,7 +468,8 @@ fun PhaseD2AutoUvAndMeshEditCard(
     lastBakeSummary: String?,
     onAutoUvPack: (resolution: Int, paddingPx: Int, preRotateDeg: Int) -> Unit,
     onApplyMeshEditOp: (op: MeshEditOpKind, amount: Float) -> Unit,
-    onBakeHighToLow: (highNodeId: String, lowNodeId: String, resolution: Int, bakeNormal: Boolean, bakeAo: Boolean, bakeAlbedo: Boolean) -> Unit
+    onBakeHighToLow: (highNodeId: String, lowNodeId: String, resolution: Int, bakeNormal: Boolean, bakeAo: Boolean, bakeAlbedo: Boolean) -> Unit,
+    stagePbrKitActions: StagePbrKitActions? = null
 ) {
     var uvRes by remember { mutableIntStateOf(1024) }
     var uvPadding by remember { mutableFloatStateOf(8f) }
@@ -696,6 +697,14 @@ fun PhaseD2AutoUvAndMeshEditCard(
                 lastBakeSummary,
                 style = MaterialTheme.typography.labelSmall.copy(fontFamily = MonoFontFamily),
                 color = SuccessGreen
+            )
+        }
+
+        if (stagePbrKitActions != null) {
+            Spacer(Modifier.height(6.dp))
+            UvPaintKitBridgeSection(
+                hasMeshTarget = true,
+                actions = stagePbrKitActions
             )
         }
     }

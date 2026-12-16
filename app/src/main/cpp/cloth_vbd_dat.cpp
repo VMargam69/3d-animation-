@@ -7,6 +7,7 @@
 #include <cstdint>
 #include <algorithm>
 #include <vector>
+#include "cloth_v2_solver.h"
 
 namespace draftrig_cloth {
 
@@ -685,4 +686,247 @@ Java_com_example_engine_physics_CharacterClothNativeBridge_nativeStepVbdDatCloth
     }
 
     return static_cast<jint>(newlyTornCount);
+}
+
+extern "C" JNIEXPORT jint JNICALL
+Java_com_example_engine_physics_CharacterClothNativeBridge_nativeStepClothV2(
+    JNIEnv* env,
+    jobject /*thiz*/,
+    jint vertexCount,
+    jfloatArray jPositions,
+    jfloatArray jPrevPositions,
+    jfloatArray jRestTargets,
+    jfloatArray jMaxDistances,
+    jfloatArray jInvMass,
+    jint edgeCount,
+    jintArray jEdgeIndices,
+    jfloatArray jEdgeRestLengths,
+    jfloatArray jEdgeOrigRestLengths,
+    jbyteArray jEdgeActive,
+    jint bendCount,
+    jintArray jBendIndices,
+    jfloatArray jBendRestLengths,
+    jint seamCount,
+    jintArray jSeamIndices,
+    jfloatArray jSeamInitRestLengths,
+    jint softBraceCount,
+    jintArray jSoftBraceIndices,
+    jfloatArray jSoftBraceRestLengths,
+    jfloatArray jSoftBraceOrigRestLengths,
+    jint capsuleCount,
+    jfloatArray jCapsuleData,
+    jint innerLayerVertCount,
+    jfloatArray jInnerLayerPos,
+    jfloatArray jInnerLayerNorm,
+    jfloat dt,
+    jint subSteps,
+    jboolean ccdFilterEnabled,
+    jboolean andersonAccelEnabled,
+    jboolean adaptiveItersEnabled,
+    jint minIters,
+    jint maxIters,
+    jfloat motionLinearSpeed,
+    jfloat motionAngularSpeed,
+    jfloat frameBudgetMs,
+    jfloat stretchStiffness,
+    jfloat bendStiffness,
+    jfloat damping,
+    jfloat gravityY,
+    jfloat windX,
+    jfloat windY,
+    jfloat windZ,
+    jfloat collisionThickness,
+    jfloat groundY,
+    jboolean selfCollisionEnabled,
+    jfloat tearThreshold,
+    jint garmentLayer,
+    jfloat layerSeparation,
+    jfloat seamProgress,
+    jfloat softBodyStiffness,
+    jfloat plasticity,
+    jintArray jOutStats4
+) {
+    if (vertexCount <= 0 || vertexCount > 4096) return -1;
+    if (!jPositions || !jPrevPositions || !jRestTargets || !jMaxDistances || !jInvMass) return -1;
+    if (env->GetArrayLength(jPositions) < vertexCount * 3) return -1;
+    if (env->GetArrayLength(jPrevPositions) < vertexCount * 3) return -1;
+    if (env->GetArrayLength(jRestTargets) < vertexCount * 3) return -1;
+    if (env->GetArrayLength(jMaxDistances) < vertexCount) return -1;
+    if (env->GetArrayLength(jInvMass) < vertexCount) return -1;
+
+    std::vector<float> posRaw(static_cast<size_t>(vertexCount) * 3);
+    std::vector<float> prevRaw(static_cast<size_t>(vertexCount) * 3);
+    std::vector<float> targetRaw(static_cast<size_t>(vertexCount) * 3);
+    std::vector<float> maxDist(static_cast<size_t>(vertexCount));
+    std::vector<float> invMass(static_cast<size_t>(vertexCount));
+
+    env->GetFloatArrayRegion(jPositions, 0, vertexCount * 3, posRaw.data());
+    env->GetFloatArrayRegion(jPrevPositions, 0, vertexCount * 3, prevRaw.data());
+    env->GetFloatArrayRegion(jRestTargets, 0, vertexCount * 3, targetRaw.data());
+    env->GetFloatArrayRegion(jMaxDistances, 0, vertexCount, maxDist.data());
+    env->GetFloatArrayRegion(jInvMass, 0, vertexCount, invMass.data());
+
+    std::vector<int> edgeIdx;
+    std::vector<float> edgeRest;
+    std::vector<float> edgeOrigRest;
+    std::vector<int8_t> edgeActive;
+    if (edgeCount > 0 && jEdgeIndices && jEdgeRestLengths && jEdgeActive) {
+        edgeIdx.resize(static_cast<size_t>(edgeCount) * 2);
+        edgeRest.resize(static_cast<size_t>(edgeCount));
+        edgeActive.resize(static_cast<size_t>(edgeCount));
+        env->GetIntArrayRegion(jEdgeIndices, 0, edgeCount * 2, edgeIdx.data());
+        env->GetFloatArrayRegion(jEdgeRestLengths, 0, edgeCount, edgeRest.data());
+        env->GetByteArrayRegion(jEdgeActive, 0, edgeCount, reinterpret_cast<jbyte*>(edgeActive.data()));
+        if (jEdgeOrigRestLengths && env->GetArrayLength(jEdgeOrigRestLengths) >= edgeCount) {
+            edgeOrigRest.resize(static_cast<size_t>(edgeCount));
+            env->GetFloatArrayRegion(jEdgeOrigRestLengths, 0, edgeCount, edgeOrigRest.data());
+        }
+    } else {
+        edgeCount = 0;
+    }
+
+    std::vector<int> bendIdx;
+    std::vector<float> bendRest;
+    if (bendCount > 0 && jBendIndices && jBendRestLengths) {
+        bendIdx.resize(static_cast<size_t>(bendCount) * 2);
+        bendRest.resize(static_cast<size_t>(bendCount));
+        env->GetIntArrayRegion(jBendIndices, 0, bendCount * 2, bendIdx.data());
+        env->GetFloatArrayRegion(jBendRestLengths, 0, bendCount, bendRest.data());
+    } else {
+        bendCount = 0;
+    }
+
+    std::vector<int> seamIdx;
+    std::vector<float> seamRest;
+    if (seamCount > 0 && jSeamIndices && jSeamInitRestLengths) {
+        seamIdx.resize(static_cast<size_t>(seamCount) * 2);
+        seamRest.resize(static_cast<size_t>(seamCount));
+        env->GetIntArrayRegion(jSeamIndices, 0, seamCount * 2, seamIdx.data());
+        env->GetFloatArrayRegion(jSeamInitRestLengths, 0, seamCount, seamRest.data());
+    } else {
+        seamCount = 0;
+    }
+
+    std::vector<int> braceIdx;
+    std::vector<float> braceRest;
+    std::vector<float> braceOrigRest;
+    if (softBraceCount > 0 && jSoftBraceIndices && jSoftBraceRestLengths) {
+        braceIdx.resize(static_cast<size_t>(softBraceCount) * 2);
+        braceRest.resize(static_cast<size_t>(softBraceCount));
+        env->GetIntArrayRegion(jSoftBraceIndices, 0, softBraceCount * 2, braceIdx.data());
+        env->GetFloatArrayRegion(jSoftBraceRestLengths, 0, softBraceCount, braceRest.data());
+        if (jSoftBraceOrigRestLengths && env->GetArrayLength(jSoftBraceOrigRestLengths) >= softBraceCount) {
+            braceOrigRest.resize(static_cast<size_t>(softBraceCount));
+            env->GetFloatArrayRegion(jSoftBraceOrigRestLengths, 0, softBraceCount, braceOrigRest.data());
+        }
+    } else {
+        softBraceCount = 0;
+    }
+
+    std::vector<float> capRaw;
+    if (capsuleCount > 0 && jCapsuleData && env->GetArrayLength(jCapsuleData) >= capsuleCount * 7) {
+        capRaw.resize(static_cast<size_t>(capsuleCount) * 7);
+        env->GetFloatArrayRegion(jCapsuleData, 0, capsuleCount * 7, capRaw.data());
+    } else {
+        capsuleCount = 0;
+    }
+
+    std::vector<float> innerPosRaw;
+    std::vector<float> innerNormRaw;
+    if (innerLayerVertCount > 0 && jInnerLayerPos && jInnerLayerNorm &&
+        env->GetArrayLength(jInnerLayerPos) >= innerLayerVertCount * 3 &&
+        env->GetArrayLength(jInnerLayerNorm) >= innerLayerVertCount * 3) {
+        innerPosRaw.resize(static_cast<size_t>(innerLayerVertCount) * 3);
+        innerNormRaw.resize(static_cast<size_t>(innerLayerVertCount) * 3);
+        env->GetFloatArrayRegion(jInnerLayerPos, 0, innerLayerVertCount * 3, innerPosRaw.data());
+        env->GetFloatArrayRegion(jInnerLayerNorm, 0, innerLayerVertCount * 3, innerNormRaw.data());
+    } else {
+        innerLayerVertCount = 0;
+    }
+
+    draftrig_cloth_v2::ClothV2Buffers buf{};
+    buf.vertexCount = vertexCount;
+    buf.positions = posRaw.data();
+    buf.prevPositions = prevRaw.data();
+    buf.restTargets = targetRaw.data();
+    buf.maxDistances = maxDist.data();
+    buf.invMass = invMass.data();
+    buf.edgeCount = edgeCount;
+    buf.edgeIndices = edgeIdx.empty() ? nullptr : edgeIdx.data();
+    buf.edgeRestLengths = edgeRest.empty() ? nullptr : edgeRest.data();
+    buf.edgeOrigRestLengths = edgeOrigRest.empty() ? nullptr : edgeOrigRest.data();
+    buf.edgeActive = edgeActive.empty() ? nullptr : edgeActive.data();
+    buf.bendCount = bendCount;
+    buf.bendIndices = bendIdx.empty() ? nullptr : bendIdx.data();
+    buf.bendRestLengths = bendRest.empty() ? nullptr : bendRest.data();
+    buf.seamCount = seamCount;
+    buf.seamIndices = seamIdx.empty() ? nullptr : seamIdx.data();
+    buf.seamInitRestLengths = seamRest.empty() ? nullptr : seamRest.data();
+    buf.softBraceCount = softBraceCount;
+    buf.softBraceIndices = braceIdx.empty() ? nullptr : braceIdx.data();
+    buf.softBraceRestLengths = braceRest.empty() ? nullptr : braceRest.data();
+    buf.softBraceOrigRestLengths = braceOrigRest.empty() ? nullptr : braceOrigRest.data();
+    buf.capsuleCount = capsuleCount;
+    buf.capsuleData = capRaw.empty() ? nullptr : capRaw.data();
+    buf.innerLayerVertCount = innerLayerVertCount;
+    buf.innerLayerPos = innerPosRaw.empty() ? nullptr : innerPosRaw.data();
+    buf.innerLayerNorm = innerNormRaw.empty() ? nullptr : innerNormRaw.data();
+
+    draftrig_cloth_v2::ClothV2Params p{};
+    p.dt = dt;
+    p.subSteps = subSteps;
+    p.ccdFilterEnabled = (ccdFilterEnabled == JNI_TRUE);
+    p.andersonAccelEnabled = (andersonAccelEnabled == JNI_TRUE);
+    p.andersonWindow = 3;
+    p.adaptiveItersEnabled = (adaptiveItersEnabled == JNI_TRUE);
+    p.minIters = minIters;
+    p.maxIters = maxIters;
+    p.motionLinearSpeed = motionLinearSpeed;
+    p.motionAngularSpeed = motionAngularSpeed;
+    p.frameBudgetMs = frameBudgetMs;
+    p.stretchStiffness = stretchStiffness;
+    p.bendStiffness = bendStiffness;
+    p.damping = damping;
+    p.gravityY = gravityY;
+    p.windX = windX;
+    p.windY = windY;
+    p.windZ = windZ;
+    p.collisionThickness = collisionThickness;
+    p.groundY = groundY;
+    p.selfCollisionEnabled = (selfCollisionEnabled == JNI_TRUE);
+    p.tearThreshold = tearThreshold;
+    p.garmentLayer = garmentLayer;
+    p.layerSeparation = layerSeparation;
+    p.seamProgress = seamProgress;
+    p.softBodyStiffness = softBodyStiffness;
+    p.plasticity = plasticity;
+
+    draftrig_cloth_v2::ClothV2Stats st{};
+    const bool ok = draftrig_cloth_v2::stepClothV2(buf, p, &st);
+    if (!ok) return -1;
+
+    env->SetFloatArrayRegion(jPositions, 0, vertexCount * 3, posRaw.data());
+    env->SetFloatArrayRegion(jPrevPositions, 0, vertexCount * 3, prevRaw.data());
+    if (edgeCount > 0 && jEdgeActive && st.newlyTornEdges > 0) {
+        env->SetByteArrayRegion(jEdgeActive, 0, edgeCount, reinterpret_cast<const jbyte*>(edgeActive.data()));
+    }
+    if (plasticity > 1e-4f) {
+        if (edgeCount > 0 && jEdgeRestLengths) {
+            env->SetFloatArrayRegion(jEdgeRestLengths, 0, edgeCount, edgeRest.data());
+        }
+        if (softBraceCount > 0 && jSoftBraceRestLengths) {
+            env->SetFloatArrayRegion(jSoftBraceRestLengths, 0, softBraceCount, braceRest.data());
+        }
+    }
+    if (jOutStats4 && env->GetArrayLength(jOutStats4) >= 4) {
+        jint packed[4] = {
+            static_cast<jint>(st.usedIterations),
+            static_cast<jint>(st.andersonAccepted),
+            static_cast<jint>(st.ccdTruncations),
+            static_cast<jint>(std::lround(st.stepTimeMs * 1000.0)) // microseconds
+        };
+        env->SetIntArrayRegion(jOutStats4, 0, 4, packed);
+    }
+
+    return static_cast<jint>(st.newlyTornEdges);
 }

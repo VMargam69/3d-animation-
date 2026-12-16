@@ -79,7 +79,7 @@ internal class GlTextureManager {
             GLES30.GL_TEXTURE_2D, 0, GLES30.GL_RGBA, 1, 1, 0,
             GLES30.GL_RGBA, GLES30.GL_UNSIGNED_BYTE, pixel
         )
-        for (unit in 0..5) {
+        for (unit in 0..6) {
             GLES30.glActiveTexture(GLES30.GL_TEXTURE0 + unit)
             GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, defaultWhiteTex)
         }

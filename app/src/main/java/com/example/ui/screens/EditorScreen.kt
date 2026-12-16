@@ -6,7 +6,10 @@ import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import android.content.Intent
 import android.graphics.BitmapFactory
+import androidx.compose.ui.platform.LocalContext
+import androidx.core.content.FileProvider
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
@@ -240,6 +243,81 @@ fun EditorScreen(
     val launchReferenceImagePicker: () -> Unit = {
         referenceImagePickerLauncher.launch(
             PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+        )
+    }
+    val context = LocalContext.current
+    var pendingTurnaroundSlot by remember {
+        mutableStateOf(com.example.engine.model.TurnaroundPlaneSlot.FRONT)
+    }
+    val paintedUvSheetPickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia()
+    ) { uri ->
+        if (uri != null) {
+            viewModel.importPaintedUvSheetForSelected(uri)
+        }
+    }
+    val emissiveMaskPickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia()
+    ) { uri ->
+        if (uri != null) {
+            viewModel.importEmissiveMaskForSelected(uri)
+        }
+    }
+    val turnaroundPlanePickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia()
+    ) { uri ->
+        if (uri != null) {
+            viewModel.loadTurnaroundPlaneFromUri(pendingTurnaroundSlot, uri)
+        }
+    }
+    val stagePbrKitActions = remember(viewModel, context) {
+        StagePbrKitActions(
+            onExportUvPaintKit = { resolution ->
+                viewModel.exportUvPaintKitForSelected(resolution = resolution) { files ->
+                    runCatching {
+                        val authority = "${context.packageName}.fileprovider"
+                        val uris = ArrayList(
+                            files.map { f -> FileProvider.getUriForFile(context, authority, f) }
+                        )
+                        val shareIntent = Intent(Intent.ACTION_SEND_MULTIPLE).apply {
+                            type = "image/png"
+                            putParcelableArrayListExtra(Intent.EXTRA_STREAM, uris)
+                            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                        }
+                        context.startActivity(
+                            Intent.createChooser(shareIntent, "Share UV Paint Kit PNGs")
+                                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        )
+                    }.onFailure {
+                        viewModel.showToastMessage("UV Paint Kit saved to app cache")
+                    }
+                }
+            },
+            onImportPaintedUvSheet = {
+                paintedUvSheetPickerLauncher.launch(
+                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                )
+            },
+            onGeneratePbrFromAlbedo = { bumpStrength, roughnessBias ->
+                viewModel.generatePbrMapsFromAlbedoForSelected(
+                    bumpStrength = bumpStrength,
+                    roughnessBias = roughnessBias
+                )
+            },
+            onPickEmissiveMask = {
+                emissiveMaskPickerLauncher.launch(
+                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                )
+            },
+            onClearEmissiveMask = viewModel::clearEmissiveMaskForSelected,
+            onLoadTurnaroundPlane = { slot ->
+                pendingTurnaroundSlot = slot
+                turnaroundPlanePickerLauncher.launch(
+                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                )
+            },
+            onUpdateTurnaroundPlane = viewModel::updateTurnaroundPlane,
+            onClearTurnaroundPlane = viewModel::clearTurnaroundPlane
         )
     }
     val settings = state.studioSettings
@@ -1726,6 +1804,7 @@ fun EditorScreen(
             },
             phaseD2Actions = phaseD2Actions,
             phaseEActions = phaseEActions,
+            stagePbrKitActions = stagePbrKitActions,
             panelStyle = panelStyle,
             isPortraitDocked = isPortraitDocked,
             isCompactHeight = compactPortraitPanel,

@@ -38,6 +38,8 @@ import com.example.engine.model.TimelineState
 import com.example.engine.model.ToneMapMode
 import com.example.engine.model.TransformAxis
 import com.example.engine.model.TransformTool
+import com.example.engine.model.TurnaroundPlaneConfig
+import com.example.engine.model.TurnaroundPlaneSlot
 import com.example.engine.model.Vec3
 import com.example.engine.model.ViewportCameraState
 import com.example.engine.physics.CharacterBodyColliderBuilder
@@ -133,6 +135,12 @@ private class InstancedMeshUniforms(program: Int) {
     val uNormalMap = GLES30.glGetUniformLocation(program, "uNormalMap")
     val uHasReflectionMap = GLES30.glGetUniformLocation(program, "uHasReflectionMap")
     val uReflectionMap = GLES30.glGetUniformLocation(program, "uReflectionMap")
+    val uFlipbookUvRect = GLES30.glGetUniformLocation(program, "uFlipbookUvRect")
+    val uHasEmissiveMask = GLES30.glGetUniformLocation(program, "uHasEmissiveMask")
+    val uEmissiveMaskTex = GLES30.glGetUniformLocation(program, "uEmissiveMaskTex")
+    val uEmissiveIntensity = GLES30.glGetUniformLocation(program, "uEmissiveIntensity")
+    val uAlphaCutoutEnabled = GLES30.glGetUniformLocation(program, "uAlphaCutoutEnabled")
+    val uAlphaCutoff = GLES30.glGetUniformLocation(program, "uAlphaCutoff")
     val uHasShadowMap = GLES30.glGetUniformLocation(program, "uHasShadowMap")
     val uShadowMap = GLES30.glGetUniformLocation(program, "uShadowMap")
     val uShadowLightDir = GLES30.glGetUniformLocation(program, "uShadowLightDir")
@@ -229,6 +237,13 @@ class GlSceneRenderer : GLSurfaceView.Renderer {
          */
         fun shouldDrawSelectionOutline(cfg: RenderConfig, forExport: Boolean): Boolean =
             !forExport && cfg.shadingMode != ShadingMode.WIREFRAME && cfg.selectedNodeId != null
+
+        /**
+         * Returns true ONLY when Orthographic Turnaround Reference Planes (Front/Side/Back/Top)
+         * should be rendered in the interactive viewport (strictly false during MP4/PNG export).
+         */
+        fun shouldDrawTurnaroundPlanes(cfg: RenderConfig, forExport: Boolean): Boolean =
+            !forExport && cfg.scene.turnaroundPlanes.any { it.visible && !it.imagePath.isNullOrBlank() }
 
         /**
          * Computes the internal supersampled offscreen render resolution (up to 4K 3840x2160 / 4096px)
@@ -550,6 +565,14 @@ class GlSceneRenderer : GLSurfaceView.Renderer {
     private var uNormalMap = -1
     private var uHasReflectionMap = -1
     private var uReflectionMap = -1
+    private var uFlipbookUvRect = -1
+    private var uHasEmissiveMask = -1
+    private var uEmissiveMaskTex = -1
+    private var uEmissiveIntensity = -1
+    private var uAlphaCutoutEnabled = -1
+    private var uAlphaCutoff = -1
+    private var currentTimelineTimeSec = 0f
+    private val turnaroundQuadMesh: MeshData by lazy { PrimitiveMeshFactory.createPlane(1f, 1f) }
     private var uHasShadowMap = -1
     private var uShadowMap = -1
     private var uShadowLightDir = -1
@@ -894,6 +917,12 @@ class GlSceneRenderer : GLSurfaceView.Renderer {
         uNormalMap = GLES30.glGetUniformLocation(meshProgram, "uNormalMap")
         uHasReflectionMap = GLES30.glGetUniformLocation(meshProgram, "uHasReflectionMap")
         uReflectionMap = GLES30.glGetUniformLocation(meshProgram, "uReflectionMap")
+        uFlipbookUvRect = GLES30.glGetUniformLocation(meshProgram, "uFlipbookUvRect")
+        uHasEmissiveMask = GLES30.glGetUniformLocation(meshProgram, "uHasEmissiveMask")
+        uEmissiveMaskTex = GLES30.glGetUniformLocation(meshProgram, "uEmissiveMaskTex")
+        uEmissiveIntensity = GLES30.glGetUniformLocation(meshProgram, "uEmissiveIntensity")
+        uAlphaCutoutEnabled = GLES30.glGetUniformLocation(meshProgram, "uAlphaCutoutEnabled")
+        uAlphaCutoff = GLES30.glGetUniformLocation(meshProgram, "uAlphaCutoff")
         uHasShadowMap = GLES30.glGetUniformLocation(meshProgram, "uHasShadowMap")
         uShadowMap = GLES30.glGetUniformLocation(meshProgram, "uShadowMap")
         uShadowLightDir = GLES30.glGetUniformLocation(meshProgram, "uShadowLightDir")
@@ -1016,6 +1045,7 @@ class GlSceneRenderer : GLSurfaceView.Renderer {
             GLES30.glUniform1i(uNormalMap, 3)
             GLES30.glUniform1i(uShadowMap, 4)
             GLES30.glUniform1i(uReflectionMap, 5)
+            if (uEmissiveMaskTex >= 0) GLES30.glUniform1i(uEmissiveMaskTex, 6)
             GLES30.glUseProgram(0)
         }
         val instU = instMeshUniforms
@@ -1027,6 +1057,7 @@ class GlSceneRenderer : GLSurfaceView.Renderer {
             GLES30.glUniform1i(instU.uNormalMap, 3)
             GLES30.glUniform1i(instU.uShadowMap, 4)
             GLES30.glUniform1i(instU.uReflectionMap, 5)
+            if (instU.uEmissiveMaskTex >= 0) GLES30.glUniform1i(instU.uEmissiveMaskTex, 6)
             GLES30.glUseProgram(0)
         }
 
@@ -1653,8 +1684,9 @@ class GlSceneRenderer : GLSurfaceView.Renderer {
 
         // Step active cloth-simulated meshes deterministically and update their GPU VBOs in-place
         val timelineFps = cfg.scene.timeline.fps.coerceAtLeast(1).toFloat()
+        currentTimelineTimeSec = cfg.scene.timeline.currentFrame / timelineFps
         val clothTimeSec = if (forExport || cfg.scene.timeline.currentFrame > 0.001f) {
-            cfg.scene.timeline.currentFrame / timelineFps
+            currentTimelineTimeSec
         } else {
             val nowNs = System.nanoTime()
             if (clothLiveClockOriginNs == 0L) clothLiveClockOriginNs = nowNs
@@ -2140,6 +2172,12 @@ class GlSceneRenderer : GLSurfaceView.Renderer {
                 heightFogHeight = litSky.heightFogHeight,
                 heightFogColorLinear = litSky.heightFogColorLinear
             )
+            if (transparentDraws.isNotEmpty()) {
+                GLES30.glUseProgram(meshProgram)
+            }
+        }
+        if (shouldDrawTurnaroundPlanes(cfg, forExport) && !effectiveSky.greenScreenEnabled) {
+            drawTurnaroundReferencePlanes(cfg.scene.turnaroundPlanes)
             if (transparentDraws.isNotEmpty()) {
                 GLES30.glUseProgram(meshProgram)
             }
@@ -3445,8 +3483,8 @@ class GlSceneRenderer : GLSurfaceView.Renderer {
         GLES30.glUniform1f(uChromaThreshold, (mediaPlane?.chromaThreshold ?: 0.18f).coerceIn(0.02f, 0.85f))
         GLES30.glUniform1f(uEmissiveBoost, (mediaPlane?.emissiveBoost ?: 1.0f).coerceIn(0.5f, 4.0f))
 
-        // Face Culling (AUTO/NONE = double-sided, BACK = cull back faces, FRONT = cull front faces)
-        val effectiveCull = if (mediaPlane != null) CullMode.NONE else material.cullMode
+        // Face Culling (AUTO/NONE or doubleSided/alphaCutout = double-sided)
+        val effectiveCull = if (mediaPlane != null || material.doubleSided || material.alphaCutoutEnabled) CullMode.NONE else material.cullMode
         when (effectiveCull) {
             CullMode.BACK -> {
                 GLES30.glEnable(GLES30.GL_CULL_FACE)
@@ -3467,6 +3505,22 @@ class GlSceneRenderer : GLSurfaceView.Renderer {
         GLES30.glUniform1i(uHasRoughnessMap, 0)
         GLES30.glUniform1i(uHasNormalMap, 0)
         GLES30.glUniform1i(uHasReflectionMap, 0)
+        if (uHasEmissiveMask >= 0) GLES30.glUniform1i(uHasEmissiveMask, 0)
+        val fbRect = if (material.hasFlipbookAnimation) {
+            NativePbrUvKitBridge.computeFlipbookUvRect(
+                rows = material.flipbookRows,
+                cols = material.flipbookCols,
+                fps = material.flipbookFps,
+                loopMode = material.flipbookLoopMode,
+                timeSec = currentTimelineTimeSec
+            )
+        } else {
+            FlipbookUvRect(0f, 0f, 1f, 1f, 0)
+        }
+        if (uFlipbookUvRect >= 0) GLES30.glUniform4f(uFlipbookUvRect, fbRect.uOffset, fbRect.vOffset, fbRect.uScale, fbRect.vScale)
+        if (uEmissiveIntensity >= 0) GLES30.glUniform1f(uEmissiveIntensity, material.emissiveIntensity.coerceIn(0f, 5f))
+        if (uAlphaCutoutEnabled >= 0) GLES30.glUniform1i(uAlphaCutoutEnabled, if (material.alphaCutoutEnabled) 1 else 0)
+        if (uAlphaCutoff >= 0) GLES30.glUniform1f(uAlphaCutoff, material.alphaCutoff.coerceIn(0.05f, 0.95f))
 
         if (ghostAlpha <= 0.001f) {
             val livePaintCanvas = com.example.engine.model.TexturePaintEngine.getCanvas(cacheKey)
@@ -3580,6 +3634,18 @@ class GlSceneRenderer : GLSurfaceView.Renderer {
                 GLES30.glUniform1i(uHasReflectionMap, 1)
             } else {
                 GLES30.glActiveTexture(GLES30.GL_TEXTURE5)
+                GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, defaultTex)
+            }
+
+            // Texture unit 6: Emissive Glow Mask Map
+            val emMaskTexId = material.emissiveMaskPath?.takeIf { it.isNotBlank() }?.let { textureManager.getOrLoadTextureFile(it, exportHighQuality) } ?: 0
+            if (emMaskTexId != 0 && uEmissiveMaskTex >= 0) {
+                GLES30.glActiveTexture(GLES30.GL_TEXTURE6)
+                GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, emMaskTexId)
+                GLES30.glUniform1i(uEmissiveMaskTex, 6)
+                if (uHasEmissiveMask >= 0) GLES30.glUniform1i(uHasEmissiveMask, 1)
+            } else {
+                GLES30.glActiveTexture(GLES30.GL_TEXTURE6)
                 GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, defaultTex)
             }
         }
@@ -4206,7 +4272,8 @@ class GlSceneRenderer : GLSurfaceView.Renderer {
         GLES30.glUniform1i(u.uUnlit, if (isUnlit) 1 else 0)
         GLES30.glUniform1i(u.uUseVertexColors, if (mesh.useVertexColors) 1 else 0)
 
-        when (material.cullMode) {
+        val instCull = if (material.doubleSided || material.alphaCutoutEnabled) CullMode.NONE else material.cullMode
+        when (instCull) {
             CullMode.BACK -> {
                 GLES30.glEnable(GLES30.GL_CULL_FACE)
                 GLES30.glCullFace(GLES30.GL_BACK)
@@ -4226,6 +4293,22 @@ class GlSceneRenderer : GLSurfaceView.Renderer {
         GLES30.glUniform1i(u.uHasRoughnessMap, 0)
         GLES30.glUniform1i(u.uHasNormalMap, 0)
         GLES30.glUniform1i(u.uHasReflectionMap, 0)
+        if (u.uHasEmissiveMask >= 0) GLES30.glUniform1i(u.uHasEmissiveMask, 0)
+        val instFb = if (material.hasFlipbookAnimation) {
+            NativePbrUvKitBridge.computeFlipbookUvRect(
+                rows = material.flipbookRows,
+                cols = material.flipbookCols,
+                fps = material.flipbookFps,
+                loopMode = material.flipbookLoopMode,
+                timeSec = currentTimelineTimeSec
+            )
+        } else {
+            FlipbookUvRect(0f, 0f, 1f, 1f, 0)
+        }
+        if (u.uFlipbookUvRect >= 0) GLES30.glUniform4f(u.uFlipbookUvRect, instFb.uOffset, instFb.vOffset, instFb.uScale, instFb.vScale)
+        if (u.uEmissiveIntensity >= 0) GLES30.glUniform1f(u.uEmissiveIntensity, material.emissiveIntensity.coerceIn(0f, 5f))
+        if (u.uAlphaCutoutEnabled >= 0) GLES30.glUniform1i(u.uAlphaCutoutEnabled, if (material.alphaCutoutEnabled) 1 else 0)
+        if (u.uAlphaCutoff >= 0) GLES30.glUniform1f(u.uAlphaCutoff, material.alphaCutoff.coerceIn(0.05f, 0.95f))
 
         val bakedTriplet = if (
             material.usesBakedPbrMaps &&
@@ -4326,12 +4409,89 @@ class GlSceneRenderer : GLSurfaceView.Renderer {
             GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, defaultTex)
         }
 
+        // Texture unit 6: Emissive Glow Mask Map
+        val instEmMaskId = material.emissiveMaskPath?.takeIf { it.isNotBlank() }?.let { textureManager.getOrLoadTextureFile(it, exportHighQuality) } ?: 0
+        if (instEmMaskId != 0 && u.uEmissiveMaskTex >= 0) {
+            GLES30.glActiveTexture(GLES30.GL_TEXTURE6)
+            GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, instEmMaskId)
+            GLES30.glUniform1i(u.uEmissiveMaskTex, 6)
+            if (u.uHasEmissiveMask >= 0) GLES30.glUniform1i(u.uHasEmissiveMask, 1)
+        } else {
+            GLES30.glActiveTexture(GLES30.GL_TEXTURE6)
+            GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, defaultTex)
+        }
+
         val gpuMesh = getOrUploadGpuMesh(rep.node.sharedMeshId ?: rep.node.id, mesh)
         drawVaoInstanced(gpuMesh, instanceCount)
 
-        if (material.cullMode == CullMode.BACK || material.cullMode == CullMode.FRONT) {
+        if (instCull == CullMode.BACK || instCull == CullMode.FRONT) {
             GLES30.glDisable(GLES30.GL_CULL_FACE)
         }
+    }
+
+    /**
+     * Renders Orthographic Turnaround Reference Planes (Front, Side, Back, Top)
+     * as unlit translucent double-sided backdrop quads in the live viewport ONLY
+     * (guaranteed bypassed when `forExport == true`).
+     */
+    private fun drawTurnaroundReferencePlanes(planes: List<TurnaroundPlaneConfig>) {
+        val visiblePlanes = planes.filter { it.visible && !it.imagePath.isNullOrBlank() }
+        if (visiblePlanes.isEmpty() || meshProgram == 0) return
+
+        GLES30.glUseProgram(meshProgram)
+        GLES30.glEnable(GLES30.GL_BLEND)
+        GLES30.glBlendFunc(GLES30.GL_SRC_ALPHA, GLES30.GL_ONE_MINUS_SRC_ALPHA)
+        GLES30.glDepthMask(false)
+        GLES30.glDisable(GLES30.GL_CULL_FACE)
+
+        for (plane in visiblePlanes) {
+            val path = plane.imagePath ?: continue
+            val s = plane.scale.coerceIn(0.5f, 12.0f)
+            val halfS = s * 0.5f
+            val offsetDist = (s * 0.85f).coerceAtLeast(1.8f)
+            val pos = when (plane.slot) {
+                TurnaroundPlaneSlot.FRONT -> Vec3(0f, halfS, -offsetDist)
+                TurnaroundPlaneSlot.BACK -> Vec3(0f, halfS, offsetDist)
+                TurnaroundPlaneSlot.SIDE -> Vec3(-offsetDist, halfS, 0f)
+                TurnaroundPlaneSlot.TOP -> Vec3(0f, 0.01f, 0f)
+            }
+            val rot = when (plane.slot) {
+                TurnaroundPlaneSlot.FRONT -> Vec3(0f, 0f, 0f)
+                TurnaroundPlaneSlot.BACK -> Vec3(0f, 180f, 0f)
+                TurnaroundPlaneSlot.SIDE -> Vec3(0f, 90f, 0f)
+                TurnaroundPlaneSlot.TOP -> Vec3(-90f, 0f, 0f)
+            }
+            val worldMat = Math3D.createTrsMatrix(pos, rot, Vec3(s, s, 1f))
+            val refMat = MaterialData(
+                name = "Turnaround_${plane.slot.name}",
+                baseColor = 0xFFFFFFFFL,
+                opacity = plane.opacity.coerceIn(0.1f, 1.0f),
+                texturePath = path,
+                unlit = true,
+                doubleSided = true,
+                cullMode = CullMode.NONE
+            )
+            drawMeshSolidCached(
+                cacheKey = "__turnaround_ref_quad__",
+                mesh = turnaroundQuadMesh,
+                worldMatrix = worldMat,
+                material = refMat,
+                skeleton = null,
+                bonePose = emptyMap(),
+                selectionLevel = 0,
+                ghostAlpha = 0f,
+                ghostR = 0f,
+                ghostG = 0f,
+                ghostB = 0f,
+                mediaPlane = null,
+                objectLightMask = LightMasks.ALL,
+                useDualQuaternion = false,
+                weightHeatmapBoneIndex = -1
+            )
+        }
+
+        GLES30.glDepthMask(true)
+        GLES30.glDisable(GLES30.GL_BLEND)
     }
 
     private fun drawMeshWireframeOverlay(

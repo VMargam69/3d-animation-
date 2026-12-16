@@ -89,12 +89,15 @@ add_library(
     pocketpy_jni.cpp
     pbr_baker.cpp
     cloth_vbd_dat.cpp
+    cloth_v2_solver.cpp
     physics_chain.cpp
     uv_baker.cpp
     modeling_modifiers.cpp
     turbo_batch_engine.cpp
     turbo_v2_engine.cpp
     draftrig_py_transpiler.cpp
+    pbr_uv_kit.cpp
+    pbr_uv_kit_jni.cpp
 )
 
 set_source_files_properties(
@@ -111,9 +114,12 @@ set_source_files_properties(
 )
 
 set_source_files_properties(
+    cloth_v2_solver.cpp
     turbo_batch_engine.cpp
     turbo_v2_engine.cpp
     draftrig_py_transpiler.cpp
+    pbr_uv_kit.cpp
+    pbr_uv_kit_jni.cpp
     PROPERTIES
     COMPILE_OPTIONS "-O3;-Wall;-Wextra;-Werror;-fno-fast-math;-ffunction-sections;-fdata-sections"
 )

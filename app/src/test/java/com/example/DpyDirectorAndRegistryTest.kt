@@ -39,7 +39,7 @@ class DpyDirectorAndRegistryTest {
             DpyApiRegistry.allCommands.size,
             DpyApiRegistry.allOps.size
         )
-        assertEquals("Expected all 217 registered dpy director commands", 217, DpyApiRegistry.allOps.size)
+        assertEquals("Expected all 222 registered dpy director commands", 222, DpyApiRegistry.allOps.size)
 
         // 2. Strict 2-way equality between DpyApiRegistry and DraftRigScriptEngine
         val missingInRegistry = DraftRigScriptEngine.SUPPORTED_OPS - DpyApiRegistry.allOps

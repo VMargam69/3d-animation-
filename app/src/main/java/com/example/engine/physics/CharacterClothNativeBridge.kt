@@ -1,5 +1,6 @@
 package com.example.engine.physics
 
+import androidx.annotation.Keep
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.asin
@@ -90,6 +91,64 @@ object CharacterClothNativeBridge {
         groundY: Float
     ): Boolean
 
+    @Keep
+    @JvmStatic
+    private external fun nativeStepClothV2(
+        vertexCount: Int,
+        positions: FloatArray,
+        prevPositions: FloatArray,
+        restTargets: FloatArray,
+        maxDistances: FloatArray,
+        invMass: FloatArray,
+        edgeCount: Int,
+        edgeIndices: IntArray,
+        edgeRestLengths: FloatArray,
+        edgeOrigRestLengths: FloatArray,
+        edgeActive: ByteArray,
+        bendCount: Int,
+        bendIndices: IntArray,
+        bendRestLengths: FloatArray,
+        seamCount: Int,
+        seamIndices: IntArray,
+        seamInitRestLengths: FloatArray,
+        softBraceCount: Int,
+        softBraceIndices: IntArray,
+        softBraceRestLengths: FloatArray,
+        softBraceOrigRestLengths: FloatArray,
+        capsuleCount: Int,
+        capsuleData: FloatArray,
+        innerLayerVertCount: Int,
+        innerLayerPos: FloatArray,
+        innerLayerNorm: FloatArray,
+        dt: Float,
+        subSteps: Int,
+        ccdFilterEnabled: Boolean,
+        andersonAccelEnabled: Boolean,
+        adaptiveItersEnabled: Boolean,
+        minIters: Int,
+        maxIters: Int,
+        motionLinearSpeed: Float,
+        motionAngularSpeed: Float,
+        frameBudgetMs: Float,
+        stretchStiffness: Float,
+        bendStiffness: Float,
+        damping: Float,
+        gravityY: Float,
+        windX: Float,
+        windY: Float,
+        windZ: Float,
+        collisionThickness: Float,
+        groundY: Float,
+        selfCollisionEnabled: Boolean,
+        tearThreshold: Float,
+        garmentLayer: Int,
+        layerSeparation: Float,
+        seamProgress: Float,
+        softBodyStiffness: Float,
+        plasticity: Float,
+        outStats4: IntArray
+    ): Int
+
     /**
      * Steps VBD + Chebyshev + DAT penetration-free cloth simulation.
      * Returns the count of newly torn edges during this step (`>= 0`).
@@ -156,6 +215,147 @@ object CharacterClothNativeBridge {
             selfCollisionEnabled, tearThreshold, layerSeparation
         )
     }
+
+    /**
+     * Computes motion-aware adaptive iteration count in `[minIters, maxIters]` (`5..20`).
+     */
+    fun computeAdaptiveIterations(
+        adaptiveEnabled: Boolean,
+        minIters: Int,
+        maxIters: Int,
+        linearSpeed: Float,
+        angularSpeed: Float
+    ): Int = ClothV2KotlinFallback.computeAdaptiveIterations(
+        adaptiveEnabled, minIters, maxIters, linearSpeed, angularSpeed
+    )
+
+    /**
+     * Steps Zero-Clip Cloth & Soft-Body Engine V2 (Per-Iteration CCD + Safeguarded Anderson-VBD +
+     * Motion-Aware Adaptive Iterations + 2-Layer Barrier + Seam Stitching + Soft-Body Plasticity).
+     */
+    fun stepClothV2(
+        vertexCount: Int,
+        positions: FloatArray,
+        prevPositions: FloatArray,
+        restTargets: FloatArray,
+        maxDistances: FloatArray,
+        invMass: FloatArray,
+        edgeCount: Int,
+        edgeIndices: IntArray,
+        edgeRestLengths: FloatArray,
+        edgeOrigRestLengths: FloatArray = edgeRestLengths,
+        edgeActive: ByteArray,
+        bendCount: Int,
+        bendIndices: IntArray,
+        bendRestLengths: FloatArray,
+        seamCount: Int = 0,
+        seamIndices: IntArray = IntArray(0),
+        seamInitRestLengths: FloatArray = FloatArray(0),
+        softBraceCount: Int = 0,
+        softBraceIndices: IntArray = IntArray(0),
+        softBraceRestLengths: FloatArray = FloatArray(0),
+        softBraceOrigRestLengths: FloatArray = softBraceRestLengths,
+        capsuleCount: Int = 0,
+        capsuleData: FloatArray = FloatArray(0),
+        innerLayerVertCount: Int = 0,
+        innerLayerPos: FloatArray = FloatArray(0),
+        innerLayerNorm: FloatArray = FloatArray(0),
+        dt: Float = 1f / 60f,
+        subSteps: Int = 2,
+        ccdFilterEnabled: Boolean = true,
+        andersonAccelEnabled: Boolean = true,
+        adaptiveItersEnabled: Boolean = true,
+        minIters: Int = 5,
+        maxIters: Int = 20,
+        motionLinearSpeed: Float = 0f,
+        motionAngularSpeed: Float = 0f,
+        frameBudgetMs: Float = 0f,
+        stretchStiffness: Float = 3800f,
+        bendStiffness: Float = 65f,
+        damping: Float = 0.18f,
+        gravityY: Float = -9.81f,
+        windX: Float = 0f,
+        windY: Float = 0f,
+        windZ: Float = 0f,
+        collisionThickness: Float = 0.012f,
+        groundY: Float = 0f,
+        selfCollisionEnabled: Boolean = true,
+        tearThreshold: Float = 0f,
+        garmentLayer: Int = 0,
+        layerSeparation: Float = 0.015f,
+        seamProgress: Float = 0f,
+        softBodyStiffness: Float = 0f,
+        plasticity: Float = 0f
+    ): ClothV2StepStats {
+        if (vertexCount <= 0) return ClothV2StepStats()
+        if (isNativeAvailable) {
+            val stats4 = IntArray(4)
+            val torn = runCatching {
+                nativeStepClothV2(
+                    vertexCount, positions, prevPositions, restTargets, maxDistances, invMass,
+                    edgeCount, edgeIndices, edgeRestLengths, edgeOrigRestLengths, edgeActive,
+                    bendCount, bendIndices, bendRestLengths,
+                    seamCount, seamIndices, seamInitRestLengths,
+                    softBraceCount, softBraceIndices, softBraceRestLengths, softBraceOrigRestLengths,
+                    capsuleCount, capsuleData,
+                    innerLayerVertCount, innerLayerPos, innerLayerNorm,
+                    dt, subSteps, ccdFilterEnabled, andersonAccelEnabled, adaptiveItersEnabled,
+                    minIters, maxIters, motionLinearSpeed, motionAngularSpeed, frameBudgetMs,
+                    stretchStiffness, bendStiffness, damping, gravityY,
+                    windX, windY, windZ, collisionThickness, groundY,
+                    selfCollisionEnabled, tearThreshold, garmentLayer, layerSeparation,
+                    seamProgress, softBodyStiffness, plasticity, stats4
+                )
+            }.getOrDefault(-1)
+            if (torn >= 0) {
+                return ClothV2StepStats(
+                    newlyTornEdges = torn,
+                    usedIterations = stats4[0],
+                    andersonAccepted = stats4[1],
+                    ccdTruncations = stats4[2],
+                    stepTimeMs = stats4[3] / 1000.0
+                )
+            }
+        }
+        return ClothV2KotlinFallback.stepClothV2Kotlin(
+            vertexCount, positions, prevPositions, restTargets, maxDistances, invMass,
+            edgeCount, edgeIndices, edgeRestLengths, edgeOrigRestLengths, edgeActive,
+            bendCount, bendIndices, bendRestLengths,
+            seamCount, seamIndices, seamInitRestLengths,
+            softBraceCount, softBraceIndices, softBraceRestLengths, softBraceOrigRestLengths,
+            capsuleCount, capsuleData,
+            innerLayerVertCount, innerLayerPos, innerLayerNorm,
+            dt, subSteps, ccdFilterEnabled, andersonAccelEnabled, adaptiveItersEnabled,
+            minIters, maxIters, motionLinearSpeed, motionAngularSpeed, frameBudgetMs,
+            stretchStiffness, bendStiffness, damping, gravityY,
+            windX, windY, windZ, collisionThickness, groundY,
+            selfCollisionEnabled, tearThreshold, garmentLayer, layerSeparation,
+            seamProgress, softBodyStiffness, plasticity
+        )
+    }
+
+    fun countCapsulePenetrations(
+        vertexCount: Int,
+        positions: FloatArray,
+        capsuleCount: Int,
+        capsuleData: FloatArray,
+        collisionThickness: Float,
+        tolerance: Float = 1e-4f
+    ): Int = ClothV2KotlinFallback.countCapsulePenetrations(
+        vertexCount, positions, capsuleCount, capsuleData, collisionThickness, tolerance
+    )
+
+    fun countInterLayerPenetrations(
+        outerVertCount: Int,
+        outerPositions: FloatArray,
+        innerVertCount: Int,
+        innerPositions: FloatArray,
+        innerNormals: FloatArray,
+        layerSeparation: Float,
+        tolerance: Float = 1e-4f
+    ): Int = ClothV2KotlinFallback.countInterLayerPenetrations(
+        outerVertCount, outerPositions, innerVertCount, innerPositions, innerNormals, layerSeparation, tolerance
+    )
 
     /**
      * Steps a dynamic helper bone chain with Swing/Twist cone limits, root-to-tip mass taper,

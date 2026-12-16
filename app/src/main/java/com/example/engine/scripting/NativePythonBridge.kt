@@ -3002,6 +3002,55 @@ object NativePythonBridge {
                     .put("far_cull", numArg(2, "far_cull", 400.0))
                     .put("enabled", boolArg(3, "enabled", true))
             }
+            "set_cloth_v2_solver" -> {
+                cmd.put("object_name", strArg(0, "object_name", ""))
+                    .put("ccd_filter", boolArg(1, "ccd_filter", true))
+                    .put("anderson_accel", boolArg(2, "anderson_accel", true))
+                    .put("adaptive_iters", boolArg(3, "adaptive_iters", true))
+                    .put("min_iters", intArg(4, "min_iters", 5L))
+                    .put("max_iters", intArg(5, "max_iters", 20L))
+                    .put("layer", intArg(6, "layer", 0L))
+            }
+            "add_cloth_seam_or_softbody" -> {
+                cmd.put("object_name", strArg(0, "object_name", ""))
+                    .put("mode", strArg(1, "mode", "softbody"))
+                    .put("stiffness", numArg(2, "stiffness", 0.8))
+                    .put("plasticity", numArg(3, "plasticity", 0.0))
+                val seamRaw = kw["seam_pairs"] ?: pos.getOrNull(4)
+                val seamJson = org.json.JSONArray()
+                if (seamRaw is List<*>) {
+                    for (item in seamRaw) {
+                        if (item is List<*> && item.size >= 2) {
+                            seamJson.put(toLong(item[0], lineNo).toInt())
+                            seamJson.put(toLong(item[1], lineNo).toInt())
+                        } else if (item != null) {
+                            seamJson.put(toLong(item, lineNo).toInt())
+                        }
+                    }
+                }
+                cmd.put("seam_pairs", seamJson)
+            }
+            "export_uv_paint_kit" -> {
+                cmd.put("object_name", strArg(0, "object_name", ""))
+                    .put("resolution", intArg(1, "resolution", 1024L))
+                    .put("gutter_px", intArg(2, "gutter_px", 4L))
+            }
+            "generate_pbr_from_albedo" -> {
+                cmd.put("object_name", strArg(0, "object_name", ""))
+                    .put("bump_strength", numArg(1, "bump_strength", 1.2))
+                    .put("roughness_bias", numArg(2, "roughness_bias", 0.5))
+            }
+            "set_material_flipbook_and_cutout" -> {
+                cmd.put("object_name", strArg(0, "object_name", ""))
+                    .put("rows", intArg(1, "rows", 1L))
+                    .put("cols", intArg(2, "cols", 1L))
+                    .put("fps", numArg(3, "fps", 12.0))
+                    .put("loop_mode", strArg(4, "loop_mode", "LOOP"))
+                    .put("alpha_cutout", boolArg(5, "alpha_cutout", false))
+                    .put("alpha_cutoff", numArg(6, "alpha_cutoff", 0.5))
+                    .put("double_sided", boolArg(7, "double_sided", false))
+                    .put("emissive_intensity", numArg(8, "emissive_intensity", 0.0))
+            }
             else -> {
                 val closest = findClosestDpyOp(op)
                 val hint = if (closest != null) " Did you mean dpy.$closest()?" else ""

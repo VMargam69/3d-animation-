@@ -293,7 +293,9 @@ fun Phase4BReferencePinCard(
     onSetReferenceMode: (ReferencePinMode) -> Unit,
     onSetReferenceOpacity: (Float) -> Unit,
     onToggleReferenceVisible: () -> Unit,
-    onClearReferenceImage: () -> Unit
+    onClearReferenceImage: () -> Unit,
+    turnaroundPlanes: List<com.example.engine.model.TurnaroundPlaneConfig> = emptyList(),
+    stagePbrKitActions: StagePbrKitActions? = null
 ) {
     StudioControlCard(
         title = "Viewport Reference Image Pin",
@@ -388,6 +390,13 @@ fun Phase4BReferencePinCard(
                     Text("Clear", style = MaterialTheme.typography.labelSmall, color = DangerRed)
                 }
             }
+        }
+        if (stagePbrKitActions != null) {
+            Spacer(Modifier.height(8.dp))
+            TurnaroundReferencePlanesSection(
+                planes = turnaroundPlanes,
+                actions = stagePbrKitActions
+            )
         }
     }
 }

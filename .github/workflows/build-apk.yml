@@ -1,4 +1,4 @@
-name: Build Debug APK
+name: Build & Verify APKs (previewRelease + Debug)
 
 on:
   push:
@@ -10,8 +10,8 @@ permissions:
   contents: write
 
 jobs:
-  build-debug-apk:
-    name: Build & Publish Debug APK
+  build-apks:
+    name: Test, Build & Publish previewRelease + Debug APKs
     runs-on: ubuntu-latest
 
     steps:
@@ -97,84 +97,139 @@ jobs:
 
           echo "Temporary debug keystore is ready."
 
-      - name: Build debug APK
-        id: build_apk
+      - name: Run unit & Robolectric tests
+        id: run_tests
         shell: bash
-        run: gradle :app:assembleDebug --stacktrace --no-daemon
+        run: gradle :app:testDebugUnitTest --stacktrace --no-daemon --no-configuration-cache
 
-      - name: Verify debug APK
-        id: verify_apk
+      - name: Build R8 previewRelease APK
+        id: build_preview_release
+        shell: bash
+        run: gradle :app:assemblePreviewRelease --stacktrace --no-daemon --no-configuration-cache
+
+      - name: Build debug APK
+        id: build_debug_apk
+        shell: bash
+        run: gradle :app:assembleDebug --stacktrace --no-daemon --no-configuration-cache
+
+      - name: Verify previewRelease & debug APKs (compress_type == 0 & 16 KB ELF 0x4000)
+        id: verify_apks
         shell: bash
         run: |
           set -euo pipefail
-          EXPECTED_APK="app/build/outputs/apk/debug/app-debug.apk"
+          PREVIEW_APK="app/build/outputs/apk/previewRelease/app-previewRelease.apk"
+          DEBUG_APK="app/build/outputs/apk/debug/app-debug.apk"
 
-          if [ ! -e "$EXPECTED_APK" ]; then
-            echo "::error::Expected debug APK not found at ${EXPECTED_APK}."
-            if [ -d "app/build/outputs/apk" ]; then
-              echo "Discovered APK files under app/build/outputs/apk:"
-              find app/build/outputs/apk -type f -name "*.apk" || true
-            else
-              echo "Directory app/build/outputs/apk does not exist."
+          for APK in "$PREVIEW_APK" "$DEBUG_APK"; do
+            if [ ! -f "$APK" ] || [ ! -s "$APK" ]; then
+              echo "::error::Expected APK missing or empty: ${APK}"
+              exit 1
             fi
-            exit 1
-          fi
+          done
 
-          if [ ! -f "$EXPECTED_APK" ]; then
-            echo "::error::${EXPECTED_APK} is not a regular file."
-            exit 1
-          fi
+          python3 - <<'PY'
+          import struct, sys, zipfile
 
-          if [ ! -s "$EXPECTED_APK" ]; then
-            echo "::error::${EXPECTED_APK} is empty."
-            exit 1
-          fi
+          def verify_apk_native_libs(apk_path):
+              required_abis = {"arm64-v8a", "armeabi-v7a", "x86_64"}
+              seen_abis = set()
+              with zipfile.ZipFile(apk_path, "r") as zf:
+                  for info in zf.infolist():
+                      if info.filename.startswith("lib/") and info.filename.endswith(".so"):
+                          parts = info.filename.split("/")
+                          if len(parts) < 3:
+                              continue
+                          abi = parts[1]
+                          seen_abis.add(abi)
+                          if info.compress_type != 0:
+                              print(f"ERROR: {apk_path}:{info.filename} compress_type={info.compress_type} (expected 0 / STORED)")
+                              sys.exit(1)
+                          data = zf.read(info.filename)
+                          if data[:4] != b"\x7fELF":
+                              print(f"ERROR: {apk_path}:{info.filename} invalid ELF magic")
+                              sys.exit(1)
+                          ei_class = data[4]
+                          if ei_class == 2:
+                              e_phoff = struct.unpack_from("<Q", data, 32)[0]
+                              e_phentsize, e_phnum = struct.unpack_from("<HH", data, 54)
+                              load_aligns = []
+                              for i in range(e_phnum):
+                                  off = e_phoff + i * e_phentsize
+                                  p_type = struct.unpack_from("<I", data, off)[0]
+                                  if p_type == 1:
+                                      p_align = struct.unpack_from("<Q", data, off + 48)[0]
+                                      load_aligns.append(p_align)
+                          elif ei_class == 1:
+                              e_phoff = struct.unpack_from("<I", data, 28)[0]
+                              e_phentsize, e_phnum = struct.unpack_from("<HH", data, 42)
+                              load_aligns = []
+                              for i in range(e_phnum):
+                                  off = e_phoff + i * e_phentsize
+                                  p_type = struct.unpack_from("<I", data, off)[0]
+                                  if p_type == 1:
+                                      p_align = struct.unpack_from("<I", data, off + 28)[0]
+                                      load_aligns.append(p_align)
+                          else:
+                              print(f"ERROR: Unsupported ELF class {ei_class} in {info.filename}")
+                              sys.exit(1)
+                          if not load_aligns or any(a < 0x4000 or (a % 0x4000) != 0 for a in load_aligns):
+                              print(f"ERROR: {apk_path}:{info.filename} PT_LOAD aligns {[hex(a) for a in load_aligns]} not 16 KB (0x4000) aligned")
+                              sys.exit(1)
+                          print(f"PASS: {apk_path} -> {info.filename} ({len(data)/1048576:.2f} MB, compress_type=0, p_align={[hex(a) for a in load_aligns]})")
+              missing = required_abis - seen_abis
+              if missing:
+                  print(f"ERROR: {apk_path} missing ABIs: {sorted(missing)}")
+                  sys.exit(1)
 
-          if [[ "$EXPECTED_APK" != *.apk ]]; then
-            echo "::error::${EXPECTED_APK} does not have the .apk extension."
-            exit 1
-          fi
+          verify_apk_native_libs("app/build/outputs/apk/previewRelease/app-previewRelease.apk")
+          verify_apk_native_libs("app/build/outputs/apk/debug/app-debug.apk")
+          PY
 
-          if [ "$EXPECTED_APK" != "app/build/outputs/apk/debug/app-debug.apk" ]; then
-            echo "::error::APK path mismatch: ${EXPECTED_APK}."
-            exit 1
-          fi
+          PREVIEW_SIZE="$(wc -c < "$PREVIEW_APK")"
+          DEBUG_SIZE="$(wc -c < "$DEBUG_APK")"
+          echo "Verified previewRelease APK: ${PREVIEW_APK} (${PREVIEW_SIZE} bytes)"
+          echo "Verified debug APK: ${DEBUG_APK} (${DEBUG_SIZE} bytes)"
 
-          APK_SIZE="$(wc -c < "$EXPECTED_APK")"
-          echo "Verified debug APK: ${EXPECTED_APK} (${APK_SIZE} bytes)"
+      - name: Upload previewRelease APK artifact
+        id: upload_preview_artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: app-previewRelease-apk
+          path: app/build/outputs/apk/previewRelease/app-previewRelease.apk
+          if-no-files-found: error
 
       - name: Upload debug APK artifact
-        id: upload_artifact
+        id: upload_debug_artifact
         uses: actions/upload-artifact@v4
         with:
           name: app-debug-apk
           path: app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
 
-      - name: Prepare APK release asset
+      - name: Prepare previewRelease APK release asset
         id: prepare_release_asset
         shell: bash
         run: |
           set -euo pipefail
-          SOURCE_APK="app/build/outputs/apk/debug/app-debug.apk"
+          SOURCE_APK="app/build/outputs/apk/previewRelease/app-previewRelease.apk"
           if [ ! -f "$SOURCE_APK" ] || [ ! -s "$SOURCE_APK" ]; then
             echo "::error::Source APK ${SOURCE_APK} is missing or empty."
             exit 1
           fi
 
           RELEASE_TMP_DIR="$(mktemp -d "${RUNNER_TEMP:-/tmp}/apk-release-XXXXXX")"
-          ASSET_PATH="${RELEASE_TMP_DIR}/app-debug.apk"
+          ASSET_PATH="${RELEASE_TMP_DIR}/app-previewRelease.apk"
           cp "$SOURCE_APK" "$ASSET_PATH"
 
           if [ ! -f "$ASSET_PATH" ] || [ ! -s "$ASSET_PATH" ]; then
-            echo "::error::Failed to copy debug APK to temporary release directory."
+            echo "::error::Failed to copy previewRelease APK to temporary release directory."
             exit 1
           fi
 
           echo "asset_path=${ASSET_PATH}" >> "$GITHUB_OUTPUT"
           echo "Prepared release asset: $(basename "$ASSET_PATH")"
 
-      - name: Publish APK to GitHub Releases
+      - name: Publish previewRelease APK to GitHub Releases
         id: publish_release
         continue-on-error: true
         env:
@@ -189,40 +244,35 @@ jobs:
           gh --version
 
           ASSET_PATH="${{ steps.prepare_release_asset.outputs.asset_path }}"
-          if [ -z "$ASSET_PATH" ] || [ ! -f "$ASSET_PATH" ]; then
-            echo "::error::Prepared release APK does not exist."
-            exit 1
-          fi
-
-          if [ ! -s "$ASSET_PATH" ]; then
-            echo "::error::Prepared release APK is empty."
+          if [ -z "$ASSET_PATH" ] || [ ! -f "$ASSET_PATH" ] || [ ! -s "$ASSET_PATH" ]; then
+            echo "::error::Prepared previewRelease APK does not exist or is empty."
             exit 1
           fi
 
           ASSET_NAME="$(basename "$ASSET_PATH")"
-          if [[ "$ASSET_NAME" != *.apk ]] || [ "$ASSET_NAME" != "app-debug.apk" ]; then
-            echo "::error::Release asset filename must be exactly app-debug.apk (found: ${ASSET_NAME})."
+          if [ "$ASSET_NAME" != "app-previewRelease.apk" ]; then
+            echo "::error::Release asset filename must be exactly app-previewRelease.apk (found: ${ASSET_NAME})."
             exit 1
           fi
 
-          RELEASE_TAG="debug-apk-build-${GITHUB_RUN_NUMBER}-${GITHUB_RUN_ATTEMPT}"
-          RELEASE_TITLE="Debug APK Build #${GITHUB_RUN_NUMBER}"
+          RELEASE_TAG="preview-release-apk-build-${GITHUB_RUN_NUMBER}-${GITHUB_RUN_ATTEMPT}"
+          RELEASE_TITLE="DraftRig 3D Preview Release APK #${GITHUB_RUN_NUMBER}"
 
           echo "release_tag=${RELEASE_TAG}" >> "$GITHUB_OUTPUT"
           echo "release_title=${RELEASE_TITLE}" >> "$GITHUB_OUTPUT"
 
           RELEASE_NOTES=$(cat <<EOF
-          Automatically generated debug APK built by GitHub Actions.
+          R8-optimized Preview Release APK built and verified by GitHub Actions.
 
           - GitHub Actions Run Number: ${GITHUB_RUN_NUMBER}
           - GitHub Actions Run Attempt: ${GITHUB_RUN_ATTEMPT}
           - Source Commit SHA: ${GITHUB_SHA}
-          - APK Asset: app-debug.apk
+          - Primary APK Asset: app-previewRelease.apk (R8 minified, 16 KB ELF 0x4000 aligned, uncompressed .so)
+          - Backup Debug Artifact: app-debug-apk
 
           Notice:
-          - This APK is intended for testing only.
-          - This APK is not a Play Store production release.
-          - This APK is signed only with a temporary debug keystore.
+          - Signed with temporary debug keystore for real-device preview testing.
+          - Not a Play Store production release.
           EOF
           )
 
@@ -240,15 +290,15 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          BUILD_OUTCOME="${{ steps.build_apk.outcome }}"
-          VERIFY_OUTCOME="${{ steps.verify_apk.outcome }}"
-          ARTIFACT_OUTCOME="${{ steps.upload_artifact.outcome }}"
+          BUILD_OUTCOME="${{ steps.build_preview_release.outcome }}"
+          VERIFY_OUTCOME="${{ steps.verify_apks.outcome }}"
+          ARTIFACT_OUTCOME="${{ steps.upload_preview_artifact.outcome }}"
           RELEASE_OUTCOME="${{ steps.publish_release.outcome }}"
 
           if [ "$RELEASE_OUTCOME" = "success" ]; then
             RELEASE_TAG="${{ steps.publish_release.outputs.release_tag }}"
             RELEASE_TITLE="${{ steps.publish_release.outputs.release_title }}"
-            DIRECT_APK_URL="https://github.com/${GITHUB_REPOSITORY}/releases/latest/download/app-debug.apk"
+            DIRECT_APK_URL="https://github.com/${GITHUB_REPOSITORY}/releases/latest/download/app-previewRelease.apk"
 
             gh release view "$RELEASE_TAG" >/dev/null
             RELEASE_URL="$(gh release view "$RELEASE_TAG" --json url --jq .url)"
@@ -256,34 +306,29 @@ jobs:
             echo "Release Tag: ${RELEASE_TAG}"
             echo "Release Title: ${RELEASE_TITLE}"
             echo "Release Page URL: ${RELEASE_URL}"
-            echo "APK Filename: app-debug.apk"
+            echo "APK Filename: app-previewRelease.apk"
             echo "DIRECT APK DOWNLOAD: ${DIRECT_APK_URL}"
-            echo "Backup Actions Artifact: app-debug-apk (available)"
+            echo "Backup Actions Artifacts: app-previewRelease-apk, app-debug-apk"
 
             {
-              echo "## DIRECT APK DOWNLOAD"
+              echo "## DIRECT APK DOWNLOAD (R8 Preview Release)"
               echo ""
               echo "${DIRECT_APK_URL}"
               echo ""
               echo "- **Release Tag:** \`${RELEASE_TAG}\`"
               echo "- **Release Title:** ${RELEASE_TITLE}"
               echo "- **Release Page:** ${RELEASE_URL}"
-              echo "- **APK Filename:** \`app-debug.apk\`"
-              echo "- **Backup Actions Artifact:** \`app-debug-apk\` remains available as a backup."
+              echo "- **APK Filename:** \`app-previewRelease.apk\`"
+              echo "- **Backup Actions Artifacts:** \`app-previewRelease-apk\` and \`app-debug-apk\`"
             } >> "$GITHUB_STEP_SUMMARY"
           elif [ "$RELEASE_OUTCOME" = "failure" ]; then
-            echo "::warning::Publishing the APK to GitHub Releases failed. The new APK is NOT confirmed available at the latest-release direct download URL."
+            echo "::warning::Publishing previewRelease APK to GitHub Releases failed. Backup Actions artifacts remain available."
             if [ "$BUILD_OUTCOME" = "success" ] && [ "$VERIFY_OUTCOME" = "success" ] && [ "$ARTIFACT_OUTCOME" = "success" ]; then
-              echo "The debug APK build succeeded and the GitHub Actions backup artifact 'app-debug-apk' remains available."
               {
                 echo "## GitHub Release Publishing Warning"
                 echo ""
-                echo "The debug APK build succeeded, and the normal GitHub Actions artifact \`app-debug-apk\` remains available for download."
-                echo ""
-                echo "However, publishing to GitHub Releases failed, so the new APK is not confirmed available through the direct latest-release link."
+                echo "Both APKs built and verified successfully. Backup artifacts \`app-previewRelease-apk\` and \`app-debug-apk\` are available in Actions."
               } >> "$GITHUB_STEP_SUMMARY"
-            else
-              echo "The APK build or artifact upload did not complete before release publishing failed."
             fi
           else
             echo "Release publishing was skipped because an earlier build or verification step did not succeed."

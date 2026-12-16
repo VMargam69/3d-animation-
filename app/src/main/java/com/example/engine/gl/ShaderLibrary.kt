@@ -1019,6 +1019,14 @@ uniform sampler2D uNormalMap;
 uniform int uHasReflectionMap;
 uniform sampler2D uReflectionMap;
 
+// Stage 3: Flipbook Animated Textures, Emissive Glow Mask & Hard Alpha-Cutout Foliage/Clouds
+uniform vec4 uFlipbookUvRect;       // (uOffset, vOffset, uScale, vScale)
+uniform int uHasEmissiveMask;
+uniform sampler2D uEmissiveMaskTex;
+uniform float uEmissiveIntensity;
+uniform int uAlphaCutoutEnabled;
+uniform float uAlphaCutoff;
+
 uniform int uHasShadowMap;
 uniform sampler2D uShadowMap;
 uniform vec3 uShadowLightDir; // Direction from surface toward primary shadow-casting light
@@ -1448,18 +1456,25 @@ void main() {
         return;
     }
 
-    vec2 tiledUv = vTexCoord * uUvScale;
+    vec2 rawTiledUv = vTexCoord * uUvScale;
+    bool isFlipbookActive = (uFlipbookUvRect.z < 0.999 || uFlipbookUvRect.w < 0.999);
+    vec2 tiledUv = isFlipbookActive
+        ? (uFlipbookUvRect.xy + fract(rawTiledUv) * uFlipbookUvRect.zw)
+        : rawTiledUv;
 
     // Decode sRGB inputs into linear space before lighting
     vec3 baseLinear = srgbToLinear((uUseVertexColors == 1) ? vVertexColor : uBaseColor);
     vec3 emissionLinear = srgbToLinear(uEmissionColor) * uEmissionStrength;
 
-    // Sample albedo / media plane texture & evaluate BLACK / GREEN chroma-key transparency
+    // Sample albedo / media plane texture & evaluate BLACK / GREEN chroma-key or Alpha-Cutout transparency
     float lodBias = (uHighQualityExport == 1) ? uTextureLodBias : 0.0;
     bool isBakedTriplanar = (uShadingMode != 0 && uProcPbrParams.x > 0.5 && uHasTexture == 1);
     vec3 albedo = baseLinear;
     if (uHasTexture == 1 && !isBakedTriplanar) {
         vec4 texSample = texture(uTexture, tiledUv, lodBias);
+        if (uAlphaCutoutEnabled == 1 && texSample.a < uAlphaCutoff) {
+            discard;
+        }
         alpha *= texSample.a;
         if (uChromaKeyMode == 1) {
             // BLACK-KEY (for fire, smoke, sparks, magic VFX planes)
@@ -1476,6 +1491,14 @@ void main() {
             discard;
         }
         albedo = srgbToLinear(texSample.rgb) * albedo;
+    }
+
+    // Masked Emissive Glow-Skins (lava veins, glowing eyes, neon trim, plasma cracks)
+    if (uEmissiveIntensity > 0.001) {
+        vec3 glowMaskLinear = (uHasEmissiveMask == 1)
+            ? srgbToLinear(texture(uEmissiveMaskTex, tiledUv, lodBias).rgb)
+            : albedo;
+        emissionLinear += glowMaskLinear * uEmissiveIntensity;
     }
 
     float exposure = clamp(uExposure, 0.35, 2.8);

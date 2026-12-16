@@ -959,6 +959,37 @@ data class Transform3D(
     fun toMatrix(): FloatArray = Math3D.createTrsMatrix(position, rotation, scale)
 }
 
+enum class FlipbookLoopMode(val label: String) {
+    LOOP("Loop"),
+    PING_PONG("Ping-Pong"),
+    ONCE("Once");
+
+    companion object {
+        fun fromString(raw: String): FlipbookLoopMode = when (
+            raw.trim().uppercase().replace('-', '_').replace(' ', '_')
+        ) {
+            "PING_PONG", "PINGPONG", "BOUNCE" -> PING_PONG
+            "ONCE", "CLAMP", "PLAY_ONCE" -> ONCE
+            else -> LOOP
+        }
+    }
+}
+
+enum class TurnaroundPlaneSlot(val label: String) {
+    FRONT("Front"),
+    SIDE("Side"),
+    BACK("Back"),
+    TOP("Top")
+}
+
+data class TurnaroundPlaneConfig(
+    val slot: TurnaroundPlaneSlot,
+    val imagePath: String? = null,
+    val opacity: Float = 0.55f,
+    val scale: Float = 2.4f,
+    val visible: Boolean = true
+)
+
 data class MaterialData(
     val name: String = "Studio Material",
     val baseColor: Long = 0xFF6366F1,
@@ -972,6 +1003,16 @@ data class MaterialData(
     val roughnessMapPath: String? = null,
     val normalMapPath: String? = null,
     val reflectionMapPath: String? = null,
+    val heightMapPath: String? = null,
+    val emissiveMaskPath: String? = null,
+    val emissiveIntensity: Float = 0.0f,
+    val flipbookRows: Int = 1,
+    val flipbookCols: Int = 1,
+    val flipbookFps: Float = 12.0f,
+    val flipbookLoopMode: FlipbookLoopMode = FlipbookLoopMode.LOOP,
+    val alphaCutoutEnabled: Boolean = false,
+    val alphaCutoff: Float = 0.5f,
+    val doubleSided: Boolean = false,
     val normalStrength: Float = 1.0f,
     val uvScale: Float = 1.0f,
     val subsurface: Float = 0.0f,
@@ -1008,6 +1049,9 @@ data class MaterialData(
         get() = !vaultMaterialId.isNullOrBlank() ||
             proceduralPatternId > 0 ||
             proceduralPbrType != ProceduralPbrType.NONE
+
+    val hasFlipbookAnimation: Boolean
+        get() = (flipbookRows.coerceIn(1, 16) * flipbookCols.coerceIn(1, 16)) > 1
 }
 
 data class SpringBoneConfig(
@@ -1646,7 +1690,8 @@ data class SceneDocument(
     val renderDisabledLayers: Set<String> = emptySet(),
     val proportionalEdit: ProportionalEditConfig = ProportionalEditConfig(),
     val sceneLodDistance: Float = 80f,
-    val sceneFarCullDistance: Float = 400f
+    val sceneFarCullDistance: Float = 400f,
+    val turnaroundPlanes: List<TurnaroundPlaneConfig> = emptyList()
 )
 
 data class ImportInspectionReport(

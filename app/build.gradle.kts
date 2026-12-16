@@ -70,6 +70,19 @@ android {
       // AI Studio.
       signingConfig = signingConfigs.getByName("debugConfig")
     }
+    create("previewRelease") {
+      initWith(getByName("release"))
+      isDebuggable = false
+      isMinifyEnabled = true
+      isShrinkResources = true
+      isCrunchPngs = false
+      proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
+      signingConfig = signingConfigs.getByName("debugConfig")
+      matchingFallbacks += listOf("release")
+      ndk {
+        abiFilters += listOf("x86_64")
+      }
+    }
   }
   compileOptions {
     sourceCompatibility = JavaVersion.VERSION_11
@@ -96,6 +109,11 @@ android {
           testTask.systemProperty("robolectric.dependency.dir", cachedJarDir.absolutePath)
         }
       }
+    }
+  }
+  packaging {
+    jniLibs {
+      useLegacyPackaging = false
     }
   }
   dependenciesInfo {

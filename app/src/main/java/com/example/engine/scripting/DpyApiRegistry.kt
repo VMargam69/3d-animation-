@@ -646,7 +646,16 @@ object DpyApiRegistry {
 
         // C++ Turbo V2 & 500 MB 3D City Streaming Upgrade (2 new; 215 -> 217)
         DpyCommandSpec("import_large_scene", "dpy.import_large_scene(file_path='', preset='SMART_CITY_60FPS', lod_distance=80.0, far_cull=400.0, dedup_textures=True)", CAT_STUDIO_PRO, "Streams a large 50..500 MB 3D city/environment (.glb/.obj) with POSIX mmap(), FNV-1a64 texture deduplication, 80m Distance-LOD proxy generation, and 400m far-culling"),
-        DpyCommandSpec("set_scene_lod", "dpy.set_scene_lod(layer_name='', lod_distance=80.0, far_cull=400.0, enabled=True)", CAT_STUDIO_PRO, "Configures Distance-LOD proxy switching (default 80m) and far-culling (default 400m) across the scene or a named layer for smooth 60 FPS large-city playback")
+        DpyCommandSpec("set_scene_lod", "dpy.set_scene_lod(layer_name='', lod_distance=80.0, far_cull=400.0, enabled=True)", CAT_STUDIO_PRO, "Configures Distance-LOD proxy switching (default 80m) and far-cull (default 400m) across the scene or a named layer for smooth 60 FPS large-city playback"),
+
+        // Zero-Clip Cloth & Soft-Body Engine V2 (2 new; 217 -> 219)
+        DpyCommandSpec("set_cloth_v2_solver", "dpy.set_cloth_v2_solver(object_name='', ccd_filter=True, anderson_accel=True, adaptive_iters=True, min_iters=5, max_iters=20, layer=0)", CAT_STUDIO_PRO, "Configures Cloth V2 per-iteration swept CCD filter, safeguarded Anderson-VBD acceleration, motion-aware adaptive iterations (5..20), and garment layer (0=Inner, 1=Outer, 2=Top)"),
+        DpyCommandSpec("add_cloth_seam_or_softbody", "dpy.add_cloth_seam_or_softbody(object_name='', mode='softbody', stiffness=0.8, plasticity=0.0, seam_pairs=None)", CAT_STUDIO_PRO, "Enables progressive garment seam stitching (mode='seam', seam_pairs=[[u,v],...]) or volume-preserving soft-body & plasticity yield deformation (mode='softbody'|'plastic')"),
+
+        // UV Paint Kit, C++17+NEON Auto-PBR, Flipbook & Alpha-Cutout (3 new; 219 -> 222)
+        DpyCommandSpec("export_uv_paint_kit", "dpy.export_uv_paint_kit(object_name='', resolution=1024, gutter_px=4)", CAT_STUDIO_PRO, "Rasterizes UV Target Color Map (with gutter dilation) and anti-aliased White-on-Black UV Edge Guide Map for external 2D painting apps"),
+        DpyCommandSpec("generate_pbr_from_albedo", "dpy.generate_pbr_from_albedo(object_name='', bump_strength=1.2, roughness_bias=0.5)", CAT_STUDIO_PRO, "Runs C++17+NEON 1-Tap Color-to-PBR synthesis to derive Height, Scharr Normal, and Cavity Roughness maps from the object's albedo"),
+        DpyCommandSpec("set_material_flipbook_and_cutout", "dpy.set_material_flipbook_and_cutout(object_name='', rows=1, cols=1, fps=12.0, loop_mode='LOOP', alpha_cutout=False, alpha_cutoff=0.5, double_sided=False, emissive_intensity=0.0)", CAT_STUDIO_PRO, "Configures GPU Flipbook sprite-sheet UV animation, Emissive glow intensity, hard Alpha-Cutout foliage/cloud discard, and double-sided rendering")
     )
 
     val allOps: Set<String> by lazy { allCommands.map { it.op }.toSet() }

@@ -456,7 +456,11 @@ object DraftRigScriptEngine {
         // High-Capacity Studio Limits Upgrade (2 new; 213 -> 215)
         "set_timeline_duration", "optimize_mesh_lod",
         // C++ Turbo V2 & 500 MB 3D City Streaming Upgrade (2 new; 215 -> 217)
-        "import_large_scene", "set_scene_lod"
+        "import_large_scene", "set_scene_lod",
+        // Zero-Clip Cloth & Soft-Body Engine V2 (2 new; 217 -> 219)
+        "set_cloth_v2_solver", "add_cloth_seam_or_softbody",
+        // UV Paint Kit, C++17+NEON Auto-PBR, Flipbook & Alpha-Cutout (3 new; 219 -> 222)
+        "export_uv_paint_kit", "generate_pbr_from_albedo", "set_material_flipbook_and_cutout"
     )
 
     fun runScript(
@@ -5348,6 +5352,241 @@ object DraftRigScriptEngine {
                     updated++
                 }
                 commandLogs.add("SET_SCENE_LOD[layer=${layerName.ifEmpty { "ALL" }}]: enabled=$enabled lod=${lodDist.toInt()}m farCull=${farCull.toInt()}m nodes=$updated")
+            }
+
+            "set_cloth_v2_solver" -> {
+                val objName = j.optString("object_name", "").trim()
+                val ccdFilter = j.optBoolean("ccd_filter", true)
+                val andersonAccel = j.optBoolean("anderson_accel", true)
+                val adaptiveIters = j.optBoolean("adaptive_iters", true)
+                val minIters = j.optInt("min_iters", 5).coerceIn(2, 20)
+                val maxIters = j.optInt("max_iters", 20).coerceIn(minIters, 24)
+                val layer = j.optInt("layer", 0).coerceIn(0, 2)
+
+                val idx = if (objName.isNotEmpty()) {
+                    nodes.indexOfFirst { it.name.equals(objName, ignoreCase = true) }
+                } else {
+                    nodes.indexOfFirst { it.cloth != null }.takeIf { it >= 0 }
+                        ?: nodes.indexOfFirst { it.mesh != null }
+                }
+                if (idx >= 0) {
+                    val target = nodes[idx]
+                    val existing = target.cloth ?: com.example.engine.physics.ClothSimConfig()
+                    val nextMode = if (layer >= 1 && existing.v2ModePreset == com.example.engine.physics.ClothV2ModePreset.CLOTH) {
+                        com.example.engine.physics.ClothV2ModePreset.TWO_LAYER_COAT
+                    } else {
+                        existing.v2ModePreset
+                    }
+                    nodes[idx] = target.copy(
+                        cloth = existing.copy(
+                            ccdFilterEnabled = ccdFilter,
+                            andersonAccelEnabled = andersonAccel,
+                            adaptiveItersEnabled = adaptiveIters,
+                            minVbdIterations = minIters,
+                            maxVbdIterations = maxIters,
+                            layerIndex = layer,
+                            v2ModePreset = nextMode
+                        )
+                    )
+                    com.example.engine.physics.CharacterClothVbdEngine.clearGarmentState(target.id)
+                    commandLogs.add(
+                        "SET_CLOTH_V2_SOLVER[${target.name}]: ccd=$ccdFilter anderson=$andersonAccel " +
+                            "adaptive=$adaptiveIters ($minIters..$maxIters) layer=$layer"
+                    )
+                } else {
+                    commandLogs.add("SET_CLOTH_V2_SOLVER[SKIP]: target '${objName.ifEmpty { "active" }}' not found")
+                }
+            }
+
+            "add_cloth_seam_or_softbody" -> {
+                val objName = j.optString("object_name", "").trim()
+                val modeRaw = j.optString("mode", "softbody").trim().lowercase()
+                val stiffness = j.optDouble("stiffness", 0.8).toFloat().coerceIn(0f, 1f)
+                val plasticity = j.optDouble("plasticity", 0.0).toFloat().coerceIn(0f, 1f)
+                val parsedSeams = ArrayList<Int>()
+                val seamArr = j.optJSONArray("seam_pairs")
+                if (seamArr != null) {
+                    for (si in 0 until seamArr.length()) {
+                        val item = seamArr.opt(si)
+                        if (item is org.json.JSONArray && item.length() >= 2) {
+                            parsedSeams.add(item.optInt(0, 0))
+                            parsedSeams.add(item.optInt(1, 0))
+                        } else {
+                            parsedSeams.add(seamArr.optInt(si, 0))
+                        }
+                    }
+                }
+
+                val idx = if (objName.isNotEmpty()) {
+                    nodes.indexOfFirst { it.name.equals(objName, ignoreCase = true) }
+                } else {
+                    nodes.indexOfFirst { it.cloth != null }.takeIf { it >= 0 }
+                        ?: nodes.indexOfFirst { it.mesh != null }
+                }
+                if (idx >= 0) {
+                    val target = nodes[idx]
+                    val existing = target.cloth ?: com.example.engine.physics.ClothSimConfig()
+                    val v2Preset = when {
+                        modeRaw.contains("seam") || modeRaw.contains("stitch") || parsedSeams.size >= 2 ->
+                            com.example.engine.physics.ClothV2ModePreset.SEAM_STITCH
+                        modeRaw.contains("plastic") || plasticity > 0.01f ->
+                            com.example.engine.physics.ClothV2ModePreset.PLASTIC_BEND
+                        else -> com.example.engine.physics.ClothV2ModePreset.SOFT_BODY
+                    }
+                    val nextSoftStiff = if (v2Preset == com.example.engine.physics.ClothV2ModePreset.SEAM_STITCH) {
+                        existing.softBodyStiffness
+                    } else {
+                        stiffness
+                    }
+                    val nextPlasticity = if (v2Preset == com.example.engine.physics.ClothV2ModePreset.PLASTIC_BEND && plasticity <= 0.001f) {
+                        0.45f
+                    } else {
+                        plasticity
+                    }
+                    nodes[idx] = target.copy(
+                        cloth = existing.copy(
+                            v2ModePreset = v2Preset,
+                            softBodyStiffness = nextSoftStiff,
+                            plasticity = nextPlasticity,
+                            seamPairs = if (parsedSeams.size >= 2) parsedSeams else existing.seamPairs
+                        )
+                    )
+                    com.example.engine.physics.CharacterClothVbdEngine.clearGarmentState(target.id)
+                    commandLogs.add(
+                        "ADD_CLOTH_SEAM_OR_SOFTBODY[${target.name}]: mode=${v2Preset.name} " +
+                            "stiffness=${"%.2f".format(nextSoftStiff)} plasticity=${"%.2f".format(nextPlasticity)} " +
+                            "seamPairs=${parsedSeams.size / 2}"
+                    )
+                } else {
+                    commandLogs.add("ADD_CLOTH_SEAM_OR_SOFTBODY[SKIP]: target '${objName.ifEmpty { "active" }}' not found")
+                }
+            }
+
+            "export_uv_paint_kit" -> {
+                val objName = j.optString("object_name", "").trim()
+                val resolution = j.optInt("resolution", 1024).coerceIn(128, 2048)
+                val gutterPx = j.optInt("gutter_px", 4).coerceIn(0, 16)
+                val idx = if (objName.isNotEmpty()) {
+                    nodes.indexOfFirst { it.name.equals(objName, ignoreCase = true) }
+                } else {
+                    nodes.indexOfFirst { it.mesh != null }
+                }
+                if (idx >= 0 && nodes[idx].mesh != null) {
+                    val target = nodes[idx]
+                    val mesh = target.mesh!!
+                    val previewRes = resolution.coerceAtMost(256).coerceAtLeast(64)
+                    val colorPixels = IntArray(previewRes * previewRes)
+                    val edgePixels = IntArray(previewRes * previewRes)
+                    val tris = com.example.engine.gl.NativePbrUvKitBridge.rasterizeUvPaintKitFallback(
+                        resolution = previewRes,
+                        mesh = mesh,
+                        baseColorArgb = (0xFF000000L or (target.material.baseColor and 0x00FFFFFFL)).toInt(),
+                        gutterPx = gutterPx,
+                        outTargetArgb = colorPixels,
+                        outEdgeArgb = edgePixels
+                    )
+                    val nonEmptyEdges = edgePixels.count { (it and 0x00FFFFFF) > 0 }
+                    commandLogs.add(
+                        "EXPORT_UV_PAINT_KIT[${target.name}]: res=${resolution}px gutter=${gutterPx}px " +
+                            "tris=$tris colorPx=${colorPixels.size} edgePx=$nonEmptyEdges"
+                    )
+                } else {
+                    commandLogs.add("EXPORT_UV_PAINT_KIT[SKIP]: mesh target '${objName.ifEmpty { "active" }}' not found")
+                }
+            }
+
+            "generate_pbr_from_albedo" -> {
+                val objName = j.optString("object_name", "").trim()
+                val bumpStrength = j.optDouble("bump_strength", 1.2).toFloat().coerceIn(0.1f, 3.0f)
+                val roughnessBias = j.optDouble("roughness_bias", 0.5).toFloat().coerceIn(0.0f, 1.0f)
+                val idx = if (objName.isNotEmpty()) {
+                    nodes.indexOfFirst { it.name.equals(objName, ignoreCase = true) }
+                } else {
+                    nodes.indexOfFirst { it.mesh != null }
+                }
+                if (idx >= 0) {
+                    val target = nodes[idx]
+                    val baseArgb = target.material.baseColor.toInt()
+                    val sampleW = 64
+                    val sampleH = 64
+                    val sampleAlbedo = IntArray(sampleW * sampleH) { p ->
+                        val sx = p % sampleW
+                        val sy = p / sampleW
+                        val delta = (((sx * 7 + sy * 13) and 15) - 7)
+                        val r = (((baseArgb ushr 16) and 0xFF) + delta).coerceIn(0, 255)
+                        val g = (((baseArgb ushr 8) and 0xFF) + delta).coerceIn(0, 255)
+                        val b = ((baseArgb and 0xFF) + delta).coerceIn(0, 255)
+                        (0xFF shl 24) or (r shl 16) or (g shl 8) or b
+                    }
+                    val outH = IntArray(sampleW * sampleH)
+                    val outN = IntArray(sampleW * sampleH)
+                    val outR = IntArray(sampleW * sampleH)
+                    val ok = com.example.engine.gl.NativePbrUvKitBridge.generatePbrMapsArgb(
+                        width = sampleW,
+                        height = sampleH,
+                        albedoArgb = sampleAlbedo,
+                        bumpStrength = bumpStrength,
+                        roughnessBias = roughnessBias,
+                        outHeightArgb = outH,
+                        outNormalArgb = outN,
+                        outRoughnessArgb = outR
+                    )
+                    nodes[idx] = target.copy(
+                        material = target.material.copy(
+                            normalStrength = bumpStrength,
+                            roughness = roughnessBias.coerceIn(0.05f, 1.0f)
+                        )
+                    )
+                    commandLogs.add(
+                        "GENERATE_PBR_FROM_ALBEDO[${target.name}]: ok=$ok bump=${"%.2f".format(bumpStrength)} " +
+                            "roughBias=${"%.2f".format(roughnessBias)} maps=${outN.size}px"
+                    )
+                } else {
+                    commandLogs.add("GENERATE_PBR_FROM_ALBEDO[SKIP]: target '${objName.ifEmpty { "active" }}' not found")
+                }
+            }
+
+            "set_material_flipbook_and_cutout" -> {
+                val objName = j.optString("object_name", "").trim()
+                val rows = j.optInt("rows", 1).coerceIn(1, 16)
+                val cols = j.optInt("cols", 1).coerceIn(1, 16)
+                val fps = j.optDouble("fps", 12.0).toFloat().coerceIn(1.0f, 60.0f)
+                val loopModeRaw = j.optString("loop_mode", "LOOP").trim().uppercase()
+                val loopMode = com.example.engine.model.FlipbookLoopMode.entries.firstOrNull {
+                    it.name.equals(loopModeRaw, ignoreCase = true)
+                } ?: com.example.engine.model.FlipbookLoopMode.LOOP
+                val alphaCutout = j.optBoolean("alpha_cutout", false)
+                val alphaCutoff = j.optDouble("alpha_cutoff", 0.5).toFloat().coerceIn(0.05f, 0.95f)
+                val doubleSided = j.optBoolean("double_sided", false) || alphaCutout
+                val emissiveIntensity = j.optDouble("emissive_intensity", 0.0).toFloat().coerceIn(0.0f, 5.0f)
+
+                val idx = if (objName.isNotEmpty()) {
+                    nodes.indexOfFirst { it.name.equals(objName, ignoreCase = true) }
+                } else {
+                    nodes.indexOfFirst { it.mesh != null }
+                }
+                if (idx >= 0) {
+                    val target = nodes[idx]
+                    nodes[idx] = target.copy(
+                        material = target.material.copy(
+                            flipbookRows = rows,
+                            flipbookCols = cols,
+                            flipbookFps = fps,
+                            flipbookLoopMode = loopMode,
+                            alphaCutoutEnabled = alphaCutout,
+                            alphaCutoff = alphaCutoff,
+                            doubleSided = doubleSided,
+                            emissiveIntensity = emissiveIntensity
+                        )
+                    )
+                    commandLogs.add(
+                        "SET_MATERIAL_FLIPBOOK_AND_CUTOUT[${target.name}]: grid=${rows}x${cols}@${fps.toInt()}fps " +
+                            "mode=${loopMode.name} cutout=$alphaCutout cutoff=${"%.2f".format(alphaCutoff)} " +
+                            "doubleSided=$doubleSided glow=${"%.2f".format(emissiveIntensity)}"
+                    )
+                } else {
+                    commandLogs.add("SET_MATERIAL_FLIPBOOK_AND_CUTOUT[SKIP]: target '${objName.ifEmpty { "active" }}' not found")
+                }
             }
 
             else -> return false

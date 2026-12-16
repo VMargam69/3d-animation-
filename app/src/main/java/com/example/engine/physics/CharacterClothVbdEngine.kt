@@ -37,10 +37,18 @@ class CharacterGarmentRuntimeState(
     val edgeCount: Int,
     val edgeIndices: IntArray,             // 2 * edgeCount
     val edgeRestLengths: FloatArray,
+    val edgeOrigRestLengths: FloatArray = edgeRestLengths.copyOf(),
     val edgeActive: ByteArray,             // 1 = intact, 0 = torn
     val bendCount: Int,
     val bendIndices: IntArray,             // 2 * bendCount
     val bendRestLengths: FloatArray,
+    val softBraceIndices: IntArray = IntArray(0),
+    val softBraceRestLengths: FloatArray = FloatArray(0),
+    val softBraceOrigRestLengths: FloatArray = FloatArray(0),
+    val prevRestTargets: FloatArray = restTargets.copyOf(),
+    var simStepCounter: Int = 0,
+    var lastUsedIterations: Int = 5,
+    var lastAndersonAccepted: Int = 0,
     var totalTornEdges: Int = 0,
     var lastSimulatedTimeSec: Float = -1f
 )
@@ -288,6 +296,28 @@ object CharacterClothVbdEngine {
         val vertMass = config.materialPreset.massPerVertex.coerceAtLeast(0.05f)
         val invMass = FloatArray(simVc) { idx -> if (maxDist[idx] <= 1e-5f) 0f else 1f / vertMass }
 
+        // Build lightweight interior cross-braces for soft-body volume preservation (connects antipodal stride pairs)
+        val bracePairs = ArrayList<Int>()
+        val braceRests = ArrayList<Float>()
+        if (simVc >= 8) {
+            val stride = max(3, simVc / 4)
+            val stepV = max(1, simVc / 128)
+            var vi = 0
+            while (vi < simVc) {
+                val vj = (vi + stride) % simVc
+                if (vj > vi) {
+                    val d = distBetween(vi, vj)
+                    if (d > 1e-3f) {
+                        bracePairs += vi; bracePairs += vj
+                        braceRests += d
+                    }
+                }
+                vi += stepV
+            }
+        }
+        val edgeRestArr = edgeRests.toFloatArray()
+        val braceRestArr = braceRests.toFloatArray()
+
         return CharacterGarmentRuntimeState(
             nodeId = nodeId,
             meshVersion = mesh.version,
@@ -304,11 +334,16 @@ object CharacterClothVbdEngine {
             invMass = invMass,
             edgeCount = edgePairs.size / 2,
             edgeIndices = edgePairs.toIntArray(),
-            edgeRestLengths = edgeRests.toFloatArray(),
+            edgeRestLengths = edgeRestArr,
+            edgeOrigRestLengths = edgeRestArr.copyOf(),
             edgeActive = ByteArray(edgePairs.size / 2) { 1 },
             bendCount = bendPairs.size / 2,
             bendIndices = bendPairs.toIntArray(),
-            bendRestLengths = bendRests.toFloatArray()
+            bendRestLengths = bendRests.toFloatArray(),
+            softBraceIndices = bracePairs.toIntArray(),
+            softBraceRestLengths = braceRestArr,
+            softBraceOrigRestLengths = braceRestArr.copyOf(),
+            prevRestTargets = simVerts.copyOf()
         )
     }
 
@@ -383,13 +418,33 @@ object CharacterClothVbdEngine {
         }
 
         // Initialize world positions on very first tick (or timeline rewind to t==0)
-        if (state.lastSimulatedTimeSec < 0f || (timeSec < state.lastSimulatedTimeSec - 0.5f && timeSec <= 0.05f)) {
+        val isReset = state.lastSimulatedTimeSec < 0f || (timeSec < state.lastSimulatedTimeSec - 0.5f && timeSec <= 0.05f)
+        if (isReset) {
             System.arraycopy(state.restTargets, 0, state.positions, 0, simVc * 3)
             System.arraycopy(state.restTargets, 0, state.prevPositions, 0, simVc * 3)
+            System.arraycopy(state.restTargets, 0, state.prevRestTargets, 0, simVc * 3)
+            System.arraycopy(state.edgeOrigRestLengths, 0, state.edgeRestLengths, 0, state.edgeRestLengths.size)
+            System.arraycopy(state.softBraceOrigRestLengths, 0, state.softBraceRestLengths, 0, state.softBraceRestLengths.size)
             state.edgeActive.fill(1)
             state.totalTornEdges = 0
+            state.simStepCounter = 0
         }
         state.lastSimulatedTimeSec = timeSec
+
+        // Measure peak linear anchor motion speed (m/s) for Motion-Aware Adaptive Iterations (5 -> 20)
+        val safeDt = dt.coerceIn(1f / 240f, 1f / 15f)
+        var maxAnchorSpeed = 0f
+        if (!isReset) {
+            for (s in 0 until simVc) {
+                val o = s * 3
+                val dx = state.restTargets[o] - state.prevRestTargets[o]
+                val dy = state.restTargets[o + 1] - state.prevRestTargets[o + 1]
+                val dz = state.restTargets[o + 2] - state.prevRestTargets[o + 2]
+                val spd = sqrt(dx * dx + dy * dy + dz * dz) / safeDt
+                if (spd > maxAnchorSpeed) maxAnchorSpeed = spd
+            }
+        }
+        System.arraycopy(state.restTargets, 0, state.prevRestTargets, 0, simVc * 3)
 
         val packedCapsules = CharacterBodyColliderBuilder.packCapsulesForNative(worldCapsules)
         val windDir = config.windDirection.normalized()
@@ -399,7 +454,37 @@ object CharacterClothVbdEngine {
         val wy = windDir.y * windMag * gust
         val wz = windDir.z * windMag * gust
 
-        val newlyTorn = CharacterClothNativeBridge.stepVbdDatCloth(
+        // Prepare optional garment seam pairs (explicit or auto-hem seams in SEAM_STITCH mode)
+        val rawSeamPairs = config.seamPairs
+        val seamCount = rawSeamPairs.size / 2
+        val seamIndices = if (seamCount > 0) IntArray(seamCount * 2) { idx ->
+            val rawV = rawSeamPairs[idx].coerceIn(0, max(0, garmentMesh.vertexCount - 1))
+            state.baseToSimVertexMap[rawV]
+        } else IntArray(0)
+        val seamInitRest = if (seamCount > 0) FloatArray(seamCount) { s ->
+            val a = seamIndices[s * 2] * 3
+            val b = seamIndices[s * 2 + 1] * 3
+            val dx = state.restTargets[a] - state.restTargets[b]
+            val dy = state.restTargets[a + 1] - state.restTargets[b + 1]
+            val dz = state.restTargets[a + 2] - state.restTargets[b + 2]
+            sqrt(dx * dx + dy * dy + dz * dz)
+        } else FloatArray(0)
+        val seamProgress = if (seamCount > 0) {
+            (state.simStepCounter.toFloat() / config.seamWarmupFrames.coerceAtLeast(1).toFloat()).coerceIn(0f, 1f)
+        } else 0f
+
+        val effectiveSoftStiff = when {
+            config.softBodyStiffness > 1e-4f -> config.softBodyStiffness
+            config.v2ModePreset == ClothV2ModePreset.SOFT_BODY || config.v2ModePreset == ClothV2ModePreset.PLASTIC_BEND -> 0.8f
+            else -> 0f
+        }
+        val effectivePlasticity = when {
+            config.plasticity > 1e-4f -> config.plasticity
+            config.v2ModePreset == ClothV2ModePreset.PLASTIC_BEND -> 0.45f
+            else -> 0f
+        }
+
+        val v2Stats = CharacterClothNativeBridge.stepClothV2(
             vertexCount = simVc,
             positions = state.positions,
             prevPositions = state.prevPositions,
@@ -409,18 +494,33 @@ object CharacterClothVbdEngine {
             edgeCount = state.edgeCount,
             edgeIndices = state.edgeIndices,
             edgeRestLengths = state.edgeRestLengths,
+            edgeOrigRestLengths = state.edgeOrigRestLengths,
             edgeActive = state.edgeActive,
             bendCount = state.bendCount,
             bendIndices = state.bendIndices,
             bendRestLengths = state.bendRestLengths,
+            seamCount = seamCount,
+            seamIndices = seamIndices,
+            seamInitRestLengths = seamInitRest,
+            softBraceCount = if (effectiveSoftStiff > 1e-4f) state.softBraceRestLengths.size else 0,
+            softBraceIndices = state.softBraceIndices,
+            softBraceRestLengths = state.softBraceRestLengths,
+            softBraceOrigRestLengths = state.softBraceOrigRestLengths,
             capsuleCount = worldCapsules.size,
             capsuleData = packedCapsules,
             innerLayerVertCount = innerLayerWorldPos.size / 3,
             innerLayerPos = innerLayerWorldPos,
             innerLayerNorm = innerLayerWorldNorm,
-            dt = dt,
-            subSteps = config.subSteps.coerceIn(2, 4),
-            vbdIterations = config.vbdIterations.coerceIn(3, 5),
+            dt = safeDt,
+            subSteps = config.subSteps.coerceIn(1, 4),
+            ccdFilterEnabled = config.ccdFilterEnabled,
+            andersonAccelEnabled = config.andersonAccelEnabled,
+            adaptiveItersEnabled = config.adaptiveItersEnabled,
+            minIters = config.minVbdIterations.coerceIn(2, 20),
+            maxIters = config.maxVbdIterations.coerceIn(config.minVbdIterations.coerceIn(2, 20), 24),
+            motionLinearSpeed = maxAnchorSpeed,
+            motionAngularSpeed = 0f,
+            frameBudgetMs = 6.0f,
             stretchStiffness = preset.stretchStiffness,
             bendStiffness = preset.bendStiffness,
             damping = preset.dampingRatio,
@@ -432,10 +532,17 @@ object CharacterClothVbdEngine {
             groundY = 0f,
             selfCollisionEnabled = config.selfCollision,
             tearThreshold = config.tearThreshold,
-            layerSeparation = (config.collisionThickness * 1.15f).coerceAtLeast(0.010f)
+            garmentLayer = config.layerIndex,
+            layerSeparation = (config.collisionThickness * 1.15f).coerceAtLeast(0.010f),
+            seamProgress = seamProgress,
+            softBodyStiffness = effectiveSoftStiff,
+            plasticity = effectivePlasticity
         )
-        if (newlyTorn > 0) {
-            state.totalTornEdges += newlyTorn
+        state.simStepCounter++
+        state.lastUsedIterations = v2Stats.usedIterations
+        state.lastAndersonAccepted = v2Stats.andersonAccepted
+        if (v2Stats.newlyTornEdges > 0) {
+            state.totalTornEdges += v2Stats.newlyTornEdges
         }
 
         // Convert world simulated positions back into garment local space for VBO upload

@@ -22,7 +22,10 @@ import com.example.engine.model.EasingCurve
 import com.example.engine.model.FacialExpressionConfig
 import com.example.engine.model.FacialExpressionPreset
 import com.example.engine.model.FacialRigState
+import com.example.engine.model.FlipbookLoopMode
 import com.example.engine.model.RigLandmarkSet
+import com.example.engine.model.TurnaroundPlaneConfig
+import com.example.engine.model.TurnaroundPlaneSlot
 import com.example.engine.model.InterpolationType
 import com.example.engine.model.Keyframe
 import com.example.engine.model.KeyframeProperty
@@ -238,6 +241,19 @@ object SceneSerializer {
                     }
                 })
             })
+            if (doc.turnaroundPlanes.isNotEmpty()) {
+                put("turnaroundPlanes", JSONArray().apply {
+                    doc.turnaroundPlanes.forEach { tp ->
+                        put(JSONObject().apply {
+                            put("slot", tp.slot.name)
+                            if (tp.imagePath != null) put("imagePath", tp.imagePath)
+                            put("opacity", safeDouble(tp.opacity, 0.55))
+                            put("scale", safeDouble(tp.scale, 2.4))
+                            put("visible", tp.visible)
+                        })
+                    }
+                })
+            }
         }
         return root.toString()
     }
@@ -482,6 +498,24 @@ object SceneSerializer {
             AspectRatioPreset.valueOf(root.optString("aspectRatioPreset", AspectRatioPreset.RATIO_16_9.name))
         }.getOrDefault(AspectRatioPreset.RATIO_16_9)
 
+        val turnaroundPlanes = mutableListOf<TurnaroundPlaneConfig>()
+        val tpArr = root.optJSONArray("turnaroundPlanes")
+        if (tpArr != null) {
+            for (i in 0 until tpArr.length()) {
+                val tpObj = tpArr.optJSONObject(i) ?: continue
+                val slot = runCatching {
+                    TurnaroundPlaneSlot.valueOf(tpObj.optString("slot", "FRONT"))
+                }.getOrNull() ?: continue
+                turnaroundPlanes += TurnaroundPlaneConfig(
+                    slot = slot,
+                    imagePath = optNullableString(tpObj, "imagePath"),
+                    opacity = tpObj.optDouble("opacity", 0.55).toFloat().coerceIn(0.1f, 1.0f),
+                    scale = tpObj.optDouble("scale", 2.4).toFloat().coerceIn(0.5f, 12.0f),
+                    visible = tpObj.optBoolean("visible", true)
+                )
+            }
+        }
+
         return SceneDocument(
             projectId = root.optString("projectId"),
             projectName = root.optString("projectName", "Untitled Scene"),
@@ -497,7 +531,8 @@ object SceneSerializer {
             hiddenLayers = hiddenLayers,
             aspectRatioPreset = aspectRatioPreset,
             renderDisabledLayers = renderDisabledLayers,
-            proportionalEdit = proportionalEdit
+            proportionalEdit = proportionalEdit,
+            turnaroundPlanes = turnaroundPlanes
         )
     }
 
@@ -535,6 +570,16 @@ object SceneSerializer {
             if (node.material.roughnessMapPath != null) put("roughnessMapPath", node.material.roughnessMapPath)
             if (node.material.normalMapPath != null) put("normalMapPath", node.material.normalMapPath)
             if (node.material.reflectionMapPath != null) put("reflectionMapPath", node.material.reflectionMapPath)
+            if (node.material.heightMapPath != null) put("heightMapPath", node.material.heightMapPath)
+            if (node.material.emissiveMaskPath != null) put("emissiveMaskPath", node.material.emissiveMaskPath)
+            put("emissiveIntensity", safeDouble(node.material.emissiveIntensity, 0.0))
+            put("flipbookRows", node.material.flipbookRows.coerceIn(1, 16))
+            put("flipbookCols", node.material.flipbookCols.coerceIn(1, 16))
+            put("flipbookFps", safeDouble(node.material.flipbookFps, 12.0))
+            put("flipbookLoopMode", node.material.flipbookLoopMode.name)
+            put("alphaCutoutEnabled", node.material.alphaCutoutEnabled)
+            put("alphaCutoff", safeDouble(node.material.alphaCutoff, 0.5))
+            put("doubleSided", node.material.doubleSided)
             put("normalStrength", safeDouble(node.material.normalStrength, 1.0))
             put("uvScale", safeDouble(node.material.uvScale, 1.0))
             put("subsurface", safeDouble(node.material.subsurface, 0.0))
@@ -674,6 +719,18 @@ object SceneSerializer {
                 put("vbdIterations", cl.vbdIterations)
                 put("bakedStartFrame", cl.bakedStartFrame)
                 put("bakedEndFrame", cl.bakedEndFrame)
+                put("ccdFilterEnabled", cl.ccdFilterEnabled)
+                put("andersonAccelEnabled", cl.andersonAccelEnabled)
+                put("adaptiveItersEnabled", cl.adaptiveItersEnabled)
+                put("minVbdIterations", cl.minVbdIterations)
+                put("maxVbdIterations", cl.maxVbdIterations)
+                put("v2ModePreset", cl.v2ModePreset.name)
+                put("softBodyStiffness", safeDouble(cl.softBodyStiffness, 0.0))
+                put("plasticity", safeDouble(cl.plasticity, 0.0))
+                put("seamWarmupFrames", cl.seamWarmupFrames)
+                if (cl.seamPairs.isNotEmpty()) {
+                    put("seamPairs", JSONArray().apply { cl.seamPairs.forEach { put(it) } })
+                }
             })
         }
         node.landscapeConfig?.let { lc ->
@@ -895,6 +952,16 @@ object SceneSerializer {
                 roughnessMapPath = optNullableString(matObj, "roughnessMapPath"),
                 normalMapPath = optNullableString(matObj, "normalMapPath"),
                 reflectionMapPath = optNullableString(matObj, "reflectionMapPath"),
+                heightMapPath = optNullableString(matObj, "heightMapPath"),
+                emissiveMaskPath = optNullableString(matObj, "emissiveMaskPath"),
+                emissiveIntensity = matObj.optDouble("emissiveIntensity", 0.0).toFloat().coerceIn(0f, 5f),
+                flipbookRows = matObj.optInt("flipbookRows", 1).coerceIn(1, 16),
+                flipbookCols = matObj.optInt("flipbookCols", 1).coerceIn(1, 16),
+                flipbookFps = matObj.optDouble("flipbookFps", 12.0).toFloat().coerceIn(0.25f, 60f),
+                flipbookLoopMode = FlipbookLoopMode.fromString(matObj.optString("flipbookLoopMode", "LOOP")),
+                alphaCutoutEnabled = matObj.optBoolean("alphaCutoutEnabled", false),
+                alphaCutoff = matObj.optDouble("alphaCutoff", 0.5).toFloat().coerceIn(0.05f, 0.95f),
+                doubleSided = matObj.optBoolean("doubleSided", false),
                 normalStrength = matObj.optDouble("normalStrength", 1.0).toFloat(),
                 uvScale = matObj.optDouble("uvScale", 1.0).toFloat(),
                 subsurface = matObj.optDouble("subsurface", 0.0).toFloat(),
@@ -1054,7 +1121,26 @@ object SceneSerializer {
                 subSteps = clothObj.optInt("subSteps", 3).coerceIn(1, 6),
                 vbdIterations = clothObj.optInt("vbdIterations", 4).coerceIn(1, 8),
                 bakedStartFrame = clothObj.optInt("bakedStartFrame", -1),
-                bakedEndFrame = clothObj.optInt("bakedEndFrame", -1)
+                bakedEndFrame = clothObj.optInt("bakedEndFrame", -1),
+                ccdFilterEnabled = clothObj.optBoolean("ccdFilterEnabled", true),
+                andersonAccelEnabled = clothObj.optBoolean("andersonAccelEnabled", true),
+                adaptiveItersEnabled = clothObj.optBoolean("adaptiveItersEnabled", true),
+                minVbdIterations = clothObj.optInt("minVbdIterations", 5).coerceIn(2, 20),
+                maxVbdIterations = clothObj.optInt("maxVbdIterations", 20).coerceIn(5, 24),
+                v2ModePreset = com.example.engine.physics.ClothV2ModePreset.fromString(
+                    clothObj.optString("v2ModePreset", "CLOTH")
+                ),
+                softBodyStiffness = clothObj.optDouble("softBodyStiffness", 0.0).toFloat().coerceIn(0f, 1f),
+                plasticity = clothObj.optDouble("plasticity", 0.0).toFloat().coerceIn(0f, 1f),
+                seamWarmupFrames = clothObj.optInt("seamWarmupFrames", 18).coerceIn(1, 120),
+                seamPairs = buildList {
+                    val arr = clothObj.optJSONArray("seamPairs")
+                    if (arr != null) {
+                        for (idx in 0 until arr.length()) {
+                            add(arr.optInt(idx, 0))
+                        }
+                    }
+                }
             )
         } else null
 

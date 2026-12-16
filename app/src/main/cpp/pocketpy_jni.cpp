@@ -4391,6 +4391,157 @@ static bool dpy_set_scene_lod(int /*argc*/, py_StackRef argv) {
     return true;
 }
 
+static bool dpy_set_cloth_v2_solver(int /*argc*/, py_StackRef argv) {
+    std::string objectName;
+    bool ccdFilter = true;
+    bool andersonAccel = true;
+    bool adaptiveIters = true;
+    int64_t minIters = 5;
+    int64_t maxIters = 20;
+    int64_t layer = 0;
+    if (!readStringArg(py_arg(0), &objectName)) return false;
+    if (!readBoolArg(py_arg(1), &ccdFilter)) return false;
+    if (!readBoolArg(py_arg(2), &andersonAccel)) return false;
+    if (!readBoolArg(py_arg(3), &adaptiveIters)) return false;
+    if (!readIntArg(py_arg(4), &minIters)) return false;
+    if (!readIntArg(py_arg(5), &maxIters)) return false;
+    if (!readIntArg(py_arg(6), &layer)) return false;
+
+    std::ostringstream oss;
+    oss << "{\"op\":\"set_cloth_v2_solver\",\"object_name\":" << jsonQuoted(objectName)
+        << ",\"ccd_filter\":" << (ccdFilter ? "true" : "false")
+        << ",\"anderson_accel\":" << (andersonAccel ? "true" : "false")
+        << ",\"adaptive_iters\":" << (adaptiveIters ? "true" : "false")
+        << ",\"min_iters\":" << minIters
+        << ",\"max_iters\":" << maxIters
+        << ",\"layer\":" << layer << "}";
+    if (!checkGuardsAndPush(activeCtx(), oss.str())) return false;
+    py_newnone(py_retval());
+    return true;
+}
+
+static bool dpy_add_cloth_seam_or_softbody(int /*argc*/, py_StackRef argv) {
+    std::string objectName;
+    std::string mode = "softbody";
+    double stiffness = 0.8;
+    double plasticity = 0.0;
+    if (!readStringArg(py_arg(0), &objectName)) return false;
+    if (!readStringArg(py_arg(1), &mode)) return false;
+    if (!readFloatArg(py_arg(2), &stiffness)) return false;
+    if (!readFloatArg(py_arg(3), &plasticity)) return false;
+
+    std::vector<int64_t> flatSeams;
+    py_Ref seamRef = py_arg(4);
+    if (!py_isnone(seamRef)) {
+        int outerLen = 0;
+        bool outerIsTuple = false;
+        if (!readSeqLength(seamRef, &outerLen, &outerIsTuple)) return false;
+        for (int i = 0; i < outerLen; ++i) {
+            py_Ref item = getSeqItem(seamRef, outerIsTuple, i);
+            if (py_islist(item) || py_istuple(item)) {
+                int innerLen = 0;
+                bool innerIsTuple = false;
+                if (!readSeqLength(item, &innerLen, &innerIsTuple)) return false;
+                if (innerLen >= 2) {
+                    int64_t u = 0, v = 0;
+                    if (!readIntArg(getSeqItem(item, innerIsTuple, 0), &u)) return false;
+                    if (!readIntArg(getSeqItem(item, innerIsTuple, 1), &v)) return false;
+                    flatSeams.push_back(u);
+                    flatSeams.push_back(v);
+                }
+            } else {
+                int64_t idxVal = 0;
+                if (!readIntArg(item, &idxVal)) return false;
+                flatSeams.push_back(idxVal);
+            }
+        }
+    }
+
+    std::ostringstream oss;
+    oss << "{\"op\":\"add_cloth_seam_or_softbody\",\"object_name\":" << jsonQuoted(objectName)
+        << ",\"mode\":" << jsonQuoted(mode)
+        << ",\"stiffness\":" << jsonNum(stiffness)
+        << ",\"plasticity\":" << jsonNum(plasticity)
+        << ",\"seam_pairs\":[";
+    for (size_t i = 0; i < flatSeams.size(); ++i) {
+        if (i > 0) oss << ",";
+        oss << flatSeams[i];
+    }
+    oss << "]}";
+    if (!checkGuardsAndPush(activeCtx(), oss.str())) return false;
+    py_newnone(py_retval());
+    return true;
+}
+
+static bool dpy_export_uv_paint_kit(int /*argc*/, py_StackRef argv) {
+    std::string objectName;
+    int64_t resolution = 1024;
+    int64_t gutterPx = 4;
+    if (!readStringArg(py_arg(0), &objectName)) return false;
+    if (!readIntArg(py_arg(1), &resolution)) return false;
+    if (!readIntArg(py_arg(2), &gutterPx)) return false;
+
+    std::ostringstream oss;
+    oss << "{\"op\":\"export_uv_paint_kit\",\"object_name\":" << jsonQuoted(objectName)
+        << ",\"resolution\":" << resolution
+        << ",\"gutter_px\":" << gutterPx << "}";
+    if (!checkGuardsAndPush(activeCtx(), oss.str())) return false;
+    py_newnone(py_retval());
+    return true;
+}
+
+static bool dpy_generate_pbr_from_albedo(int /*argc*/, py_StackRef argv) {
+    std::string objectName;
+    double bumpStrength = 1.2;
+    double roughnessBias = 0.5;
+    if (!readStringArg(py_arg(0), &objectName)) return false;
+    if (!readFloatArg(py_arg(1), &bumpStrength)) return false;
+    if (!readFloatArg(py_arg(2), &roughnessBias)) return false;
+
+    std::ostringstream oss;
+    oss << "{\"op\":\"generate_pbr_from_albedo\",\"object_name\":" << jsonQuoted(objectName)
+        << ",\"bump_strength\":" << jsonNum(bumpStrength)
+        << ",\"roughness_bias\":" << jsonNum(roughnessBias) << "}";
+    if (!checkGuardsAndPush(activeCtx(), oss.str())) return false;
+    py_newnone(py_retval());
+    return true;
+}
+
+static bool dpy_set_material_flipbook_and_cutout(int /*argc*/, py_StackRef argv) {
+    std::string objectName;
+    int64_t rows = 1;
+    int64_t cols = 1;
+    double fps = 12.0;
+    std::string loopMode = "LOOP";
+    bool alphaCutout = false;
+    double alphaCutoff = 0.5;
+    bool doubleSided = false;
+    double emissiveIntensity = 0.0;
+    if (!readStringArg(py_arg(0), &objectName)) return false;
+    if (!readIntArg(py_arg(1), &rows)) return false;
+    if (!readIntArg(py_arg(2), &cols)) return false;
+    if (!readFloatArg(py_arg(3), &fps)) return false;
+    if (!readStringArg(py_arg(4), &loopMode)) return false;
+    if (!readBoolArg(py_arg(5), &alphaCutout)) return false;
+    if (!readFloatArg(py_arg(6), &alphaCutoff)) return false;
+    if (!readBoolArg(py_arg(7), &doubleSided)) return false;
+    if (!readFloatArg(py_arg(8), &emissiveIntensity)) return false;
+
+    std::ostringstream oss;
+    oss << "{\"op\":\"set_material_flipbook_and_cutout\",\"object_name\":" << jsonQuoted(objectName)
+        << ",\"rows\":" << rows
+        << ",\"cols\":" << cols
+        << ",\"fps\":" << jsonNum(fps)
+        << ",\"loop_mode\":" << jsonQuoted(loopMode)
+        << ",\"alpha_cutout\":" << (alphaCutout ? "true" : "false")
+        << ",\"alpha_cutoff\":" << jsonNum(alphaCutoff)
+        << ",\"double_sided\":" << (doubleSided ? "true" : "false")
+        << ",\"emissive_intensity\":" << jsonNum(emissiveIntensity) << "}";
+    if (!checkGuardsAndPush(activeCtx(), oss.str())) return false;
+    py_newnone(py_retval());
+    return true;
+}
+
 static int levenshteinDist(const std::string& a, const std::string& b) {
     const size_t n = a.size();
     const size_t m = b.size();
@@ -4773,6 +4924,15 @@ void hardenSandboxAndRegisterDpy() {
     // C++ Turbo V2 & 500 MB 3D City Streaming Upgrade (2 new; 215 -> 217)
     py_bind(dpy, "import_large_scene(file_path='', preset='SMART_CITY_60FPS', lod_distance=80.0, far_cull=400.0, dedup_textures=True)", dpy_import_large_scene);
     py_bind(dpy, "set_scene_lod(layer_name='', lod_distance=80.0, far_cull=400.0, enabled=True)", dpy_set_scene_lod);
+
+    // Zero-Clip Cloth & Soft-Body Engine V2 (2 new; 217 -> 219)
+    py_bind(dpy, "set_cloth_v2_solver(object_name='', ccd_filter=True, anderson_accel=True, adaptive_iters=True, min_iters=5, max_iters=20, layer=0)", dpy_set_cloth_v2_solver);
+    py_bind(dpy, "add_cloth_seam_or_softbody(object_name='', mode='softbody', stiffness=0.8, plasticity=0.0, seam_pairs=None)", dpy_add_cloth_seam_or_softbody);
+
+    // UV Paint Kit, C++17+NEON Auto-PBR, Flipbook & Alpha-Cutout (3 new; 219 -> 222)
+    py_bind(dpy, "export_uv_paint_kit(object_name='', resolution=1024, gutter_px=4)", dpy_export_uv_paint_kit);
+    py_bind(dpy, "generate_pbr_from_albedo(object_name='', bump_strength=1.2, roughness_bias=0.5)", dpy_generate_pbr_from_albedo);
+    py_bind(dpy, "set_material_flipbook_and_cutout(object_name='', rows=1, cols=1, fps=12.0, loop_mode='LOOP', alpha_cutout=False, alpha_cutoff=0.5, double_sided=False, emissive_intensity=0.0)", dpy_set_material_flipbook_and_cutout);
 
     // Attach Pythonic _DpyHandle, dpy.get(name), and dpy.active() helpers inside `dpy`
     if (!py_exec(kDpyPythonHelpers, "<dpy_helpers>", EXEC_MODE, dpy)) {
@@ -5326,6 +5486,8 @@ std::string executeDraftRigPythonUtf8(
                             "shrinkwrap_to", "add_curve_tube", "boolean_remesh", "deform_and_clean",
                             "set_timeline_duration", "optimize_mesh_lod",
                             "import_large_scene", "set_scene_lod",
+                            "set_cloth_v2_solver", "add_cloth_seam_or_softbody",
+                            "export_uv_paint_kit", "generate_pbr_from_albedo", "set_material_flipbook_and_cutout",
                             "add_water_lake", "add_landscape", "set_weather_preset", "clear_scene"
                         };
                         std::string best = "add_primitive";
