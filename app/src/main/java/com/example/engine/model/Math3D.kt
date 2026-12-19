@@ -1,5 +1,6 @@
 package com.example.engine.model
 
+import androidx.compose.runtime.Immutable
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.cos
@@ -8,6 +9,7 @@ import kotlin.math.min
 import kotlin.math.sin
 import kotlin.math.sqrt
 
+@Immutable
 data class Vec3(
     val x: Float = 0f,
     val y: Float = 0f,
@@ -46,8 +48,10 @@ data class Vec3(
     }
 }
 
+@Immutable
 data class Ray3D(val origin: Vec3, val direction: Vec3)
 
+@Immutable
 data class Aabb3D(val min: Vec3, val max: Vec3) {
     val center: Vec3 get() = (min + max) * 0.5f
     val radius: Float get() = ((max - min) * 0.5f).length().coerceAtLeast(0.25f)

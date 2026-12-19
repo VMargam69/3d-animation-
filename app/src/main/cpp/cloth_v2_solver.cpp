@@ -4,10 +4,15 @@
 #include "cloth_v2_solver.h"
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cmath>
+#include <condition_variable>
 #include <cstddef>
+#include <cstdint>
 #include <limits>
+#include <mutex>
+#include <thread>
 #include <vector>
 
 #if defined(__ARM_NEON) || defined(__aarch64__)
@@ -465,6 +470,358 @@ inline float computeIncrementalPotentialEnergy(
     return E;
 }
 
+// Persistent zero-allocation C++17 worker pool for high-poly cloth (> 1,600 verts).
+// Main thread executes slice 0 while (numThreads - 1) persistent workers execute slices 1..T-1.
+class ClothWorkerPool {
+public:
+    using TaskFn = void (*)(int workerIdx, int totalWorkers, void* ctx);
+
+    static ClothWorkerPool& instance() {
+        static ClothWorkerPool pool;
+        return pool;
+    }
+
+    int threadCount() const { return totalWorkers_; }
+
+    void runParallel(TaskFn fn, void* ctx) {
+        if (totalWorkers_ <= 1 || workers_.empty()) {
+            fn(0, 1, ctx);
+            return;
+        }
+        {
+            std::lock_guard<std::mutex> lock(mu_);
+            taskFn_ = fn;
+            taskCtx_ = ctx;
+            remaining_.store(static_cast<int>(workers_.size()), std::memory_order_release);
+            ++epoch_;
+        }
+        cvStart_.notify_all();
+
+        // Main thread executes chunk 0 immediately
+        fn(0, totalWorkers_, ctx);
+
+        // Wait for background workers to finish (short spin avoids OS sleep jitter)
+        int spins = 0;
+        while (remaining_.load(std::memory_order_acquire) > 0) {
+            if (++spins < 128) {
+                std::this_thread::yield();
+            } else {
+                std::unique_lock<std::mutex> lock(doneMu_);
+                cvDone_.wait(lock, [this]() {
+                    return remaining_.load(std::memory_order_acquire) == 0;
+                });
+            }
+        }
+    }
+
+private:
+    ClothWorkerPool() {
+        const unsigned int hw = std::thread::hardware_concurrency();
+        const int target = std::clamp(static_cast<int>(hw == 0 ? 4u : hw), 2, 4);
+        totalWorkers_ = target;
+        workers_.reserve(static_cast<size_t>(target - 1));
+        for (int w = 1; w < target; ++w) {
+            workers_.emplace_back([this, w]() { workerLoop(w); });
+        }
+    }
+
+    ~ClothWorkerPool() {
+        {
+            std::lock_guard<std::mutex> lock(mu_);
+            shutdown_ = true;
+            ++epoch_;
+        }
+        cvStart_.notify_all();
+        for (auto& t : workers_) {
+            if (t.joinable()) t.join();
+        }
+    }
+
+    ClothWorkerPool(const ClothWorkerPool&) = delete;
+    ClothWorkerPool& operator=(const ClothWorkerPool&) = delete;
+
+    void workerLoop(int workerIdx) {
+        uint64_t seenEpoch = 0;
+        while (true) {
+            TaskFn fn = nullptr;
+            void* ctx = nullptr;
+            {
+                std::unique_lock<std::mutex> lock(mu_);
+                cvStart_.wait(lock, [this, seenEpoch]() {
+                    return epoch_ != seenEpoch;
+                });
+                if (shutdown_) return;
+                seenEpoch = epoch_;
+                fn = taskFn_;
+                ctx = taskCtx_;
+            }
+            if (fn != nullptr) {
+                fn(workerIdx, totalWorkers_, ctx);
+            }
+            if (remaining_.fetch_sub(1, std::memory_order_acq_rel) == 1) {
+                std::lock_guard<std::mutex> lock(doneMu_);
+                cvDone_.notify_one();
+            }
+        }
+    }
+
+    std::mutex mu_;
+    std::condition_variable cvStart_;
+    std::mutex doneMu_;
+    std::condition_variable cvDone_;
+    std::vector<std::thread> workers_;
+    TaskFn taskFn_ = nullptr;
+    void* taskCtx_ = nullptr;
+    uint64_t epoch_ = 0;
+    std::atomic<int> remaining_{0};
+    bool shutdown_ = false;
+    int totalWorkers_ = 1;
+};
+
+// Reusable thread-local scratch workspace eliminates per-frame vector heap allocations
+struct ClothV2Workspace {
+    std::vector<float> seamTargetRest;
+    std::vector<int> adjCount;
+    std::vector<int> adjOffset;
+    std::vector<AdjConstraint> adjList;
+    std::vector<int> adjCursor;
+    std::vector<CapsuleCollider> capsules;
+    std::vector<float> yInertial;
+    std::vector<float> xSubStart;
+    std::vector<float> xVbdOut;
+    std::vector<float> xAccCand;
+    std::vector<std::vector<float>> histX;
+    std::vector<std::vector<float>> histG;
+    std::vector<std::vector<float>> dXBuf;
+    std::vector<std::vector<float>> dGBuf;
+    std::vector<int> vertexColor;
+    std::vector<int> colorCounts;
+    std::vector<int> colorOffsets;
+    std::vector<int> colorCursor;
+    std::vector<int> colorOrder;
+    SpatialHashGrid innerGrid;
+    SpatialHashGrid selfGrid;
+
+    void prepare(int N, int andersonM) {
+        const size_t n = static_cast<size_t>(N);
+        const size_t n3 = static_cast<size_t>(N) * 3;
+        adjCount.assign(n, 0);
+        adjOffset.assign(n + 1, 0);
+        yInertial.resize(n3);
+        xSubStart.resize(n3);
+        xVbdOut.resize(n3);
+        xAccCand.resize(n3);
+        const size_t hSlots = static_cast<size_t>(andersonM + 1);
+        if (histX.size() != hSlots) histX.resize(hSlots);
+        if (histG.size() != hSlots) histG.resize(hSlots);
+        for (size_t s = 0; s < hSlots; ++s) {
+            histX[s].resize(n3);
+            histG[s].resize(n3);
+        }
+        const size_t dSlots = static_cast<size_t>(andersonM);
+        if (dXBuf.size() != dSlots) dXBuf.resize(dSlots);
+        if (dGBuf.size() != dSlots) dGBuf.resize(dSlots);
+        for (size_t s = 0; s < dSlots; ++s) {
+            dXBuf[s].resize(n3);
+            dGBuf[s].resize(n3);
+        }
+    }
+};
+
+// Fast greedy graph coloring over CSR adjacency (guarantees no two same-color vertices share an edge)
+inline int buildVertexColoring(
+    int N,
+    const std::vector<int>& adjOffset,
+    const std::vector<AdjConstraint>& adjList,
+    std::vector<int>& vertexColor,
+    std::vector<int>& colorCounts,
+    std::vector<int>& colorOffsets,
+    std::vector<int>& colorCursor,
+    std::vector<int>& colorOrder
+) {
+    vertexColor.assign(static_cast<size_t>(N), -1);
+    int maxColor = 0;
+    for (int i = 0; i < N; ++i) {
+        uint64_t usedLo = 0ULL;
+        uint64_t usedHi = 0ULL;
+        const int startAdj = adjOffset[static_cast<size_t>(i)];
+        const int endAdj = adjOffset[static_cast<size_t>(i) + 1];
+        for (int a = startAdj; a < endAdj; ++a) {
+            const int nb = adjList[static_cast<size_t>(a)].other;
+            const int c = vertexColor[static_cast<size_t>(nb)];
+            if (c >= 0) {
+                if (c < 64) {
+                    usedLo |= (1ULL << static_cast<unsigned>(c));
+                } else if (c < 128) {
+                    usedHi |= (1ULL << static_cast<unsigned>(c - 64));
+                }
+            }
+        }
+        int chosen = 0;
+        if (~usedLo != 0ULL) {
+            while ((usedLo & (1ULL << static_cast<unsigned>(chosen))) != 0ULL) ++chosen;
+        } else {
+            chosen = 64;
+            while (chosen < 128 && (usedHi & (1ULL << static_cast<unsigned>(chosen - 64))) != 0ULL) ++chosen;
+        }
+        vertexColor[static_cast<size_t>(i)] = chosen;
+        if (chosen > maxColor) maxColor = chosen;
+    }
+    const int numColors = maxColor + 1;
+    colorCounts.assign(static_cast<size_t>(numColors), 0);
+    for (int i = 0; i < N; ++i) {
+        colorCounts[static_cast<size_t>(vertexColor[static_cast<size_t>(i)])]++;
+    }
+    colorOffsets.assign(static_cast<size_t>(numColors) + 1, 0);
+    for (int c = 0; c < numColors; ++c) {
+        colorOffsets[static_cast<size_t>(c) + 1] = colorOffsets[static_cast<size_t>(c)] + colorCounts[static_cast<size_t>(c)];
+    }
+    colorOrder.resize(static_cast<size_t>(N));
+    colorCursor = colorOffsets;
+    for (int i = 0; i < N; ++i) {
+        const int c = vertexColor[static_cast<size_t>(i)];
+        colorOrder[static_cast<size_t>(colorCursor[static_cast<size_t>(c)]++)] = i;
+    }
+    return numColors;
+}
+
+inline float computeIncrementalPotentialEnergyParallel(
+    bool useParallel,
+    int vertexCount,
+    const float* x,
+    const float* yInertial,
+    const float* maxDist,
+    const float* invMass,
+    float invH2,
+    int edgeCount,
+    const int* edgeIdx,
+    const float* edgeRest,
+    const int8_t* edgeActive,
+    float kStretch,
+    int bendCount,
+    const int* bendIdx,
+    const float* bendRest,
+    float kBend,
+    int seamCount,
+    const int* seamIdx,
+    const float* seamTargetRest,
+    float kSeam,
+    int braceCount,
+    const int* braceIdx,
+    const float* braceRest,
+    float kBrace
+) {
+    if (!useParallel || vertexCount < 3200) {
+        return computeIncrementalPotentialEnergy(
+            vertexCount, x, yInertial, maxDist, invMass, invH2,
+            edgeCount, edgeIdx, edgeRest, edgeActive, kStretch,
+            bendCount, bendIdx, bendRest, kBend,
+            seamCount, seamIdx, seamTargetRest, kSeam,
+            braceCount, braceIdx, braceRest, kBrace
+        );
+    }
+    struct EnergyCtx {
+        int vertexCount;
+        const float* x;
+        const float* yInertial;
+        const float* maxDist;
+        const float* invMass;
+        float invH2;
+        int edgeCount;
+        const int* edgeIdx;
+        const float* edgeRest;
+        const int8_t* edgeActive;
+        float kStretch;
+        int bendCount;
+        const int* bendIdx;
+        const float* bendRest;
+        float kBend;
+        float partials[4];
+    };
+    EnergyCtx ctx{
+        vertexCount, x, yInertial, maxDist, invMass, invH2,
+        edgeCount, edgeIdx, edgeRest, edgeActive, kStretch,
+        bendCount, bendIdx, bendRest, kBend,
+        {0.0f, 0.0f, 0.0f, 0.0f}
+    };
+    ClothWorkerPool::instance().runParallel(
+        [](int w, int totalW, void* raw) {
+            auto* c = static_cast<EnergyCtx*>(raw);
+            float localE = 0.0f;
+            const int vStart = (c->vertexCount * w) / totalW;
+            const int vEnd = (c->vertexCount * (w + 1)) / totalW;
+            for (int i = vStart; i < vEnd; ++i) {
+                if (c->maxDist[i] <= 1e-5f || c->invMass[i] <= 1e-6f) continue;
+                const size_t o = static_cast<size_t>(i) * 3;
+                const float dx = c->x[o] - c->yInertial[o];
+                const float dy = c->x[o + 1] - c->yInertial[o + 1];
+                const float dz = c->x[o + 2] - c->yInertial[o + 2];
+                const float mass = 1.0f / std::max(c->invMass[i], 1e-4f);
+                localE += 0.5f * mass * c->invH2 * (dx * dx + dy * dy + dz * dz);
+            }
+            if (c->edgeCount > 0 && c->edgeIdx && c->edgeRest && c->kStretch > 0.0f) {
+                const float fk = 0.5f * c->kStretch;
+                const int eStart = (c->edgeCount * w) / totalW;
+                const int eEnd = (c->edgeCount * (w + 1)) / totalW;
+                for (int e = eStart; e < eEnd; ++e) {
+                    if (c->edgeActive && c->edgeActive[e] == 0) continue;
+                    const int a = c->edgeIdx[e * 2];
+                    const int b = c->edgeIdx[e * 2 + 1];
+                    if (a < 0 || a >= c->vertexCount || b < 0 || b >= c->vertexCount) continue;
+                    const size_t oa = static_cast<size_t>(a) * 3;
+                    const size_t ob = static_cast<size_t>(b) * 3;
+                    const float dx = c->x[oa] - c->x[ob];
+                    const float dy = c->x[oa + 1] - c->x[ob + 1];
+                    const float dz = c->x[oa + 2] - c->x[ob + 2];
+                    const float diff = std::sqrt(dx * dx + dy * dy + dz * dz) - c->edgeRest[e];
+                    localE += fk * diff * diff;
+                }
+            }
+            if (c->bendCount > 0 && c->bendIdx && c->bendRest && c->kBend > 0.0f) {
+                const float fk = 0.5f * c->kBend;
+                const int bStart = (c->bendCount * w) / totalW;
+                const int bEnd = (c->bendCount * (w + 1)) / totalW;
+                for (int e = bStart; e < bEnd; ++e) {
+                    const int a = c->bendIdx[e * 2];
+                    const int b = c->bendIdx[e * 2 + 1];
+                    if (a < 0 || a >= c->vertexCount || b < 0 || b >= c->vertexCount) continue;
+                    const size_t oa = static_cast<size_t>(a) * 3;
+                    const size_t ob = static_cast<size_t>(b) * 3;
+                    const float dx = c->x[oa] - c->x[ob];
+                    const float dy = c->x[oa + 1] - c->x[ob + 1];
+                    const float dz = c->x[oa + 2] - c->x[ob + 2];
+                    const float diff = std::sqrt(dx * dx + dy * dy + dz * dz) - c->bendRest[e];
+                    localE += fk * diff * diff;
+                }
+            }
+            c->partials[w] = localE;
+        },
+        &ctx
+    );
+    float totalE = 0.0f;
+    const int tc = ClothWorkerPool::instance().threadCount();
+    for (int w = 0; w < tc; ++w) totalE += ctx.partials[w];
+    auto accumExtra = [&](int count, const int* idx, const float* rest, float k) {
+        if (count <= 0 || !idx || !rest || k <= 0.0f) return;
+        const float fk = 0.5f * k;
+        for (int e = 0; e < count; ++e) {
+            const int a = idx[e * 2];
+            const int b = idx[e * 2 + 1];
+            if (a < 0 || a >= vertexCount || b < 0 || b >= vertexCount) continue;
+            const size_t oa = static_cast<size_t>(a) * 3;
+            const size_t ob = static_cast<size_t>(b) * 3;
+            const float dx = x[oa] - x[ob];
+            const float dy = x[oa + 1] - x[ob + 1];
+            const float dz = x[oa + 2] - x[ob + 2];
+            const float diff = std::sqrt(dx * dx + dy * dy + dz * dz) - rest[e];
+            totalE += fk * diff * diff;
+        }
+    };
+    accumExtra(seamCount, seamIdx, seamTargetRest, kSeam);
+    accumExtra(braceCount, braceIdx, braceRest, kBrace);
+    return totalE;
+}
+
 } // namespace
 
 int computeAdaptiveIterations(
@@ -536,8 +893,14 @@ bool stepClothV2(
         params.motionAngularSpeed
     );
 
+    // Reuse thread-local workspace (zero per-frame vector heap allocations)
+    const int andersonM = std::clamp(params.andersonWindow, 2, 3);
+    thread_local ClothV2Workspace ws;
+    ws.prepare(N, andersonM);
+
     // Compute dynamic seam target rest lengths (progressive contraction 1.0 -> 0.0)
-    std::vector<float> seamTargetRest;
+    auto& seamTargetRest = ws.seamTargetRest;
+    seamTargetRest.clear();
     if (buf.seamCount > 0 && buf.seamIndices && buf.seamInitRestLengths) {
         seamTargetRest.resize(static_cast<size_t>(buf.seamCount));
         for (int s = 0; s < buf.seamCount; ++s) {
@@ -546,7 +909,7 @@ bool stepClothV2(
     }
 
     // Build CSR adjacency combining stretch edges, bend skip-edges, seam stitches, and soft-body cross-braces
-    std::vector<int> adjCount(static_cast<size_t>(N), 0);
+    auto& adjCount = ws.adjCount;
     auto countPairs = [&](int count, const int* idx, const int8_t* active) {
         if (count <= 0 || !idx) return;
         for (int e = 0; e < count; ++e) {
@@ -564,12 +927,14 @@ bool stepClothV2(
     countPairs(buf.seamCount, buf.seamIndices, nullptr);
     if (kBrace > 0.0f) countPairs(buf.softBraceCount, buf.softBraceIndices, nullptr);
 
-    std::vector<int> adjOffset(static_cast<size_t>(N) + 1, 0);
+    auto& adjOffset = ws.adjOffset;
     for (int i = 0; i < N; ++i) {
         adjOffset[static_cast<size_t>(i) + 1] = adjOffset[static_cast<size_t>(i)] + adjCount[static_cast<size_t>(i)];
     }
-    std::vector<AdjConstraint> adjList(static_cast<size_t>(adjOffset.back()));
-    std::vector<int> adjCursor = adjOffset;
+    auto& adjList = ws.adjList;
+    adjList.resize(static_cast<size_t>(adjOffset.back()));
+    auto& adjCursor = ws.adjCursor;
+    adjCursor = adjOffset;
 
     auto addPairs = [&](int count, const int* idx, const float* rest, const int8_t* active, float k, bool isTearable, float minRest) {
         if (count <= 0 || !idx || !rest || k <= 0.0f) return;
@@ -592,8 +957,19 @@ bool stepClothV2(
         addPairs(buf.softBraceCount, buf.softBraceIndices, buf.softBraceRestLengths, nullptr, kBrace, false, 1e-4f);
     }
 
+    // Activate safe multi-core parallel integration + graph-colored VBD for high-poly garments (> 1,600 verts)
+    const bool useParallel = (N > 1600) && (ClothWorkerPool::instance().threadCount() > 1);
+    int numColors = 0;
+    if (useParallel) {
+        numColors = buildVertexColoring(
+            N, adjOffset, adjList,
+            ws.vertexColor, ws.colorCounts, ws.colorOffsets, ws.colorCursor, ws.colorOrder
+        );
+    }
+
     // Unpack Skeleton Capsule Colliders with expanded AABBs for fast early-reject
-    std::vector<CapsuleCollider> capsules;
+    auto& capsules = ws.capsules;
+    capsules.clear();
     if (buf.capsuleCount > 0 && buf.capsuleData) {
         capsules.reserve(static_cast<size_t>(buf.capsuleCount));
         for (int c = 0; c < buf.capsuleCount; ++c) {
@@ -612,81 +988,178 @@ bool stepClothV2(
     }
 
     // Build 2-Layer Inner Garment Spatial Hash when layer > 0 and inner shell provided
-    SpatialHashGrid innerGrid;
     const SpatialHashGrid* innerGridPtr = nullptr;
     const float invInnerCell = 1.0f / std::max(safeLayerSep * 3.5f, 0.025f);
     if (buf.innerLayerVertCount > 0 && buf.innerLayerPos && buf.innerLayerNorm) {
-        innerGrid.build(buf.innerLayerPos, buf.innerLayerVertCount, invInnerCell);
-        innerGridPtr = &innerGrid;
+        ws.innerGrid.build(buf.innerLayerPos, buf.innerLayerVertCount, invInnerCell);
+        innerGridPtr = &ws.innerGrid;
     }
 
-    std::vector<float> yInertial(static_cast<size_t>(N3), 0.0f);
-    std::vector<float> xSubStart(static_cast<size_t>(N3), 0.0f);
-    std::vector<float> xVbdOut(static_cast<size_t>(N3), 0.0f);
-    std::vector<float> xAccCand(static_cast<size_t>(N3), 0.0f);
-
-    // Anderson Acceleration history ring buffers (m = 2..3)
-    const int andersonM = std::clamp(params.andersonWindow, 2, 3);
-    std::vector<std::vector<float>> histX(static_cast<size_t>(andersonM + 1), std::vector<float>(static_cast<size_t>(N3), 0.0f));
-    std::vector<std::vector<float>> histG(static_cast<size_t>(andersonM + 1), std::vector<float>(static_cast<size_t>(N3), 0.0f));
-    std::vector<std::vector<float>> dXBuf(static_cast<size_t>(andersonM), std::vector<float>(static_cast<size_t>(N3), 0.0f));
-    std::vector<std::vector<float>> dGBuf(static_cast<size_t>(andersonM), std::vector<float>(static_cast<size_t>(N3), 0.0f));
-
-    SpatialHashGrid selfGrid;
+    auto& yInertial = ws.yInertial;
+    auto& xSubStart = ws.xSubStart;
+    auto& xVbdOut = ws.xVbdOut;
+    auto& xAccCand = ws.xAccCand;
+    auto& histX = ws.histX;
+    auto& histG = ws.histG;
+    auto& dXBuf = ws.dXBuf;
+    auto& dGBuf = ws.dGBuf;
+    auto& selfGrid = ws.selfGrid;
 
     ClothV2Stats stats{};
     stats.usedIterations = 0;
 
+    auto solveSingleVertexVbd = [&](int i, int* ccdCounter) {
+        if (buf.maxDistances[i] <= 1e-5f || buf.invMass[i] <= 1e-6f) return;
+        const size_t o = static_cast<size_t>(i) * 3;
+        const Vec3 xi{xVbdOut[o], xVbdOut[o + 1], xVbdOut[o + 2]};
+        const float mass = 1.0f / std::max(buf.invMass[i], 1e-4f);
+        const float iw = mass * invH2;
+
+        float h00 = iw + 1e-4f, h01 = 0.0f, h02 = 0.0f;
+        float h11 = iw + 1e-4f, h12 = 0.0f, h22 = iw + 1e-4f;
+        Vec3 g{
+            (xi.x - yInertial[o]) * iw,
+            (xi.y - yInertial[o + 1]) * iw,
+            (xi.z - yInertial[o + 2]) * iw
+        };
+
+        const int startAdj = adjOffset[static_cast<size_t>(i)];
+        const int endAdj = adjOffset[static_cast<size_t>(i) + 1];
+        for (int aIdx = startAdj; aIdx < endAdj; ++aIdx) {
+            const AdjConstraint& ae = adjList[static_cast<size_t>(aIdx)];
+            if (ae.edgeId >= 0 && buf.edgeActive && buf.edgeActive[ae.edgeId] == 0) continue;
+
+            const size_t oj = static_cast<size_t>(ae.other) * 3;
+            const Vec3 d{xi.x - xVbdOut[oj], xi.y - xVbdOut[oj + 1], xi.z - xVbdOut[oj + 2]};
+            const float distSq = lenSq3(d);
+            if (distSq < 1e-10f) continue;
+            const float dist = std::sqrt(distSq);
+            const float invDist = 1.0f / dist;
+            const float stretch = dist - ae.restLen;
+
+            const float gScale = ae.stiffness * stretch * invDist;
+            g.x += d.x * gScale;
+            g.y += d.y * gScale;
+            g.z += d.z * gScale;
+
+            const float nx = d.x * invDist;
+            const float ny = d.y * invDist;
+            const float nz = d.z * invDist;
+            const float perp = std::max(0.0f, 1.0f - ae.restLen * invDist);
+            const float kDiag = ae.stiffness * perp;
+            const float kOuter = ae.stiffness * (1.0f - perp);
+
+            h00 += kDiag + kOuter * nx * nx;
+            h01 += kOuter * nx * ny;
+            h02 += kOuter * nx * nz;
+            h11 += kDiag + kOuter * ny * ny;
+            h12 += kOuter * ny * nz;
+            h22 += kDiag + kOuter * nz * nz;
+        }
+
+        Vec3 dx = solveSym3x3Neg(h00, h01, h02, h11, h12, h22, g);
+        const float dxLen = len3(dx);
+        if (dxLen > 0.14f) dx = dx * (0.14f / dxLen);
+
+        Vec3 cand = xi + dx;
+
+        // Garment max-distance sphere around live skinned target
+        const float md = buf.maxDistances[i];
+        if (md > 1e-5f && md < 100.0f) {
+            const Vec3 anchor{buf.restTargets[o], buf.restTargets[o + 1], buf.restTargets[o + 2]};
+            const Vec3 fromAnchor = cand - anchor;
+            const float fLen = len3(fromAnchor);
+            if (fLen > md) {
+                cand = anchor + fromAnchor * (md / fLen);
+            }
+        }
+
+        // Per-iteration CCD penetration truncation against capsules, inner garment layer & ground
+        const Vec3 safeNext = applyPerIterationCcdFilter(
+            xi, cand, capsules, safeThickness, params.groundY, params.contactFriction,
+            params.ccdFilterEnabled, buf.innerLayerPos, buf.innerLayerNorm, buf.innerLayerVertCount,
+            innerGridPtr, invInnerCell, safeLayerSep, ccdCounter
+        );
+        xVbdOut[o] = safeNext.x;
+        xVbdOut[o + 1] = safeNext.y;
+        xVbdOut[o + 2] = safeNext.z;
+    };
+
     for (int sub = 0; sub < safeSubSteps; ++sub) {
         // 1. Inertial prediction + pinned anchor enforcement + immediate CCD safety filter
-        for (int i = 0; i < N; ++i) {
-            const size_t o = static_cast<size_t>(i) * 3;
-            const Vec3 cur{buf.positions[o], buf.positions[o + 1], buf.positions[o + 2]};
-            xSubStart[o] = cur.x;
-            xSubStart[o + 1] = cur.y;
-            xSubStart[o + 2] = cur.z;
+        auto predictVertexRange = [&](int iStart, int iEnd, int* ccdCounter) {
+            for (int i = iStart; i < iEnd; ++i) {
+                const size_t o = static_cast<size_t>(i) * 3;
+                const Vec3 cur{buf.positions[o], buf.positions[o + 1], buf.positions[o + 2]};
+                xSubStart[o] = cur.x;
+                xSubStart[o + 1] = cur.y;
+                xSubStart[o + 2] = cur.z;
 
-            if (buf.maxDistances[i] <= 1e-5f || buf.invMass[i] <= 1e-6f) {
-                const float tx = buf.restTargets[o];
-                const float ty = buf.restTargets[o + 1];
-                const float tz = buf.restTargets[o + 2];
-                buf.positions[o] = tx;     buf.positions[o + 1] = ty;     buf.positions[o + 2] = tz;
-                buf.prevPositions[o] = tx; buf.prevPositions[o + 1] = ty; buf.prevPositions[o + 2] = tz;
-                yInertial[o] = tx;         yInertial[o + 1] = ty;         yInertial[o + 2] = tz;
-                continue;
+                if (buf.maxDistances[i] <= 1e-5f || buf.invMass[i] <= 1e-6f) {
+                    const float tx = buf.restTargets[o];
+                    const float ty = buf.restTargets[o + 1];
+                    const float tz = buf.restTargets[o + 2];
+                    buf.positions[o] = tx;     buf.positions[o + 1] = ty;     buf.positions[o + 2] = tz;
+                    buf.prevPositions[o] = tx; buf.prevPositions[o + 1] = ty; buf.prevPositions[o + 2] = tz;
+                    yInertial[o] = tx;         yInertial[o + 1] = ty;         yInertial[o + 2] = tz;
+                    continue;
+                }
+
+                const Vec3 prev{buf.prevPositions[o], buf.prevPositions[o + 1], buf.prevPositions[o + 2]};
+                Vec3 vel = (cur - prev) * (velDecay / h);
+                const float vLen = len3(vel);
+                if (vLen > 24.0f) vel = vel * (24.0f / vLen);
+
+                const float flutter = 1.0f + 0.2f * std::sin(cur.x * 4.5f + cur.y * 3.2f + static_cast<float>(sub) * 1.1f);
+                const Vec3 accel{
+                    params.windX * flutter * buf.invMass[i] * 0.35f,
+                    params.gravityY + params.windY * flutter * buf.invMass[i] * 0.35f,
+                    params.windZ * flutter * buf.invMass[i] * 0.35f
+                };
+                const Vec3 pred = cur + vel * h + accel * h2;
+                yInertial[o] = pred.x;
+                yInertial[o + 1] = pred.y;
+                yInertial[o + 2] = pred.z;
+
+                const Vec3 safePred = applyPerIterationCcdFilter(
+                    cur, pred, capsules, safeThickness, params.groundY, params.contactFriction,
+                    params.ccdFilterEnabled, buf.innerLayerPos, buf.innerLayerNorm, buf.innerLayerVertCount,
+                    innerGridPtr, invInnerCell, safeLayerSep, ccdCounter
+                );
+                buf.prevPositions[o] = cur.x;
+                buf.prevPositions[o + 1] = cur.y;
+                buf.prevPositions[o + 2] = cur.z;
+                buf.positions[o] = safePred.x;
+                buf.positions[o + 1] = safePred.y;
+                buf.positions[o + 2] = safePred.z;
             }
+        };
 
-            const Vec3 prev{buf.prevPositions[o], buf.prevPositions[o + 1], buf.prevPositions[o + 2]};
-            Vec3 vel = (cur - prev) * (velDecay / h);
-            const float vLen = len3(vel);
-            if (vLen > 24.0f) vel = vel * (24.0f / vLen);
-
-            const float flutter = 1.0f + 0.2f * std::sin(cur.x * 4.5f + cur.y * 3.2f + static_cast<float>(sub) * 1.1f);
-            const Vec3 accel{
-                params.windX * flutter * buf.invMass[i] * 0.35f,
-                params.gravityY + params.windY * flutter * buf.invMass[i] * 0.35f,
-                params.windZ * flutter * buf.invMass[i] * 0.35f
+        if (useParallel && N > 3200) {
+            struct PredictCtx {
+                decltype(predictVertexRange)* fn;
+                int N;
+                int localCcd[4];
             };
-            const Vec3 pred = cur + vel * h + accel * h2;
-            yInertial[o] = pred.x;
-            yInertial[o + 1] = pred.y;
-            yInertial[o + 2] = pred.z;
-
-            const Vec3 safePred = applyPerIterationCcdFilter(
-                cur, pred, capsules, safeThickness, params.groundY, params.contactFriction,
-                params.ccdFilterEnabled, buf.innerLayerPos, buf.innerLayerNorm, buf.innerLayerVertCount,
-                innerGridPtr, invInnerCell, safeLayerSep, &stats.ccdTruncations
+            PredictCtx pCtx{&predictVertexRange, N, {0, 0, 0, 0}};
+            ClothWorkerPool::instance().runParallel(
+                [](int w, int totalW, void* raw) {
+                    auto* c = static_cast<PredictCtx*>(raw);
+                    const int s = (c->N * w) / totalW;
+                    const int e = (c->N * (w + 1)) / totalW;
+                    (*c->fn)(s, e, &c->localCcd[w]);
+                },
+                &pCtx
             );
-            buf.prevPositions[o] = cur.x;
-            buf.prevPositions[o + 1] = cur.y;
-            buf.prevPositions[o + 2] = cur.z;
-            buf.positions[o] = safePred.x;
-            buf.positions[o + 1] = safePred.y;
-            buf.positions[o + 2] = safePred.z;
+            const int tc = ClothWorkerPool::instance().threadCount();
+            for (int w = 0; w < tc; ++w) stats.ccdTruncations += pCtx.localCcd[w];
+        } else {
+            predictVertexRange(0, N, &stats.ccdTruncations);
         }
 
         if (sub == 0) {
-            stats.initialEnergy = computeIncrementalPotentialEnergy(
+            stats.initialEnergy = computeIncrementalPotentialEnergyParallel(
+                useParallel,
                 N, buf.positions, yInertial.data(), buf.maxDistances, buf.invMass, invH2,
                 buf.edgeCount, buf.edgeIndices, buf.edgeRestLengths, buf.edgeActive, kStretch,
                 buf.bendCount, buf.bendIndices, buf.bendRestLengths, kBend,
@@ -716,81 +1189,67 @@ bool stepClothV2(
             std::copy(buf.positions, buf.positions + N3, xVbdOut.begin());
 
             // 2a. Full Gauss-Seidel Vertex Block Descent sweep F(X_k) with Per-Iteration CCD
-            for (int i = 0; i < N; ++i) {
-                if (buf.maxDistances[i] <= 1e-5f || buf.invMass[i] <= 1e-6f) continue;
-                const size_t o = static_cast<size_t>(i) * 3;
-                const Vec3 xi{xVbdOut[o], xVbdOut[o + 1], xVbdOut[o + 2]};
-                const float mass = 1.0f / std::max(buf.invMass[i], 1e-4f);
-                const float iw = mass * invH2;
-
-                float h00 = iw + 1e-4f, h01 = 0.0f, h02 = 0.0f;
-                float h11 = iw + 1e-4f, h12 = 0.0f, h22 = iw + 1e-4f;
-                Vec3 g{
-                    (xi.x - yInertial[o]) * iw,
-                    (xi.y - yInertial[o + 1]) * iw,
-                    (xi.z - yInertial[o + 2]) * iw
+            // For > 1,600 verts, runs a single batched Graph-Colored Parallel VBD dispatch with a lock-free atomic barrier.
+            if (useParallel && numColors > 0) {
+                struct BatchColorVbdCtx {
+                    decltype(solveSingleVertexVbd)* fn;
+                    const int* colorOffsets;
+                    const int* order;
+                    int numColors;
+                    std::atomic<int> phase{0};
+                    std::atomic<int> arrived{0};
+                    int localCcd[4]{0, 0, 0, 0};
                 };
-
-                const int startAdj = adjOffset[static_cast<size_t>(i)];
-                const int endAdj = adjOffset[static_cast<size_t>(i) + 1];
-                for (int aIdx = startAdj; aIdx < endAdj; ++aIdx) {
-                    const AdjConstraint& ae = adjList[static_cast<size_t>(aIdx)];
-                    if (ae.edgeId >= 0 && buf.edgeActive && buf.edgeActive[ae.edgeId] == 0) continue;
-
-                    const size_t oj = static_cast<size_t>(ae.other) * 3;
-                    const Vec3 d{xi.x - xVbdOut[oj], xi.y - xVbdOut[oj + 1], xi.z - xVbdOut[oj + 2]};
-                    const float distSq = lenSq3(d);
-                    if (distSq < 1e-10f) continue;
-                    const float dist = std::sqrt(distSq);
-                    const float invDist = 1.0f / dist;
-                    const float stretch = dist - ae.restLen;
-
-                    const float gScale = ae.stiffness * stretch * invDist;
-                    g.x += d.x * gScale;
-                    g.y += d.y * gScale;
-                    g.z += d.z * gScale;
-
-                    const float nx = d.x * invDist;
-                    const float ny = d.y * invDist;
-                    const float nz = d.z * invDist;
-                    const float perp = std::max(0.0f, 1.0f - ae.restLen * invDist);
-                    const float kDiag = ae.stiffness * perp;
-                    const float kOuter = ae.stiffness * (1.0f - perp);
-
-                    h00 += kDiag + kOuter * nx * nx;
-                    h01 += kOuter * nx * ny;
-                    h02 += kOuter * nx * nz;
-                    h11 += kDiag + kOuter * ny * ny;
-                    h12 += kOuter * ny * nz;
-                    h22 += kDiag + kOuter * nz * nz;
-                }
-
-                Vec3 dx = solveSym3x3Neg(h00, h01, h02, h11, h12, h22, g);
-                const float dxLen = len3(dx);
-                if (dxLen > 0.14f) dx = dx * (0.14f / dxLen);
-
-                Vec3 cand = xi + dx;
-
-                // Garment max-distance sphere around live skinned target
-                const float md = buf.maxDistances[i];
-                if (md > 1e-5f && md < 100.0f) {
-                    const Vec3 anchor{buf.restTargets[o], buf.restTargets[o + 1], buf.restTargets[o + 2]};
-                    const Vec3 fromAnchor = cand - anchor;
-                    const float fLen = len3(fromAnchor);
-                    if (fLen > md) {
-                        cand = anchor + fromAnchor * (md / fLen);
-                    }
-                }
-
-                // Per-iteration CCD penetration truncation against capsules, inner garment layer & ground
-                const Vec3 safeNext = applyPerIterationCcdFilter(
-                    xi, cand, capsules, safeThickness, params.groundY, params.contactFriction,
-                    params.ccdFilterEnabled, buf.innerLayerPos, buf.innerLayerNorm, buf.innerLayerVertCount,
-                    innerGridPtr, invInnerCell, safeLayerSep, &stats.ccdTruncations
+                BatchColorVbdCtx vCtx{
+                    &solveSingleVertexVbd,
+                    ws.colorOffsets.data(),
+                    ws.colorOrder.data(),
+                    numColors
+                };
+                ClothWorkerPool::instance().runParallel(
+                    [](int w, int totalW, void* raw) {
+                        auto* ctx = static_cast<BatchColorVbdCtx*>(raw);
+                        int localHits = 0;
+                        for (int c = 0; c < ctx->numColors; ++c) {
+                            const int cStart = ctx->colorOffsets[c];
+                            const int cEnd = ctx->colorOffsets[c + 1];
+                            const int cCount = cEnd - cStart;
+                            const int kStart = cStart + (cCount * w) / totalW;
+                            const int kEnd = cStart + (cCount * (w + 1)) / totalW;
+                            for (int k = kStart; k < kEnd; ++k) {
+                                (*ctx->fn)(ctx->order[k], &localHits);
+                            }
+                            if (c + 1 < ctx->numColors) {
+                                const int targetPhase = c + 1;
+                                if (ctx->arrived.fetch_add(1, std::memory_order_acq_rel) == totalW - 1) {
+                                    ctx->arrived.store(0, std::memory_order_release);
+                                    ctx->phase.store(targetPhase, std::memory_order_release);
+                                } else {
+                                    int spin = 0;
+                                    while (ctx->phase.load(std::memory_order_acquire) < targetPhase) {
+                                        if (++spin < 256) {
+#if defined(__x86_64__) || defined(_M_X64)
+                                            __builtin_ia32_pause();
+#elif defined(__aarch64__) || defined(__arm__)
+                                            __asm__ __volatile__("yield" ::: "memory");
+#endif
+                                        } else {
+                                            std::this_thread::yield();
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        ctx->localCcd[w] = localHits;
+                    },
+                    &vCtx
                 );
-                xVbdOut[o] = safeNext.x;
-                xVbdOut[o + 1] = safeNext.y;
-                xVbdOut[o + 2] = safeNext.z;
+                const int tc = ClothWorkerPool::instance().threadCount();
+                for (int w = 0; w < tc; ++w) stats.ccdTruncations += vCtx.localCcd[w];
+            } else {
+                for (int i = 0; i < N; ++i) {
+                    solveSingleVertexVbd(i, &stats.ccdTruncations);
+                }
             }
 
             // 2b. Optional Tetrahedral Volume-Preservation Soft-Body Projection
@@ -891,42 +1350,62 @@ bool stepClothV2(
 
                     if (gammaSafe) {
                         // Enforce pins, maxDist, and CCD filter on accelerated candidate so it stays zero-clip!
-                        for (int i = 0; i < N; ++i) {
-                            const size_t o = static_cast<size_t>(i) * 3;
-                            if (buf.maxDistances[i] <= 1e-5f || buf.invMass[i] <= 1e-6f) {
-                                xAccCand[o] = buf.restTargets[o];
-                                xAccCand[o + 1] = buf.restTargets[o + 1];
-                                xAccCand[o + 2] = buf.restTargets[o + 2];
-                                continue;
+                        auto filterAndersonRange = [&](int iStart, int iEnd) {
+                            for (int i = iStart; i < iEnd; ++i) {
+                                const size_t o = static_cast<size_t>(i) * 3;
+                                if (buf.maxDistances[i] <= 1e-5f || buf.invMass[i] <= 1e-6f) {
+                                    xAccCand[o] = buf.restTargets[o];
+                                    xAccCand[o + 1] = buf.restTargets[o + 1];
+                                    xAccCand[o + 2] = buf.restTargets[o + 2];
+                                    continue;
+                                }
+                                Vec3 cand{xAccCand[o], xAccCand[o + 1], xAccCand[o + 2]};
+                                const Vec3 vbdSafe{xVbdOut[o], xVbdOut[o + 1], xVbdOut[o + 2]};
+                                const float md = buf.maxDistances[i];
+                                if (md > 1e-5f && md < 100.0f) {
+                                    const Vec3 anchor{buf.restTargets[o], buf.restTargets[o + 1], buf.restTargets[o + 2]};
+                                    const Vec3 fromA = cand - anchor;
+                                    const float fLen = len3(fromA);
+                                    if (fLen > md) cand = anchor + fromA * (md / fLen);
+                                }
+                                const Vec3 ccdSafe = applyPerIterationCcdFilter(
+                                    vbdSafe, cand, capsules, safeThickness, params.groundY, params.contactFriction,
+                                    params.ccdFilterEnabled, buf.innerLayerPos, buf.innerLayerNorm, buf.innerLayerVertCount,
+                                    innerGridPtr, invInnerCell, safeLayerSep, nullptr
+                                );
+                                xAccCand[o] = ccdSafe.x;
+                                xAccCand[o + 1] = ccdSafe.y;
+                                xAccCand[o + 2] = ccdSafe.z;
                             }
-                            Vec3 cand{xAccCand[o], xAccCand[o + 1], xAccCand[o + 2]};
-                            const Vec3 vbdSafe{xVbdOut[o], xVbdOut[o + 1], xVbdOut[o + 2]};
-                            const float md = buf.maxDistances[i];
-                            if (md > 1e-5f && md < 100.0f) {
-                                const Vec3 anchor{buf.restTargets[o], buf.restTargets[o + 1], buf.restTargets[o + 2]};
-                                const Vec3 fromA = cand - anchor;
-                                const float fLen = len3(fromA);
-                                if (fLen > md) cand = anchor + fromA * (md / fLen);
-                            }
-                            const Vec3 ccdSafe = applyPerIterationCcdFilter(
-                                vbdSafe, cand, capsules, safeThickness, params.groundY, params.contactFriction,
-                                params.ccdFilterEnabled, buf.innerLayerPos, buf.innerLayerNorm, buf.innerLayerVertCount,
-                                innerGridPtr, invInnerCell, safeLayerSep, nullptr
+                        };
+                        if (useParallel && N > 3200) {
+                            struct AndersonCtx {
+                                decltype(filterAndersonRange)* fn;
+                                int N;
+                            };
+                            AndersonCtx aCtx{&filterAndersonRange, N};
+                            ClothWorkerPool::instance().runParallel(
+                                [](int w, int totalW, void* raw) {
+                                    auto* c = static_cast<AndersonCtx*>(raw);
+                                    (*c->fn)((c->N * w) / totalW, (c->N * (w + 1)) / totalW);
+                                },
+                                &aCtx
                             );
-                            xAccCand[o] = ccdSafe.x;
-                            xAccCand[o + 1] = ccdSafe.y;
-                            xAccCand[o + 2] = ccdSafe.z;
+                        } else {
+                            filterAndersonRange(0, N);
                         }
 
                         // Energy-Monotonicity Safeguard: accept ONLY when E(X_acc) <= E(X_vbd)
-                        const float eVbd = computeIncrementalPotentialEnergy(
+                        const float eVbd = computeIncrementalPotentialEnergyParallel(
+                            useParallel,
                             N, xVbdOut.data(), yInertial.data(), buf.maxDistances, buf.invMass, invH2,
                             buf.edgeCount, buf.edgeIndices, buf.edgeRestLengths, buf.edgeActive, kStretch,
                             buf.bendCount, buf.bendIndices, buf.bendRestLengths, kBend,
                             buf.seamCount, buf.seamIndices, seamTargetRest.empty() ? nullptr : seamTargetRest.data(), kSeam,
                             buf.softBraceCount, buf.softBraceIndices, buf.softBraceRestLengths, kBrace
                         );
-                        const float eAcc = computeIncrementalPotentialEnergy(
+                        const float eAcc = computeIncrementalPotentialEnergyParallel(
+                            useParallel,
                             N, xAccCand.data(), yInertial.data(), buf.maxDistances, buf.invMass, invH2,
                             buf.edgeCount, buf.edgeIndices, buf.edgeRestLengths, buf.edgeActive, kStretch,
                             buf.bendCount, buf.bendIndices, buf.bendRestLengths, kBend,
@@ -1015,19 +1494,37 @@ bool stepClothV2(
                 }
 
                 // Re-verify zero capsule & 2-layer penetration after self-collision adjustment
-                for (int i = 0; i < N; ++i) {
-                    if (buf.maxDistances[i] <= 1e-5f || buf.invMass[i] <= 1e-6f) continue;
-                    const size_t o = static_cast<size_t>(i) * 3;
-                    const Vec3 startP{xSubStart[o], xSubStart[o + 1], xSubStart[o + 2]};
-                    const Vec3 curP{buf.positions[o], buf.positions[o + 1], buf.positions[o + 2]};
-                    const Vec3 safeP = applyPerIterationCcdFilter(
-                        startP, curP, capsules, safeThickness, params.groundY, params.contactFriction,
-                        params.ccdFilterEnabled, buf.innerLayerPos, buf.innerLayerNorm, buf.innerLayerVertCount,
-                        innerGridPtr, invInnerCell, safeLayerSep, nullptr
+                auto reverifyRange = [&](int iStart, int iEnd) {
+                    for (int i = iStart; i < iEnd; ++i) {
+                        if (buf.maxDistances[i] <= 1e-5f || buf.invMass[i] <= 1e-6f) continue;
+                        const size_t o = static_cast<size_t>(i) * 3;
+                        const Vec3 startP{xSubStart[o], xSubStart[o + 1], xSubStart[o + 2]};
+                        const Vec3 curP{buf.positions[o], buf.positions[o + 1], buf.positions[o + 2]};
+                        const Vec3 safeP = applyPerIterationCcdFilter(
+                            startP, curP, capsules, safeThickness, params.groundY, params.contactFriction,
+                            params.ccdFilterEnabled, buf.innerLayerPos, buf.innerLayerNorm, buf.innerLayerVertCount,
+                            innerGridPtr, invInnerCell, safeLayerSep, nullptr
+                        );
+                        buf.positions[o] = safeP.x;
+                        buf.positions[o + 1] = safeP.y;
+                        buf.positions[o + 2] = safeP.z;
+                    }
+                };
+                if (useParallel && N > 3200) {
+                    struct ReverifyCtx {
+                        decltype(reverifyRange)* fn;
+                        int N;
+                    };
+                    ReverifyCtx rCtx{&reverifyRange, N};
+                    ClothWorkerPool::instance().runParallel(
+                        [](int w, int totalW, void* raw) {
+                            auto* c = static_cast<ReverifyCtx*>(raw);
+                            (*c->fn)((c->N * w) / totalW, (c->N * (w + 1)) / totalW);
+                        },
+                        &rCtx
                     );
-                    buf.positions[o] = safeP.x;
-                    buf.positions[o + 1] = safeP.y;
-                    buf.positions[o + 2] = safeP.z;
+                } else {
+                    reverifyRange(0, N);
                 }
             }
 
@@ -1085,7 +1582,8 @@ bool stepClothV2(
     }
 
     // Final incremental energy & sanitize finite outputs
-    stats.finalEnergy = computeIncrementalPotentialEnergy(
+    stats.finalEnergy = computeIncrementalPotentialEnergyParallel(
+        useParallel,
         N, buf.positions, yInertial.data(), buf.maxDistances, buf.invMass, invH2,
         buf.edgeCount, buf.edgeIndices, buf.edgeRestLengths, buf.edgeActive, kStretch,
         buf.bendCount, buf.bendIndices, buf.bendRestLengths, kBend,

@@ -1,5 +1,6 @@
 package com.example.engine.physics
 
+import androidx.compose.runtime.Immutable
 import com.example.engine.model.MeshData
 import com.example.engine.model.Vec3
 import kotlin.math.PI
@@ -66,6 +67,7 @@ enum class ClothV2ModePreset(val label: String) {
     }
 }
 
+@Immutable
 data class ClothSimConfig(
     val preset: ClothPreset = ClothPreset.FLAG,
     val windDirection: Vec3 = Vec3(1f, 0.1f, 0.25f),

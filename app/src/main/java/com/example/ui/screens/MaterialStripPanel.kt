@@ -1,7 +1,6 @@
 package com.example.ui.screens
 
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -61,6 +60,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -908,14 +908,24 @@ private fun HsvColorWheelBox(
                 }
                 .testTag("hsv_sv_gradient_box")
         ) {
-            Canvas(modifier = Modifier.matchParentSize()) {
-                drawRect(brush = Brush.horizontalGradient(listOf(Color.White, pureHueColor)))
-                drawRect(brush = Brush.verticalGradient(listOf(Color.Transparent, Color.Black)))
-                val cx = sat * size.width
-                val cy = (1f - value) * size.height
-                drawCircle(color = Color.White, radius = 9f, center = Offset(cx, cy), style = Stroke(width = 3f))
-                drawCircle(color = Color.Black, radius = 6f, center = Offset(cx, cy), style = Stroke(width = 1.5f))
-            }
+            Box(
+                modifier = Modifier
+                    .matchParentSize()
+                    .drawWithCache {
+                        val hBrush = Brush.horizontalGradient(listOf(Color.White, pureHueColor))
+                        val vBrush = Brush.verticalGradient(listOf(Color.Transparent, Color.Black))
+                        val outerStroke = Stroke(width = 3f)
+                        val innerStroke = Stroke(width = 1.5f)
+                        onDrawBehind {
+                            drawRect(brush = hBrush)
+                            drawRect(brush = vBrush)
+                            val cx = sat * size.width
+                            val cy = (1f - value) * size.height
+                            drawCircle(color = Color.White, radius = 9f, center = Offset(cx, cy), style = outerStroke)
+                            drawCircle(color = Color.Black, radius = 6f, center = Offset(cx, cy), style = innerStroke)
+                        }
+                    }
+            )
         }
 
         // Rainbow Hue Bar + Hex Input
@@ -944,23 +954,29 @@ private fun HsvColorWheelBox(
                         }
                     }
             ) {
-                Canvas(modifier = Modifier.matchParentSize()) {
-                    drawRect(
-                        brush = Brush.horizontalGradient(
-                            listOf(
-                                Color(0xFFFF0000),
-                                Color(0xFFFFFF00),
-                                Color(0xFF00FF00),
-                                Color(0xFF00FFFF),
-                                Color(0xFF0000FF),
-                                Color(0xFFFF00FF),
-                                Color(0xFFFF0000)
+                Box(
+                    modifier = Modifier
+                        .matchParentSize()
+                        .drawWithCache {
+                            val rainbowBrush = Brush.horizontalGradient(
+                                listOf(
+                                    Color(0xFFFF0000),
+                                    Color(0xFFFFFF00),
+                                    Color(0xFF00FF00),
+                                    Color(0xFF00FFFF),
+                                    Color(0xFF0000FF),
+                                    Color(0xFFFF00FF),
+                                    Color(0xFFFF0000)
+                                )
                             )
-                        )
-                    )
-                    val hx = (hue / 360f).coerceIn(0f, 1f) * size.width
-                    drawCircle(color = Color.White, radius = 10f, center = Offset(hx, size.height * 0.5f), style = Stroke(width = 3f))
-                }
+                            val ringStroke = Stroke(width = 3f)
+                            onDrawBehind {
+                                drawRect(brush = rainbowBrush)
+                                val hx = (hue / 360f).coerceIn(0f, 1f) * size.width
+                                drawCircle(color = Color.White, radius = 10f, center = Offset(hx, size.height * 0.5f), style = ringStroke)
+                            }
+                        }
+                )
             }
 
             OutlinedTextField(
@@ -1139,47 +1155,61 @@ internal fun SphericalPbrSwatch(
     selected: Boolean,
     sizeDp: Int = 42
 ) {
-    Canvas(modifier = Modifier.size(sizeDp.dp)) {
-        val r = size.minDimension * 0.44f
-        val center = Offset(size.width * 0.5f, size.height * 0.5f)
-        val highlight = Offset(center.x - r * 0.34f, center.y - r * 0.36f)
-        val specBoost = ((1f - roughness) * 0.72f + metallic * 0.28f).coerceIn(0.12f, 0.96f)
-        val bright = Color(
-            red = (color.red + (1f - color.red) * specBoost).coerceIn(0f, 1f),
-            green = (color.green + (1f - color.green) * specBoost).coerceIn(0f, 1f),
-            blue = (color.blue + (1f - color.blue) * specBoost).coerceIn(0f, 1f),
-            alpha = opacity.coerceIn(0.35f, 1f)
-        )
-        val dark = Color(
-            red = (color.red * (0.34f - metallic * 0.14f)).coerceIn(0f, 1f),
-            green = (color.green * (0.34f - metallic * 0.14f)).coerceIn(0f, 1f),
-            blue = (color.blue * (0.38f - metallic * 0.12f)).coerceIn(0f, 1f),
-            alpha = opacity.coerceIn(0.45f, 1f)
-        )
-        drawCircle(
-            brush = Brush.radialGradient(
-                colors = listOf(bright, color.copy(alpha = opacity.coerceIn(0.4f, 1f)), dark),
-                center = highlight,
-                radius = r * (1.25f + roughness * 0.75f)
-            ),
-            radius = r,
-            center = center
-        )
-        // Sharp specular pinpoint on glossy/metallic materials
-        if (roughness < 0.38f) {
-            drawCircle(
-                color = Color.White.copy(alpha = ((0.42f - roughness) * 2.0f).coerceIn(0.15f, 0.85f)),
-                radius = r * (0.14f + roughness * 0.16f),
-                center = highlight
-            )
-        }
-        if (selected) {
-            drawCircle(
-                color = StudioCyan,
-                radius = r + 3.2f,
-                center = center,
-                style = Stroke(width = 2.8f)
-            )
-        }
-    }
+    Box(
+        modifier = Modifier
+            .size(sizeDp.dp)
+            .drawWithCache {
+                val r = size.minDimension * 0.44f
+                val center = Offset(size.width * 0.5f, size.height * 0.5f)
+                val highlight = Offset(center.x - r * 0.34f, center.y - r * 0.36f)
+                val specBoost = ((1f - roughness) * 0.72f + metallic * 0.28f).coerceIn(0.12f, 0.96f)
+                val bright = Color(
+                    red = (color.red + (1f - color.red) * specBoost).coerceIn(0f, 1f),
+                    green = (color.green + (1f - color.green) * specBoost).coerceIn(0f, 1f),
+                    blue = (color.blue + (1f - color.blue) * specBoost).coerceIn(0f, 1f),
+                    alpha = opacity.coerceIn(0.35f, 1f)
+                )
+                val dark = Color(
+                    red = (color.red * (0.34f - metallic * 0.14f)).coerceIn(0f, 1f),
+                    green = (color.green * (0.34f - metallic * 0.14f)).coerceIn(0f, 1f),
+                    blue = (color.blue * (0.38f - metallic * 0.12f)).coerceIn(0f, 1f),
+                    alpha = opacity.coerceIn(0.45f, 1f)
+                )
+                val sphereBrush = Brush.radialGradient(
+                    colors = listOf(bright, color.copy(alpha = opacity.coerceIn(0.4f, 1f)), dark),
+                    center = highlight,
+                    radius = r * (1.25f + roughness * 0.75f)
+                )
+                val specColor = if (roughness < 0.38f) {
+                    Color.White.copy(alpha = ((0.42f - roughness) * 2.0f).coerceIn(0.15f, 0.85f))
+                } else {
+                    Color.Transparent
+                }
+                val specRadius = r * (0.14f + roughness * 0.16f)
+                val selectedStroke = Stroke(width = 2.8f)
+                onDrawBehind {
+                    drawCircle(
+                        brush = sphereBrush,
+                        radius = r,
+                        center = center
+                    )
+                    // Sharp specular pinpoint on glossy/metallic materials
+                    if (roughness < 0.38f) {
+                        drawCircle(
+                            color = specColor,
+                            radius = specRadius,
+                            center = highlight
+                        )
+                    }
+                    if (selected) {
+                        drawCircle(
+                            color = StudioCyan,
+                            radius = r + 3.2f,
+                            center = center,
+                            style = selectedStroke
+                        )
+                    }
+                }
+            }
+    )
 }

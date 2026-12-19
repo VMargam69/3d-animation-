@@ -3,6 +3,7 @@ package com.example.engine.io
 import android.content.Context
 import android.net.Uri
 import android.provider.OpenableColumns
+import androidx.compose.runtime.Immutable
 import com.example.engine.model.ImportInspectionReport
 import com.example.engine.model.MaterialData
 import com.example.engine.model.MeshData
@@ -71,6 +72,7 @@ enum class SmartCityImportPreset(
  * Lightweight pre-import inspection summary produced via POSIX `mmap()` in < 5 ms
  * without allocating a 200-500 MB heap buffer.
  */
+@Immutable
 data class LargeScenePreImportInfo(
     val uri: Uri,
     val fileName: String,
@@ -86,6 +88,7 @@ data class LargeScenePreImportInfo(
     val fileSizeMb: Float get() = fileSizeBytes / (1024f * 1024f)
 }
 
+@Immutable
 data class DeduplicatedTextureResult(
     val filePath: String,
     val fnv1a64Hex: String,

@@ -81,6 +81,7 @@ import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.data.PanelStyle
 import com.example.engine.io.VideoExporter
 import com.example.engine.model.AnimationClipTrack
@@ -88,7 +89,6 @@ import com.example.engine.model.EasingCurve
 import com.example.engine.model.InterpolationType
 import com.example.engine.model.Keyframe
 import com.example.engine.model.SceneDocument
-import com.example.engine.model.SceneNode
 import com.example.ui.components.StudioGlassSurface
 import com.example.ui.components.StudioProSlider
 import com.example.ui.components.StudioSliderAccents
@@ -105,8 +105,107 @@ import com.example.ui.theme.SurfaceElevated
 import com.example.ui.theme.TextMuted
 import com.example.ui.theme.TextPrimary
 import com.example.ui.theme.TextSecondary
-import java.util.Locale
+import kotlinx.coroutines.flow.StateFlow
 import kotlin.math.roundToInt
+
+/**
+ * Pre-cached zero-`String.format` timecode & ruler label lookup tables for 60 FPS playback,
+ * scrubbing, and virtualized ruler Canvas drawing across 0..18,000 frames (up to 5 minutes).
+ */
+internal object TimelineTimecodeCache {
+    private const val MAX_CACHED_SECONDS = 360
+    private val mmssPadded: Array<String> = Array(MAX_CACHED_SECONDS + 1) { sec ->
+        val m = sec / 60
+        val s = sec % 60
+        buildString(5) {
+            append(('0'.code + (m / 10)).toChar())
+            append(('0'.code + (m % 10)).toChar())
+            append(':')
+            append(('0'.code + (s / 10)).toChar())
+            append(('0'.code + (s % 10)).toChar())
+        }
+    }
+    private val mColonSs: Array<String> = Array(MAX_CACHED_SECONDS + 1) { sec ->
+        val m = sec / 60
+        val s = sec % 60
+        buildString(5) {
+            append(m)
+            append(':')
+            append(('0'.code + (s / 10)).toChar())
+            append(('0'.code + (s % 10)).toChar())
+        }
+    }
+    private val shortSeconds: Array<String> = Array(MAX_CACHED_SECONDS + 1) { sec -> "${sec}s" }
+
+    fun formatMmSs(totalSeconds: Int): String {
+        val clamped = totalSeconds.coerceAtLeast(0)
+        if (clamped <= MAX_CACHED_SECONDS) return mmssPadded[clamped]
+        val m = clamped / 60
+        val s = clamped % 60
+        return buildString(6) {
+            if (m < 10) append('0')
+            append(m)
+            append(':')
+            append(('0'.code + (s / 10)).toChar())
+            append(('0'.code + (s % 10)).toChar())
+        }
+    }
+
+    fun formatRulerSecond(sec: Int, minuteStyle: Boolean): String {
+        val clamped = sec.coerceAtLeast(0)
+        if (minuteStyle) {
+            if (clamped <= MAX_CACHED_SECONDS) return mColonSs[clamped]
+            val m = clamped / 60
+            val s = clamped % 60
+            return buildString(6) {
+                append(m)
+                append(':')
+                append(('0'.code + (s / 10)).toChar())
+                append(('0'.code + (s % 10)).toChar())
+            }
+        }
+        return if (clamped <= MAX_CACHED_SECONDS) shortSeconds[clamped] else "${clamped}s"
+    }
+
+    fun formatCompactClock(frame: Float, fps: Int, ultraCompact: Boolean): String {
+        val safeFps = fps.coerceAtLeast(1)
+        val totalSec = (frame / safeFps).toInt().coerceAtLeast(0)
+        val clock = formatMmSs(totalSec)
+        if (ultraCompact) return clock
+        val fInt = frame.roundToInt().coerceAtLeast(0)
+        return buildString(14) {
+            append(clock)
+            append(" • F")
+            if (fInt < 100) append('0')
+            if (fInt < 10) append('0')
+            append(fInt)
+        }
+    }
+
+    fun formatFullTimecode(frame: Float, fps: Int, totalFrames: Int): String {
+        val safeFps = fps.coerceAtLeast(1)
+        val totalTenths = ((frame / safeFps).coerceAtLeast(0f) * 10f).roundToInt()
+        val mins = totalTenths / 600
+        val wholeSec = (totalTenths / 10) % 60
+        val fracDigit = totalTenths % 10
+        val fInt = frame.roundToInt().coerceAtLeast(0)
+        return buildString(22) {
+            if (mins < 10) append('0')
+            append(mins)
+            append(':')
+            append(('0'.code + (wholeSec / 10)).toChar())
+            append(('0'.code + (wholeSec % 10)).toChar())
+            append('.')
+            append(('0'.code + fracDigit).toChar())
+            append(" • F")
+            if (fInt < 100) append('0')
+            if (fInt < 10) append('0')
+            append(fInt)
+            append('/')
+            append(totalFrames)
+        }
+    }
+}
 
 @Composable
 fun BottomTimelinePanel(
@@ -141,6 +240,9 @@ fun BottomTimelinePanel(
     onRenameSelectedNode: (String) -> Unit = {},
     hidePlayButton: Boolean = false,
     panelStyle: PanelStyle = PanelStyle.SOLID,
+    playbackFrameFlow: StateFlow<Float>? = null,
+    onScrubPreviewFrame: ((Float) -> Unit)? = null,
+    onCommitScrubFrame: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val tl = scene.timeline
@@ -167,14 +269,6 @@ fun BottomTimelinePanel(
     val pxPerFrame = with(density) { dpPerFrame.dp.toPx() }
     val trackWidthDp = ((tl.totalFrames + 12) * dpPerFrame).coerceIn(320f, 12000f).dp
 
-    val currentFrameInt = tl.currentFrame.roundToInt()
-    val sec = tl.currentFrame / tl.fps.coerceAtLeast(1)
-    val mins = (sec / 60f).toInt()
-    val remSec = sec - mins * 60f
-    val shortClock = String.format(Locale.US, "%02d:%02d", mins, remSec.toInt())
-    val compactFrameBadge = String.format(Locale.US, "%s • F%03d", shortClock, currentFrameInt)
-    val ultraCompactFrameBadge = shortClock
-    val timecode = String.format(Locale.US, "%02d:%04.1f • F%03d/%d", mins, remSec, currentFrameInt, tl.totalFrames)
     val diamondPath = remember { androidx.compose.ui.graphics.Path() }
     val rulerLabelPx = with(density) { 9.5.sp.toPx() }
     val rulerTextPaint = remember(rulerLabelPx) {
@@ -186,6 +280,13 @@ fun BottomTimelinePanel(
         }
     }
     val audioTrack = scene.audioTrack
+    val keyframesByNode = remember(tl.keyframes) {
+        tl.keyframes.groupBy { it.targetNodeId }
+    }
+    val clipsByNode = remember(tl.clips) {
+        tl.clips.groupBy { it.targetNodeId }
+    }
+    val liveScrubCallback = onScrubPreviewFrame ?: onScrubFrame
 
     StudioGlassSurface(
         panelStyle = panelStyle,
@@ -254,8 +355,11 @@ fun BottomTimelinePanel(
                             )
                         }
                         Spacer(Modifier.weight(1f))
-                        TimelineCompactClockBadge(
-                            text = if (isCompactWidth) ultraCompactFrameBadge else compactFrameBadge
+                        TimelineLiveCompactClockBadge(
+                            playbackFrameFlow = playbackFrameFlow,
+                            fallbackFrame = tl.currentFrame,
+                            fps = tl.fps,
+                            ultraCompact = isCompactWidth
                         )
                         // Compact Auto-Key indicator toggle
                         Row(
@@ -322,147 +426,30 @@ fun BottomTimelinePanel(
                                         onScrubFrame(frac * tl.totalFrames.toFloat())
                                     }
                                 }
-                                .pointerInput(tl.totalFrames) {
-                                    detectDragGestures { change, _ ->
+                                .pointerInput(tl.totalFrames, liveScrubCallback, onCommitScrubFrame) {
+                                    detectDragGestures(
+                                        onDragEnd = { onCommitScrubFrame?.invoke() },
+                                        onDragCancel = { onCommitScrubFrame?.invoke() }
+                                    ) { change, _ ->
                                         change.consume()
                                         val frac = (change.position.x / size.width.coerceAtLeast(1)).coerceIn(0f, 1f)
-                                        onScrubFrame(frac * tl.totalFrames.toFloat())
+                                        liveScrubCallback(frac * tl.totalFrames.toFloat())
                                     }
                                 }
                                 .padding(horizontal = 8.dp)
                                 .testTag("timeline_collapsed_scrubber"),
                             contentAlignment = Alignment.Center
                         ) {
-                            Canvas(modifier = Modifier.fillMaxSize()) {
-                                val rulerY = 12f
-                                val trackY = size.height * 0.68f
-                                val total = tl.totalFrames.coerceAtLeast(1).toFloat()
-                                val playX = (tl.currentFrame / total).coerceIn(0f, 1f) * size.width
-
-                                // Optional live audio waveform backdrop when an audio track is imported
-                                val peaks = audioTrack?.waveformPeaks
-                                if (peaks != null && peaks.isNotEmpty()) {
-                                    val step = size.width / peaks.size.toFloat()
-                                    val barColor = if (audioTrack.muted) TextMuted.copy(alpha = 0.25f) else StudioCyan.copy(alpha = 0.34f)
-                                    peaks.forEachIndexed { idx, amp ->
-                                        val bx = idx * step + step * 0.5f
-                                        val bh = (amp * size.height * 0.26f).coerceAtLeast(1.5f)
-                                        drawLine(
-                                            color = barColor,
-                                            start = Offset(bx, trackY - bh),
-                                            end = Offset(bx, trackY + bh),
-                                            strokeWidth = (step * 0.55f).coerceAtLeast(1.5f)
-                                        )
-                                    }
-                                }
-
-                                // Top dot-spaced second/minute ruler (auto-strides cleanly from 4s up to 5:00)
-                                val fpsVal = tl.fps.coerceAtLeast(10)
-                                val totalSeconds = (tl.totalFrames / fpsVal).coerceAtLeast(1)
-                                val pxPerSec = size.width / (total / fpsVal.toFloat()).coerceAtLeast(0.5f)
-                                val rawStride = kotlin.math.ceil(48f / pxPerSec.coerceAtLeast(0.5f)).toInt().coerceAtLeast(1)
-                                val labelStride = when {
-                                    rawStride <= 1 -> 1
-                                    rawStride <= 2 -> 2
-                                    rawStride <= 5 -> 5
-                                    rawStride <= 10 -> 10
-                                    rawStride <= 15 -> 15
-                                    rawStride <= 30 -> 30
-                                    else -> 60
-                                }
-                                val dotStride = kotlin.math.max(1, labelStride / 2)
-                                val subDots = if (pxPerSec >= 56f) 4 else if (pxPerSec >= 28f) 2 else 1
-
-                                var s = 0
-                                while (s <= totalSeconds) {
-                                    val sx = ((s * fpsVal) / total).coerceIn(0f, 1f) * size.width
-                                    if (s > 0 && s % labelStride == 0 && sx > 14f && sx < size.width - 14f) {
-                                        val lbl = if (totalSeconds >= 60) {
-                                            String.format(Locale.US, "%d:%02d", s / 60, s % 60)
-                                        } else {
-                                            "${s}s"
-                                        }
-                                        drawContext.canvas.nativeCanvas.drawText(
-                                            lbl,
-                                            sx,
-                                            rulerY + 3f,
-                                            rulerTextPaint
-                                        )
-                                    } else if (sx > 4f && sx < size.width - 4f) {
-                                        drawCircle(
-                                            color = TextMuted.copy(alpha = 0.65f),
-                                            radius = 1.6f,
-                                            center = Offset(sx, rulerY)
-                                        )
-                                    }
-                                    if (dotStride == 1 && s < totalSeconds && subDots > 1) {
-                                        for (dIdx in 1 until subDots) {
-                                            val df = s * fpsVal + (fpsVal * dIdx.toFloat() / subDots.toFloat())
-                                            val dx = (df / total) * size.width
-                                            if (dx in 6f..(size.width - 6f)) {
-                                                drawCircle(
-                                                    color = TextMuted.copy(alpha = 0.42f),
-                                                    radius = 1.35f,
-                                                    center = Offset(dx, rulerY)
-                                                )
-                                            }
-                                        }
-                                    }
-                                    s += dotStride
-                                }
-
-                                // Subtle separator below ruler
-                                drawLine(
-                                    color = HairlineBorder.copy(alpha = 0.55f),
-                                    start = Offset(0f, size.height * 0.43f),
-                                    end = Offset(size.width, size.height * 0.43f),
-                                    strokeWidth = 1f
-                                )
-
-                                // Base rail
-                                drawLine(
-                                    color = HairlineBorder,
-                                    start = Offset(0f, trackY),
-                                    end = Offset(size.width, trackY),
-                                    strokeWidth = 4f
-                                )
-                                // Active studio blue progress rail
-                                drawLine(
-                                    color = ElectricIndigo,
-                                    start = Offset(0f, trackY),
-                                    end = Offset(playX, trackY),
-                                    strokeWidth = 4f
-                                )
-                                // Amber diamond keyframe indicators (reusing single Path to avoid GC churn)
-                                nodeKeyFrames.forEach { kfFrame ->
-                                    val kx = (kfFrame / total).coerceIn(0f, 1f) * size.width
-                                    val d = 5.5f
-                                    diamondPath.reset()
-                                    diamondPath.moveTo(kx, trackY - d)
-                                    diamondPath.lineTo(kx + d, trackY)
-                                    diamondPath.lineTo(kx, trackY + d)
-                                    diamondPath.lineTo(kx - d, trackY)
-                                    diamondPath.close()
-                                    drawPath(diamondPath, color = KeyframeAmber)
-                                }
-                                // Crisp full-height white playhead needle + subtle cyan collar
-                                drawLine(
-                                    color = Color.White,
-                                    start = Offset(playX, 2f),
-                                    end = Offset(playX, size.height - 2f),
-                                    strokeWidth = 2.2f
-                                )
-                                drawCircle(
-                                    color = Color.White,
-                                    radius = 4f,
-                                    center = Offset(playX, trackY)
-                                )
-                                drawCircle(
-                                    color = ElectricIndigo,
-                                    radius = 1.8f,
-                                    center = Offset(playX, trackY)
-                                )
-                            }
+                            TimelineCollapsedScrubCanvas(
+                                playbackFrameFlow = playbackFrameFlow,
+                                fallbackFrame = tl.currentFrame,
+                                totalFrames = tl.totalFrames,
+                                fps = tl.fps,
+                                audioTrack = audioTrack,
+                                nodeKeyFrames = nodeKeyFrames,
+                                diamondPath = diamondPath,
+                                rulerTextPaint = rulerTextPaint
+                            )
                         }
 
                     // Quick 100+ Full-Body 3D Animations trigger (right next to Control, 44dp touch target)
@@ -636,7 +623,12 @@ fun BottomTimelinePanel(
                         }
 
                         // Isolated Tabular Timecode pill
-                        TimelineTimecodePill(timecode = timecode)
+                        TimelineLiveTimecodePill(
+                            playbackFrameFlow = playbackFrameFlow,
+                            fallbackFrame = tl.currentFrame,
+                            fps = tl.fps,
+                            totalFrames = tl.totalFrames
+                        )
 
                         // Auto-Key record button
                         IconButton(
@@ -956,8 +948,6 @@ fun BottomTimelinePanel(
 
             HorizontalDivider(color = HairlineBorder, thickness = 1.dp)
 
-            val playheadX = (tl.currentFrame * pxPerFrame).roundToInt()
-
             // 2A. Pinned Header Row: LAYERS Header + Horizontally-Synced Frame Ruler
             Row(
                 modifier = Modifier
@@ -995,14 +985,17 @@ fun BottomTimelinePanel(
                                         onScrubFrame((offset.x / pxPerFrame).coerceIn(0f, tl.totalFrames.toFloat()))
                                     }
                                 }
-                                .pointerInput(tl.totalFrames, pxPerFrame) {
-                                    detectDragGestures { change, _ ->
+                                .pointerInput(tl.totalFrames, pxPerFrame, liveScrubCallback, onCommitScrubFrame) {
+                                    detectDragGestures(
+                                        onDragEnd = { onCommitScrubFrame?.invoke() },
+                                        onDragCancel = { onCommitScrubFrame?.invoke() }
+                                    ) { change, _ ->
                                         change.consume()
-                                        onScrubFrame((change.position.x / pxPerFrame).coerceIn(0f, tl.totalFrames.toFloat()))
+                                        liveScrubCallback((change.position.x / pxPerFrame).coerceIn(0f, tl.totalFrames.toFloat()))
                                     }
                                 }
                         ) {
-                            // Virtualized 60 FPS Culled Ruler: draws ONLY visible ticks & MM:SS labels (00:00 -> 05:00)
+                            // Virtualized 60 FPS Culled Ruler: draws ONLY visible ticks & pre-cached MM:SS labels (00:00 -> 05:00)
                             Canvas(modifier = Modifier.fillMaxSize()) {
                                 val scrollPx = horizontalScrollState.value.toFloat()
                                 val visLeftPx = (scrollPx - 96f).coerceAtLeast(0f)
@@ -1039,8 +1032,7 @@ fun BottomTimelinePanel(
                                     )
                                     if (isMajor) {
                                         val label = if (useTimeLabels) {
-                                            val totalSec = f / fpsVal
-                                            String.format(Locale.US, "%02d:%02d", totalSec / 60, totalSec % 60)
+                                            TimelineTimecodeCache.formatMmSs(f / fpsVal)
                                         } else {
                                             "F$f"
                                         }
@@ -1054,20 +1046,11 @@ fun BottomTimelinePanel(
                                     f += minorStep
                                 }
                             }
-                            // Playhead handle cap on ruler
-                            Box(
-                                modifier = Modifier
-                                    .offset { IntOffset(playheadX - 6, 0) }
-                                    .size(12.dp)
-                                    .clip(RoundedCornerShape(3.dp))
-                                    .background(StudioCyan)
-                            )
-                            Box(
-                                modifier = Modifier
-                                    .offset { IntOffset(playheadX - 1, 0) }
-                                    .width(2.dp)
-                                    .fillMaxHeight()
-                                    .background(StudioCyan)
+                            // Playhead handle cap on ruler (isolated 60 FPS leaf)
+                            TimelineRulerPlayheadCap(
+                                playbackFrameFlow = playbackFrameFlow,
+                                fallbackFrame = tl.currentFrame,
+                                pxPerFrame = pxPerFrame
                             )
                         }
                     }
@@ -1194,9 +1177,8 @@ fun BottomTimelinePanel(
                             }
                             scene.nodes.forEach { node ->
                                 TimelineTrackRow(
-                                    node = node,
-                                    keyframes = tl.keyframes.filter { it.targetNodeId == node.id },
-                                    clips = tl.clips.filter { it.targetNodeId == node.id },
+                                    keyframes = keyframesByNode[node.id] ?: emptyList(),
+                                    clips = clipsByNode[node.id] ?: emptyList(),
                                     selectedKeyframeId = selectedKeyframeId,
                                     selectedClipId = selectedClipId,
                                     pxPerFrame = pxPerFrame,
@@ -1215,14 +1197,13 @@ fun BottomTimelinePanel(
                             }
                         }
 
-                        // Continuous Vertical Studio Cyan Playhead Needle across all tracks
+                        // Continuous Vertical Studio Cyan Playhead Needle across all tracks (isolated 60 FPS leaf)
                         val contentHeightDp = ((scene.nodes.size * 35) + if (audioTrack != null) 31 else 0).coerceAtLeast(126).dp
-                        Box(
-                            modifier = Modifier
-                                .offset { IntOffset(playheadX - 1, 0) }
-                                .width(2.dp)
-                                .height(contentHeightDp)
-                                .background(StudioCyan)
+                        TimelineTrackPlayheadNeedle(
+                            playbackFrameFlow = playbackFrameFlow,
+                            fallbackFrame = tl.currentFrame,
+                            pxPerFrame = pxPerFrame,
+                            contentHeightDp = contentHeightDp
                         )
                     }
                 }
@@ -1267,7 +1248,6 @@ fun BottomTimelinePanel(
 
 @Composable
 private fun TimelineTrackRow(
-    node: SceneNode,
     keyframes: List<Keyframe>,
     clips: List<AnimationClipTrack>,
     selectedKeyframeId: String?,
@@ -1330,6 +1310,230 @@ private fun TimelineTrackRow(
             )
         }
     }
+}
+
+@Composable
+private fun TimelineLiveCompactClockBadge(
+    playbackFrameFlow: StateFlow<Float>?,
+    fallbackFrame: Float,
+    fps: Int,
+    ultraCompact: Boolean
+) {
+    val frame = if (playbackFrameFlow != null) {
+        playbackFrameFlow.collectAsStateWithLifecycle().value
+    } else {
+        fallbackFrame
+    }
+    TimelineCompactClockBadge(
+        text = TimelineTimecodeCache.formatCompactClock(frame, fps, ultraCompact)
+    )
+}
+
+@Composable
+private fun TimelineLiveTimecodePill(
+    playbackFrameFlow: StateFlow<Float>?,
+    fallbackFrame: Float,
+    fps: Int,
+    totalFrames: Int
+) {
+    val frame = if (playbackFrameFlow != null) {
+        playbackFrameFlow.collectAsStateWithLifecycle().value
+    } else {
+        fallbackFrame
+    }
+    TimelineTimecodePill(
+        timecode = TimelineTimecodeCache.formatFullTimecode(frame, fps, totalFrames)
+    )
+}
+
+@Composable
+private fun TimelineCollapsedScrubCanvas(
+    playbackFrameFlow: StateFlow<Float>?,
+    fallbackFrame: Float,
+    totalFrames: Int,
+    fps: Int,
+    audioTrack: com.example.engine.model.AudioTrackData?,
+    nodeKeyFrames: List<Int>,
+    diamondPath: androidx.compose.ui.graphics.Path,
+    rulerTextPaint: android.graphics.Paint
+) {
+    val liveFrameState = playbackFrameFlow?.collectAsStateWithLifecycle()
+    Canvas(modifier = Modifier.fillMaxSize()) {
+        val liveFrame = liveFrameState?.value ?: fallbackFrame
+        val rulerY = 12f
+        val trackY = size.height * 0.68f
+        val total = totalFrames.coerceAtLeast(1).toFloat()
+        val playX = (liveFrame / total).coerceIn(0f, 1f) * size.width
+
+        // Optional live audio waveform backdrop when an audio track is imported
+        val peaks = audioTrack?.waveformPeaks
+        if (peaks != null && peaks.isNotEmpty()) {
+            val step = size.width / peaks.size.toFloat()
+            val barColor = if (audioTrack.muted) TextMuted.copy(alpha = 0.25f) else StudioCyan.copy(alpha = 0.34f)
+            peaks.forEachIndexed { idx, amp ->
+                val bx = idx * step + step * 0.5f
+                val bh = (amp * size.height * 0.26f).coerceAtLeast(1.5f)
+                drawLine(
+                    color = barColor,
+                    start = Offset(bx, trackY - bh),
+                    end = Offset(bx, trackY + bh),
+                    strokeWidth = (step * 0.55f).coerceAtLeast(1.5f)
+                )
+            }
+        }
+
+        // Top dot-spaced second/minute ruler (auto-strides cleanly from 4s up to 5:00)
+        val fpsVal = fps.coerceAtLeast(10)
+        val totalSeconds = (totalFrames / fpsVal).coerceAtLeast(1)
+        val pxPerSec = size.width / (total / fpsVal.toFloat()).coerceAtLeast(0.5f)
+        val rawStride = kotlin.math.ceil(48f / pxPerSec.coerceAtLeast(0.5f)).toInt().coerceAtLeast(1)
+        val labelStride = when {
+            rawStride <= 1 -> 1
+            rawStride <= 2 -> 2
+            rawStride <= 5 -> 5
+            rawStride <= 10 -> 10
+            rawStride <= 15 -> 15
+            rawStride <= 30 -> 30
+            else -> 60
+        }
+        val dotStride = kotlin.math.max(1, labelStride / 2)
+        val subDots = if (pxPerSec >= 56f) 4 else if (pxPerSec >= 28f) 2 else 1
+
+        var s = 0
+        while (s <= totalSeconds) {
+            val sx = ((s * fpsVal) / total).coerceIn(0f, 1f) * size.width
+            if (s > 0 && s % labelStride == 0 && sx > 14f && sx < size.width - 14f) {
+                val lbl = TimelineTimecodeCache.formatRulerSecond(s, minuteStyle = totalSeconds >= 60)
+                drawContext.canvas.nativeCanvas.drawText(
+                    lbl,
+                    sx,
+                    rulerY + 3f,
+                    rulerTextPaint
+                )
+            } else if (sx > 4f && sx < size.width - 4f) {
+                drawCircle(
+                    color = TextMuted.copy(alpha = 0.65f),
+                    radius = 1.6f,
+                    center = Offset(sx, rulerY)
+                )
+            }
+            if (dotStride == 1 && s < totalSeconds && subDots > 1) {
+                for (dIdx in 1 until subDots) {
+                    val df = s * fpsVal + (fpsVal * dIdx.toFloat() / subDots.toFloat())
+                    val dx = (df / total) * size.width
+                    if (dx in 6f..(size.width - 6f)) {
+                        drawCircle(
+                            color = TextMuted.copy(alpha = 0.42f),
+                            radius = 1.35f,
+                            center = Offset(dx, rulerY)
+                        )
+                    }
+                }
+            }
+            s += dotStride
+        }
+
+        // Subtle separator below ruler
+        drawLine(
+            color = HairlineBorder.copy(alpha = 0.55f),
+            start = Offset(0f, size.height * 0.43f),
+            end = Offset(size.width, size.height * 0.43f),
+            strokeWidth = 1f
+        )
+
+        // Base rail
+        drawLine(
+            color = HairlineBorder,
+            start = Offset(0f, trackY),
+            end = Offset(size.width, trackY),
+            strokeWidth = 4f
+        )
+        // Active studio blue progress rail
+        drawLine(
+            color = ElectricIndigo,
+            start = Offset(0f, trackY),
+            end = Offset(playX, trackY),
+            strokeWidth = 4f
+        )
+        // Amber diamond keyframe indicators (reusing single Path to avoid GC churn)
+        nodeKeyFrames.forEach { kfFrame ->
+            val kx = (kfFrame / total).coerceIn(0f, 1f) * size.width
+            val d = 5.5f
+            diamondPath.reset()
+            diamondPath.moveTo(kx, trackY - d)
+            diamondPath.lineTo(kx + d, trackY)
+            diamondPath.lineTo(kx, trackY + d)
+            diamondPath.lineTo(kx - d, trackY)
+            diamondPath.close()
+            drawPath(diamondPath, color = KeyframeAmber)
+        }
+        // Crisp full-height white playhead needle + subtle cyan collar
+        drawLine(
+            color = Color.White,
+            start = Offset(playX, 2f),
+            end = Offset(playX, size.height - 2f),
+            strokeWidth = 2.2f
+        )
+        drawCircle(
+            color = Color.White,
+            radius = 4f,
+            center = Offset(playX, trackY)
+        )
+        drawCircle(
+            color = ElectricIndigo,
+            radius = 1.8f,
+            center = Offset(playX, trackY)
+        )
+    }
+}
+
+@Composable
+private fun TimelineRulerPlayheadCap(
+    playbackFrameFlow: StateFlow<Float>?,
+    fallbackFrame: Float,
+    pxPerFrame: Float
+) {
+    val liveFrameState = playbackFrameFlow?.collectAsStateWithLifecycle()
+    Box(
+        modifier = Modifier
+            .offset {
+                val frame = liveFrameState?.value ?: fallbackFrame
+                IntOffset((frame * pxPerFrame).roundToInt() - 6, 0)
+            }
+            .size(12.dp)
+            .clip(RoundedCornerShape(3.dp))
+            .background(StudioCyan)
+    )
+    Box(
+        modifier = Modifier
+            .offset {
+                val frame = liveFrameState?.value ?: fallbackFrame
+                IntOffset((frame * pxPerFrame).roundToInt() - 1, 0)
+            }
+            .width(2.dp)
+            .fillMaxHeight()
+            .background(StudioCyan)
+    )
+}
+
+@Composable
+private fun TimelineTrackPlayheadNeedle(
+    playbackFrameFlow: StateFlow<Float>?,
+    fallbackFrame: Float,
+    pxPerFrame: Float,
+    contentHeightDp: androidx.compose.ui.unit.Dp
+) {
+    val liveFrameState = playbackFrameFlow?.collectAsStateWithLifecycle()
+    Box(
+        modifier = Modifier
+            .offset {
+                val frame = liveFrameState?.value ?: fallbackFrame
+                IntOffset((frame * pxPerFrame).roundToInt() - 1, 0)
+            }
+            .width(2.dp)
+            .height(contentHeightDp)
+            .background(StudioCyan)
+    )
 }
 
 @Composable

@@ -100,6 +100,8 @@ import com.example.ui.theme.TextSecondary
 import com.example.viewmodel.AppDestination
 import com.example.viewmodel.HubTab
 import com.example.viewmodel.StudioAppViewModel
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 
 object ExternalModelUriValidator {
     val SUPPORTED_EXTENSIONS: Set<String> = setOf(
@@ -202,8 +204,9 @@ class MainActivity : ComponentActivity() {
             navigationBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT)
         )
         setContent {
-            val rootState by vm.uiState.collectAsStateWithLifecycle()
-            val settings = rootState.studioSettings
+            val settings by remember(vm) {
+                vm.uiState.map { it.studioSettings }.distinctUntilChanged()
+            }.collectAsStateWithLifecycle(initialValue = vm.uiState.value.studioSettings)
 
             LaunchedEffect(settings.orientation) {
                 requestedOrientation = when (settings.orientation) {

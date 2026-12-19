@@ -130,7 +130,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.withContext
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import android.os.Handler
 import android.os.Looper
 import androidx.compose.ui.text.font.FontWeight
@@ -445,7 +447,8 @@ fun EditorScreen(
                 if (wasIdle) {
                     mainHandler.post(applyPendingGizmoLabels)
                 }
-            }
+            },
+            liveFrameProvider = { viewModel.playbackFrameFlow.value }
         )
     }
 
@@ -460,18 +463,22 @@ fun EditorScreen(
         state.editorMode == EditorMode.EDIT
 
     val tl = state.scene.timeline
-    val secNow = tl.currentFrame / tl.fps.coerceAtLeast(1)
-    val minsNow = (secNow / 60f).toInt()
-    val remSecNow = (secNow - minsNow * 60f).toInt().coerceAtLeast(0)
-    val shortClock = String.format(Locale.US, "%02d:%02d", minsNow, remSecNow)
-
     val hideStatusBar = settings.hideStatusBar
-    val evaluatedSelectedTransform = remember(state.scene, selectedNode?.id) {
-        if (selectedNode == null) {
+    val needsSelectedTransformReadout = selectedNode != null &&
+        ((!hasBottomDrawer && state.transformTool != TransformTool.SELECT) || activeDragAxis != GizmoAxisHit.NONE)
+    val evaluatedSelectedTransform = remember(
+        state.scene,
+        selectedNode?.id,
+        needsSelectedTransformReadout
+    ) {
+        if (!needsSelectedTransformReadout) {
             null
         } else {
-            AnimationEvaluator.evaluate(state.scene, state.scene.timeline.currentFrame)
-                .nodeStates[selectedNode.id]?.transform ?: selectedNode.transform
+            AnimationEvaluator.evaluateSingleNodeTransform(
+                scene = state.scene,
+                nodeId = selectedNode.id,
+                frame = state.scene.timeline.currentFrame
+            ) ?: selectedNode.transform
         }
     }
 
@@ -516,7 +523,8 @@ fun EditorScreen(
                     )
                 },
                 onDoubleTapFocus = viewModel::focusSelectedObject,
-                onGestureHintChanged = { hint -> gestureHintState.value = hint }
+                onGestureHintChanged = { hint -> gestureHintState.value = hint },
+                playbackFrameFlow = viewModel.playbackFrameFlow
             )
 
             // Crisp 3D-Projected Floating X / Y / Z Gizmo Axis Badges
@@ -1850,7 +1858,10 @@ fun EditorScreen(
                 state.selectedNodeId?.let { id -> viewModel.renameNode(id, newName) }
             },
             hidePlayButton = hidePlay,
-            panelStyle = panelStyle
+            panelStyle = panelStyle,
+            playbackFrameFlow = viewModel.playbackFrameFlow,
+            onScrubPreviewFrame = viewModel::scrubPreviewFrame,
+            onCommitScrubFrame = viewModel::commitPlaybackFrame
         )
     }
 
@@ -1885,7 +1896,8 @@ fun EditorScreen(
                 panelStyle = panelStyle,
                 hideStatusBar = hideStatusBar,
                 showBottomPlayCorner = layoutSpec.isLandscape,
-                shortClockProvider = { shortClock },
+                playbackFrameFlow = viewModel.playbackFrameFlow,
+                timelineFps = tl.fps,
                 isPlaying = isPlaying,
                 onTogglePlay = viewModel::togglePlayback,
                 onExitToHub = viewModel::exitEditorToHub,
@@ -2181,7 +2193,7 @@ fun EditorScreen(
                 StudioGlassSheetContainer(panelStyle = panelStyle) {
                     PoseLibrarySheet(
                         poses = savedPoses,
-                        currentFrame = state.scene.timeline.currentFrame.toInt(),
+                        currentFrame = viewModel.playbackFrameFlow.value.toInt(),
                         poseBlendWeight = state.poseBlendWeight,
                         onChangeBlendWeight = viewModel::setPoseBlendWeight,
                         onSaveCurrentPose = viewModel::saveCurrentPoseToLibrary,
@@ -2446,7 +2458,8 @@ private fun DockedLeftStudioRail(
     panelStyle: PanelStyle,
     hideStatusBar: Boolean,
     showBottomPlayCorner: Boolean,
-    shortClockProvider: () -> String,
+    playbackFrameFlow: StateFlow<Float>,
+    timelineFps: Int,
     isPlaying: Boolean,
     onTogglePlay: () -> Unit,
     onExitToHub: () -> Unit,
@@ -2872,7 +2885,10 @@ private fun DockedLeftStudioRail(
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
-                    RailPlayheadClockText(clockProvider = shortClockProvider)
+                    RailPlayheadClockText(
+                        playbackFrameFlow = playbackFrameFlow,
+                        fps = timelineFps
+                    )
                     Surface(
                         onClick = onTogglePlay,
                         shape = RoundedCornerShape(10.dp),
@@ -2899,9 +2915,14 @@ private fun DockedLeftStudioRail(
 }
 
 @Composable
-private fun RailPlayheadClockText(clockProvider: () -> String) {
+private fun RailPlayheadClockText(
+    playbackFrameFlow: StateFlow<Float>,
+    fps: Int
+) {
+    val liveFrame by playbackFrameFlow.collectAsStateWithLifecycle()
+    val secNow = (liveFrame / fps.coerceAtLeast(1)).toInt().coerceAtLeast(0)
     Text(
-        text = clockProvider(),
+        text = TimelineTimecodeCache.formatMmSs(secNow),
         style = MaterialTheme.typography.labelSmall.copy(fontFamily = MonoFontFamily, fontSize = 10.sp),
         color = TextPrimary,
         maxLines = 1,

@@ -1,6 +1,7 @@
 package com.example.data
 
 import android.content.Context
+import androidx.compose.runtime.Immutable
 
 enum class UiScalePreset(
     val label: String,
@@ -37,6 +38,7 @@ enum class PanelStyle(
     GLASS("Frosted Glass", "Zero-lag 60 FPS translucent")
 }
 
+@Immutable
 data class StudioSettingsState(
     val uiScale: UiScalePreset = UiScalePreset.NORMAL,
     val orientation: OrientationPreference = OrientationPreference.AUTO,

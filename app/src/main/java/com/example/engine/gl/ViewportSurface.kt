@@ -7,9 +7,11 @@ import android.view.ViewConfiguration
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
+import kotlinx.coroutines.flow.StateFlow
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.viewinterop.AndroidView
@@ -64,6 +66,7 @@ fun ViewportSurface(
     onPaintTextureStroke: (localHit: Vec3, triIndex: Int, u: Float, v: Float, isStrokeStart: Boolean) -> Unit = { _, _, _, _, _ -> },
     onDoubleTapFocus: () -> Unit,
     onGestureHintChanged: (String?) -> Unit = {},
+    playbackFrameFlow: StateFlow<Float>? = null,
     modifier: Modifier = Modifier
 ) {
     val latestOrbit by rememberUpdatedState(onOrbit)
@@ -107,6 +110,14 @@ fun ViewportSurface(
             val surface = glSurfaceHolder.getAndSet(null)
             surface?.queueEvent { glRenderer.releaseGl() }
             surface?.onPause()
+        }
+    }
+
+    LaunchedEffect(playbackFrameFlow) {
+        playbackFrameFlow?.collect {
+            if (!latestPlaying && !isCameraGestureActive.get()) {
+                glSurfaceHolder.get()?.requestRender()
+            }
         }
     }
 

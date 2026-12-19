@@ -1,5 +1,6 @@
 package com.example.engine.animation
 
+import androidx.compose.runtime.Immutable
 import com.example.engine.model.Vec3
 
 /**
@@ -41,6 +42,7 @@ enum class FullBodyMotionShape {
 /**
  * Authored keyframe pose for multi-stage one-shot/transition animations (anticipation -> action -> settle/hold).
  */
+@Immutable
 data class OneShotPoseKeyframe(
     val timeFrac: Float,
     val rootPos: Vec3 = Vec3.ZERO,
@@ -54,6 +56,7 @@ data class OneShotPoseKeyframe(
  * both arms, and both legs — while optionally linking to ModularPresetCatalog channels so users
  * can later fine-tune Speaking, Eyeblink, Expressions, Hands, or Legs seamlessly inside ActionControlSheet.
  */
+@Immutable
 data class FullBodyAnimationSpec(
     val id: String,
     val name: String,
@@ -90,6 +93,7 @@ data class FullBodyAnimationSpec(
 /**
  * Evaluated 3D Full-Body animation sample at a given clip phase and playback time.
  */
+@Immutable
 data class FullBodyEvaluationResult(
     val rootPositionDelta: Vec3,
     val rootRotationDelta: Vec3,

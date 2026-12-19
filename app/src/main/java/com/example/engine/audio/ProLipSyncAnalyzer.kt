@@ -1,5 +1,6 @@
 package com.example.engine.audio
 
+import androidx.compose.runtime.Immutable
 import kotlin.math.PI
 import kotlin.math.cos
 import kotlin.math.sin
@@ -13,6 +14,7 @@ enum class LipSyncViseme {
     FF_SS
 }
 
+@Immutable
 data class LipSyncFrame(
     val viseme: LipSyncViseme = LipSyncViseme.SILENCE_MBP,
     val energy: Float = 0f,

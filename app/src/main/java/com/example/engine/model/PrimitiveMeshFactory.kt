@@ -1,9 +1,11 @@
 package com.example.engine.model
 
+import androidx.compose.runtime.Immutable
 import kotlin.math.PI
 import kotlin.math.cos
 import kotlin.math.sin
 
+@Immutable
 data class CharacterBuildSpec(
     val name: String,
     val category: CharacterCategory = CharacterCategory.CUSTOM,

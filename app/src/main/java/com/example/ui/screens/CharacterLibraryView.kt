@@ -1,7 +1,6 @@
 package com.example.ui.screens
 
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -49,6 +48,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
@@ -449,74 +449,83 @@ private fun ShapePrimitiveCard(
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.SpaceBetween
         ) {
-            Canvas(modifier = Modifier.size(50.dp)) {
-                val w = size.width
-                val h = size.height
-                val stroke = Stroke(width = 2.6f)
-                val accent = StudioCyan
-                when (kind) {
-                    PrimitiveKind.CUBE -> {
-                        val dx = w * 0.18f
-                        val dy = h * 0.14f
-                        drawRect(color = accent, topLeft = Offset(w * 0.14f, h * 0.28f), size = Size(w * 0.54f, h * 0.54f), style = stroke)
-                        drawRect(color = ElectricIndigo, topLeft = Offset(w * 0.14f + dx, h * 0.28f - dy), size = Size(w * 0.54f, h * 0.54f), style = stroke)
-                        drawLine(accent, Offset(w * 0.14f, h * 0.28f), Offset(w * 0.14f + dx, h * 0.28f - dy), strokeWidth = 2f)
-                        drawLine(accent, Offset(w * 0.68f, h * 0.28f), Offset(w * 0.68f + dx, h * 0.28f - dy), strokeWidth = 2f)
-                        drawLine(accent, Offset(w * 0.68f, h * 0.82f), Offset(w * 0.68f + dx, h * 0.82f - dy), strokeWidth = 2f)
-                    }
-                    PrimitiveKind.SPHERE -> {
-                        drawCircle(color = accent, radius = w * 0.36f, style = stroke)
-                        drawOval(color = ElectricIndigo, topLeft = Offset(w * 0.14f, h * 0.36f), size = Size(w * 0.72f, h * 0.28f), style = stroke)
-                        drawOval(color = ElectricIndigo.copy(alpha = 0.7f), topLeft = Offset(w * 0.36f, h * 0.14f), size = Size(w * 0.28f, h * 0.72f), style = stroke)
-                    }
-                    PrimitiveKind.PYRAMID -> {
-                        val path = Path().apply {
-                            moveTo(w * 0.5f, h * 0.14f)
-                            lineTo(w * 0.16f, h * 0.74f)
-                            lineTo(w * 0.68f, h * 0.84f)
-                            lineTo(w * 0.86f, h * 0.64f)
-                            close()
+            Box(
+                modifier = Modifier
+                    .size(50.dp)
+                    .drawWithCache {
+                        val w = size.width
+                        val h = size.height
+                        val stroke = Stroke(width = 2.6f)
+                        val accent = StudioCyan
+                        val cachedPath = when (kind) {
+                            PrimitiveKind.PYRAMID -> Path().apply {
+                                moveTo(w * 0.5f, h * 0.14f)
+                                lineTo(w * 0.16f, h * 0.74f)
+                                lineTo(w * 0.68f, h * 0.84f)
+                                lineTo(w * 0.86f, h * 0.64f)
+                                close()
+                            }
+                            PrimitiveKind.PLANE -> Path().apply {
+                                moveTo(w * 0.26f, h * 0.30f)
+                                lineTo(w * 0.86f, h * 0.30f)
+                                lineTo(w * 0.72f, h * 0.72f)
+                                lineTo(w * 0.12f, h * 0.72f)
+                                close()
+                            }
+                            else -> null
                         }
-                        drawPath(path, color = accent, style = stroke)
-                        drawLine(ElectricIndigo, Offset(w * 0.5f, h * 0.14f), Offset(w * 0.68f, h * 0.84f), strokeWidth = 2.4f)
-                    }
-                    PrimitiveKind.CYLINDER -> {
-                        drawOval(color = accent, topLeft = Offset(w * 0.22f, h * 0.14f), size = Size(w * 0.56f, h * 0.22f), style = stroke)
-                        drawOval(color = ElectricIndigo, topLeft = Offset(w * 0.22f, h * 0.64f), size = Size(w * 0.56f, h * 0.22f), style = stroke)
-                        drawLine(accent, Offset(w * 0.22f, h * 0.25f), Offset(w * 0.22f, h * 0.75f), strokeWidth = 2.4f)
-                        drawLine(accent, Offset(w * 0.78f, h * 0.25f), Offset(w * 0.78f, h * 0.75f), strokeWidth = 2.4f)
-                    }
-                    PrimitiveKind.PLANE -> {
-                        val path = Path().apply {
-                            moveTo(w * 0.26f, h * 0.30f)
-                            lineTo(w * 0.86f, h * 0.30f)
-                            lineTo(w * 0.72f, h * 0.72f)
-                            lineTo(w * 0.12f, h * 0.72f)
-                            close()
+                        onDrawBehind {
+                            when (kind) {
+                                PrimitiveKind.CUBE -> {
+                                    val dx = w * 0.18f
+                                    val dy = h * 0.14f
+                                    drawRect(color = accent, topLeft = Offset(w * 0.14f, h * 0.28f), size = Size(w * 0.54f, h * 0.54f), style = stroke)
+                                    drawRect(color = ElectricIndigo, topLeft = Offset(w * 0.14f + dx, h * 0.28f - dy), size = Size(w * 0.54f, h * 0.54f), style = stroke)
+                                    drawLine(accent, Offset(w * 0.14f, h * 0.28f), Offset(w * 0.14f + dx, h * 0.28f - dy), strokeWidth = 2f)
+                                    drawLine(accent, Offset(w * 0.68f, h * 0.28f), Offset(w * 0.68f + dx, h * 0.28f - dy), strokeWidth = 2f)
+                                    drawLine(accent, Offset(w * 0.68f, h * 0.82f), Offset(w * 0.68f + dx, h * 0.82f - dy), strokeWidth = 2f)
+                                }
+                                PrimitiveKind.SPHERE -> {
+                                    drawCircle(color = accent, radius = w * 0.36f, style = stroke)
+                                    drawOval(color = ElectricIndigo, topLeft = Offset(w * 0.14f, h * 0.36f), size = Size(w * 0.72f, h * 0.28f), style = stroke)
+                                    drawOval(color = ElectricIndigo.copy(alpha = 0.7f), topLeft = Offset(w * 0.36f, h * 0.14f), size = Size(w * 0.28f, h * 0.72f), style = stroke)
+                                }
+                                PrimitiveKind.PYRAMID -> {
+                                    cachedPath?.let { drawPath(it, color = accent, style = stroke) }
+                                    drawLine(ElectricIndigo, Offset(w * 0.5f, h * 0.14f), Offset(w * 0.68f, h * 0.84f), strokeWidth = 2.4f)
+                                }
+                                PrimitiveKind.CYLINDER -> {
+                                    drawOval(color = accent, topLeft = Offset(w * 0.22f, h * 0.14f), size = Size(w * 0.56f, h * 0.22f), style = stroke)
+                                    drawOval(color = ElectricIndigo, topLeft = Offset(w * 0.22f, h * 0.64f), size = Size(w * 0.56f, h * 0.22f), style = stroke)
+                                    drawLine(accent, Offset(w * 0.22f, h * 0.25f), Offset(w * 0.22f, h * 0.75f), strokeWidth = 2.4f)
+                                    drawLine(accent, Offset(w * 0.78f, h * 0.25f), Offset(w * 0.78f, h * 0.75f), strokeWidth = 2.4f)
+                                }
+                                PrimitiveKind.PLANE -> {
+                                    cachedPath?.let { drawPath(it, color = accent, style = stroke) }
+                                    drawLine(ElectricIndigo, Offset(w * 0.56f, h * 0.30f), Offset(w * 0.42f, h * 0.72f), strokeWidth = 1.8f)
+                                }
+                                PrimitiveKind.CONE -> {
+                                    drawOval(color = ElectricIndigo, topLeft = Offset(w * 0.20f, h * 0.62f), size = Size(w * 0.60f, h * 0.24f), style = stroke)
+                                    drawLine(accent, Offset(w * 0.5f, h * 0.14f), Offset(w * 0.20f, h * 0.74f), strokeWidth = 2.5f)
+                                    drawLine(accent, Offset(w * 0.5f, h * 0.14f), Offset(w * 0.80f, h * 0.74f), strokeWidth = 2.5f)
+                                }
+                                PrimitiveKind.TORUS -> {
+                                    drawOval(color = accent, topLeft = Offset(w * 0.12f, h * 0.26f), size = Size(w * 0.76f, h * 0.48f), style = stroke)
+                                    drawOval(color = ElectricIndigo, topLeft = Offset(w * 0.32f, h * 0.40f), size = Size(w * 0.36f, h * 0.20f), style = stroke)
+                                }
+                                else -> {
+                                    drawRoundRect(
+                                        color = accent,
+                                        topLeft = Offset(w * 0.28f, h * 0.14f),
+                                        size = Size(w * 0.44f, h * 0.72f),
+                                        cornerRadius = androidx.compose.ui.geometry.CornerRadius(w * 0.22f, w * 0.22f),
+                                        style = stroke
+                                    )
+                                }
+                            }
                         }
-                        drawPath(path, color = accent, style = stroke)
-                        drawLine(ElectricIndigo, Offset(w * 0.56f, h * 0.30f), Offset(w * 0.42f, h * 0.72f), strokeWidth = 1.8f)
                     }
-                    PrimitiveKind.CONE -> {
-                        drawOval(color = ElectricIndigo, topLeft = Offset(w * 0.20f, h * 0.62f), size = Size(w * 0.60f, h * 0.24f), style = stroke)
-                        drawLine(accent, Offset(w * 0.5f, h * 0.14f), Offset(w * 0.20f, h * 0.74f), strokeWidth = 2.5f)
-                        drawLine(accent, Offset(w * 0.5f, h * 0.14f), Offset(w * 0.80f, h * 0.74f), strokeWidth = 2.5f)
-                    }
-                    PrimitiveKind.TORUS -> {
-                        drawOval(color = accent, topLeft = Offset(w * 0.12f, h * 0.26f), size = Size(w * 0.76f, h * 0.48f), style = stroke)
-                        drawOval(color = ElectricIndigo, topLeft = Offset(w * 0.32f, h * 0.40f), size = Size(w * 0.36f, h * 0.20f), style = stroke)
-                    }
-                    else -> {
-                        drawRoundRect(
-                            color = accent,
-                            topLeft = Offset(w * 0.28f, h * 0.14f),
-                            size = Size(w * 0.44f, h * 0.72f),
-                            cornerRadius = androidx.compose.ui.geometry.CornerRadius(w * 0.22f, w * 0.22f),
-                            style = stroke
-                        )
-                    }
-                }
-            }
+            )
             Text(
                 text = kind.label,
                 style = MaterialTheme.typography.labelSmall,

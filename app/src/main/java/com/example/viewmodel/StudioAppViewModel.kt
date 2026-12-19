@@ -226,6 +226,9 @@ class StudioAppViewModel(application: Application) : AndroidViewModel(applicatio
         onNotify = { msg -> notify(msg) }
     )
 
+    val playbackFrameFlow: StateFlow<Float>
+        get() = timelineController.playbackFrameFlow
+
     private val exportController = ExportController(
         application = application,
         scope = viewModelScope,
@@ -434,11 +437,13 @@ class StudioAppViewModel(application: Application) : AndroidViewModel(applicatio
                 )
             )
         }
+        timelineController.syncFrameFromScene(doc.timeline.currentFrame)
     }
 
     // --- Persistence & Undo/Redo ---
 
     fun saveCurrentProject(silent: Boolean = false) {
+        timelineController.commitPlaybackFrameToScene()
         val doc = _uiState.value.scene
         if (doc.nodes.isEmpty() && _uiState.value.destination != AppDestination.EDITOR) return
         safeLaunch("Could not save project") {
@@ -453,6 +458,7 @@ class StudioAppViewModel(application: Application) : AndroidViewModel(applicatio
         autosaveJob = viewModelScope.launch {
             delay(3500)
             if (_uiState.value.destination == AppDestination.EDITOR && _uiState.value.isDirty) {
+                timelineController.commitPlaybackFrameToScene()
                 runCatching { repository.saveProject(_uiState.value.scene, isRecovery = true) }
             }
         }
@@ -469,11 +475,20 @@ class StudioAppViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     private fun mutateScene(recordUndo: Boolean = true, transform: (SceneDocument) -> SceneDocument) {
+        val liveFrame = timelineController.currentFrame
+        var resultingFrame = liveFrame
         _uiState.update { state ->
-            if (recordUndo) {
-                historyController.pushUndo(state.scene)
+            val syncedScene = if (state.scene.timeline.currentFrame != liveFrame) {
+                val clamped = liveFrame.coerceIn(0f, state.scene.timeline.totalFrames.coerceAtLeast(1).toFloat())
+                state.scene.copy(timeline = state.scene.timeline.copy(currentFrame = clamped))
+            } else {
+                state.scene
             }
-            val next = transform(state.scene)
+            if (recordUndo) {
+                historyController.pushUndo(syncedScene)
+            }
+            val next = transform(syncedScene)
+            resultingFrame = next.timeline.currentFrame
             state.copy(
                 scene = next,
                 canUndo = historyController.canUndo,
@@ -481,6 +496,7 @@ class StudioAppViewModel(application: Application) : AndroidViewModel(applicatio
                 isDirty = true
             )
         }
+        timelineController.syncFrameFromScene(resultingFrame)
         if (recordUndo) scheduleRecoveryAutosave()
     }
 
@@ -490,6 +506,7 @@ class StudioAppViewModel(application: Application) : AndroidViewModel(applicatio
      * cleanly reverts the entire drag gesture in one tap.
      */
     fun beginGestureUndoSnapshot() {
+        timelineController.commitPlaybackFrameToScene()
         _uiState.update { state ->
             historyController.pushUndo(state.scene)
             state.copy(
@@ -503,6 +520,7 @@ class StudioAppViewModel(application: Application) : AndroidViewModel(applicatio
 
     fun undo() {
         if (!historyController.canUndo) return
+        timelineController.commitPlaybackFrameToScene()
         _uiState.update { state ->
             val prev = historyController.undo(state.scene) ?: return@update state
             state.copy(
@@ -512,10 +530,12 @@ class StudioAppViewModel(application: Application) : AndroidViewModel(applicatio
                 isDirty = true
             )
         }
+        timelineController.syncFrameFromScene(_uiState.value.scene.timeline.currentFrame)
     }
 
     fun redo() {
         if (!historyController.canRedo) return
+        timelineController.commitPlaybackFrameToScene()
         _uiState.update { state ->
             val next = historyController.redo(state.scene) ?: return@update state
             state.copy(
@@ -525,6 +545,7 @@ class StudioAppViewModel(application: Application) : AndroidViewModel(applicatio
                 isDirty = true
             )
         }
+        timelineController.syncFrameFromScene(_uiState.value.scene.timeline.currentFrame)
     }
 
     // --- Viewport & Camera Navigation ---
@@ -2054,6 +2075,10 @@ class StudioAppViewModel(application: Application) : AndroidViewModel(applicatio
 
     fun stopPlayback() = timelineController.stopPlayback()
 
+    fun scrubPreviewFrame(frame: Float) = timelineController.scrubPreviewFrame(frame)
+
+    fun commitPlaybackFrame() = timelineController.commitPlaybackFrameToScene()
+
     fun scrubToFrame(frame: Float) = timelineController.scrubToFrame(frame)
 
     fun stepFrame(delta: Int) = timelineController.stepFrame(delta)
@@ -2143,6 +2168,7 @@ class StudioAppViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     fun insertKeyframeAtCurrentFrame() {
+        timelineController.commitPlaybackFrameToScene()
         val node = selectedNode() ?: run {
             notify("Select an object or bone first")
             return
@@ -2178,6 +2204,7 @@ class StudioAppViewModel(application: Application) : AndroidViewModel(applicatio
     fun selectKeyframe(kfId: String?) = _uiState.update { it.copy(selectedKeyframeId = kfId) }
 
     fun deleteSelectedKeyframe() {
+        timelineController.commitPlaybackFrameToScene()
         val kfId = _uiState.value.selectedKeyframeId ?: return
         mutateScene { doc ->
             doc.copy(timeline = doc.timeline.copy(keyframes = doc.timeline.keyframes.filterNot { it.id == kfId }))
@@ -2210,6 +2237,7 @@ class StudioAppViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     fun pasteKeyframeAtPlayhead() {
+        timelineController.commitPlaybackFrameToScene()
         val clipKf = _uiState.value.copiedKeyframe ?: return
         val frame = _uiState.value.scene.timeline.currentFrame.toInt()
         val pasted = clipKf.copy(id = UUID.randomUUID().toString(), frame = frame)

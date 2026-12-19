@@ -1,5 +1,6 @@
 package com.example.engine.animation
 
+import androidx.compose.runtime.Immutable
 import com.example.engine.model.Vec3
 
 enum class SpeakingMode(val label: String) {
@@ -33,6 +34,7 @@ enum class ModularPresetCategory(val label: String) {
  * Data-driven periodic/eased motion curve for a single 3D bone (Euler XYZ degrees).
  * Supports seamless looping at normalized phase t in [0, 1).
  */
+@Immutable
 data class BoneMotionCurve(
     val base: Vec3 = Vec3.ZERO,
     val amp: Vec3 = Vec3.ZERO,
@@ -49,6 +51,7 @@ data class BoneMotionCurve(
  * Drives both the 3D humanoid face (eyelids, brows, wide eyes, mouth, head/chest reaction)
  * and the live white silhouette card preview.
  */
+@Immutable
 data class FacialExpressionProfile(
     val browTilt: Float = 0f,        // -1 = angry V, +1 = sad/worried /\
     val browRaise: Float = 0f,       // -1 = furrowed low, +1 = raised surprised
@@ -75,6 +78,7 @@ data class FacialExpressionProfile(
  * A single modular preset belonging strictly to one of the 3 channels:
  * Expressions, Hand Parts, or Leg Parts.
  */
+@Immutable
 data class ModularPreset(
     val id: String,
     val name: String,
@@ -95,6 +99,7 @@ data class ModularPreset(
 /**
  * Combined 5-channel selection authored in the Control sheet and encoded into a timeline clip.
  */
+@Immutable
 data class ModularControlSelection(
     val speakingMode: SpeakingMode = SpeakingMode.NO,
     val eyeblinkMode: EyeblinkMode = EyeblinkMode.ENABLE,
@@ -130,6 +135,7 @@ data class ModularControlSelection(
  * Evaluated facial state passed from AnimationEvaluator to GlSceneRenderer
  * to drive procedural 3D eyelid blink, wide eyes, brows, and speaking mouth on built-in humanoid characters.
  */
+@Immutable
 data class FacialAnimationState(
     val active: Boolean = false,
     val blinkAmount: Float = 0f,     // 0 = open, 1 = fully closed
@@ -166,6 +172,7 @@ data class FacialAnimationState(
     }
 }
 
+@Immutable
 data class ModularEvaluationResult(
     val hipDelta: Vec3,
     val boneRotations: Map<String, Vec3>,

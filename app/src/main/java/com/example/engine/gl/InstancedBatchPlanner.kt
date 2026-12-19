@@ -107,17 +107,41 @@ data class MaterialRenderSignature(
  * hardware GPU instancing batch planning.
  */
 class InstancedDrawCandidate<T>(
-    val payload: T,
-    val meshCacheKey: String,
-    val materialSignature: MaterialRenderSignature,
-    val worldMatrix: FloatArray,
-    val isStaticNonSkinned: Boolean,
-    val isSelected: Boolean,
-    val isOpaque: Boolean,
-    val isMediaPlane: Boolean,
-    val hasActiveFacialOverlay: Boolean,
-    val lightMask: Int = 0x3
-)
+    var payload: T,
+    var meshCacheKey: String,
+    var materialSignature: MaterialRenderSignature,
+    var worldMatrix: FloatArray,
+    var isStaticNonSkinned: Boolean,
+    var isSelected: Boolean,
+    var isOpaque: Boolean,
+    var isMediaPlane: Boolean,
+    var hasActiveFacialOverlay: Boolean,
+    var lightMask: Int = 0x3
+) {
+    fun reset(
+        payload: T,
+        meshCacheKey: String,
+        materialSignature: MaterialRenderSignature,
+        worldMatrix: FloatArray,
+        isStaticNonSkinned: Boolean,
+        isSelected: Boolean,
+        isOpaque: Boolean,
+        isMediaPlane: Boolean,
+        hasActiveFacialOverlay: Boolean,
+        lightMask: Int
+    ) {
+        this.payload = payload
+        this.meshCacheKey = meshCacheKey
+        this.materialSignature = materialSignature
+        this.worldMatrix = worldMatrix
+        this.isStaticNonSkinned = isStaticNonSkinned
+        this.isSelected = isSelected
+        this.isOpaque = isOpaque
+        this.isMediaPlane = isMediaPlane
+        this.hasActiveFacialOverlay = hasActiveFacialOverlay
+        this.lightMask = lightMask
+    }
+}
 
 /**
  * A group of 2 or more identical static meshes to be rendered in a single
@@ -284,5 +308,106 @@ object InstancedBatchPlanner {
             }
         }
         return InstancedRenderPlan(batches, singles)
+    }
+
+    /**
+     * Reusable zero-GC workspace for solid instanced batch planning on the GL render thread.
+     * Reuses internal group maps, bucket lists, batch containers, and singles lists across frames,
+     * and exposes [clear] so [GlSceneRenderer.releaseGl] drops all references with zero leaks.
+     */
+    class ReusableSolidPlanWorkspace<T> {
+        private val groups = LinkedHashMap<SolidBatchKey, ArrayList<InstancedDrawCandidate<T>>>(32)
+        private val bucketPool = ArrayList<ArrayList<InstancedDrawCandidate<T>>>(32)
+        private val itemListPool = ArrayList<ArrayList<T>>(16)
+        private val matrixListPool = ArrayList<ArrayList<FloatArray>>(16)
+        val batches = ArrayList<InstancedBatch<T>>(16)
+        val singles = ArrayList<T>(64)
+
+        fun planInto(
+            candidates: List<InstancedDrawCandidate<T>>,
+            isEditOrWireframeMode: Boolean
+        ): InstancedRenderPlan<T> {
+            batches.clear()
+            singles.clear()
+            if (candidates.isEmpty()) {
+                return InstancedRenderPlan(batches, singles)
+            }
+            if (isEditOrWireframeMode) {
+                for (i in 0 until candidates.size) {
+                    singles.add(candidates[i].payload)
+                }
+                return InstancedRenderPlan(batches, singles)
+            }
+
+            groups.clear()
+            var bucketCursor = 0
+            for (i in 0 until candidates.size) {
+                val c = candidates[i]
+                val eligible = c.isStaticNonSkinned &&
+                    !c.isSelected &&
+                    c.isOpaque &&
+                    !c.isMediaPlane &&
+                    !c.hasActiveFacialOverlay
+                if (!eligible) {
+                    singles.add(c.payload)
+                    continue
+                }
+                val key = SolidBatchKey(c.meshCacheKey, c.materialSignature, c.lightMask)
+                var list = groups[key]
+                if (list == null) {
+                    list = if (bucketCursor < bucketPool.size) {
+                        bucketPool[bucketCursor].apply { clear() }
+                    } else {
+                        ArrayList<InstancedDrawCandidate<T>>(4).also { bucketPool.add(it) }
+                    }
+                    bucketCursor++
+                    groups[key] = list
+                }
+                list.add(c)
+            }
+
+            var batchCursor = 0
+            for ((key, list) in groups) {
+                if (list.size >= MIN_INSTANCED_BATCH_SIZE) {
+                    val items = if (batchCursor < itemListPool.size) {
+                        itemListPool[batchCursor].apply { clear() }
+                    } else {
+                        ArrayList<T>(list.size).also { itemListPool.add(it) }
+                    }
+                    val matrices = if (batchCursor < matrixListPool.size) {
+                        matrixListPool[batchCursor].apply { clear() }
+                    } else {
+                        ArrayList<FloatArray>(list.size).also { matrixListPool.add(it) }
+                    }
+                    batchCursor++
+                    for (j in 0 until list.size) {
+                        val c = list[j]
+                        items.add(c.payload)
+                        matrices.add(c.worldMatrix)
+                    }
+                    batches.add(InstancedBatch(key.meshCacheKey, key.materialSignature, items, matrices))
+                } else {
+                    for (j in 0 until list.size) singles.add(list[j].payload)
+                }
+            }
+            // Clear temporary references from unused buckets
+            for (k in 0 until bucketCursor) {
+                bucketPool[k].clear()
+            }
+            groups.clear()
+            return InstancedRenderPlan(batches, singles)
+        }
+
+        fun clear() {
+            groups.clear()
+            for (i in 0 until bucketPool.size) bucketPool[i].clear()
+            bucketPool.clear()
+            for (i in 0 until itemListPool.size) itemListPool[i].clear()
+            itemListPool.clear()
+            for (i in 0 until matrixListPool.size) matrixListPool[i].clear()
+            matrixListPool.clear()
+            batches.clear()
+            singles.clear()
+        }
     }
 }

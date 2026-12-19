@@ -1,6 +1,7 @@
 package com.example.viewmodel
 
 import android.net.Uri
+import androidx.compose.runtime.Immutable
 import com.example.data.StudioSettingsState
 import com.example.engine.model.CharacterBuildSpec
 import com.example.engine.model.EditSubMode
@@ -69,6 +70,7 @@ enum class EditorModalSheet {
     BLENDER_GUIDE
 }
 
+@Immutable
 sealed interface MeshModifierAction {
     val label: String
 
@@ -205,6 +207,7 @@ sealed interface MeshModifierAction {
     }
 }
 
+@Immutable
 data class ExportUiState(
     val format: ExportFormat = ExportFormat.MP4,
     val resolution: ExportResolution = ExportResolution.FHD_1080,
@@ -240,6 +243,7 @@ enum class ViewportSelectionMode(val label: String) {
     VERTEX("Vertex")
 }
 
+@Immutable
 data class StudioUiState(
     val destination: AppDestination = AppDestination.HUB,
     val hubTab: HubTab = HubTab.PROJECTS,

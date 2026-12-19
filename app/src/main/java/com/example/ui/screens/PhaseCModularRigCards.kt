@@ -1,7 +1,6 @@
 package com.example.ui.screens
 
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -34,6 +33,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -41,6 +41,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -70,6 +71,7 @@ import kotlin.math.sqrt
 /**
  * Interactive 2D Silhouette Touch Bone Picker node descriptor (normalized 0..1 Canvas coordinates).
  */
+@Immutable
 data class TouchPickerNode(
     val id: String,
     val label: String,
@@ -255,108 +257,115 @@ fun PhaseCTouchBonePickerCard(
                 .height(210.dp)
                 .testTag("phasec_bone_picker_canvas")
         ) {
-            Box(modifier = Modifier.fillMaxSize()) {
-                Canvas(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .pointerInput(pickerNodes) {
-                            detectTapGestures { offset ->
-                                if (size.width <= 0 || size.height <= 0) return@detectTapGestures
-                                val nx = (offset.x / size.width.toFloat()).coerceIn(0f, 1f)
-                                val ny = (offset.y / size.height.toFloat()).coerceIn(0f, 1f)
-                                val hit = TouchBonePickerModel.hitTestPickerNode(pickerNodes, nx, ny)
-                                if (hit != null) {
-                                    onSelectBoneFromPicker(hit.boneId, hit.ikLimb)
-                                }
+            val byId = remember(pickerNodes) { pickerNodes.associateBy { it.id } }
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .pointerInput(pickerNodes) {
+                        detectTapGestures { offset ->
+                            if (size.width <= 0 || size.height <= 0) return@detectTapGestures
+                            val nx = (offset.x / size.width.toFloat()).coerceIn(0f, 1f)
+                            val ny = (offset.y / size.height.toFloat()).coerceIn(0f, 1f)
+                            val hit = TouchBonePickerModel.hitTestPickerNode(pickerNodes, nx, ny)
+                            if (hit != null) {
+                                onSelectBoneFromPicker(hit.boneId, hit.ikLimb)
                             }
                         }
-                ) {
-                    val w = size.width
-                    val h = size.height
-
-                    // Subtle atmospheric vignette backdrop
-                    drawRect(
-                        brush = Brush.radialGradient(
+                    }
+                    .drawWithCache {
+                        val w = size.width
+                        val h = size.height
+                        val backdropBrush = Brush.radialGradient(
                             colors = listOf(Color(0xFF1B2438), Color(0xFF0E131E)),
                             center = Offset(w * 0.5f, h * 0.45f),
                             radius = maxOf(w, h) * 0.65f
                         )
-                    )
+                        val selectedRingStroke = Stroke(width = 2.2.dp.toPx())
+                        val faceRadius = 7.5.dp.toPx()
+                        val bodyRadius = 10.5.dp.toPx()
+                        val gridColor = Color(0x18FFFFFF)
+                        val symmetryColor = StudioCyan.copy(alpha = 0.20f)
+                        val boneLine = Color(0x5594A3B8)
+                        val handLine = StudioCyan.copy(alpha = 0.45f)
+                        val footLine = KeyframeAmber.copy(alpha = 0.45f)
+                        val extraLine = Color(0x7710B981)
 
-                    // Subtle blueprint grid & center symmetry guide
-                    val gridColor = Color(0x18FFFFFF)
-                    for (g in 1..4) {
-                        val gy = h * (g / 5f)
-                        drawLine(gridColor, Offset(0f, gy), Offset(w, gy), strokeWidth = 1f)
-                    }
-                    drawLine(
-                        color = StudioCyan.copy(alpha = 0.20f),
-                        start = Offset(w * 0.5f, h * 0.05f),
-                        end = Offset(w * 0.5f, h * 0.95f),
-                        strokeWidth = 1.5f
-                    )
+                        onDrawBehind {
+                            // Subtle atmospheric vignette backdrop
+                            drawRect(brush = backdropBrush)
 
-                    // Silhouette connector lines
-                    val byId = pickerNodes.associateBy { it.id }
-                    fun connect(a: String, b: String, col: Color) {
-                        val na = byId[a] ?: return
-                        val nb = byId[b] ?: return
-                        drawLine(
-                            color = col,
-                            start = Offset(na.nx * w, na.ny * h),
-                            end = Offset(nb.nx * w, nb.ny * h),
-                            strokeWidth = 3.2f
-                        )
-                    }
-                    val boneLine = Color(0x5594A3B8)
-                    connect("head", "chest", boneLine)
-                    connect("chest", "pelvis", boneLine)
-                    connect("chest", "l_shoulder", boneLine)
-                    connect("chest", "r_shoulder", boneLine)
-                    connect("l_shoulder", "l_hand_ik", StudioCyan.copy(alpha = 0.45f))
-                    connect("r_shoulder", "r_hand_ik", StudioCyan.copy(alpha = 0.45f))
-                    connect("pelvis", "l_foot_ik", KeyframeAmber.copy(alpha = 0.45f))
-                    connect("pelvis", "r_foot_ik", KeyframeAmber.copy(alpha = 0.45f))
-                    connect("chest", "fl_leg", KeyframeAmber.copy(alpha = 0.45f))
-                    connect("chest", "fr_leg", KeyframeAmber.copy(alpha = 0.45f))
-                    connect("chest", "l_wing", Color(0x7710B981))
-                    connect("chest", "r_wing", Color(0x7710B981))
-                    connect("pelvis", "tail", Color(0x7710B981))
-                    connect("chest", "extra_head", Color(0x7710B981))
-
-                    // Draw tappable joint / IK circles
-                    for (pn in pickerNodes) {
-                        val center = Offset(pn.nx * w, pn.ny * h)
-                        val isSelected = pn.boneId == selectedBoneId
-                        val baseColor = Color(pn.colorHex)
-                        val radius = if (pn.category == "face") 7.5.dp.toPx() else 10.5.dp.toPx()
-
-                        if (isSelected) {
-                            drawCircle(
-                                color = baseColor.copy(alpha = 0.28f),
-                                radius = radius * 1.75f,
-                                center = center
+                            // Subtle blueprint grid & center symmetry guide
+                            for (g in 1..4) {
+                                val gy = h * (g / 5f)
+                                drawLine(gridColor, Offset(0f, gy), Offset(w, gy), strokeWidth = 1f)
+                            }
+                            drawLine(
+                                color = symmetryColor,
+                                start = Offset(w * 0.5f, h * 0.05f),
+                                end = Offset(w * 0.5f, h * 0.95f),
+                                strokeWidth = 1.5f
                             )
-                            drawCircle(
-                                color = Color.White,
-                                radius = radius * 1.25f,
-                                center = center,
-                                style = Stroke(width = 2.2.dp.toPx())
-                            )
+
+                            // Silhouette connector lines
+                            fun connect(a: String, b: String, col: Color) {
+                                val na = byId[a] ?: return
+                                val nb = byId[b] ?: return
+                                drawLine(
+                                    color = col,
+                                    start = Offset(na.nx * w, na.ny * h),
+                                    end = Offset(nb.nx * w, nb.ny * h),
+                                    strokeWidth = 3.2f
+                                )
+                            }
+                            connect("head", "chest", boneLine)
+                            connect("chest", "pelvis", boneLine)
+                            connect("chest", "l_shoulder", boneLine)
+                            connect("chest", "r_shoulder", boneLine)
+                            connect("l_shoulder", "l_hand_ik", handLine)
+                            connect("r_shoulder", "r_hand_ik", handLine)
+                            connect("pelvis", "l_foot_ik", footLine)
+                            connect("pelvis", "r_foot_ik", footLine)
+                            connect("chest", "fl_leg", footLine)
+                            connect("chest", "fr_leg", footLine)
+                            connect("chest", "l_wing", extraLine)
+                            connect("chest", "r_wing", extraLine)
+                            connect("pelvis", "tail", extraLine)
+                            connect("chest", "extra_head", extraLine)
+
+                            // Draw tappable joint / IK circles
+                            for (pn in pickerNodes) {
+                                val center = Offset(pn.nx * w, pn.ny * h)
+                                val isSelected = pn.boneId == selectedBoneId
+                                val baseColor = Color(pn.colorHex)
+                                val radius = if (pn.category == "face") faceRadius else bodyRadius
+
+                                if (isSelected) {
+                                    drawCircle(
+                                        color = baseColor.copy(alpha = 0.28f),
+                                        radius = radius * 1.75f,
+                                        center = center
+                                    )
+                                    drawCircle(
+                                        color = Color.White,
+                                        radius = radius * 1.25f,
+                                        center = center,
+                                        style = selectedRingStroke
+                                    )
+                                }
+                                drawCircle(
+                                    color = baseColor.copy(alpha = if (isSelected) 1f else 0.82f),
+                                    radius = radius,
+                                    center = center
+                                )
+                                drawCircle(
+                                    color = Color(0xFF0E131E),
+                                    radius = radius * 0.36f,
+                                    center = center
+                                )
+                            }
                         }
-                        drawCircle(
-                            color = baseColor.copy(alpha = if (isSelected) 1f else 0.82f),
-                            radius = radius,
-                            center = center
-                        )
-                        drawCircle(
-                            color = Color(0xFF0E131E),
-                            radius = radius * 0.36f,
-                            center = center
-                        )
                     }
-                }
-            }
+            )
         }
 
         // Quick accessible node chips for 1-tap selection on small screens

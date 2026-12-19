@@ -83,7 +83,8 @@ data class RenderConfig(
     val texturePaintEnabled: Boolean = false,
     val proportionalEdit: com.example.engine.model.ProportionalEditConfig = com.example.engine.model.ProportionalEditConfig(),
     val onFpsSample: ((Int) -> Unit)? = null,
-    val onGizmoLabelsUpdated: ((GizmoScreenLabels) -> Unit)? = null
+    val onGizmoLabelsUpdated: ((GizmoScreenLabels) -> Unit)? = null,
+    val liveFrameProvider: (() -> Float)? = null
 )
 
 internal class GpuMeshHandle(
@@ -100,12 +101,21 @@ internal class GpuMeshHandle(
     }
 }
 
-internal data class MeshDrawEntry(
-    val node: SceneNode,
-    val state: EvaluatedNodeState,
-    val mesh: MeshData,
-    val distSq: Float
-)
+internal class MeshDrawEntry(
+    var node: SceneNode,
+    var state: EvaluatedNodeState,
+    var mesh: MeshData,
+    var distSq: Float,
+    var lodState: Byte = com.example.engine.model.NativeTurboV2Bridge.LOD_FULL
+) {
+    fun reset(node: SceneNode, state: EvaluatedNodeState, mesh: MeshData, distSq: Float) {
+        this.node = node
+        this.state = state
+        this.mesh = mesh
+        this.distSq = distSq
+        this.lodState = com.example.engine.model.NativeTurboV2Bridge.LOD_FULL
+    }
+}
 
 /**
  * Cached uniform locations for the hardware-instanced PBR/Toon/Solid shader program
@@ -775,6 +785,44 @@ class GlSceneRenderer : GLSurfaceView.Renderer {
     private val particleWorldMatrices = FloatArray(AmbientParticleSystem.MAX_AMBIENT_PARTICLES * 16)
     private val particleMeshCache = HashMap<AmbientParticlePreset, MeshData>(6)
 
+    // Batch Perf-B Zero-GC Reusable Render Pools (cleared in releaseGl(), onSurfaceCreated(), & scene swap)
+    private val meshDrawEntryPool = ArrayList<MeshDrawEntry>(128)
+    private var meshDrawEntryPoolCursor = 0
+    private var lastPoolSceneNodesRef: List<SceneNode>? = null
+    private val allClothDraws = ArrayList<MeshDrawEntry>(8)
+    private val charGarmentsScratch = ArrayList<MeshDrawEntry>(8)
+    private val charGarmentsByChar = LinkedHashMap<String, ArrayList<MeshDrawEntry>>(4)
+    private val charGarmentGroupPool = ArrayList<ArrayList<MeshDrawEntry>>(4)
+    private val clothCapsuleCache = HashMap<String, List<WorldBodyCapsule>>(4)
+    private var clothLayerWorldPosBuffer = FloatArray(0)
+    private val emptyFloatArray = FloatArray(0)
+
+    // Reusable Instanced Batch Planner pool + cross-frame cache
+    private val instancedCandidatePool = ArrayList<InstancedDrawCandidate<MeshDrawEntry>>(128)
+    private val instancedActiveCandidates = ArrayList<InstancedDrawCandidate<MeshDrawEntry>>(128)
+    private val instancedPlanWorkspace = InstancedBatchPlanner.ReusableSolidPlanWorkspace<MeshDrawEntry>()
+    private val materialSignatureCache = java.util.IdentityHashMap<MaterialData, MaterialRenderSignature>(64)
+    private var cachedSolidPlan: InstancedRenderPlan<MeshDrawEntry>? = null
+    private var cachedSolidPlanNodesRef: List<SceneNode>? = null
+    private var cachedSolidPlanEvalRef: EvaluatedScene? = null
+    private var cachedSolidPlanSelectedId: String? = null
+    private var cachedSolidPlanShadingInt: Int = -1
+    private var cachedSolidPlanForExport: Boolean = false
+    private var cachedSolidPlanVisibleIdsHash: Int = 0
+    private var cachedSolidPlanVisibleCount: Int = -1
+
+    // Reusable C++17 NativeTurboV2Bridge batch frustum cull + 80m/400m Distance-LOD scratch arrays
+    private var batchCullCap = 0
+    private var batchCullCandidateIdx = IntArray(0)
+    private var batchCullPos = FloatArray(0)
+    private var batchCullRot = FloatArray(0)
+    private var batchCullScale = FloatArray(0)
+    private var batchCullBounds = FloatArray(0)
+    private var batchCullWorldMats = FloatArray(0)
+    private var batchCullLodState = ByteArray(0)
+    private val batchCullPlanes24 = FloatArray(24)
+    private var lastBatchCullUsedNativePath = false
+
     private val lastViewMatrix = Math3D.identity()
     private val lastProjMatrix = Math3D.identity()
     @Volatile
@@ -1380,6 +1428,7 @@ class GlSceneRenderer : GLSurfaceView.Renderer {
         frameSkinPaletteCache.clear()
         skinPalettePoolCursor = 0
         lastEmittedGizmoLabels = null
+        resetCpuRenderPools()
         skyProgram = 0
         infiniteGridProgram = 0
         outlineProgram = 0
@@ -1395,6 +1444,298 @@ class GlSceneRenderer : GLSurfaceView.Renderer {
         vignetteOverlayProgram = 0
         postClarityProgram = 0
         initialized = false
+    }
+
+    /**
+     * Releases all CPU-side reusable object pools, cached instancing plans, and scratch arrays
+     * so scene swaps and [releaseGl] retain zero stale [SceneNode]/[MeshData] references.
+     */
+    internal fun resetCpuRenderPools() {
+        opaqueDraws.clear()
+        transparentDraws.clear()
+        waterDraws.clear()
+        lightBeamDraws.clear()
+        particleDraws.clear()
+        visibleOpaqueDraws.clear()
+        meshDrawEntryPool.clear()
+        meshDrawEntryPoolCursor = 0
+        lastPoolSceneNodesRef = null
+        allClothDraws.clear()
+        charGarmentsScratch.clear()
+        charGarmentsByChar.clear()
+        for (i in 0 until charGarmentGroupPool.size) charGarmentGroupPool[i].clear()
+        charGarmentGroupPool.clear()
+        clothCapsuleCache.clear()
+        clothLayerWorldPosBuffer = emptyFloatArray
+        instancedActiveCandidates.clear()
+        instancedCandidatePool.clear()
+        instancedPlanWorkspace.clear()
+        materialSignatureCache.clear()
+        cachedSolidPlan = null
+        cachedSolidPlanNodesRef = null
+        cachedSolidPlanEvalRef = null
+        cachedSolidPlanSelectedId = null
+        cachedSolidPlanVisibleCount = -1
+        cachedSolidPlanVisibleIdsHash = 0
+        batchCullCap = 0
+        batchCullCandidateIdx = IntArray(0)
+        batchCullPos = emptyFloatArray
+        batchCullRot = emptyFloatArray
+        batchCullScale = emptyFloatArray
+        batchCullBounds = emptyFloatArray
+        batchCullWorldMats = emptyFloatArray
+        batchCullLodState = ByteArray(0)
+        lastBatchCullUsedNativePath = false
+    }
+
+    internal fun acquireDrawEntryForPool(
+        node: SceneNode,
+        state: EvaluatedNodeState,
+        mesh: MeshData,
+        distSq: Float
+    ): MeshDrawEntry {
+        val idx = meshDrawEntryPoolCursor++
+        return if (idx < meshDrawEntryPool.size) {
+            val recycled = meshDrawEntryPool[idx]
+            recycled.reset(node, state, mesh, distSq)
+            recycled
+        } else {
+            MeshDrawEntry(node, state, mesh, distSq).also { meshDrawEntryPool.add(it) }
+        }
+    }
+
+    internal fun beginFramePoolReset(sceneNodes: List<SceneNode>) {
+        if (lastPoolSceneNodesRef !== sceneNodes) {
+            // Scene changed: drop stale references in pooled entries before reusing slots
+            meshDrawEntryPool.clear()
+            instancedCandidatePool.clear()
+            instancedActiveCandidates.clear()
+            materialSignatureCache.clear()
+            cachedSolidPlan = null
+            cachedSolidPlanNodesRef = null
+            cachedSolidPlanEvalRef = null
+            lastPoolSceneNodesRef = sceneNodes
+        }
+        meshDrawEntryPoolCursor = 0
+    }
+
+    internal fun getMeshDrawEntryPoolSizeForTest(): Int = meshDrawEntryPool.size
+    internal fun getClothWorldPosBufferSizeForTest(): Int = clothLayerWorldPosBuffer.size
+    internal fun getInstancedCandidatePoolSizeForTest(): Int = instancedCandidatePool.size
+    internal fun getLastBatchCullUsedFastPathForTest(): Boolean = lastBatchCullUsedNativePath
+    internal fun setFrustumForTest(viewProj: FloatArray) {
+        frustumCuller.updateFromViewProj(viewProj)
+    }
+
+    private fun ensureBatchCullScratch(needed: Int) {
+        if (batchCullCap >= needed) return
+        val newCap = maxOf(needed, batchCullCap * 2, 64)
+        batchCullCap = newCap
+        batchCullCandidateIdx = IntArray(newCap)
+        batchCullPos = FloatArray(newCap * 3)
+        batchCullRot = FloatArray(newCap * 3)
+        batchCullScale = FloatArray(newCap * 3)
+        batchCullBounds = FloatArray(newCap * 6)
+        batchCullWorldMats = FloatArray(newCap * 16)
+        batchCullLodState = ByteArray(newCap)
+    }
+
+    private fun getOrComputeLocalBounds10(mesh: MeshData): FloatArray {
+        var bounds = localSphereCache[mesh.version]
+        if (bounds == null) {
+            val verts = mesh.vertices
+            var minX = Float.POSITIVE_INFINITY; var minY = Float.POSITIVE_INFINITY; var minZ = Float.POSITIVE_INFINITY
+            var maxX = Float.NEGATIVE_INFINITY; var maxY = Float.NEGATIVE_INFINITY; var maxZ = Float.NEGATIVE_INFINITY
+            var i = 0
+            while (i + 2 < verts.size) {
+                val x = verts[i]; val y = verts[i + 1]; val z = verts[i + 2]
+                if (x < minX) minX = x; if (x > maxX) maxX = x
+                if (y < minY) minY = y; if (y > maxY) maxY = y
+                if (z < minZ) minZ = z; if (z > maxZ) maxZ = z
+                i += 3
+            }
+            if (!minX.isFinite()) {
+                minX = -1f; minY = -1f; minZ = -1f; maxX = 1f; maxY = 1f; maxZ = 1f
+            }
+            val cx = (minX + maxX) * 0.5f
+            val cy = (minY + maxY) * 0.5f
+            val cz = (minZ + maxZ) * 0.5f
+            val dx = (maxX - minX) * 0.5f
+            val dy = (maxY - minY) * 0.5f
+            val dz = (maxZ - minZ) * 0.5f
+            val radius = kotlin.math.sqrt(dx * dx + dy * dy + dz * dz).coerceAtLeast(0.25f)
+            bounds = floatArrayOf(cx, cy, cz, radius, minX, minY, minZ, maxX, maxY, maxZ)
+            localSphereCache[mesh.version] = bounds
+        }
+        return bounds
+    }
+
+    /**
+     * Reusable zero-GC world-space cloth shell transform for multi-layer garments.
+     * Skips completely for single-layer cloth; writes inline into [clothLayerWorldPosBuffer] with zero Vec3 allocations.
+     */
+    internal fun transformClothPositionsToWorldReusable(
+        worldMatrix: FloatArray,
+        localPositions: FloatArray,
+        vertexCount: Int
+    ): FloatArray {
+        val needed = vertexCount * 3
+        if (clothLayerWorldPosBuffer.size < needed) {
+            clothLayerWorldPosBuffer = FloatArray(needed)
+        }
+        val dst = clothLayerWorldPosBuffer
+        val m0 = worldMatrix[0]; val m1 = worldMatrix[1]; val m2 = worldMatrix[2]
+        val m4 = worldMatrix[4]; val m5 = worldMatrix[5]; val m6 = worldMatrix[6]
+        val m8 = worldMatrix[8]; val m9 = worldMatrix[9]; val m10 = worldMatrix[10]
+        val m12 = worldMatrix[12]; val m13 = worldMatrix[13]; val m14 = worldMatrix[14]
+        var o = 0
+        for (v in 0 until vertexCount) {
+            val lx = localPositions[o]
+            val ly = localPositions[o + 1]
+            val lz = localPositions[o + 2]
+            dst[o] = m0 * lx + m4 * ly + m8 * lz + m12
+            dst[o + 1] = m1 * lx + m5 * ly + m9 * lz + m13
+            dst[o + 2] = m2 * lx + m6 * ly + m10 * lz + m14
+            o += 3
+        }
+        return dst
+    }
+
+    /**
+     * Batch frustum culling + 80m/400m Distance-LOD pass used by [renderSceneFrame] (and testable on JVM).
+     * When `>= 32` root static candidates are present, dispatches a single C++17 NEON
+     * [com.example.engine.model.NativeTurboV2Bridge.transformBoundsAndLod] call (with exact Kotlin fallback).
+     */
+    internal fun cullOpaqueDrawsIntoVisible(
+        sourceOpaque: List<MeshDrawEntry>,
+        outVisible: ArrayList<MeshDrawEntry>,
+        camPos: Vec3,
+        selectedNodeId: String?,
+        forExport: Boolean
+    ): Int {
+        outVisible.clear()
+        val n = sourceOpaque.size
+        if (n == 0) {
+            lastBatchCullUsedNativePath = false
+            return 0
+        }
+        var culledThisFrame = 0
+        if (!forExport && n >= 32 && frustumCuller.isValid()) {
+            ensureBatchCullScratch(n)
+            var batchCount = 0
+            var batchUniformFarCull = -1f
+            var batchMixedFarCull = false
+            for (i in 0 until n) {
+                val entry = sourceOpaque[i]
+                val node = entry.node
+                val isSelected = node.id == selectedNodeId
+                val isRootStaticBatchCandidate = !isSelected &&
+                    node.parentId == null &&
+                    node.skeleton == null &&
+                    node.cloth == null &&
+                    node.mediaPlane == null &&
+                    (node.lodDistance <= 0f || node.lodDistance == 80f)
+                if (isRootStaticBatchCandidate) {
+                    val fc = if (node.cullDistance > 0f) node.cullDistance else 0f
+                    if (batchCount == 0) {
+                        batchUniformFarCull = fc
+                    } else if (fc != batchUniformFarCull) {
+                        batchMixedFarCull = true
+                    }
+                    if (!batchMixedFarCull) {
+                        batchCullCandidateIdx[batchCount] = i
+                        val p3 = batchCount * 3
+                        val tf = entry.state.transform
+                        batchCullPos[p3] = tf.position.x
+                        batchCullPos[p3 + 1] = tf.position.y
+                        batchCullPos[p3 + 2] = tf.position.z
+                        batchCullRot[p3] = tf.rotation.x
+                        batchCullRot[p3 + 1] = tf.rotation.y
+                        batchCullRot[p3 + 2] = tf.rotation.z
+                        batchCullScale[p3] = tf.scale.x
+                        batchCullScale[p3 + 1] = tf.scale.y
+                        batchCullScale[p3 + 2] = tf.scale.z
+                        val b10 = getOrComputeLocalBounds10(entry.mesh)
+                        val b6 = batchCount * 6
+                        batchCullBounds[b6] = b10[4] - 0.05f
+                        batchCullBounds[b6 + 1] = b10[5] - 0.05f
+                        batchCullBounds[b6 + 2] = b10[6] - 0.05f
+                        batchCullBounds[b6 + 3] = b10[7] + 0.05f
+                        batchCullBounds[b6 + 4] = b10[8] + 0.05f
+                        batchCullBounds[b6 + 5] = b10[9] + 0.05f
+                        batchCount++
+                    }
+                }
+            }
+            if (!batchMixedFarCull && batchCount >= 32) {
+                frustumCuller.copyAllPlanes(batchCullPlanes24)
+                com.example.engine.model.NativeTurboV2Bridge.transformBoundsAndLod(
+                    count = batchCount,
+                    positions = batchCullPos,
+                    rotationsDeg = batchCullRot,
+                    scales = batchCullScale,
+                    localBoundsMinMax = batchCullBounds,
+                    frustumPlanes24 = batchCullPlanes24,
+                    camX = camPos.x,
+                    camY = camPos.y,
+                    camZ = camPos.z,
+                    lodDistanceM = 80f,
+                    farCullDistanceM = batchUniformFarCull,
+                    outWorldMats = batchCullWorldMats,
+                    outLodState = batchCullLodState
+                )
+                lastBatchCullUsedNativePath = true
+                var batchCursor = 0
+                for (i in 0 until n) {
+                    val entry = sourceOpaque[i]
+                    if (batchCursor < batchCount && batchCullCandidateIdx[batchCursor] == i) {
+                        val lod = batchCullLodState[batchCursor++]
+                        entry.lodState = lod
+                        if (lod == com.example.engine.model.NativeTurboV2Bridge.LOD_CULLED) {
+                            culledThisFrame++
+                        } else {
+                            outVisible.add(entry)
+                        }
+                    } else {
+                        val isSelected = entry.node.id == selectedNodeId
+                        if (!isSelected && entry.node.cullDistance > 0f && !isEntryWithinDistance(entry, camPos)) {
+                            culledThisFrame++
+                            continue
+                        }
+                        val isCullCandidate = !isSelected &&
+                            entry.node.skeleton == null &&
+                            entry.node.cloth == null &&
+                            entry.node.mediaPlane == null
+                        if (isCullCandidate && !isEntryInFrustum(entry)) {
+                            culledThisFrame++
+                            continue
+                        }
+                        outVisible.add(entry)
+                    }
+                }
+                return culledThisFrame
+            }
+        }
+        lastBatchCullUsedNativePath = false
+        for (i in 0 until n) {
+            val entry = sourceOpaque[i]
+            val isSelected = !forExport && entry.node.id == selectedNodeId
+            if (!isSelected && entry.node.cullDistance > 0f && !isEntryWithinDistance(entry, camPos)) {
+                culledThisFrame++
+                continue
+            }
+            val isCullCandidate = !forExport &&
+                !isSelected &&
+                entry.node.skeleton == null &&
+                entry.node.cloth == null &&
+                entry.node.mediaPlane == null
+            if (isCullCandidate && !isEntryInFrustum(entry)) {
+                culledThisFrame++
+                continue
+            }
+            outVisible.add(entry)
+        }
+        return culledThisFrame
     }
 
     override fun onSurfaceCreated(gl: GL10?, eglConfig: EGLConfig?) {
@@ -1438,6 +1779,7 @@ class GlSceneRenderer : GLSurfaceView.Renderer {
         fpsWindowStartNs = 0L
         fpsFrameAcc = 0
         localSphereCache.clear()
+        resetCpuRenderPools()
         adaptivePerf.reset()
         lastCulledCount = 0
         initialized = false
@@ -1454,7 +1796,8 @@ class GlSceneRenderer : GLSurfaceView.Renderer {
 
     override fun onDrawFrame(gl: GL10?) {
         val cfg = config
-        val frameBits = cfg.scene.timeline.currentFrame.toRawBits()
+        val activeFrame = cfg.liveFrameProvider?.invoke() ?: cfg.scene.timeline.currentFrame
+        val frameBits = activeFrame.toRawBits()
         val snap = cachedEvalSnapshot
         val evaluated = if (snap != null &&
             snap.nodes === cfg.scene.nodes &&
@@ -1465,7 +1808,7 @@ class GlSceneRenderer : GLSurfaceView.Renderer {
         ) {
             snap.evaluated
         } else {
-            val fresh = AnimationEvaluator.evaluate(cfg.scene, cfg.scene.timeline.currentFrame)
+            val fresh = AnimationEvaluator.evaluate(cfg.scene, activeFrame)
             cachedEvalSnapshot = CachedEvalSnapshot(
                 nodes = cfg.scene.nodes,
                 timeline = cfg.scene.timeline,
@@ -1482,7 +1825,8 @@ class GlSceneRenderer : GLSurfaceView.Renderer {
             height = viewportH,
             cfg = cfg,
             evaluated = evaluated,
-            forExport = false
+            forExport = false,
+            activeFrame = activeFrame
         )
         val frameElapsedMs = (System.nanoTime() - frameStartNs) / 1_000_000.0f
         adaptivePerf.recordFrameTimeMs(frameElapsedMs, forExport = false)
@@ -1521,12 +1865,14 @@ class GlSceneRenderer : GLSurfaceView.Renderer {
         height: Int,
         cfg: RenderConfig,
         evaluated: EvaluatedScene,
-        forExport: Boolean
+        forExport: Boolean,
+        activeFrame: Float = cfg.scene.timeline.currentFrame
     ) {
         if (!initialized) initGl()
         frameCounter++
         frameSkinPaletteCache.clear()
         skinPalettePoolCursor = 0
+        beginFramePoolReset(cfg.scene.nodes)
 
         val safeW = width.coerceAtLeast(1)
         val safeH = height.coerceAtLeast(1)
@@ -1650,7 +1996,7 @@ class GlSceneRenderer : GLSurfaceView.Renderer {
                 val wx = state.worldMatrix[12] - camPos.x
                 val wy = state.worldMatrix[13] - camPos.y
                 val wz = state.worldMatrix[14] - camPos.z
-                lightBeamDraws.add(MeshDrawEntry(node, state, beamMesh, wx * wx + wy * wy + wz * wz))
+                lightBeamDraws.add(acquireDrawEntryForPool(node, state, beamMesh, wx * wx + wy * wy + wz * wz))
                 continue
             }
             val mesh = node.mesh ?: continue
@@ -1659,7 +2005,7 @@ class GlSceneRenderer : GLSurfaceView.Renderer {
             val wy = state.worldMatrix[13] - camPos.y
             val wz = state.worldMatrix[14] - camPos.z
             val distSq = wx * wx + wy * wy + wz * wz
-            val entry = MeshDrawEntry(node, state, mesh, distSq)
+            val entry = acquireDrawEntryForPool(node, state, mesh, distSq)
             if (node.isWaterSurface) {
                 waterDraws.add(entry)
                 continue
@@ -1683,51 +2029,77 @@ class GlSceneRenderer : GLSurfaceView.Renderer {
         }
 
         // Step active cloth-simulated meshes deterministically and update their GPU VBOs in-place
+        val effectiveFrame = if (forExport) cfg.scene.timeline.currentFrame else activeFrame
         val timelineFps = cfg.scene.timeline.fps.coerceAtLeast(1).toFloat()
-        currentTimelineTimeSec = cfg.scene.timeline.currentFrame / timelineFps
-        val clothTimeSec = if (forExport || cfg.scene.timeline.currentFrame > 0.001f) {
+        currentTimelineTimeSec = effectiveFrame / timelineFps
+        val clothTimeSec = if (forExport || effectiveFrame > 0.001f) {
             currentTimelineTimeSec
         } else {
             val nowNs = System.nanoTime()
             if (clothLiveClockOriginNs == 0L) clothLiveClockOriginNs = nowNs
             ((nowNs - clothLiveClockOriginNs) / 1_000_000_000.0).toFloat()
         }
-        val frameInt = kotlin.math.round(cfg.scene.timeline.currentFrame).toInt()
-        val allClothDraws = ArrayList<MeshDrawEntry>()
-        for (entry in opaqueDraws) {
+        val frameInt = kotlin.math.round(effectiveFrame).toInt()
+        allClothDraws.clear()
+        for (i in 0 until opaqueDraws.size) {
+            val entry = opaqueDraws[i]
             if (entry.node.cloth != null) allClothDraws.add(entry)
         }
-        for (entry in transparentDraws) {
+        for (i in 0 until transparentDraws.size) {
+            val entry = transparentDraws[i]
             if (entry.node.cloth != null) allClothDraws.add(entry)
         }
         if (allClothDraws.isNotEmpty()) {
-            // Standalone wind/banner cloth
-            for (entry in allClothDraws) {
+            // Standalone wind/banner cloth + partition character-attached garments without per-frame collections
+            charGarmentsScratch.clear()
+            for (i in 0 until allClothDraws.size) {
+                val entry = allClothDraws[i]
                 val clothCfg = entry.node.cloth ?: continue
                 if (!clothCfg.isCharacterGarment) {
                     updateClothGpuMesh(entry.node.id, entry.mesh, clothCfg, clothTimeSec)
+                } else if (clothCfg.attachedCharacterNodeId != null) {
+                    charGarmentsScratch.add(entry)
                 }
             }
             // Character-attached VBD + DAT garments ordered strictly inner -> outer (layer 0 -> 1 -> 2)
-            val charGarments = allClothDraws.filter { it.node.cloth?.isCharacterGarment == true }
-            if (charGarments.isNotEmpty()) {
-                val byChar = charGarments.groupBy { it.node.cloth!!.attachedCharacterNodeId!! }
-                val capsuleCache = HashMap<String, List<WorldBodyCapsule>>()
-                for ((charId, entries) in byChar) {
+            if (charGarmentsScratch.isNotEmpty()) {
+                charGarmentsByChar.clear()
+                clothCapsuleCache.clear()
+                var groupPoolCursor = 0
+                for (i in 0 until charGarmentsScratch.size) {
+                    val entry = charGarmentsScratch[i]
+                    val charId = entry.node.cloth?.attachedCharacterNodeId ?: continue
+                    var list = charGarmentsByChar[charId]
+                    if (list == null) {
+                        list = if (groupPoolCursor < charGarmentGroupPool.size) {
+                            charGarmentGroupPool[groupPoolCursor].apply { clear() }
+                        } else {
+                            ArrayList<MeshDrawEntry>(4).also { charGarmentGroupPool.add(it) }
+                        }
+                        groupPoolCursor++
+                        charGarmentsByChar[charId] = list
+                    }
+                    list.add(entry)
+                }
+                for ((charId, entries) in charGarmentsByChar) {
                     val charNode = cfg.scene.nodes.firstOrNull { it.id == charId }
                     val charState = evaluated.nodeStates[charId]
                     val worldCapsules = if (charNode != null && charState != null) {
-                        capsuleCache.getOrPut(charId) {
+                        clothCapsuleCache.getOrPut(charId) {
                             CharacterBodyColliderBuilder.evaluateWorldCapsules(charNode, charState.worldMatrix, charState.boneRotations)
                         }
                     } else {
                         emptyList()
                     }
-                    var prevLayerWorldPos = FloatArray(0)
-                    var prevLayerWorldNorm = FloatArray(0)
+                    var prevLayerWorldPos = emptyFloatArray
+                    var prevLayerWorldNorm = emptyFloatArray
                     var prevLayerIdx = -1
-                    val ordered = entries.sortedBy { it.node.cloth?.layerIndex ?: 0 }
-                    for (entry in ordered) {
+                    if (entries.size > 1) {
+                        entries.sortBy { it.node.cloth?.layerIndex ?: 0 }
+                    }
+                    val lastIdx = entries.size - 1
+                    for (entryIdx in 0 until entries.size) {
+                        val entry = entries[entryIdx]
                         val clothCfg = entry.node.cloth ?: continue
                         val useInner = clothCfg.layerIndex > prevLayerIdx && prevLayerIdx >= 0
                         val stepRes = CharacterClothVbdEngine.stepGarmentMesh(
@@ -1736,10 +2108,10 @@ class GlSceneRenderer : GLSurfaceView.Renderer {
                             garmentWorldMatrix = entry.state.worldMatrix,
                             config = clothCfg,
                             worldCapsules = worldCapsules,
-                            innerLayerWorldPos = if (useInner) prevLayerWorldPos else FloatArray(0),
-                            innerLayerWorldNorm = if (useInner) prevLayerWorldNorm else FloatArray(0),
+                            innerLayerWorldPos = if (useInner) prevLayerWorldPos else emptyFloatArray,
+                            innerLayerWorldNorm = if (useInner) prevLayerWorldNorm else emptyFloatArray,
                             timeSec = clothTimeSec,
-                            frameIndex = if (forExport || cfg.scene.timeline.currentFrame > 0.001f) frameInt else null
+                            frameIndex = if (forExport || effectiveFrame > 0.001f) frameInt else null
                         )
                         uploadSimulatedClothBuffers(
                             cacheKey = entry.node.id,
@@ -1748,23 +2120,27 @@ class GlSceneRenderer : GLSurfaceView.Renderer {
                             normals = stepRes.normals,
                             activeIndices = stepRes.activeIndices
                         )
-                        // Export world-space shell for any higher outer layer garment (e.g. coat over shirt)
-                        val vc = entry.mesh.vertexCount
-                        val wPos = FloatArray(vc * 3)
-                        for (v in 0 until vc) {
-                            val o = v * 3
-                            val wp = Math3D.transformPoint(
-                                entry.state.worldMatrix,
-                                Vec3(stepRes.positions[o], stepRes.positions[o + 1], stepRes.positions[o + 2])
+                        // Skip world-transform wPos completely for single-layer cloth or the outermost garment;
+                        // for multi-layer cloth, transform directly into reusable FloatArray (zero Vec3 allocations).
+                        if (entryIdx < lastIdx) {
+                            prevLayerWorldPos = transformClothPositionsToWorldReusable(
+                                worldMatrix = entry.state.worldMatrix,
+                                localPositions = stepRes.positions,
+                                vertexCount = entry.mesh.vertexCount
                             )
-                            wPos[o] = wp.x; wPos[o + 1] = wp.y; wPos[o + 2] = wp.z
+                            prevLayerWorldNorm = stepRes.normals
+                            prevLayerIdx = clothCfg.layerIndex
                         }
-                        prevLayerWorldPos = wPos
-                        prevLayerWorldNorm = stepRes.normals
-                        prevLayerIdx = clothCfg.layerIndex
                     }
                 }
+                for (k in 0 until groupPoolCursor) {
+                    charGarmentGroupPool[k].clear()
+                }
+                charGarmentsByChar.clear()
+                clothCapsuleCache.clear()
+                charGarmentsScratch.clear()
             }
+            allClothDraws.clear()
         }
 
         val effectiveMode = if (forExport) {
@@ -1975,30 +2351,16 @@ class GlSceneRenderer : GLSurfaceView.Renderer {
         }
 
         // 3a. Draw Opaque Meshes first with depth writes enabled.
-        // Zero-allocation Gribb-Hartmann frustum culling skips off-screen static non-selected meshes
-        // (selected nodes, skinned characters, cloth, and export frames are never culled).
+        // Zero-allocation C++17 NEON batch frustum culling + 80m/400m Distance-LOD for >= 32 static meshes,
+        // falling back seamlessly to per-entry Gribb-Hartmann culling (selected/skinned/cloth/export never culled).
         GLES30.glDepthMask(true)
-        visibleOpaqueDraws.clear()
-        var culledThisFrame = 0
-        for (i in 0 until opaqueDraws.size) {
-            val entry = opaqueDraws[i]
-            val isSelected = !forExport && entry.node.id == cfg.selectedNodeId
-            if (!isSelected && entry.node.cullDistance > 0f && !isEntryWithinDistance(entry, camPos)) {
-                culledThisFrame++
-                continue
-            }
-            val isCullCandidate = !forExport &&
-                !isSelected &&
-                entry.node.skeleton == null &&
-                entry.node.cloth == null &&
-                entry.node.mediaPlane == null
-            if (isCullCandidate && !isEntryInFrustum(entry)) {
-                culledThisFrame++
-                continue
-            }
-            visibleOpaqueDraws.add(entry)
-        }
-        lastCulledCount = culledThisFrame
+        lastCulledCount = cullOpaqueDrawsIntoVisible(
+            sourceOpaque = opaqueDraws,
+            outVisible = visibleOpaqueDraws,
+            camPos = camPos,
+            selectedNodeId = cfg.selectedNodeId,
+            forExport = forExport
+        )
 
         val isEditOrWireframe = shadingInt == 2 || (!forExport && cfg.editorMode == EditorMode.EDIT)
         val activeInstUniforms = instMeshUniforms
@@ -2009,28 +2371,76 @@ class GlSceneRenderer : GLSurfaceView.Renderer {
             instanceMatrixVbo != 0 &&
             visibleOpaqueDraws.size >= InstancedBatchPlanner.MIN_INSTANCED_BATCH_SIZE
         ) {
-            val candidates = ArrayList<InstancedDrawCandidate<MeshDrawEntry>>(visibleOpaqueDraws.size)
-            for (entry in visibleOpaqueDraws) {
-                val isSelected = !forExport && entry.node.id == cfg.selectedNodeId
-                candidates.add(
-                    InstancedDrawCandidate(
-                        payload = entry,
-                        meshCacheKey = getCachedMeshSignature(entry.mesh),
-                        materialSignature = MaterialRenderSignature.from(entry.node.material),
-                        worldMatrix = entry.state.worldMatrix,
-                        isStaticNonSkinned = entry.node.skeleton == null &&
-                            entry.node.cloth == null &&
-                            !entry.node.weightHeatmapEnabled &&
-                            com.example.engine.model.TexturePaintEngine.getCanvas(entry.node.id) == null,
-                        isSelected = isSelected,
-                        isOpaque = entry.node.material.opacity >= 0.995f,
-                        isMediaPlane = entry.node.mediaPlane != null,
-                        hasActiveFacialOverlay = entry.state.facialState.active,
-                        lightMask = entry.node.lightMask
-                    )
-                )
+            var visHash = 1
+            for (i in 0 until visibleOpaqueDraws.size) {
+                visHash = 31 * visHash + visibleOpaqueDraws[i].node.id.hashCode()
             }
-            val plan = InstancedBatchPlanner.planSolid(candidates, isEditOrWireframeMode = false)
+            val canReusePlan = cachedSolidPlan != null &&
+                cachedSolidPlanNodesRef === cfg.scene.nodes &&
+                cachedSolidPlanEvalRef === evaluated &&
+                cachedSolidPlanSelectedId == cfg.selectedNodeId &&
+                cachedSolidPlanShadingInt == shadingInt &&
+                cachedSolidPlanForExport == forExport &&
+                cachedSolidPlanVisibleCount == visibleOpaqueDraws.size &&
+                cachedSolidPlanVisibleIdsHash == visHash
+
+            val plan = if (canReusePlan) {
+                cachedSolidPlan!!
+            } else {
+                instancedActiveCandidates.clear()
+                for (i in 0 until visibleOpaqueDraws.size) {
+                    val entry = visibleOpaqueDraws[i]
+                    val isSelected = !forExport && entry.node.id == cfg.selectedNodeId
+                    val matSig = materialSignatureCache.getOrPut(entry.node.material) {
+                        MaterialRenderSignature.from(entry.node.material)
+                    }
+                    val meshKey = getCachedMeshSignature(entry.mesh)
+                    val isStatic = entry.node.skeleton == null &&
+                        entry.node.cloth == null &&
+                        !entry.node.weightHeatmapEnabled &&
+                        com.example.engine.model.TexturePaintEngine.getCanvas(entry.node.id) == null
+                    val cand = if (i < instancedCandidatePool.size) {
+                        instancedCandidatePool[i].also {
+                            it.reset(
+                                payload = entry,
+                                meshCacheKey = meshKey,
+                                materialSignature = matSig,
+                                worldMatrix = entry.state.worldMatrix,
+                                isStaticNonSkinned = isStatic,
+                                isSelected = isSelected,
+                                isOpaque = entry.node.material.opacity >= 0.995f,
+                                isMediaPlane = entry.node.mediaPlane != null,
+                                hasActiveFacialOverlay = entry.state.facialState.active,
+                                lightMask = entry.node.lightMask
+                            )
+                        }
+                    } else {
+                        InstancedDrawCandidate(
+                            payload = entry,
+                            meshCacheKey = meshKey,
+                            materialSignature = matSig,
+                            worldMatrix = entry.state.worldMatrix,
+                            isStaticNonSkinned = isStatic,
+                            isSelected = isSelected,
+                            isOpaque = entry.node.material.opacity >= 0.995f,
+                            isMediaPlane = entry.node.mediaPlane != null,
+                            hasActiveFacialOverlay = entry.state.facialState.active,
+                            lightMask = entry.node.lightMask
+                        ).also { instancedCandidatePool.add(it) }
+                    }
+                    instancedActiveCandidates.add(cand)
+                }
+                val freshPlan = instancedPlanWorkspace.planInto(instancedActiveCandidates, isEditOrWireframeMode = false)
+                cachedSolidPlan = freshPlan
+                cachedSolidPlanNodesRef = cfg.scene.nodes
+                cachedSolidPlanEvalRef = evaluated
+                cachedSolidPlanSelectedId = cfg.selectedNodeId
+                cachedSolidPlanShadingInt = shadingInt
+                cachedSolidPlanForExport = forExport
+                cachedSolidPlanVisibleCount = visibleOpaqueDraws.size
+                cachedSolidPlanVisibleIdsHash = visHash
+                freshPlan
+            }
             if (plan.batches.isNotEmpty()) {
                 uploadInstancedSceneUniforms(
                     u = activeInstUniforms,
@@ -2048,8 +2458,8 @@ class GlSceneRenderer : GLSurfaceView.Renderer {
                     rimStrength = rimStrength,
                     useShadows = useShadows
                 )
-                for (batch in plan.batches) {
-                    drawInstancedMeshBatch(activeInstUniforms, batch, shadingInt)
+                for (i in 0 until plan.batches.size) {
+                    drawInstancedMeshBatch(activeInstUniforms, plan.batches[i], shadingInt)
                 }
                 GLES30.glUseProgram(meshProgram)
             }
@@ -3008,13 +3418,14 @@ class GlSceneRenderer : GLSurfaceView.Renderer {
         val cfg = config
         val selId = cfg.selectedNodeId ?: return null
         val node = cfg.scene.nodes.firstOrNull { it.id == selId } ?: return null
+        val activeFrame = cfg.liveFrameProvider?.invoke() ?: cfg.scene.timeline.currentFrame
         val snap = cachedEvalSnapshot
         val evaluated = snap?.takeIf {
             it.nodes === cfg.scene.nodes &&
                 it.timeline === cfg.scene.timeline &&
                 it.audioTrack === cfg.scene.audioTrack &&
-                it.frameBits == cfg.scene.timeline.currentFrame.toRawBits()
-        }?.evaluated ?: AnimationEvaluator.evaluate(cfg.scene, cfg.scene.timeline.currentFrame)
+                it.frameBits == activeFrame.toRawBits()
+        }?.evaluated ?: AnimationEvaluator.evaluate(cfg.scene, activeFrame)
         val state = evaluated.nodeStates[selId] ?: return null
         return SceneViewportPicker.computeGizmoBasis(node, state, cfg.transformTool)
     }
@@ -3800,6 +4211,9 @@ class GlSceneRenderer : GLSurfaceView.Renderer {
         val proxy = entry.node.proxyMesh
         val lodDist = entry.node.lodDistance
         if (forceFullDetail || proxy == null || lodDist <= 0f) return entry.mesh
+        if (lastBatchCullUsedNativePath && lodDist == 80f && entry.node.parentId == null) {
+            return if (entry.lodState == com.example.engine.model.NativeTurboV2Bridge.LOD_PROXY) proxy else entry.mesh
+        }
         val wm = entry.state.worldMatrix
         val sphere = localSphereCache[entry.mesh.version]
         val lcx = sphere?.get(0) ?: 0f

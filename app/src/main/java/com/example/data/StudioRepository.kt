@@ -1,6 +1,7 @@
 package com.example.data
 
 import android.content.Context
+import androidx.compose.runtime.Immutable
 import com.example.R
 import com.example.engine.model.AccessoryKind
 import com.example.engine.model.AnimationClipTrack
@@ -36,6 +37,7 @@ import org.json.JSONObject
 import java.io.File
 import java.util.UUID
 
+@Immutable
 data class StarterTemplateInfo(
     val id: String,
     val title: String,

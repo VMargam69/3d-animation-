@@ -1,11 +1,13 @@
 package com.example.engine.animation
 
+import androidx.compose.runtime.Immutable
 import com.example.engine.model.Vec3
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.cos
 import kotlin.math.sin
 
+@Immutable
 data class AnimationPresetInfo(
     val id: String,
     val name: String,

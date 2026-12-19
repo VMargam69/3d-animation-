@@ -1,9 +1,52 @@
 cmake_minimum_required(VERSION 3.22.1)
 project("draftrig_native" LANGUAGES C CXX)
 
-include(FetchContent)
+# Shared lock-guarded source archive cache across all ABIs and build types (Debug + RelWithDebInfo)
+# Eliminates 3x-6x redundant git clones (~1.5-3.0 GB of tmpfs RAM and several minutes per cold build).
+set(DRAFTRIG_SHARED_DEPS_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../../../.cxx/_shared_deps")
+file(MAKE_DIRECTORY "${DRAFTRIG_SHARED_DEPS_DIR}")
 
-# Fetch Google Draco v1.5.7 (Apache 2.0) decoder-only static library
+function(draftrig_fetch_shared_archive NAME URL EXPECTED_SUBDIR CHECK_FILE OUT_DIR_VAR)
+    set(_dest_dir "${DRAFTRIG_SHARED_DEPS_DIR}/${NAME}")
+    set(_lock_file "${DRAFTRIG_SHARED_DEPS_DIR}/${NAME}.lock")
+    if(NOT EXISTS "${_dest_dir}/${CHECK_FILE}")
+        file(LOCK "${_lock_file}" GUARD FUNCTION TIMEOUT 600)
+        if(NOT EXISTS "${_dest_dir}/${CHECK_FILE}")
+            set(_archive "${DRAFTRIG_SHARED_DEPS_DIR}/${NAME}.tar.gz")
+            set(_extract_dir "${DRAFTRIG_SHARED_DEPS_DIR}/_extract_${NAME}")
+            file(REMOVE_RECURSE "${_extract_dir}" "${_dest_dir}")
+            file(REMOVE "${_archive}")
+            message(STATUS "DraftRig: Downloading shared ${NAME} source archive...")
+            file(DOWNLOAD "${URL}" "${_archive}"
+                STATUS _dl_status
+                TIMEOUT 300
+                TLS_VERIFY ON
+            )
+            list(GET _dl_status 0 _dl_code)
+            if(NOT _dl_code EQUAL 0)
+                file(REMOVE "${_archive}")
+                message(FATAL_ERROR "DraftRig: Failed to download ${NAME}: ${_dl_status}")
+            endif()
+            file(MAKE_DIRECTORY "${_extract_dir}")
+            file(ARCHIVE_EXTRACT INPUT "${_archive}" DESTINATION "${_extract_dir}")
+            file(REMOVE "${_archive}")
+            file(RENAME "${_extract_dir}/${EXPECTED_SUBDIR}" "${_dest_dir}")
+            file(REMOVE_RECURSE "${_extract_dir}")
+            if(NAME STREQUAL "draco")
+                file(REMOVE_RECURSE
+                    "${_dest_dir}/testdata"
+                    "${_dest_dir}/unity"
+                    "${_dest_dir}/maya"
+                    "${_dest_dir}/javascript"
+                    "${_dest_dir}/docs"
+                )
+            endif()
+        endif()
+    endif()
+    set(${OUT_DIR_VAR} "${_dest_dir}" PARENT_SCOPE)
+endfunction()
+
+# Google Draco v1.5.7 (Apache 2.0) decoder-only object libraries
 set(DRACO_TESTS OFF CACHE BOOL "" FORCE)
 set(DRACO_UNITY_PLUGIN OFF CACHE BOOL "" FORCE)
 set(DRACO_MAYA_PLUGIN OFF CACHE BOOL "" FORCE)
@@ -11,17 +54,20 @@ set(DRACO_JS_GLUE OFF CACHE BOOL "" FORCE)
 set(DRACO_WASM OFF CACHE BOOL "" FORCE)
 set(DRACO_TRANSCODER_SUPPORTED OFF CACHE BOOL "" FORCE)
 set(DRACO_GLTF OFF CACHE BOOL "" FORCE)
+set(DRACO_INSTALL OFF CACHE BOOL "" FORCE)
 set(BUILD_SHARED_LIBS OFF CACHE BOOL "" FORCE)
 
-FetchContent_Declare(
+draftrig_fetch_shared_archive(
     draco
-    GIT_REPOSITORY https://github.com/google/draco.git
-    GIT_TAG 1.5.7
-    GIT_SHALLOW TRUE
+    "https://github.com/google/draco/archive/refs/tags/1.5.7.tar.gz"
+    "draco-1.5.7"
+    "CMakeLists.txt"
+    draco_SOURCE_DIR
 )
-FetchContent_MakeAvailable(draco)
+set(draco_BINARY_DIR "${CMAKE_BINARY_DIR}/_deps/draco-build")
+add_subdirectory("${draco_SOURCE_DIR}" "${draco_BINARY_DIR}" EXCLUDE_FROM_ALL)
 
-# Fetch Jolt Physics v5.2.0 (MIT License) static library
+# Jolt Physics v5.2.0 (MIT License) static library
 set(TARGET_UNIT_TESTS OFF CACHE BOOL "" FORCE)
 set(TARGET_HELLO_WORLD OFF CACHE BOOL "" FORCE)
 set(TARGET_PERFORMANCE_TEST OFF CACHE BOOL "" FORCE)
@@ -39,21 +85,21 @@ set(PROFILER_IN_DEBUG_AND_RELEASE OFF CACHE BOOL "" FORCE)
 set(USE_ASSERTS OFF CACHE BOOL "" FORCE)
 set(FLOATING_POINT_EXCEPTIONS_ENABLED OFF CACHE BOOL "" FORCE)
 
-FetchContent_Declare(
+draftrig_fetch_shared_archive(
     JoltPhysics
-    GIT_REPOSITORY https://github.com/jrouwe/JoltPhysics.git
-    GIT_TAG v5.2.0
-    GIT_SHALLOW TRUE
-    SOURCE_SUBDIR Build
+    "https://github.com/jrouwe/JoltPhysics/archive/refs/tags/v5.2.0.tar.gz"
+    "JoltPhysics-5.2.0"
+    "Build/CMakeLists.txt"
+    joltphysics_SOURCE_DIR
 )
-FetchContent_MakeAvailable(JoltPhysics)
+add_subdirectory("${joltphysics_SOURCE_DIR}/Build" "${CMAKE_BINARY_DIR}/_deps/joltphysics-build" EXCLUDE_FROM_ALL)
 
-# Jolt requires strict IEEE-754 float semantics (not -ffast-math) and section-level GC for small .so size
+# Jolt requires strict IEEE-754 float semantics (not -ffast-math), -g0 skips bloated third-party debug symbols
 if(TARGET Jolt)
-    target_compile_options(Jolt PRIVATE "-fno-fast-math" "-ffunction-sections" "-fdata-sections")
+    target_compile_options(Jolt PRIVATE "-g0" "-fno-fast-math" "-ffunction-sections" "-fdata-sections")
 endif()
 
-# Fetch PocketPy v2.2.0 (MIT License) sandboxed static library (no OS/file/network/thread access, native watchdog enabled)
+# PocketPy v2.2.0 (MIT License) sandboxed static library (no OS/file/network/thread access, native watchdog enabled)
 set(PK_BUILD_STATIC_LIB ON CACHE BOOL "" FORCE)
 set(PK_BUILD_SHARED_LIB OFF CACHE BOOL "" FORCE)
 set(PK_ENABLE_OS OFF CACHE BOOL "" FORCE)
@@ -66,16 +112,17 @@ set(PK_BUILD_MODULE_MSGPACK OFF CACHE BOOL "" FORCE)
 set(PK_BUILD_MODULE_PERIPHERY OFF CACHE BOOL "" FORCE)
 set(PK_BUILD_WITH_UNITY ON CACHE BOOL "" FORCE)
 
-FetchContent_Declare(
+draftrig_fetch_shared_archive(
     pocketpy
-    GIT_REPOSITORY https://github.com/pocketpy/pocketpy.git
-    GIT_TAG v2.2.0
-    GIT_SHALLOW TRUE
+    "https://github.com/pocketpy/pocketpy/archive/refs/tags/v2.2.0.tar.gz"
+    "pocketpy-2.2.0"
+    "CMakeLists.txt"
+    pocketpy_SOURCE_DIR
 )
-FetchContent_MakeAvailable(pocketpy)
+add_subdirectory("${pocketpy_SOURCE_DIR}" "${CMAKE_BINARY_DIR}/_deps/pocketpy-build" EXCLUDE_FROM_ALL)
 
 if(TARGET pocketpy)
-    target_compile_options(pocketpy PRIVATE "-fno-fast-math" "-ffunction-sections" "-fdata-sections" "-w")
+    target_compile_options(pocketpy PRIVATE "-g0" "-fno-fast-math" "-ffunction-sections" "-fdata-sections" "-w")
     target_compile_definitions(pocketpy PUBLIC PK_ENABLE_OS=0 PK_ENABLE_WATCHDOG=1)
 endif()
 
@@ -145,10 +192,38 @@ target_link_options(
 find_library(log-lib log)
 find_library(jnigraphics-lib jnigraphics)
 
+set(DRAFTRIG_DRACO_DEC_OBJLIBS
+    draco_attributes
+    draco_compression_attributes_dec
+    draco_compression_attributes_pred_schemes_dec
+    draco_compression_bit_coders
+    draco_compression_decode
+    draco_compression_entropy
+    draco_compression_mesh_dec
+    draco_compression_mesh_traverser
+    draco_compression_options
+    draco_compression_point_cloud_dec
+    draco_core
+    draco_dec_config
+    draco_mesh
+    draco_metadata
+    draco_metadata_dec
+    draco_point_cloud
+    draco_points_dec
+)
+
+set(DRAFTRIG_DRACO_TARGET "")
 if(TARGET draco_dec)
     set(DRAFTRIG_DRACO_TARGET draco_dec)
 elseif(TARGET draco::draco_dec)
     set(DRAFTRIG_DRACO_TARGET draco::draco_dec)
+elseif(TARGET draco_compression_decode AND TARGET draco_compression_mesh_dec AND TARGET draco_core)
+    foreach(_dt IN LISTS DRAFTRIG_DRACO_DEC_OBJLIBS)
+        if(TARGET ${_dt})
+            target_compile_options(${_dt} PRIVATE "-g0" "-ffunction-sections" "-fdata-sections" "-w")
+            list(APPEND DRAFTRIG_DRACO_TARGET ${_dt})
+        endif()
+    endforeach()
 elseif(TARGET draco::draco)
     set(DRAFTRIG_DRACO_TARGET draco::draco)
 elseif(TARGET draco_static)
@@ -158,6 +233,12 @@ elseif(TARGET draco)
 else()
     message(FATAL_ERROR "Google Draco decoder CMake target not found")
 endif()
+
+foreach(_dtarget IN ITEMS draco_static draco)
+    if(TARGET ${_dtarget})
+        target_compile_options(${_dtarget} PRIVATE "-g0" "-w")
+    endif()
+endforeach()
 
 target_link_libraries(
     draftrig_native

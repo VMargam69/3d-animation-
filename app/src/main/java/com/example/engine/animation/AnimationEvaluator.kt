@@ -33,6 +33,172 @@ object AnimationEvaluator {
     private const val MODULAR_CROSSFADE_FRAMES = 6f
 
     /**
+     * Pre-grouped and pre-sorted immutable keyframe & clip index for a given
+     * `(TimelineState.keyframes, TimelineState.clips)` pair.
+     * Keyed by reference identity (`===`) so 60 FPS playback / scrubbing hits in O(1)
+     * with ZERO filtering, sorting, or ArrayList allocations per frame.
+     */
+    private class NodeTrackIndex(
+        val posKfs: List<Keyframe>,
+        val rotKfs: List<Keyframe>,
+        val scaleKfs: List<Keyframe>,
+        val fovKfs: List<Keyframe>,
+        val visKfs: List<Keyframe>,
+        val boneRotKfs: Map<String, List<Keyframe>>,
+        val hasAnyKeyframes: Boolean
+    )
+
+    private class NodeClipIndex(
+        val legacyClips: List<AnimationClipTrack>,
+        val fullBodyClips: List<AnimationClipTrack>,
+        val modularClips: List<AnimationClipTrack>
+    )
+
+    private class TimelineTrackIndex(
+        val keyframesRef: List<Keyframe>,
+        val clipsRef: List<AnimationClipTrack>,
+        val tracksByNode: Map<String, NodeTrackIndex>,
+        val clipsByNode: Map<String, NodeClipIndex>
+    )
+
+    @Volatile
+    private var cachedIndexPrimary: TimelineTrackIndex? = null
+
+    @Volatile
+    private var cachedIndexSecondary: TimelineTrackIndex? = null
+
+    private fun getOrBuildTimelineIndex(timeline: com.example.engine.model.TimelineState): TimelineTrackIndex {
+        val kfsRef = timeline.keyframes
+        val clipsRef = timeline.clips
+        cachedIndexPrimary?.let { c ->
+            if (c.keyframesRef === kfsRef && c.clipsRef === clipsRef) return c
+        }
+        cachedIndexSecondary?.let { c ->
+            if (c.keyframesRef === kfsRef && c.clipsRef === clipsRef) return c
+        }
+        val built = buildTimelineIndex(kfsRef, clipsRef)
+        cachedIndexSecondary = cachedIndexPrimary
+        cachedIndexPrimary = built
+        return built
+    }
+
+    private fun buildTimelineIndex(
+        keyframes: List<Keyframe>,
+        clips: List<AnimationClipTrack>
+    ): TimelineTrackIndex {
+        val tracksByNode: Map<String, NodeTrackIndex> = if (keyframes.isEmpty()) {
+            emptyMap()
+        } else {
+            val rawByNode = HashMap<String, ArrayList<Keyframe>>()
+            for (i in 0 until keyframes.size) {
+                val kf = keyframes[i]
+                rawByNode.getOrPut(kf.targetNodeId) { ArrayList(4) }.add(kf)
+            }
+            val map = HashMap<String, NodeTrackIndex>(rawByNode.size * 2)
+            for ((nodeId, list) in rawByNode) {
+                var pos: ArrayList<Keyframe>? = null
+                var rot: ArrayList<Keyframe>? = null
+                var scl: ArrayList<Keyframe>? = null
+                var fov: ArrayList<Keyframe>? = null
+                var vis: ArrayList<Keyframe>? = null
+                var boneMap: HashMap<String, ArrayList<Keyframe>>? = null
+                for (i in 0 until list.size) {
+                    val kf = list[i]
+                    when (kf.property) {
+                        KeyframeProperty.POSITION -> if (kf.targetBoneId == null) {
+                            (pos ?: ArrayList<Keyframe>(4).also { pos = it }).add(kf)
+                        }
+                        KeyframeProperty.ROTATION -> if (kf.targetBoneId == null) {
+                            (rot ?: ArrayList<Keyframe>(4).also { rot = it }).add(kf)
+                        }
+                        KeyframeProperty.SCALE -> if (kf.targetBoneId == null) {
+                            (scl ?: ArrayList<Keyframe>(4).also { scl = it }).add(kf)
+                        }
+                        KeyframeProperty.CAMERA_FOV -> {
+                            (fov ?: ArrayList<Keyframe>(4).also { fov = it }).add(kf)
+                        }
+                        KeyframeProperty.VISIBILITY -> {
+                            (vis ?: ArrayList<Keyframe>(4).also { vis = it }).add(kf)
+                        }
+                        KeyframeProperty.BONE_ROTATION -> {
+                            val bId = kf.targetBoneId
+                            if (bId != null) {
+                                val bm = boneMap ?: HashMap<String, ArrayList<Keyframe>>(8).also { boneMap = it }
+                                bm.getOrPut(bId) { ArrayList(4) }.add(kf)
+                            }
+                        }
+                    }
+                }
+                fun sortIfNeeded(a: ArrayList<Keyframe>?): List<Keyframe> {
+                    if (a == null || a.isEmpty()) return emptyList()
+                    if (a.size > 1) a.sortBy { it.frame }
+                    return a
+                }
+                val sortedBones: Map<String, List<Keyframe>> = boneMap?.let { bm ->
+                    val out = HashMap<String, List<Keyframe>>(bm.size * 2)
+                    for ((bId, bList) in bm) {
+                        if (bList.size > 1) bList.sortBy { it.frame }
+                        out[bId] = bList
+                    }
+                    out
+                } ?: emptyMap()
+                map[nodeId] = NodeTrackIndex(
+                    posKfs = sortIfNeeded(pos),
+                    rotKfs = sortIfNeeded(rot),
+                    scaleKfs = sortIfNeeded(scl),
+                    fovKfs = sortIfNeeded(fov),
+                    visKfs = sortIfNeeded(vis),
+                    boneRotKfs = sortedBones,
+                    hasAnyKeyframes = true
+                )
+            }
+            map
+        }
+
+        val clipsByNode: Map<String, NodeClipIndex> = if (clips.isEmpty()) {
+            emptyMap()
+        } else {
+            val rawByNode = HashMap<String, ArrayList<AnimationClipTrack>>()
+            for (i in 0 until clips.size) {
+                val c = clips[i]
+                if (c.enabled) {
+                    rawByNode.getOrPut(c.targetNodeId) { ArrayList(2) }.add(c)
+                }
+            }
+            val map = HashMap<String, NodeClipIndex>(rawByNode.size * 2)
+            for ((nodeId, list) in rawByNode) {
+                var legacy: ArrayList<AnimationClipTrack>? = null
+                var fullBody: ArrayList<AnimationClipTrack>? = null
+                var modular: ArrayList<AnimationClipTrack>? = null
+                for (i in 0 until list.size) {
+                    val clip = list[i]
+                    when {
+                        FullBodyAnimationCatalog.isFullBodyClipPresetId(clip.presetId) -> {
+                            (fullBody ?: ArrayList<AnimationClipTrack>(2).also { fullBody = it }).add(clip)
+                        }
+                        ModularActionEngine.isModularClipPresetId(clip.presetId) -> {
+                            (modular ?: ArrayList<AnimationClipTrack>(2).also { modular = it }).add(clip)
+                        }
+                        else -> {
+                            (legacy ?: ArrayList<AnimationClipTrack>(2).also { legacy = it }).add(clip)
+                        }
+                    }
+                }
+                fullBody?.let { if (it.size > 1) it.sortBy { c -> c.startFrame } }
+                modular?.let { if (it.size > 1) it.sortBy { c -> c.startFrame } }
+                map[nodeId] = NodeClipIndex(
+                    legacyClips = legacy ?: emptyList(),
+                    fullBodyClips = fullBody ?: emptyList(),
+                    modularClips = modular ?: emptyList()
+                )
+            }
+            map
+        }
+
+        return TimelineTrackIndex(keyframes, clips, tracksByNode, clipsByNode)
+    }
+
+    /**
      * Thread-local reusable scratch buffers for per-frame evaluation temporaries.
      * Every container is cleared at the start of [evaluate] so stale state from a previous
      * frame or deleted node can never leak across evaluations.
@@ -45,8 +211,6 @@ object AnimationEvaluator {
         val fovs = HashMap<String, Float>(32)
         val facialStates = HashMap<String, FacialAnimationState>(32)
         val lightMultipliers = HashMap<String, Float>(16)
-        val keyframesByNode = HashMap<String, ArrayList<Keyframe>>(32)
-        val clipsByNode = HashMap<String, ArrayList<AnimationClipTrack>>(16)
         val worldCache = HashMap<String, FloatArray>(32)
         val boneWorldCache = HashMap<String, Map<String, FloatArray>>(16)
         val visiting = HashSet<String>(16)
@@ -62,8 +226,6 @@ object AnimationEvaluator {
             fovs.clear()
             facialStates.clear()
             lightMultipliers.clear()
-            keyframesByNode.clear()
-            clipsByNode.clear()
             worldCache.clear()
             boneWorldCache.clear()
             visiting.clear()
@@ -95,13 +257,243 @@ object AnimationEvaluator {
         }
     }
 
+    /**
+     * Fast single-node local transform evaluation for UI HUD readouts (eliminates evaluating
+     * all N scene nodes on the UI main thread when only the selected node's transform is shown).
+     * Bit-for-bit identical to `evaluate(scene, frame).nodeStates[nodeId]?.transform`.
+     */
+    fun evaluateSingleNodeTransform(
+        scene: SceneDocument,
+        nodeId: String,
+        frame: Float = scene.timeline.currentFrame
+    ): Transform3D? {
+        val node = scene.nodes.firstOrNull { it.id == nodeId } ?: return null
+        val timeline = scene.timeline
+        val index = getOrBuildTimelineIndex(timeline)
+        val timeSec = frame / timeline.fps.coerceAtLeast(1).toFloat()
+        val trackIdx = index.tracksByNode[node.id]
+        val clipIdx = index.clipsByNode[node.id]
+
+        var pos = if (trackIdx != null && trackIdx.posKfs.isNotEmpty()) {
+            interpolateVec3Sorted(trackIdx.posKfs, KeyframeProperty.POSITION, null, frame, node.transform.position)
+        } else {
+            node.transform.position
+        }
+        var rot = if (trackIdx != null && trackIdx.rotKfs.isNotEmpty()) {
+            interpolateVec3Sorted(trackIdx.rotKfs, KeyframeProperty.ROTATION, null, frame, node.transform.rotation)
+        } else {
+            node.transform.rotation
+        }
+        val scl = if (trackIdx != null && trackIdx.scaleKfs.isNotEmpty()) {
+            interpolateVec3Sorted(trackIdx.scaleKfs, KeyframeProperty.SCALE, null, frame, node.transform.scale)
+        } else {
+            node.transform.scale
+        }
+
+        // Fast zero-allocation return when no clips, locomotion, spring bones, or procedural motion affect root transform
+        val locoCfg = node.locomotionConfig
+        val pm = node.proceduralMotion
+        if (clipIdx == null &&
+            (locoCfg == null || !locoCfg.enabled) &&
+            (node.springBones.isEmpty() || node.skeleton?.bones?.isNotEmpty() == true) &&
+            (!pm.swayEnabled && !pm.spinEnabled)
+        ) {
+            return Transform3D(pos, rot, scl)
+        }
+
+        // Full root-transform parity when clips / locomotion / unrigged spring / procedural motion apply
+        val legacyClips = clipIdx?.legacyClips ?: emptyList()
+        for (i in 0 until legacyClips.size) {
+            val clip = legacyClips[i]
+            val endFrame = clip.startFrame + clip.durationFrames
+            if (frame >= clip.startFrame && (clip.loop || frame <= endFrame)) {
+                val localF = (frame - clip.startFrame) * clip.speed
+                val cycleLen = clip.durationFrames.coerceAtLeast(1).toFloat()
+                val phase = if (clip.loop) {
+                    ((localF % cycleLen) + cycleLen) % cycleLen / cycleLen
+                } else {
+                    (localF / cycleLen).coerceIn(0f, 1f)
+                }
+                val (hipDelta, _) = AnimationPresets.evaluatePreset(clip.presetId, phase)
+                pos += hipDelta
+            }
+        }
+
+        var hasActiveFullBody = false
+        var activeFullBodySpec: FullBodyAnimationSpec? = null
+        var fullBodyRootPosApplied = Vec3.ZERO
+
+        val sortedFullBody = clipIdx?.fullBodyClips ?: emptyList()
+        if (sortedFullBody.isNotEmpty()) {
+            val activeFullBodyIdx = sortedFullBody.indexOfLast { clip ->
+                val spec = FullBodyAnimationCatalog.decodeClipId(clip.presetId)?.let { FullBodyAnimationCatalog.byId(it) }
+                val holdsAfterEnd = !clip.loop && spec?.motionShape == FullBodyMotionShape.ONE_SHOT_HOLD
+                val endFrame = clip.startFrame + clip.durationFrames
+                frame >= clip.startFrame && (clip.loop || holdsAfterEnd || frame <= endFrame)
+            }
+            if (activeFullBodyIdx >= 0) {
+                val activeClip = sortedFullBody[activeFullBodyIdx]
+                val animId = FullBodyAnimationCatalog.decodeClipId(activeClip.presetId)
+                if (animId != null) {
+                    val spec = FullBodyAnimationCatalog.byId(animId)
+                    fun evalFullBodyPhase(clip: AnimationClipTrack): Float {
+                        val effectiveSpeed = clip.speed.coerceIn(0.25f, 4.0f)
+                        val localF = (frame - clip.startFrame) * effectiveSpeed
+                        val cycleLen = clip.durationFrames.coerceAtLeast(1).toFloat()
+                        return if (clip.loop) {
+                            ((localF % cycleLen) + cycleLen) % cycleLen / cycleLen
+                        } else {
+                            (localF / cycleLen).coerceIn(0f, 1f)
+                        }
+                    }
+                    val activePhase = evalFullBodyPhase(activeClip)
+                    var fullBodyRes = FullBodyAnimationCatalog.evaluate(animId, activePhase, timeSec)
+                    val framesSinceStart = frame - activeClip.startFrame
+                    if (activeFullBodyIdx > 0 && framesSinceStart in 0f..MODULAR_CROSSFADE_FRAMES) {
+                        val prevClip = sortedFullBody[activeFullBodyIdx - 1]
+                        val prevId = FullBodyAnimationCatalog.decodeClipId(prevClip.presetId)
+                        if (prevId != null) {
+                            val prevRes = FullBodyAnimationCatalog.evaluate(prevId, evalFullBodyPhase(prevClip), timeSec)
+                            val blendWeight = (framesSinceStart / MODULAR_CROSSFADE_FRAMES).coerceIn(0f, 1f)
+                            fullBodyRes = FullBodyAnimationCatalog.blendResults(prevRes, fullBodyRes, blendWeight)
+                        }
+                    }
+                    val skel = node.skeleton
+                    if (skel != null && skel.bones.isNotEmpty()) {
+                        pos += fullBodyRes.rootPositionDelta
+                        rot += fullBodyRes.rootRotationDelta
+                        fullBodyRootPosApplied = fullBodyRes.rootPositionDelta
+                    } else {
+                        val linkedSel = FullBodyAnimationCatalog.toLinkedModularSelection(animId, activeClip.durationFrames)
+                        val fallback = UniversalBoneMapper.evaluateUnriggedFallbackMotion(linkedSel, activePhase, timeSec)
+                        pos += fullBodyRes.rootPositionDelta + fallback.positionDelta
+                        rot += fullBodyRes.rootRotationDelta + fallback.rotationDeltaDeg
+                        fullBodyRootPosApplied = fullBodyRes.rootPositionDelta + fallback.positionDelta
+                    }
+                    hasActiveFullBody = true
+                    activeFullBodySpec = spec
+                }
+            }
+        }
+
+        val sortedModular = clipIdx?.modularClips ?: emptyList()
+        if (sortedModular.isNotEmpty()) {
+            val activeModularIdx = sortedModular.indexOfLast { clip ->
+                val endFrame = clip.startFrame + clip.durationFrames
+                frame >= clip.startFrame && (clip.loop || frame <= endFrame)
+            }
+            if (activeModularIdx >= 0) {
+                val activeClip = sortedModular[activeModularIdx]
+                val activeSel = ModularActionEngine.decodeSelection(activeClip.presetId, activeClip.durationFrames)
+                if (activeSel != null) {
+                    fun evalPhase(clip: AnimationClipTrack, sel: ModularControlSelection): Float {
+                        val effectiveSpeed = (clip.speed * sel.speed).coerceIn(0.25f, 4.0f)
+                        val localF = (frame - clip.startFrame) * effectiveSpeed
+                        val cycleLen = clip.durationFrames.coerceAtLeast(1).toFloat()
+                        return if (clip.loop) {
+                            ((localF % cycleLen) + cycleLen) % cycleLen / cycleLen
+                        } else {
+                            (localF / cycleLen).coerceIn(0f, 1f)
+                        }
+                    }
+                    fun evalClip(clip: AnimationClipTrack, sel: ModularControlSelection): ModularEvaluationResult =
+                        ModularActionEngine.evaluate(sel, evalPhase(clip, sel), timeSec)
+                    var modularRes = evalClip(activeClip, activeSel)
+                    val crossFadeFrames = (activeSel.crossFadeSec * timeline.fps.coerceAtLeast(1)).coerceIn(0f, 30f)
+                    val framesSinceStart = frame - activeClip.startFrame
+                    if (activeModularIdx > 0 && crossFadeFrames > 0.01f && framesSinceStart in 0f..crossFadeFrames) {
+                        val prevClip = sortedModular[activeModularIdx - 1]
+                        val prevSel = ModularActionEngine.decodeSelection(prevClip.presetId, prevClip.durationFrames)
+                        if (prevSel != null) {
+                            val prevRes = evalClip(prevClip, prevSel)
+                            val blendWeight = (framesSinceStart / crossFadeFrames).coerceIn(0f, 1f)
+                            modularRes = ModularActionEngine.blendResults(prevRes, modularRes, blendWeight)
+                        }
+                    }
+                    val skel = node.skeleton
+                    if (skel != null && skel.bones.isNotEmpty()) {
+                        if (hasActiveFullBody) {
+                            val overrideLegs = activeSel.legPartId != null && activeSel.legPartId != activeFullBodySpec?.legPartId
+                            if (overrideLegs) {
+                                pos = pos - fullBodyRootPosApplied + modularRes.hipDelta
+                            }
+                        } else {
+                            pos += modularRes.hipDelta
+                        }
+                    } else if (!hasActiveFullBody) {
+                        val fallback = UniversalBoneMapper.evaluateUnriggedFallbackMotion(
+                            activeSel,
+                            evalPhase(activeClip, activeSel),
+                            timeSec
+                        )
+                        pos += fallback.positionDelta
+                        rot += fallback.rotationDeltaDeg
+                    }
+                }
+            }
+        }
+
+        if (locoCfg != null && locoCfg.enabled && !hasActiveFullBody) {
+            val locoPose = ActionLocomotionEngine.evaluateBlended(locoCfg, frame, timeline.fps)
+            val skel = node.skeleton
+            val hasExplicitPos = trackIdx?.posKfs?.isNotEmpty() == true
+            if (!hasExplicitPos) {
+                pos += locoPose.rootPosDelta
+            }
+            if ((skel == null || skel.bones.isEmpty()) && trackIdx?.rotKfs?.isNotEmpty() != true) {
+                rot += locoPose.rootRotDeltaDeg
+            }
+        }
+
+        if (node.springBones.isNotEmpty() && (node.skeleton == null || node.skeleton.bones.isEmpty())) {
+            val motionAmp = if (hasActiveFullBody || (locoCfg != null && locoCfg.enabled) || trackIdx?.hasAnyKeyframes == true) 1.0f else 0.35f
+            for (sIdx in 0 until node.springBones.size) {
+                val sb = node.springBones[sIdx]
+                val seed = ((node.id.hashCode() * 31 + sb.boneName.hashCode() + sIdx * 17) and 0xFF) * 0.05f
+                val bounceDeg = SpringBoneEngine.evaluateSpringRotationDeg(
+                    config = sb,
+                    timeSec = timeSec,
+                    parentMotionAmp = motionAmp,
+                    phaseSeed = seed
+                )
+                rot = Vec3(rot.x + bounceDeg.x * 0.45f, rot.y + bounceDeg.y * 0.35f, rot.z + bounceDeg.z * 0.45f)
+            }
+        }
+
+        if (pm.swayEnabled || pm.spinEnabled) {
+            var rx = rot.x
+            var ry = rot.y
+            var rz = rot.z
+            if (pm.swayEnabled) {
+                val deltaDeg = kotlin.math.sin(timeSec * pm.swaySpeed + pm.swayPhase) * pm.swayAmplitudeDeg
+                when (pm.swayAxis.uppercase()) {
+                    "X" -> rx += deltaDeg
+                    "Y" -> ry += deltaDeg
+                    else -> rz += deltaDeg
+                }
+            }
+            if (pm.spinEnabled) {
+                val deltaDeg = timeSec * pm.spinDegPerSec
+                when (pm.spinAxis.uppercase()) {
+                    "X" -> rx += deltaDeg
+                    "Z" -> rz += deltaDeg
+                    else -> ry += deltaDeg
+                }
+            }
+            rot = Vec3(rx, ry, rz)
+        }
+
+        return Transform3D(pos, rot, scl)
+    }
+
     fun evaluate(scene: SceneDocument, frame: Float = scene.timeline.currentFrame): EvaluatedScene {
         val timeline = scene.timeline
         val scratch = scratchPool.get() ?: EvaluationScratch().also { scratchPool.set(it) }
         scratch.clearAll()
 
         val nodeMap = scratch.nodeMap
-        for (n in scene.nodes) {
+        for (i in 0 until scene.nodes.size) {
+            val n = scene.nodes[i]
             nodeMap[n.id] = n
         }
         val localTransforms = scratch.localTransforms
@@ -111,44 +503,67 @@ object AnimationEvaluator {
         val facialStates = scratch.facialStates
         val lightMultipliers = scratch.lightMultipliers
 
-        val keyframesByNode = scratch.keyframesByNode
-        for (kf in timeline.keyframes) {
-            keyframesByNode.getOrPut(kf.targetNodeId) { ArrayList(4) }.add(kf)
-        }
-        val clipsByNode = scratch.clipsByNode
-        for (clip in timeline.clips) {
-            if (clip.enabled) {
-                clipsByNode.getOrPut(clip.targetNodeId) { ArrayList(2) }.add(clip)
-            }
-        }
+        val index = getOrBuildTimelineIndex(timeline)
         val timeSec = frame / timeline.fps.coerceAtLeast(1).toFloat()
 
-        for (node in scene.nodes) {
+        for (nodeIdx in 0 until scene.nodes.size) {
+            val node = scene.nodes[nodeIdx]
             val layerHidden = timeline.hiddenTrackNodeIds.contains(node.id) ||
                 scene.hiddenLayers.contains(node.layerName)
-            val nodeKfs = keyframesByNode[node.id] ?: emptyList()
+            val trackIdx = index.tracksByNode[node.id]
+            val clipIdx = index.clipsByNode[node.id]
 
-            var pos = interpolateVec3(nodeKfs, KeyframeProperty.POSITION, null, frame, node.transform.position)
-            var rot = interpolateVec3(nodeKfs, KeyframeProperty.ROTATION, null, frame, node.transform.rotation)
-            val scl = interpolateVec3(nodeKfs, KeyframeProperty.SCALE, null, frame, node.transform.scale)
-            val kfVisible = interpolateBool(nodeKfs, frame, node.visible)
-            val fov = interpolateFloat(nodeKfs, frame, node.camera?.fov ?: 45f)
-
-            val boneRotations = LinkedHashMap<String, Vec3>()
-            node.skeleton?.bones?.forEach { bone ->
-                boneRotations[bone.id] = bone.poseRotation
+            var pos = if (trackIdx != null && trackIdx.posKfs.isNotEmpty()) {
+                interpolateVec3Sorted(trackIdx.posKfs, KeyframeProperty.POSITION, null, frame, node.transform.position)
+            } else {
+                node.transform.position
+            }
+            var rot = if (trackIdx != null && trackIdx.rotKfs.isNotEmpty()) {
+                interpolateVec3Sorted(trackIdx.rotKfs, KeyframeProperty.ROTATION, null, frame, node.transform.rotation)
+            } else {
+                node.transform.rotation
+            }
+            val scl = if (trackIdx != null && trackIdx.scaleKfs.isNotEmpty()) {
+                interpolateVec3Sorted(trackIdx.scaleKfs, KeyframeProperty.SCALE, null, frame, node.transform.scale)
+            } else {
+                node.transform.scale
+            }
+            val kfVisible = if (trackIdx != null && trackIdx.visKfs.isNotEmpty()) {
+                interpolateBoolSorted(trackIdx.visKfs, frame, node.visible)
+            } else {
+                node.visible
+            }
+            val defaultFov = node.camera?.fov ?: 45f
+            val fov = if (trackIdx != null && trackIdx.fovKfs.isNotEmpty()) {
+                interpolateFloatSorted(trackIdx.fovKfs, frame, defaultFov)
+            } else {
+                defaultFov
             }
 
-            // Apply active skeletal animation clips on this node
-            val nodeClips = clipsByNode[node.id].orEmpty()
-            val fullBodyClips = nodeClips.filter { FullBodyAnimationCatalog.isFullBodyClipPresetId(it.presetId) }
-            val modularClips = nodeClips.filter { ModularActionEngine.isModularClipPresetId(it.presetId) }
-            val legacyClips = nodeClips.filter {
-                !FullBodyAnimationCatalog.isFullBodyClipPresetId(it.presetId) &&
-                    !ModularActionEngine.isModularClipPresetId(it.presetId)
+            // Zero-allocation fast path when a node has no skeleton, no clips, no locomotion, and no spring bones
+            val skelBones = node.skeleton?.bones
+            val hasSkeleton = skelBones != null && skelBones.isNotEmpty()
+            val needsBoneMap = hasSkeleton || clipIdx != null ||
+                (node.locomotionConfig?.enabled == true) ||
+                node.springBones.isNotEmpty()
+            val boneRotations: MutableMap<String, Vec3>? = if (needsBoneMap) {
+                val cap = if (skelBones != null && skelBones.isNotEmpty()) (skelBones.size * 2).coerceAtLeast(16) else 8
+                LinkedHashMap<String, Vec3>(cap).also { map ->
+                    if (skelBones != null) {
+                        for (bIdx in 0 until skelBones.size) {
+                            val bone = skelBones[bIdx]
+                            map[bone.id] = bone.poseRotation
+                        }
+                    }
+                }
+            } else {
+                null
             }
 
-            for (clip in legacyClips) {
+            // Apply active skeletal animation clips on this node (zero allocations when clipIdx == null)
+            val legacyClips = clipIdx?.legacyClips ?: emptyList()
+            for (cIdx in 0 until legacyClips.size) {
+                val clip = legacyClips[cIdx]
                 val endFrame = clip.startFrame + clip.durationFrames
                 if (frame >= clip.startFrame && (clip.loop || frame <= endFrame)) {
                     val localF = (frame - clip.startFrame) * clip.speed
@@ -161,16 +576,17 @@ object AnimationEvaluator {
                     val (hipDelta, presetBones) = AnimationPresets.evaluatePreset(clip.presetId, phase)
                     pos += hipDelta
                     val skel = node.skeleton
+                    val bMap = boneRotations!!
                     if (skel != null && skel.bones.isNotEmpty()) {
                         val remapped = UniversalBoneMapper.remapBoneRotations(skel, presetBones)
                         remapped.forEach { (bId, bRot) ->
-                            val existing = boneRotations[bId] ?: Vec3.ZERO
-                            boneRotations[bId] = existing + bRot
+                            val existing = bMap[bId] ?: Vec3.ZERO
+                            bMap[bId] = existing + bRot
                         }
                     } else {
                         presetBones.forEach { (bId, bRot) ->
-                            val existing = boneRotations[bId] ?: Vec3.ZERO
-                            boneRotations[bId] = existing + bRot
+                            val existing = bMap[bId] ?: Vec3.ZERO
+                            bMap[bId] = existing + bRot
                         }
                     }
                 }
@@ -182,8 +598,8 @@ object AnimationEvaluator {
             var fullBodyRootPosApplied = Vec3.ZERO
 
             // Evaluate 166+ Full-Body 3D Animation clips with smooth cross-fade, one-shot hold & UniversalBoneMapper
-            val sortedFullBody = fullBodyClips.sortedBy { it.startFrame }
-            val activeFullBodyIdx = sortedFullBody.indexOfLast { clip ->
+            val sortedFullBody = clipIdx?.fullBodyClips ?: emptyList()
+            val activeFullBodyIdx = if (sortedFullBody.isEmpty()) -1 else sortedFullBody.indexOfLast { clip ->
                 val spec = FullBodyAnimationCatalog.decodeClipId(clip.presetId)?.let { FullBodyAnimationCatalog.byId(it) }
                 val holdsAfterEnd = !clip.loop && spec?.motionShape == FullBodyMotionShape.ONE_SHOT_HOLD
                 val endFrame = clip.startFrame + clip.durationFrames
@@ -220,14 +636,15 @@ object AnimationEvaluator {
                     }
 
                     val skel = node.skeleton
+                    val bMap = boneRotations!!
                     if (skel != null && skel.bones.isNotEmpty()) {
                         pos += fullBodyRes.rootPositionDelta
                         rot += fullBodyRes.rootRotationDelta
                         fullBodyRootPosApplied = fullBodyRes.rootPositionDelta
                         val remapped = UniversalBoneMapper.remapBoneRotations(skel, fullBodyRes.boneRotations)
                         remapped.forEach { (bId, bRot) ->
-                            val existing = boneRotations[bId] ?: Vec3.ZERO
-                            boneRotations[bId] = existing + bRot
+                            val existing = bMap[bId] ?: Vec3.ZERO
+                            bMap[bId] = existing + bRot
                         }
                     } else {
                         val linkedSel = FullBodyAnimationCatalog.toLinkedModularSelection(animId, activeClip.durationFrames)
@@ -243,8 +660,8 @@ object AnimationEvaluator {
             }
 
             // Evaluate 5-channel Modular Control clips with smooth cross-fade transitions & universal rig mapping
-            val sortedModular = modularClips.sortedBy { it.startFrame }
-            val activeModularIdx = sortedModular.indexOfLast { clip ->
+            val sortedModular = clipIdx?.modularClips ?: emptyList()
+            val activeModularIdx = if (sortedModular.isEmpty()) -1 else sortedModular.indexOfLast { clip ->
                 val endFrame = clip.startFrame + clip.durationFrames
                 frame >= clip.startFrame && (clip.loop || frame <= endFrame)
             }
@@ -306,17 +723,19 @@ object AnimationEvaluator {
                             if (overrideLegs) {
                                 pos = pos - fullBodyRootPosApplied + modularRes.hipDelta
                             }
+                            val bMap = boneRotations!!
                             val remapped = UniversalBoneMapper.remapBoneRotations(skel, filteredBones)
                             remapped.forEach { (bId, bRot) ->
                                 val restPose = skel.bones.firstOrNull { it.id == bId }?.poseRotation ?: Vec3.ZERO
-                                boneRotations[bId] = restPose + bRot
+                                bMap[bId] = restPose + bRot
                             }
                         } else {
                             pos += modularRes.hipDelta
+                            val bMap = boneRotations!!
                             val remapped = UniversalBoneMapper.remapBoneRotations(skel, modularRes.boneRotations)
                             remapped.forEach { (bId, bRot) ->
-                                val existing = boneRotations[bId] ?: Vec3.ZERO
-                                boneRotations[bId] = existing + bRot
+                                val existing = bMap[bId] ?: Vec3.ZERO
+                                bMap[bId] = existing + bRot
                             }
                         }
                     } else if (!hasActiveFullBody) {
@@ -338,43 +757,48 @@ object AnimationEvaluator {
             if (locoCfg != null && locoCfg.enabled && !hasActiveFullBody) {
                 val locoPose = ActionLocomotionEngine.evaluateBlended(locoCfg, frame, timeline.fps)
                 val skel = node.skeleton
-                val hasExplicitPos = nodeKfs.any { it.property == KeyframeProperty.POSITION }
+                val hasExplicitPos = trackIdx?.posKfs?.isNotEmpty() == true
                 if (skel != null && skel.bones.isNotEmpty()) {
                     if (!hasExplicitPos) {
                         pos += locoPose.rootPosDelta
                     }
+                    val bMap = boneRotations!!
                     val remapped = UniversalBoneMapper.remapBoneRotations(skel, locoPose.boneRotations)
                     remapped.forEach { (bId, bRot) ->
-                        val existing = boneRotations[bId] ?: Vec3.ZERO
-                        boneRotations[bId] = existing + bRot
+                        val existing = bMap[bId] ?: Vec3.ZERO
+                        bMap[bId] = existing + bRot
                     }
                 } else {
                     if (!hasExplicitPos) {
                         pos += locoPose.rootPosDelta
                     }
-                    if (nodeKfs.none { it.property == KeyframeProperty.ROTATION }) {
+                    if (trackIdx?.rotKfs?.isNotEmpty() != true) {
                         rot += locoPose.rootRotDeltaDeg
                     }
                 }
             }
 
-            // Override with explicit per-bone keyframes if authored
-            node.skeleton?.bones?.forEach { bone ->
-                val boneKfs = nodeKfs.filter { it.property == KeyframeProperty.BONE_ROTATION && it.targetBoneId == bone.id }
-                if (boneKfs.isNotEmpty()) {
-                    boneRotations[bone.id] = interpolateVec3(
-                        boneKfs,
-                        KeyframeProperty.BONE_ROTATION,
-                        bone.id,
-                        frame,
-                        boneRotations[bone.id] ?: bone.poseRotation
-                    )
+            // Override with explicit per-bone keyframes if authored (O(log K) binary search on pre-sorted tracks)
+            val boneRotTrackMap = trackIdx?.boneRotKfs
+            if (boneRotTrackMap != null && boneRotTrackMap.isNotEmpty() && skelBones != null && boneRotations != null) {
+                for (bIdx in 0 until skelBones.size) {
+                    val bone = skelBones[bIdx]
+                    val boneKfs = boneRotTrackMap[bone.id]
+                    if (boneKfs != null && boneKfs.isNotEmpty()) {
+                        boneRotations[bone.id] = interpolateVec3Sorted(
+                            boneKfs,
+                            KeyframeProperty.BONE_ROTATION,
+                            bone.id,
+                            frame,
+                            boneRotations[bone.id] ?: bone.poseRotation
+                        )
+                    }
                 }
             }
 
             // Phase 4D: Deterministic 60 FPS Spring / Jiggle Bone secondary bounce
             if (node.springBones.isNotEmpty()) {
-                val motionAmp = if (hasActiveFullBody || (locoCfg != null && locoCfg.enabled) || nodeKfs.isNotEmpty()) 1.0f else 0.35f
+                val motionAmp = if (hasActiveFullBody || (locoCfg != null && locoCfg.enabled) || trackIdx?.hasAnyKeyframes == true) 1.0f else 0.35f
                 val skel = node.skeleton
                 for (sIdx in 0 until node.springBones.size) {
                     val sb = node.springBones[sIdx]
@@ -385,7 +809,7 @@ object AnimationEvaluator {
                         parentMotionAmp = motionAmp,
                         phaseSeed = seed
                     )
-                    if (skel != null && skel.bones.isNotEmpty()) {
+                    if (skel != null && skel.bones.isNotEmpty() && boneRotations != null) {
                         val matchedBone = skel.bones.firstOrNull {
                             it.id.equals(sb.boneName, ignoreCase = true) ||
                                 it.name.equals(sb.boneName, ignoreCase = true)
@@ -409,8 +833,8 @@ object AnimationEvaluator {
                 val isTargeted = targetId == null || targetId == node.id
                 if (isTargeted && (audio.lipSyncFrames.isNotEmpty() || (audio.waveformPeaks.isNotEmpty() && audio.durationMs > 0L))) {
                     var activeModular: AnimationClipTrack? = null
-                    for (cIdx in modularClips.lastIndex downTo 0) {
-                        val clip = modularClips[cIdx]
+                    for (cIdx in sortedModular.lastIndex downTo 0) {
+                        val clip = sortedModular[cIdx]
                         val endFrame = clip.startFrame + clip.durationFrames
                         if (frame >= clip.startFrame && (clip.loop || frame <= endFrame)) {
                             activeModular = clip
@@ -479,7 +903,7 @@ object AnimationEvaluator {
                                                     headBoneId = bId
                                                 }
                                             }
-                                            if (headBoneId != null) {
+                                            if (headBoneId != null && boneRotations != null) {
                                                 val pitchDeg = (kotlin.math.sin(timeSec * 5.2f) * 3.0f + 1.2f) * speechMotionAmp
                                                 val yawDeg = kotlin.math.cos(timeSec * 3.1f) * 1.8f * speechMotionAmp
                                                 val existing = boneRotations[headBoneId] ?: Vec3.ZERO
@@ -557,7 +981,7 @@ object AnimationEvaluator {
 
             // Phase D1: Additive Calibrate Pose Offsets (rest/animation calibration for Shoulders, Arms, Hands, Hips, Legs, Feet)
             val skelForOffset = node.skeleton
-            if (skelForOffset != null && node.poseOffsets.isNotEmpty()) {
+            if (skelForOffset != null && boneRotations != null && node.poseOffsets.isNotEmpty()) {
                 for ((boneKey, offsetDeg) in node.poseOffsets) {
                     if (offsetDeg.x == 0f && offsetDeg.y == 0f && offsetDeg.z == 0f) continue
                     val targetBone = skelForOffset.findBone(boneKey) ?: continue
@@ -572,7 +996,7 @@ object AnimationEvaluator {
 
             localTransforms[node.id] = Transform3D(pos, rot, scl)
             visibilities[node.id] = !layerHidden && kfVisible
-            bonePoseMaps[node.id] = boneRotations
+            bonePoseMaps[node.id] = boneRotations ?: emptyMap()
             fovs[node.id] = fov
             facialStates[node.id] = nodeFacialState
             lightMultipliers[node.id] = lightMult
@@ -732,7 +1156,7 @@ object AnimationEvaluator {
             for (s in 0..endStep) {
                 val frac = s.toFloat() / steps.toFloat()
                 val sampleFrame = f0 + (f1 - f0) * frac
-                val localPos = interpolateVec3(posKfs, KeyframeProperty.POSITION, null, sampleFrame, node.transform.position)
+                val localPos = interpolateVec3Sorted(posKfs, KeyframeProperty.POSITION, null, sampleFrame, node.transform.position)
                 curvePoints.add(toWorld(localPos))
             }
         }
@@ -748,68 +1172,90 @@ object AnimationEvaluator {
         return Vec3(x, y, z)
     }
 
-    private fun interpolateVec3(
-        kfs: List<Keyframe>,
+    /**
+     * O(log K) binary search for the first segment index `i` in `0..(list.size - 2)` where
+     * `list[i].frame <= frame <= list[i + 1].frame` (exact parity with linear scan even on duplicate frames).
+     */
+    private fun findSegmentIndexBinary(list: List<Keyframe>, frame: Float): Int {
+        var lo = 0
+        var hi = list.size - 2
+        while (lo < hi) {
+            val mid = (lo + hi) ushr 1
+            if (list[mid + 1].frame.toFloat() < frame) {
+                lo = mid + 1
+            } else {
+                hi = mid
+            }
+        }
+        return lo
+    }
+
+    private fun interpolateVec3Sorted(
+        list: List<Keyframe>,
         prop: KeyframeProperty,
         boneId: String?,
         frame: Float,
         defaultVal: Vec3
     ): Vec3 {
-        val list = kfs.filter { it.property == prop && it.targetBoneId == boneId }.sortedBy { it.frame }
         if (list.isEmpty()) return defaultVal
-        if (frame <= list.first().frame) return list.first().vec3Value
-        if (frame >= list.last().frame) return list.last().vec3Value
+        val first = list[0]
+        if (frame <= first.frame) return first.vec3Value
+        val lastIdx = list.size - 1
+        val last = list[lastIdx]
+        if (frame >= last.frame) return last.vec3Value
 
-        for (i in 0 until list.size - 1) {
-            val a = list[i]
-            val b = list[i + 1]
-            if (frame >= a.frame && frame <= b.frame) {
-                val span = (b.frame - a.frame).coerceAtLeast(1).toFloat()
-                val rawT = ((frame - a.frame) / span).coerceIn(0f, 1f)
-                val eased = easeKeyframe(rawT, a)
-                val isSmoothCurve = (a.easing == EasingCurve.EASE_IN_OUT) ||
-                    (a.easing == null && a.interpolation == InterpolationType.EASE_IN_OUT)
-                // Smooth 3D Catmull-Rom curve for multi-keyframe position paths (smooth bends in 3D space)
-                if (prop == KeyframeProperty.POSITION && boneId == null && list.size >= 3 && isSmoothCurve) {
-                    val p0 = list[(i - 1).coerceAtLeast(0)].vec3Value
-                    val p1 = a.vec3Value
-                    val p2 = b.vec3Value
-                    val p3 = list[(i + 2).coerceAtMost(list.lastIndex)].vec3Value
-                    return catmullRom(p0, p1, p2, p3, eased)
-                }
-                return Vec3.lerp(a.vec3Value, b.vec3Value, eased)
-            }
+        val i = findSegmentIndexBinary(list, frame)
+        val a = list[i]
+        val b = list[i + 1]
+        val span = (b.frame - a.frame).coerceAtLeast(1).toFloat()
+        val rawT = ((frame - a.frame) / span).coerceIn(0f, 1f)
+        val eased = easeKeyframe(rawT, a)
+        val isSmoothCurve = (a.easing == EasingCurve.EASE_IN_OUT) ||
+            (a.easing == null && a.interpolation == InterpolationType.EASE_IN_OUT)
+        // Smooth 3D Catmull-Rom curve for multi-keyframe position paths (smooth bends in 3D space)
+        if (prop == KeyframeProperty.POSITION && boneId == null && list.size >= 3 && isSmoothCurve) {
+            val p0 = list[(i - 1).coerceAtLeast(0)].vec3Value
+            val p1 = a.vec3Value
+            val p2 = b.vec3Value
+            val p3 = list[(i + 2).coerceAtMost(lastIdx)].vec3Value
+            return catmullRom(p0, p1, p2, p3, eased)
         }
-        return defaultVal
+        return Vec3.lerp(a.vec3Value, b.vec3Value, eased)
     }
 
-    private fun interpolateFloat(kfs: List<Keyframe>, frame: Float, defaultVal: Float): Float {
-        val list = kfs.filter { it.property == KeyframeProperty.CAMERA_FOV }.sortedBy { it.frame }
+    private fun interpolateFloatSorted(list: List<Keyframe>, frame: Float, defaultVal: Float): Float {
         if (list.isEmpty()) return defaultVal
-        if (frame <= list.first().frame) return list.first().floatValue
-        if (frame >= list.last().frame) return list.last().floatValue
-        for (i in 0 until list.size - 1) {
-            val a = list[i]; val b = list[i + 1]
-            if (frame >= a.frame && frame <= b.frame) {
-                val rawT = ((frame - a.frame) / (b.frame - a.frame).coerceAtLeast(1).toFloat()).coerceIn(0f, 1f)
-                val eased = easeKeyframe(rawT, a)
-                return a.floatValue + (b.floatValue - a.floatValue) * eased
-            }
-        }
-        return defaultVal
+        val first = list[0]
+        if (frame <= first.frame) return first.floatValue
+        val last = list[list.size - 1]
+        if (frame >= last.frame) return last.floatValue
+
+        val i = findSegmentIndexBinary(list, frame)
+        val a = list[i]
+        val b = list[i + 1]
+        val rawT = ((frame - a.frame) / (b.frame - a.frame).coerceAtLeast(1).toFloat()).coerceIn(0f, 1f)
+        val eased = easeKeyframe(rawT, a)
+        return a.floatValue + (b.floatValue - a.floatValue) * eased
     }
 
     private fun easeKeyframe(t: Float, kf: Keyframe): Float =
         kf.easing?.evaluate(t) ?: ease(t, kf.interpolation)
 
-    private fun interpolateBool(kfs: List<Keyframe>, frame: Float, defaultVal: Boolean): Boolean {
-        val list = kfs.filter { it.property == KeyframeProperty.VISIBILITY }.sortedBy { it.frame }
+    private fun interpolateBoolSorted(list: List<Keyframe>, frame: Float, defaultVal: Boolean): Boolean {
         if (list.isEmpty()) return defaultVal
-        var current = defaultVal
-        for (kf in list) {
-            if (frame >= kf.frame) current = kf.boolValue else break
+        if (frame < list[0].frame) return defaultVal
+        // Binary search for largest index with list[idx].frame <= frame
+        var lo = 0
+        var hi = list.size - 1
+        while (lo < hi) {
+            val mid = (lo + hi + 1) ushr 1
+            if (list[mid].frame.toFloat() <= frame) {
+                lo = mid
+            } else {
+                hi = mid - 1
+            }
         }
-        return current
+        return list[lo].boolValue
     }
 
     private fun ease(t: Float, type: InterpolationType): Float = when (type) {

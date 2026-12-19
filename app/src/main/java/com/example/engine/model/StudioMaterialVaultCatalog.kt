@@ -1,5 +1,7 @@
 package com.example.engine.model
 
+import androidx.compose.runtime.Immutable
+
 /**
  * Thumbnail presentation style for the Offline Studio Material Vault.
  * All Textiles & Leather entries render as 3D draped cloth swatches; all rigid/terrain/organic
@@ -136,6 +138,7 @@ enum class ProceduralPatternFamily(
 /**
  * Full procedural PBR parameterization for each Studio Material Vault entry.
  */
+@Immutable
 data class VaultPbrParams(
     val baseColor: Long,
     val secondaryColor: Long,
@@ -157,6 +160,7 @@ data class VaultPbrParams(
 /**
  * A curated procedural PBR material in the Offline Studio Material Vault.
  */
+@Immutable
 data class StudioVaultMaterial(
     val id: String,
     val displayName: String,

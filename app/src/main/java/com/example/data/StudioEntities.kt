@@ -1,8 +1,10 @@
 package com.example.data
 
+import androidx.compose.runtime.Immutable
 import androidx.room.Entity
 import androidx.room.PrimaryKey
 
+@Immutable
 @Entity(tableName = "projects")
 data class ProjectEntity(
     @PrimaryKey val id: String,
@@ -18,6 +20,7 @@ data class ProjectEntity(
     val accentHex: Long = 0xFF6366F1
 )
 
+@Immutable
 @Entity(tableName = "library_assets")
 data class LibraryAssetEntity(
     @PrimaryKey val id: String,
@@ -40,6 +43,7 @@ data class LibraryAssetEntity(
     val createdAt: Long = System.currentTimeMillis()
 )
 
+@Immutable
 @Entity(tableName = "saved_poses")
 data class SavedPoseEntity(
     @PrimaryKey val id: String,
@@ -52,6 +56,7 @@ data class SavedPoseEntity(
     val createdAt: Long = System.currentTimeMillis()
 )
 
+@Immutable
 @Entity(tableName = "saved_materials")
 data class SavedMaterialEntity(
     @PrimaryKey val id: String,

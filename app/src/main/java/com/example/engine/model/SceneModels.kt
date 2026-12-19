@@ -1,5 +1,6 @@
 package com.example.engine.model
 
+import androidx.compose.runtime.Immutable
 import com.example.engine.audio.LipSyncFrame
 import com.example.engine.physics.ClothSimConfig
 import java.util.UUID
@@ -247,6 +248,7 @@ enum class ColorGradingPreset(
     }
 }
 
+@Immutable
 data class ColorGradingConfig(
     val preset: ColorGradingPreset = ColorGradingPreset.NEUTRAL,
     val exposure: Float = 0.0f,      // -2.0..2.0 EV stops
@@ -339,6 +341,7 @@ enum class ToneMapMode(val label: String, val shaderId: Int) {
     }
 }
 
+@Immutable
 data class ProceduralHdriConfig(
     val enabled: Boolean = false,
     val preset: ProceduralHdriPreset = ProceduralHdriPreset.GOLDEN_HOUR,
@@ -428,6 +431,7 @@ enum class ProceduralPbrType(
     }
 }
 
+@Immutable
 data class SkyEnvironmentConfig(
     val preset: SkyEnvironmentPreset = SkyEnvironmentPreset.STUDIO_DARK_GRID,
     val sunElevationDeg: Float = preset.sunElevationDeg,
@@ -473,6 +477,7 @@ data class SkyEnvironmentConfig(
         if (greenScreenEnabled) ToneMapMode.NEUTRAL else proceduralHdri.tonemap
 }
 
+@Immutable
 data class Text3DData(
     val text: String = "YOUR TEXT",
     val depth: Float = 0.24f,
@@ -481,6 +486,7 @@ data class Text3DData(
     val bold: Boolean = true
 )
 
+@Immutable
 data class MediaPlaneData(
     val mediaUri: String? = null,
     val localCachePath: String? = null,
@@ -492,6 +498,7 @@ data class MediaPlaneData(
     val aspectRatio: Float = 16f / 9f
 )
 
+@Immutable
 data class PhysicsBodyData(
     val enabled: Boolean = false,
     val bodyType: PhysicsBodyType = PhysicsBodyType.DYNAMIC,
@@ -502,6 +509,7 @@ data class PhysicsBodyData(
     val initialVelocity: Vec3 = Vec3.ZERO
 )
 
+@Immutable
 data class AudioTrackData(
     val uri: String? = null,
     val localCachePath: String? = null,
@@ -634,6 +642,7 @@ enum class LandscapeNoiseType(val label: String) {
     }
 }
 
+@Immutable
 data class LandscapeConfig(
     val preset: LandscapePreset = LandscapePreset.ALPINE,
     val noiseType: LandscapeNoiseType = LandscapeNoiseType.RIDGED,
@@ -653,6 +662,7 @@ data class LandscapeConfig(
     val pathSeed: Int = 7
 )
 
+@Immutable
 data class CloudClusterConfig(
     val puffs: Int = 10,
     val scale: Float = 4f,
@@ -661,6 +671,7 @@ data class CloudClusterConfig(
     val seed: Int = 7
 )
 
+@Immutable
 data class LightBeamData(
     val length: Float = 12f,
     val radius: Float = 2.5f,
@@ -683,6 +694,7 @@ enum class AmbientParticlePreset(val label: String, val defaultColorHex: Long) {
     }
 }
 
+@Immutable
 data class AmbientParticleData(
     val preset: AmbientParticlePreset = AmbientParticlePreset.DUST,
     val count: Int = 80,
@@ -692,6 +704,7 @@ data class AmbientParticleData(
     val color: Long = preset.defaultColorHex
 )
 
+@Immutable
 data class ProceduralMotionConfig(
     val swayEnabled: Boolean = false,
     val swayAxis: String = "Z",
@@ -746,6 +759,7 @@ enum class LocomotionStyle(val label: String) {
     }
 }
 
+@Immutable
 data class LocomotionConfig(
     val style: LocomotionStyle = LocomotionStyle.NORMAL,
     val speed: Float = 1.0f,
@@ -951,6 +965,7 @@ enum class ExportResolution(val label: String, val width: Int, val height: Int) 
     SQUARE_1080("1:1 (1080×1080)", 1080, 1080)
 }
 
+@Immutable
 data class Transform3D(
     val position: Vec3 = Vec3.ZERO,
     val rotation: Vec3 = Vec3.ZERO, // Euler XYZ in degrees
@@ -982,6 +997,7 @@ enum class TurnaroundPlaneSlot(val label: String) {
     TOP("Top")
 }
 
+@Immutable
 data class TurnaroundPlaneConfig(
     val slot: TurnaroundPlaneSlot,
     val imagePath: String? = null,
@@ -990,6 +1006,7 @@ data class TurnaroundPlaneConfig(
     val visible: Boolean = true
 )
 
+@Immutable
 data class MaterialData(
     val name: String = "Studio Material",
     val baseColor: Long = 0xFF6366F1,
@@ -1054,6 +1071,7 @@ data class MaterialData(
         get() = (flipbookRows.coerceIn(1, 16) * flipbookCols.coerceIn(1, 16)) > 1
 }
 
+@Immutable
 data class SpringBoneConfig(
     val boneName: String,
     val stiffness: Float = 0.45f,
@@ -1065,6 +1083,7 @@ data class SpringBoneConfig(
  * Lightweight analytical capsule body collider tightly fitted to a character skeleton bone
  * for penetration-free VBD+DAT character cloth and dynamic helper bone chain collision.
  */
+@Immutable
 data class BodyColliderCapsule(
     val boneId: String,
     val localStart: Vec3 = Vec3.ZERO,
@@ -1078,6 +1097,7 @@ data class BodyColliderCapsule(
  * with Swing/Twist cone limits, root-to-tip mass taper, damping, and return strength.
  * The parent attachment bone remains strictly Kinematic while child chain bones simulate.
  */
+@Immutable
 data class PhysicsBoneChainConfig(
     val chainName: String,
     val parentBoneId: String,
@@ -1127,6 +1147,7 @@ enum class ModularLimbType(val label: String, val shortLabel: String) {
  * 6-Pin Smart Anatomical Landmark set stored in mesh-local coordinates for repeatable
  * mirrored skeleton fitting and non-destructive Reference Edit -> Match & Rebuild Rig.
  */
+@Immutable
 data class RigLandmarkSet(
     val chin: Vec3 = Vec3(0f, 1.50f, 0f),
     val neck: Vec3 = Vec3(0f, 1.42f, 0f),
@@ -1141,6 +1162,7 @@ data class RigLandmarkSet(
 /**
  * Toggleable lightweight facial sub-rig configuration with calibrated Smart Blink (0.0..1.0).
  */
+@Immutable
 data class FacialRigState(
     val enabled: Boolean = false,
     val blinkValue: Float = 0.0f
@@ -1168,12 +1190,14 @@ enum class FacialExpressionPreset(val label: String) {
     }
 }
 
+@Immutable
 data class FacialExpressionConfig(
     val preset: FacialExpressionPreset = FacialExpressionPreset.NEUTRAL,
     val weight: Float = 1.0f,
     val autoBlink: Boolean = true
 )
 
+@Immutable
 data class MeshData(
     val vertices: FloatArray, // x,y,z per vertex
     val normals: FloatArray,  // nx,ny,nz per vertex
@@ -1218,6 +1242,7 @@ data class MeshData(
     override fun hashCode(): Int = version.hashCode()
 }
 
+@Immutable
 data class BoneNode(
     val id: String = UUID.randomUUID().toString(),
     val name: String,
@@ -1228,6 +1253,7 @@ data class BoneNode(
     val tailOffset: Vec3? = null // Optional explicit 3D tail direction vector for multi-species rigs
 )
 
+@Immutable
 data class SkeletonData(
     val bones: List<BoneNode> = emptyList()
 ) {
@@ -1391,6 +1417,7 @@ enum class WeightPaintBrush(val label: String) {
     }
 }
 
+@Immutable
 data class WeightPaintConfig(
     val enabled: Boolean = false,
     val brush: WeightPaintBrush = WeightPaintBrush.DRAW,
@@ -1424,6 +1451,7 @@ enum class TexturePaintBrush(val label: String) {
     }
 }
 
+@Immutable
 data class TexturePaintConfig(
     val enabled: Boolean = false,
     val brush: TexturePaintBrush = TexturePaintBrush.BRUSH,
@@ -1456,6 +1484,7 @@ enum class ProportionalFalloff(val label: String) {
     }
 }
 
+@Immutable
 data class ProportionalEditConfig(
     val enabled: Boolean = false,
     val radius: Float = 0.35f,
@@ -1500,6 +1529,7 @@ enum class MeshEditOpKind(val label: String) {
     }
 }
 
+@Immutable
 data class UvPackStats(
     val coveragePercent: Float = 0f,
     val chartCount: Int = 0,
@@ -1509,6 +1539,7 @@ data class UvPackStats(
     val elapsedMs: Float = 0f
 )
 
+@Immutable
 data class LightData(
     val lightType: LightType = LightType.POINT,
     val color: Long = 0xFFFFFFFF,
@@ -1527,6 +1558,7 @@ enum class CameraShakePreset(val label: String) {
     EARTHQUAKE("Earthquake")
 }
 
+@Immutable
 data class CameraData(
     val fov: Float = 45f,
     val nearClip: Float = 0.1f,
@@ -1541,6 +1573,7 @@ data class CameraData(
     val dutchRollDeg: Float = 0.0f
 )
 
+@Immutable
 data class SceneNode(
     val id: String = UUID.randomUUID().toString(),
     val parentId: String? = null,
@@ -1608,6 +1641,7 @@ data class SceneNode(
     val proxyMesh: MeshData? = null
 )
 
+@Immutable
 data class Keyframe(
     val id: String = UUID.randomUUID().toString(),
     val targetNodeId: String,
@@ -1628,6 +1662,7 @@ data class Keyframe(
     }
 }
 
+@Immutable
 data class AnimationClipTrack(
     val id: String = UUID.randomUUID().toString(),
     val targetNodeId: String,
@@ -1641,6 +1676,7 @@ data class AnimationClipTrack(
     val colorHex: Long = 0xFF6366F1
 )
 
+@Immutable
 data class CameraCutMarker(
     val id: String = UUID.randomUUID().toString(),
     val frame: Int,
@@ -1649,6 +1685,7 @@ data class CameraCutMarker(
     val label: String = ""
 )
 
+@Immutable
 data class TimelineState(
     val fps: Int = 30,
     val totalFrames: Int = 150,
@@ -1664,6 +1701,7 @@ data class TimelineState(
     val cameraCuts: List<CameraCutMarker> = emptyList()
 )
 
+@Immutable
 data class ViewportCameraState(
     val target: Vec3 = Vec3(0f, 1.0f, 0f),
     val yawDeg: Float = 32f,
@@ -1673,6 +1711,7 @@ data class ViewportCameraState(
     val preset: CameraPreset = CameraPreset.FREE
 )
 
+@Immutable
 data class SceneDocument(
     val projectId: String = UUID.randomUUID().toString(),
     val projectName: String = "Untitled Scene",
@@ -1694,6 +1733,7 @@ data class SceneDocument(
     val turnaroundPlanes: List<TurnaroundPlaneConfig> = emptyList()
 )
 
+@Immutable
 data class ImportInspectionReport(
     val fileName: String,
     val format: String,

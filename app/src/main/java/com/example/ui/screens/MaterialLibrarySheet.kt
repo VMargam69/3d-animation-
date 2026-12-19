@@ -1,7 +1,6 @@
 package com.example.ui.screens
 
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -41,6 +40,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -398,31 +398,12 @@ private fun PbrSphereSwatch(
         alpha = entity.opacity.coerceIn(0.28f, 1f)
     )
 
-    Canvas(modifier = modifier) {
-        val radius = size.minDimension * 0.48f
-        val center = Offset(size.width / 2f, size.height / 2f)
-
-        // Subtle dark backdrop ring so transparent glass materials show cleanly
-        if (entity.opacity < 0.98f) {
-            drawCircle(color = PanelNearBlack, radius = radius, center = center)
-            drawLine(
-                color = HairlineBorder,
-                start = Offset(center.x - radius * 0.6f, center.y - radius * 0.6f),
-                end = Offset(center.x + radius * 0.6f, center.y + radius * 0.6f),
-                strokeWidth = 2f
-            )
-            drawLine(
-                color = HairlineBorder,
-                start = Offset(center.x + radius * 0.6f, center.y - radius * 0.6f),
-                end = Offset(center.x - radius * 0.6f, center.y + radius * 0.6f),
-                strokeWidth = 2f
-            )
-        }
-
-        // Lit sphere gradient
-        val highlightCenter = Offset(center.x - radius * 0.34f, center.y - radius * 0.34f)
-        drawCircle(
-            brush = Brush.radialGradient(
+    Box(
+        modifier = modifier.drawWithCache {
+            val radius = size.minDimension * 0.48f
+            val center = Offset(size.width / 2f, size.height / 2f)
+            val highlightCenter = Offset(center.x - radius * 0.34f, center.y - radius * 0.34f)
+            val sphereBrush = Brush.radialGradient(
                 colorStops = arrayOf(
                     0.0f to specTint,
                     (0.22f + entity.roughness * 0.25f).coerceIn(0.18f, 0.55f) to base.copy(alpha = entity.opacity.coerceIn(0.32f, 1f)),
@@ -430,26 +411,54 @@ private fun PbrSphereSwatch(
                 ),
                 center = highlightCenter,
                 radius = radius * 1.45f
-            ),
-            radius = radius,
-            center = center
-        )
+            )
+            val emissionStroke = Stroke(width = 3f)
+            val subtleRimStroke = Stroke(width = 1.2f)
+            val emissionColor = emission.copy(alpha = (entity.emissionStrength * 0.55f).coerceIn(0.25f, 0.85f))
+            val subtleRimColor = Color.White.copy(alpha = 0.14f)
 
-        // Emission rim glow
-        if (entity.emissionStrength > 0.05f) {
-            drawCircle(
-                color = emission.copy(alpha = (entity.emissionStrength * 0.55f).coerceIn(0.25f, 0.85f)),
-                radius = radius,
-                center = center,
-                style = Stroke(width = 3f)
-            )
-        } else {
-            drawCircle(
-                color = Color.White.copy(alpha = 0.14f),
-                radius = radius,
-                center = center,
-                style = Stroke(width = 1.2f)
-            )
+            onDrawBehind {
+                // Subtle dark backdrop ring so transparent glass materials show cleanly
+                if (entity.opacity < 0.98f) {
+                    drawCircle(color = PanelNearBlack, radius = radius, center = center)
+                    drawLine(
+                        color = HairlineBorder,
+                        start = Offset(center.x - radius * 0.6f, center.y - radius * 0.6f),
+                        end = Offset(center.x + radius * 0.6f, center.y + radius * 0.6f),
+                        strokeWidth = 2f
+                    )
+                    drawLine(
+                        color = HairlineBorder,
+                        start = Offset(center.x + radius * 0.6f, center.y - radius * 0.6f),
+                        end = Offset(center.x - radius * 0.6f, center.y + radius * 0.6f),
+                        strokeWidth = 2f
+                    )
+                }
+
+                // Lit sphere gradient
+                drawCircle(
+                    brush = sphereBrush,
+                    radius = radius,
+                    center = center
+                )
+
+                // Emission rim glow
+                if (entity.emissionStrength > 0.05f) {
+                    drawCircle(
+                        color = emissionColor,
+                        radius = radius,
+                        center = center,
+                        style = emissionStroke
+                    )
+                } else {
+                    drawCircle(
+                        color = subtleRimColor,
+                        radius = radius,
+                        center = center,
+                        style = subtleRimStroke
+                    )
+                }
+            }
         }
-    }
+    )
 }
