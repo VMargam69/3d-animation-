@@ -11,6 +11,7 @@ import com.example.engine.animation.GuidedRigAndWeightPaintEngine
 import com.example.engine.model.AmbientParticlePreset
 import com.example.engine.model.AmbientParticleSystem
 import com.example.engine.model.BackdropPreset
+import com.example.engine.model.CameraPipCorner
 import com.example.engine.model.CameraPreset
 import com.example.engine.model.ChromaKeyMode
 import com.example.engine.model.ColorGradingConfig
@@ -29,6 +30,7 @@ import com.example.engine.model.NativeTurboBatchBridge
 import com.example.engine.model.NodeType
 import com.example.engine.model.PrimitiveMeshFactory
 import com.example.engine.model.ProceduralLandscapeEngine
+import com.example.engine.model.RealismPassConfig
 import com.example.engine.model.SceneDocument
 import com.example.engine.model.SceneNode
 import com.example.engine.model.ShadingMode
@@ -83,6 +85,8 @@ data class RenderConfig(
     val weightPaintEnabled: Boolean = false,
     val texturePaintEnabled: Boolean = false,
     val sculptModeEnabled: Boolean = false,
+    val cameraPipEnabled: Boolean = false,
+    val cameraPipCorner: CameraPipCorner = CameraPipCorner.TOP_RIGHT,
     val proportionalEdit: com.example.engine.model.ProportionalEditConfig = com.example.engine.model.ProportionalEditConfig(),
     val onFpsSample: ((Int) -> Unit)? = null,
     val onGizmoLabelsUpdated: ((GizmoScreenLabels) -> Unit)? = null,
@@ -157,6 +161,8 @@ private class InstancedMeshUniforms(program: Int) {
     val uShadowMap = GLES30.glGetUniformLocation(program, "uShadowMap")
     val uShadowLightDir = GLES30.glGetUniformLocation(program, "uShadowLightDir")
     val uShadowTexelSize = GLES30.glGetUniformLocation(program, "uShadowTexelSize")
+    val uSoftShadows = GLES30.glGetUniformLocation(program, "uSoftShadows")
+    val uShadowSoftness = GLES30.glGetUniformLocation(program, "uShadowSoftness")
     val uHighQualityExport = GLES30.glGetUniformLocation(program, "uHighQualityExport")
     val uTextureLodBias = GLES30.glGetUniformLocation(program, "uTextureLodBias")
     val uShadingMode = GLES30.glGetUniformLocation(program, "uShadingMode")
@@ -208,6 +214,8 @@ private class InstancedMeshUniforms(program: Int) {
     val uSssColorAndFlag = GLES30.glGetUniformLocation(program, "uSssColorAndFlag")
     val uHdriIblParams = GLES30.glGetUniformLocation(program, "uHdriIblParams")
     val uSkyHorizonLinear = GLES30.glGetUniformLocation(program, "uSkyHorizonLinear")
+    val uGlassParams = GLES30.glGetUniformLocation(program, "uGlassParams")
+    val uRefractionTint = GLES30.glGetUniformLocation(program, "uRefractionTint")
 }
 
 /**
@@ -401,6 +409,9 @@ class GlSceneRenderer : GLSurfaceView.Renderer {
     // Modular GL subsystems (allocated once — zero per-frame allocations)
     private val textureManager = GlTextureManager()
     private val shadowPass = GlShadowPass()
+    private val ssaoPass = GlSsaoPass()
+    private val cameraPipPass = GlCameraPipPass()
+    private var activeRealismPass: RealismPassConfig = RealismPassConfig()
     private val shadowDrawCallbacks = object : ShadowDrawCallbacks {
         override fun getCachedMeshSignature(mesh: MeshData): String =
             this@GlSceneRenderer.getCachedMeshSignature(mesh)
@@ -525,6 +536,8 @@ class GlSceneRenderer : GLSurfaceView.Renderer {
     private var uGridHasShadowMap = -1
     private var uGridShadowMap = -1
     private var uGridShadowTexelSize = -1
+    private var uGridSoftShadows = -1
+    private var uGridShadowSoftness = -1
     private var uGridGroundMode = -1
     private var uGridShowGridLines = -1
     private var uGridFogEnabled = -1
@@ -590,6 +603,10 @@ class GlSceneRenderer : GLSurfaceView.Renderer {
     private var uShadowMap = -1
     private var uShadowLightDir = -1
     private var uShadowTexelSize = -1
+    private var uSoftShadows = -1
+    private var uShadowSoftness = -1
+    private var uGlassParams = -1
+    private var uRefractionTint = -1
     private var uHighQualityExport = -1
     private var uTextureLodBias = -1
     private var uShadingMode = -1
@@ -926,6 +943,8 @@ class GlSceneRenderer : GLSurfaceView.Renderer {
         uGridHasShadowMap = GLES30.glGetUniformLocation(infiniteGridProgram, "uHasShadowMap")
         uGridShadowMap = GLES30.glGetUniformLocation(infiniteGridProgram, "uShadowMap")
         uGridShadowTexelSize = GLES30.glGetUniformLocation(infiniteGridProgram, "uShadowTexelSize")
+        uGridSoftShadows = GLES30.glGetUniformLocation(infiniteGridProgram, "uSoftShadows")
+        uGridShadowSoftness = GLES30.glGetUniformLocation(infiniteGridProgram, "uShadowSoftness")
         uGridGroundMode = GLES30.glGetUniformLocation(infiniteGridProgram, "uGroundMode")
         uGridShowGridLines = GLES30.glGetUniformLocation(infiniteGridProgram, "uShowGridLines")
         uGridFogEnabled = GLES30.glGetUniformLocation(infiniteGridProgram, "uFogEnabled")
@@ -993,6 +1012,10 @@ class GlSceneRenderer : GLSurfaceView.Renderer {
         uShadowMap = GLES30.glGetUniformLocation(meshProgram, "uShadowMap")
         uShadowLightDir = GLES30.glGetUniformLocation(meshProgram, "uShadowLightDir")
         uShadowTexelSize = GLES30.glGetUniformLocation(meshProgram, "uShadowTexelSize")
+        uSoftShadows = GLES30.glGetUniformLocation(meshProgram, "uSoftShadows")
+        uShadowSoftness = GLES30.glGetUniformLocation(meshProgram, "uShadowSoftness")
+        uGlassParams = GLES30.glGetUniformLocation(meshProgram, "uGlassParams")
+        uRefractionTint = GLES30.glGetUniformLocation(meshProgram, "uRefractionTint")
         uHighQualityExport = GLES30.glGetUniformLocation(meshProgram, "uHighQualityExport")
         uTextureLodBias = GLES30.glGetUniformLocation(meshProgram, "uTextureLodBias")
         uShadingMode = GLES30.glGetUniformLocation(meshProgram, "uShadingMode")
@@ -1137,6 +1160,8 @@ class GlSceneRenderer : GLSurfaceView.Renderer {
         initStaticGridVao()
         initVfxParticleBuffers()
         shadowPass.initShadowMapFbo(exportHighQuality, exportShadowMapTarget, isLowRamDevice)
+        ssaoPass.initPrograms()
+        cameraPipPass.initPrograms()
 
         val dynBuf = IntArray(3)
         GLES30.glGenBuffers(3, dynBuf, 0)
@@ -1403,9 +1428,10 @@ class GlSceneRenderer : GLSurfaceView.Renderer {
         bloomIntensity: Float,
         vignetteStrength: Float,
         colorGrading: ColorGradingConfig = ColorGradingConfig(),
-        toneMapMode: ToneMapMode = ToneMapMode.AGX
+        toneMapMode: ToneMapMode = ToneMapMode.AGX,
+        skipMsaaBlit: Boolean = false
     ) {
-        if (exportUseMsaa) {
+        if (exportUseMsaa && !skipMsaaBlit) {
             GLES30.glBindFramebuffer(GLES30.GL_READ_FRAMEBUFFER, exportMsaaFbo)
             GLES30.glBindFramebuffer(GLES30.GL_DRAW_FRAMEBUFFER, exportResolveFbo)
             GLES30.glBlitFramebuffer(
@@ -1470,6 +1496,8 @@ class GlSceneRenderer : GLSurfaceView.Renderer {
         if (instanceMatrixVbo != 0) GLES30.glDeleteBuffers(1, intArrayOf(instanceMatrixVbo), 0)
         if (bonePaletteUbo != 0) GLES30.glDeleteBuffers(1, intArrayOf(bonePaletteUbo), 0)
         shadowPass.release()
+        ssaoPass.release()
+        cameraPipPass.release()
         textureManager.release()
         if (skyProgram != 0) GLES30.glDeleteProgram(skyProgram)
         if (infiniteGridProgram != 0) GLES30.glDeleteProgram(infiniteGridProgram)
@@ -1818,6 +1846,8 @@ class GlSceneRenderer : GLSurfaceView.Renderer {
         gpuMeshCache.clear()
         textureManager.resetOnContextLost()
         shadowPass.resetOnContextLost()
+        ssaoPass.resetOnContextLost()
+        cameraPipPass.resetOnContextLost()
         exportMsaaFbo = 0
         exportMsaaColorRb = 0
         exportMsaaDepthRb = 0
@@ -1942,24 +1972,34 @@ class GlSceneRenderer : GLSurfaceView.Renderer {
         cfg: RenderConfig,
         evaluated: EvaluatedScene,
         forExport: Boolean,
-        activeFrame: Float = cfg.scene.timeline.currentFrame
+        activeFrame: Float = cfg.scene.timeline.currentFrame,
+        isPipPass: Boolean = false,
+        pipRectOverride: PipViewportRect? = null
     ) {
         if (!initialized) initGl()
-        frameCounter++
-        frameSkinPaletteCache.clear()
-        skinPalettePoolCursor = 0
-        beginFramePoolReset(cfg.scene.nodes)
+        if (!isPipPass) {
+            frameCounter++
+            frameSkinPaletteCache.clear()
+            skinPalettePoolCursor = 0
+            beginFramePoolReset(cfg.scene.nodes)
+        }
 
-        val safeW = width.coerceAtLeast(1)
-        val safeH = height.coerceAtLeast(1)
+        val safeW = (pipRectOverride?.width ?: width).coerceAtLeast(1)
+        val safeH = (pipRectOverride?.height ?: height).coerceAtLeast(1)
         val aspect = safeW.toFloat() / safeH.toFloat()
-        val activeCam = if (!forExport) (liveCameraOverride ?: cfg.scene.viewportCamera) else cfg.scene.viewportCamera
-        val camPos = computeCameraMatricesInto(cfg.scene, activeCam, evaluated, aspect, forExport, tempViewMat, tempProjMat)
-        lastCameraPos = camPos
-        System.arraycopy(tempViewMat, 0, lastViewMatrix, 0, 16)
-        System.arraycopy(tempProjMat, 0, lastProjMatrix, 0, 16)
-        if (!forExport) {
-            picker.updateCameraSnapshot(tempViewMat, tempProjMat, camPos, safeW, safeH)
+        val activeCam = when {
+            isPipPass -> cfg.scene.viewportCamera.copy(preset = CameraPreset.CAMERA_VIEW)
+            !forExport -> liveCameraOverride ?: cfg.scene.viewportCamera
+            else -> cfg.scene.viewportCamera
+        }
+        val camPos = computeCameraMatricesInto(cfg.scene, activeCam, evaluated, aspect, forExport || isPipPass, tempViewMat, tempProjMat)
+        if (!isPipPass) {
+            lastCameraPos = camPos
+            System.arraycopy(tempViewMat, 0, lastViewMatrix, 0, 16)
+            System.arraycopy(tempProjMat, 0, lastProjMatrix, 0, 16)
+            if (!forExport) {
+                picker.updateCameraSnapshot(tempViewMat, tempProjMat, camPos, safeW, safeH)
+            }
         }
         Matrix.multiplyMM(tempViewProj, 0, tempProjMat, 0, tempViewMat, 0)
         frustumCuller.updateFromViewProj(tempViewProj)
@@ -2266,8 +2306,8 @@ class GlSceneRenderer : GLSurfaceView.Renderer {
             ShadingMode.TOON -> 3
         }
 
-        // Pass 0: Render Directional Shadow Map FBO for grounded soft shadows (never frustum-culled so off-screen objects still cast shadows!)
-        val useShadows = if (skipShadowForAdaptiveBudget) {
+        // Pass 0: Render Directional Shadow Map FBO for grounded soft shadows (reused by PiP pass)
+        val useShadows = if (skipShadowForAdaptiveBudget || isPipPass) {
             shadowPass.shadowDepthTex != 0
         } else {
             shadowPass.executeIfNeeded(
@@ -2288,14 +2328,19 @@ class GlSceneRenderer : GLSurfaceView.Renderer {
             )
         }
 
-        // Pass 1: Bind Ultra-Clarity 4x MSAA + Supersampled FBO for export, or default FBO 0 for live viewport
-        val useExportPostPipeline = forExport && ensureExportFbos(safeW, safeH)
+        // Pass 1: Bind Ultra-Clarity 4x MSAA + Supersampled FBO for export, or default FBO 0 for live viewport / PiP inset
+        val useExportPostPipeline = forExport && !isPipPass && ensureExportFbos(safeW, safeH)
         if (useExportPostPipeline) {
             GLES30.glBindFramebuffer(
                 GLES30.GL_FRAMEBUFFER,
                 if (exportUseMsaa) exportMsaaFbo else exportResolveFbo
             )
             GLES30.glViewport(0, 0, exportRenderW, exportRenderH)
+        } else if (pipRectOverride != null) {
+            GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0)
+            GLES30.glEnable(GLES30.GL_SCISSOR_TEST)
+            GLES30.glScissor(pipRectOverride.x, pipRectOverride.y, pipRectOverride.width, pipRectOverride.height)
+            GLES30.glViewport(pipRectOverride.x, pipRectOverride.y, pipRectOverride.width, pipRectOverride.height)
         } else {
             GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0)
             GLES30.glViewport(0, 0, safeW, safeH)
@@ -2350,8 +2395,12 @@ class GlSceneRenderer : GLSurfaceView.Renderer {
         GLES30.glUniform2fv(uLightSpotCos, 8, lightSpotCosArr, 0)
         GLES30.glUniform1iv(uLightType, 8, lightTypeArr, 0)
         GLES30.glUniform1iv(uLightMask, 8, lightMaskArr, 0)
+        val clampedRealism = cfg.scene.realismPass.clamped()
+        activeRealismPass = clampedRealism
         GLES30.glUniform3f(uShadowLightDir, effectiveShadowDir.x, effectiveShadowDir.y, effectiveShadowDir.z)
         GLES30.glUniform1f(uShadowTexelSize, 1f / shadowPass.activeShadowMapSize.toFloat())
+        if (uSoftShadows >= 0) GLES30.glUniform1i(uSoftShadows, if (clampedRealism.softShadows) 1 else 0)
+        if (uShadowSoftness >= 0) GLES30.glUniform1f(uShadowSoftness, clampedRealism.shadowSoftness)
         val isProExportPass = forExport && exportHighQuality
         GLES30.glUniform1i(uHighQualityExport, if (isProExportPass) 1 else 0)
         GLES30.glUniform1f(uTextureLodBias, if (isProExportPass) -0.40f else 0.0f)
@@ -2915,7 +2964,35 @@ class GlSceneRenderer : GLSurfaceView.Renderer {
             }
         }
 
+        // Phase 6A: Half-res SSAO contact shadows (live viewport FBO 0 only here; export applies on exportResolveFbo right before clarity post pass)
+        if (!isPipPass && !useExportPostPipeline &&
+            GlSsaoPass.shouldRunSsao(clampedRealism, effectiveSky.greenScreenEnabled)
+        ) {
+            ssaoPass.executeAndComposite(
+                fullWidth = safeW,
+                fullHeight = safeH,
+                targetFbo = 0,
+                viewMat = tempViewMat,
+                projMat = tempProjMat,
+                nearPlane = 0.05f,
+                farPlane = 360f,
+                config = clampedRealism,
+                greenScreenEnabled = effectiveSky.greenScreenEnabled,
+                opaqueDraws = opaqueDraws,
+                fullscreenVao = skyVao,
+                depthProgram = shadowProgram,
+                uDepthModel = uShadowModel,
+                uDepthViewProj = uShadowLightSpace,
+                uDepthUseSkinning = uShadowUseSkinning,
+                callbacks = shadowDrawCallbacks
+            )
+        }
+
         val effectiveVignette = effectiveSky.effectiveVignetteStrength()
+        if (isPipPass) {
+            GLES30.glDisable(GLES30.GL_SCISSOR_TEST)
+            return
+        }
         if (!forExport) {
             // Phase 4B: Live Viewport Cinematic Vignette (bypassed strictly in #00FF00 Green Screen mode, drawn beneath HUD/gizmos)
             if (effectiveVignette > 0.004f && vignetteOverlayProgram != 0) {
@@ -3021,8 +3098,61 @@ class GlSceneRenderer : GLSurfaceView.Renderer {
             }
             emitGizmoLabelsIfChanged(cfg, nextLabels)
             GLES30.glEnable(GLES30.GL_DEPTH_TEST)
+
+            // Phase 6A: Live Cinema Camera PiP Inset (strictly viewport-only; NEVER rendered during MP4/PNG export)
+            if (GlCameraPipPass.shouldRenderPip(cameraPipEnabled = cfg.cameraPipEnabled, isExporting = false, viewportWidth = safeW, viewportHeight = safeH)) {
+                val pipRect = GlCameraPipPass.computePipRect(
+                    viewportW = safeW,
+                    viewportH = safeH,
+                    aspectPreset = cfg.scene.aspectRatioPreset,
+                    corner = cfg.cameraPipCorner
+                )
+                renderSceneFrame(
+                    width = pipRect.width,
+                    height = pipRect.height,
+                    cfg = cfg.copy(showGrid = false, showGizmo = false, showSkeleton = false, showOnionSkin = false),
+                    evaluated = evaluated,
+                    forExport = false,
+                    activeFrame = activeFrame,
+                    isPipPass = true,
+                    pipRectOverride = pipRect
+                )
+                GLES30.glDisable(GLES30.GL_SCISSOR_TEST)
+                GLES30.glViewport(0, 0, safeW, safeH)
+                cameraPipPass.drawBorder(pipRect, skyVao, thicknessPx = 2.0f)
+            }
         } else if (useExportPostPipeline) {
-            // Pass 2 (Export Only): Resolve 4x MSAA -> Supersample Texture -> Soft Bloom + CAS Clarity + ACES Cinema + Color Grading + Vignette + IGN Dither
+            // Pass 2 (Export Only): Resolve 4x MSAA -> Supersample Texture -> Optional SSAO -> Soft Bloom + CAS Clarity + AgX/ACES + Color Grading + Vignette + IGN Dither
+            if (exportUseMsaa) {
+                GLES30.glBindFramebuffer(GLES30.GL_READ_FRAMEBUFFER, exportMsaaFbo)
+                GLES30.glBindFramebuffer(GLES30.GL_DRAW_FRAMEBUFFER, exportResolveFbo)
+                GLES30.glBlitFramebuffer(
+                    0, 0, exportRenderW, exportRenderH,
+                    0, 0, exportRenderW, exportRenderH,
+                    GLES30.GL_COLOR_BUFFER_BIT,
+                    GLES30.GL_LINEAR
+                )
+            }
+            if (GlSsaoPass.shouldRunSsao(clampedRealism, effectiveSky.greenScreenEnabled)) {
+                ssaoPass.executeAndComposite(
+                    fullWidth = exportRenderW,
+                    fullHeight = exportRenderH,
+                    targetFbo = exportResolveFbo,
+                    viewMat = tempViewMat,
+                    projMat = tempProjMat,
+                    nearPlane = 0.05f,
+                    farPlane = 360f,
+                    config = clampedRealism,
+                    greenScreenEnabled = effectiveSky.greenScreenEnabled,
+                    opaqueDraws = opaqueDraws,
+                    fullscreenVao = skyVao,
+                    depthProgram = shadowProgram,
+                    uDepthModel = uShadowModel,
+                    uDepthViewProj = uShadowLightSpace,
+                    uDepthUseSkinning = uShadowUseSkinning,
+                    callbacks = shadowDrawCallbacks
+                )
+            }
             resolveAndApplyClarityPostPass(
                 outWidth = safeW,
                 outHeight = safeH,
@@ -3030,7 +3160,8 @@ class GlSceneRenderer : GLSurfaceView.Renderer {
                 bloomIntensity = if (effectiveSky.greenScreenEnabled) 0f else effectiveSky.effectiveBloomIntensity(),
                 vignetteStrength = effectiveVignette,
                 colorGrading = effectiveSky.colorGrading,
-                toneMapMode = evalHdri.toneMapMode
+                toneMapMode = evalHdri.toneMapMode,
+                skipMsaaBlit = true
             )
         } else if (effectiveVignette > 0.004f && vignetteOverlayProgram != 0) {
             drawVignetteOverlayPass(effectiveVignette)
@@ -3278,6 +3409,8 @@ class GlSceneRenderer : GLSurfaceView.Renderer {
             heightFogColorLinear[1],
             heightFogColorLinear[2]
         )
+        if (uGridSoftShadows >= 0) GLES30.glUniform1i(uGridSoftShadows, if (activeRealismPass.softShadows) 1 else 0)
+        if (uGridShadowSoftness >= 0) GLES30.glUniform1f(uGridShadowSoftness, activeRealismPass.shadowSoftness)
         if (useShadows) {
             GLES30.glActiveTexture(GLES30.GL_TEXTURE4)
             GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, shadowPass.shadowDepthTex)
@@ -4100,6 +4233,24 @@ class GlSceneRenderer : GLSurfaceView.Renderer {
             (sssHex and 0xFF) / 255f,
             1.0f
         )
+        val rTint = material.refractionTintColor
+        if (uGlassParams >= 0) {
+            GLES30.glUniform4f(
+                uGlassParams,
+                material.ior.coerceIn(1.0f, 2.5f),
+                material.reflectionStrength.coerceIn(0f, 1f),
+                material.rippleStrength.coerceIn(0f, 1f),
+                if (activeRealismPass.glassRefractionEnabled) 1.0f else 0.0f
+            )
+        }
+        if (uRefractionTint >= 0) {
+            GLES30.glUniform3f(
+                uRefractionTint,
+                ((rTint shr 16) and 0xFF) / 255f,
+                ((rTint shr 8) and 0xFF) / 255f,
+                (rTint and 0xFF) / 255f
+            )
+        }
         GLES30.glUniform3f(
             uEmissionColor,
             ((emHex shr 16) and 0xFF) / 255f,
@@ -4795,6 +4946,8 @@ class GlSceneRenderer : GLSurfaceView.Renderer {
         GLES30.glUniform1iv(u.uLightMask, 8, lightMaskArr, 0)
         GLES30.glUniform3f(u.uShadowLightDir, effectiveShadowDir.x, effectiveShadowDir.y, effectiveShadowDir.z)
         GLES30.glUniform1f(u.uShadowTexelSize, 1f / shadowPass.activeShadowMapSize.toFloat())
+        if (u.uSoftShadows >= 0) GLES30.glUniform1i(u.uSoftShadows, if (activeRealismPass.softShadows) 1 else 0)
+        if (u.uShadowSoftness >= 0) GLES30.glUniform1f(u.uShadowSoftness, activeRealismPass.shadowSoftness)
         GLES30.glUniform1i(u.uHighQualityExport, if (isProExportPass) 1 else 0)
         GLES30.glUniform1f(u.uTextureLodBias, if (isProExportPass) -0.40f else 0.0f)
 
@@ -4905,6 +5058,24 @@ class GlSceneRenderer : GLSurfaceView.Renderer {
             (sssHex and 0xFF) / 255f,
             1.0f
         )
+        val instRtint = material.refractionTintColor
+        if (u.uGlassParams >= 0) {
+            GLES30.glUniform4f(
+                u.uGlassParams,
+                material.ior.coerceIn(1.0f, 2.5f),
+                material.reflectionStrength.coerceIn(0f, 1f),
+                material.rippleStrength.coerceIn(0f, 1f),
+                if (activeRealismPass.glassRefractionEnabled) 1.0f else 0.0f
+            )
+        }
+        if (u.uRefractionTint >= 0) {
+            GLES30.glUniform3f(
+                u.uRefractionTint,
+                ((instRtint shr 16) and 0xFF) / 255f,
+                ((instRtint shr 8) and 0xFF) / 255f,
+                (instRtint and 0xFF) / 255f
+            )
+        }
         GLES30.glUniform3f(
             u.uEmissionColor,
             ((emHex shr 16) and 0xFF) / 255f,

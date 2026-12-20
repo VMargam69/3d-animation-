@@ -283,7 +283,7 @@ class Phase1UniversalStudioTest {
 
     @Test
     fun dpy123CommandsAreInSyncAndPocketPySignaturesFollowCrashGuardrails() {
-        assertEquals(270, DpyApiRegistry.allCommands.size)
+        assertEquals(273, DpyApiRegistry.allCommands.size)
         assertEquals(DpyApiRegistry.allCommands.map { it.op }.toSet(), DraftRigScriptEngine.SUPPORTED_OPS)
 
         // Verify all 15 new Phase 1 commands execute cleanly through JVM script engine
@@ -368,6 +368,8 @@ class Phase1UniversalStudioTest {
                     AspectRatioPreset.RATIO_16_9 -> assertTrue("16:9 must be landscape", targetW > targetH)
                     AspectRatioPreset.RATIO_9_16 -> assertTrue("9:16 must be portrait", targetH > targetW)
                     AspectRatioPreset.RATIO_1_1 -> assertEquals("1:1 must be square", targetW, targetH)
+                    AspectRatioPreset.RATIO_4_5 -> assertTrue("4:5 must be portrait", targetH > targetW)
+                    AspectRatioPreset.RATIO_21_9 -> assertTrue("21:9 must be ultrawide landscape", targetW > targetH)
                 }
 
                 val plan = VideoExporter.buildEncoderFallbackPlan(req, 30)
@@ -379,6 +381,8 @@ class Phase1UniversalStudioTest {
                         AspectRatioPreset.RATIO_16_9 -> assertTrue(tier.targetWidth > tier.targetHeight)
                         AspectRatioPreset.RATIO_9_16 -> assertTrue(tier.targetHeight > tier.targetWidth)
                         AspectRatioPreset.RATIO_1_1 -> assertEquals(tier.targetWidth, tier.targetHeight)
+                        AspectRatioPreset.RATIO_4_5 -> assertTrue(tier.targetHeight > tier.targetWidth)
+                        AspectRatioPreset.RATIO_21_9 -> assertTrue(tier.targetWidth > tier.targetHeight)
                     }
                 }
             }

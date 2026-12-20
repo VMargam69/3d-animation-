@@ -23,7 +23,7 @@ import kotlin.math.sqrt
 
 /**
  * Comprehensive Phase 5 test suite:
- * - Exact 4-Way Python `dpy` Sync (261 -> 270, new/updated py_bind <= 220 chars, all <= 244, 0 mutable defaults, 0 dup ops)
+ * - Exact 4-Way Python `dpy` Sync (261 -> 273, new/updated py_bind <= 220 chars, all <= 244, 0 mutable defaults, 0 dup ops)
  * - All 9 new recipes + 0 extra hardware point lights in `add_neon_sign` + valid gear mesh & counter-rotating RPM ratio
  * - `audit_scene(fix_flat_roughness=True)` + z-fighting sibling detection
  * - Compact `get_scene_summary()` Root-Tree output
@@ -53,16 +53,16 @@ class Phase5TokenEfficiencyAndSkillsTest {
 
     @Test
     fun test1_fourWaySync270AndPocketPyLimits() {
-        assertEquals(270, DpyApiRegistry.allCommands.size)
-        assertEquals(270, DpyApiRegistry.allOps.size)
-        assertEquals(270, DraftRigScriptEngine.SUPPORTED_OPS.size)
+        assertEquals(273, DpyApiRegistry.allCommands.size)
+        assertEquals(273, DpyApiRegistry.allOps.size)
+        assertEquals(273, DraftRigScriptEngine.SUPPORTED_OPS.size)
         assertEquals(DpyApiRegistry.allOps, DraftRigScriptEngine.SUPPORTED_OPS)
         assertTrue(DpyApiRegistry.allOps.containsAll(phase5NewOps))
 
         val cppText = resolveProjectFile("app/src/main/cpp/pocketpy_jni.cpp").readText()
         val bindRegex = Regex("""py_bind\(\s*dpy\s*,\s*"([^"]+)"\s*,""")
         val matches = bindRegex.findAll(cppText).toList()
-        assertEquals("C++ pocketpy_jni.cpp must bind exactly 270 ops", 270, matches.size)
+        assertEquals("C++ pocketpy_jni.cpp must bind exactly 273 ops", 273, matches.size)
 
         val boundOps = mutableSetOf<String>()
         var maxSigLen = 0
@@ -221,6 +221,6 @@ class Phase5TokenEfficiencyAndSkillsTest {
         assertTrue(pNew.contains("<RECIPE_FIRST_CHEATSHEET>"))
         assertTrue(pNew.contains("<GOLD_STANDARD_BLUEPRINTS>"))
         assertTrue(pNew.contains("spawn_preset_scene") && pNew.contains("add_dialogue_cameras"))
-        assertTrue(pNew.contains("count=\"270\""))
+        assertTrue(pNew.contains("count=\"273\""))
     }
 }

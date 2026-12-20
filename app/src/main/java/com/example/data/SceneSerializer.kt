@@ -181,6 +181,15 @@ object SceneSerializer {
                 })
             }
             put("aspectRatioPreset", doc.aspectRatioPreset.name)
+            put("realismPass", JSONObject().apply {
+                val rp = doc.realismPass.clamped()
+                put("ssaoEnabled", rp.ssaoEnabled)
+                put("ssaoStrength", safeDouble(rp.ssaoStrength, 0.45))
+                put("ssaoRadius", safeDouble(rp.ssaoRadius, 0.6))
+                put("softShadows", rp.softShadows)
+                put("shadowSoftness", safeDouble(rp.shadowSoftness, 1.2))
+                put("glassRefractionEnabled", rp.glassRefractionEnabled)
+            })
             put("viewportCamera", JSONObject().apply {
                 put("target", vec3ToJson(doc.viewportCamera.target))
                 put("yawDeg", safeDouble(doc.viewportCamera.yawDeg, 32.0))
@@ -602,6 +611,16 @@ object SceneSerializer {
             updatedAt = root.optLong("updatedAt", System.currentTimeMillis()),
             hiddenLayers = hiddenLayers,
             aspectRatioPreset = aspectRatioPreset,
+            realismPass = root.optJSONObject("realismPass")?.let { rp ->
+                com.example.engine.model.RealismPassConfig(
+                    ssaoEnabled = rp.optBoolean("ssaoEnabled", false),
+                    ssaoStrength = rp.optDouble("ssaoStrength", 0.45).toFloat(),
+                    ssaoRadius = rp.optDouble("ssaoRadius", 0.6).toFloat(),
+                    softShadows = rp.optBoolean("softShadows", true),
+                    shadowSoftness = rp.optDouble("shadowSoftness", 1.2).toFloat(),
+                    glassRefractionEnabled = rp.optBoolean("glassRefractionEnabled", true)
+                ).clamped()
+            } ?: com.example.engine.model.RealismPassConfig(),
             renderDisabledLayers = renderDisabledLayers,
             proportionalEdit = proportionalEdit,
             turnaroundPlanes = turnaroundPlanes,
@@ -677,6 +696,10 @@ object SceneSerializer {
             put("clearcoat", safeDouble(node.material.clearcoat, 0.0))
             put("clearcoatRoughness", safeDouble(node.material.clearcoatRoughness, 0.10))
             put("aoStrength", safeDouble(node.material.aoStrength, 0.35))
+            put("ior", safeDouble(node.material.ior, 1.45))
+            put("reflectionStrength", safeDouble(node.material.reflectionStrength, 0.0))
+            put("refractionTintColor", node.material.refractionTintColor)
+            put("rippleStrength", safeDouble(node.material.rippleStrength, 0.0))
             if (node.material.vaultMaterialId != null) put("vaultMaterialId", node.material.vaultMaterialId)
             put("proceduralSecondaryColor", node.material.proceduralSecondaryColor)
             put("proceduralPatternId", node.material.proceduralPatternId)
@@ -1059,6 +1082,10 @@ object SceneSerializer {
                 clearcoat = matObj.optDouble("clearcoat", 0.0).toFloat().coerceIn(0f, 1f),
                 clearcoatRoughness = matObj.optDouble("clearcoatRoughness", 0.10).toFloat().coerceIn(0.03f, 0.85f),
                 aoStrength = matObj.optDouble("aoStrength", 0.35).toFloat().coerceIn(0f, 1f),
+                ior = matObj.optDouble("ior", 1.45).toFloat().coerceIn(1.0f, 2.5f),
+                reflectionStrength = matObj.optDouble("reflectionStrength", 0.0).toFloat().coerceIn(0f, 1f),
+                refractionTintColor = matObj.optLong("refractionTintColor", 0xFFBAE6FD),
+                rippleStrength = matObj.optDouble("rippleStrength", 0.0).toFloat().coerceIn(0f, 1f),
                 vaultMaterialId = optNullableString(matObj, "vaultMaterialId"),
                 proceduralSecondaryColor = matObj.optLong("proceduralSecondaryColor", 0xFF888888L),
                 proceduralPatternId = matObj.optInt("proceduralPatternId", 0).coerceIn(0, 21),

@@ -110,7 +110,8 @@ object ModularSubSkillsBuilder {
                 "spawn_preset_scene", "setup_stage", "add_lighting_rig", "add_product_studio", "apply_palette_theme",
                 "set_sky", "add_light", "set_light_mask",
                 "animate_flicker", "apply_studio_lookdev", "set_procedural_hdri",
-                "set_bloom", "set_color_grading", "set_aspect_ratio", "set_green_screen"
+                "set_bloom", "set_color_grading", "set_aspect_ratio", "set_green_screen",
+                "set_realism_pass", "set_director_reel_mode"
             ),
             mistakesTable = listOf(
                 "Calling `dpy.add_point_light(...)`" to "Use `dpy.add_light(kind='POINT'|'DIRECTIONAL'|'SPOT', ...)`",
@@ -189,7 +190,8 @@ object ModularSubSkillsBuilder {
                 "animate_prop_loop", "add_secondary_overlap", "frame_camera", "add_storyboard_shots",
                 "add_camera_shake_rig", "add_dialogue_cameras", "setup_turntable", "add_title_card_3d",
                 "add_camera_move", "add_camera_shot", "animate_orbit", "keyframe",
-                "set_keyframe_easing", "set_keyframe_curve", "set_onion_skinning", "set_timeline"
+                "set_keyframe_easing", "set_keyframe_curve", "set_onion_skinning", "set_timeline",
+                "set_director_reel_mode"
             ),
             mistakesTable = listOf(
                 "Writing 40-line raw loops for spin/bob/sway/pulse" to "Use 1-line `dpy.animate_prop_loop(name=..., mode='spin'|'bob'|'sway'|'pulse')`",
@@ -215,7 +217,8 @@ object ModularSubSkillsBuilder {
                 "list_vault_materials", "apply_vault_material",
                 "set_procedural_pbr", "set_advanced_skin_mat", "set_toon_shader",
                 "auto_uv_pack", "paint_texture_3d", "generate_pbr_from_albedo",
-                "bake_high_to_low", "set_material_flipbook_and_cutout"
+                "bake_high_to_low", "set_material_flipbook_and_cutout",
+                "set_glass_water_material"
             ),
             mistakesTable = listOf(
                 "Calling `dpy.set_color(...)`" to "Use `dpy.set_material(name=..., color='#RRGGBB', metallic=..., roughness=...)`",
@@ -338,7 +341,8 @@ object ModularSubSkillsBuilder {
             ops = listOf(
                 "add_title_card_3d", "add_data_chart_3d", "animate_exploded_view",
                 "animate_beat_sync", "add_vfx_setpiece", "add_neon_sign",
-                "add_camera_shake_rig", "add_flock_formation", "add_gear_mechanism"
+                "add_camera_shake_rig", "add_flock_formation", "add_gear_mechanism",
+                "set_realism_pass", "set_glass_water_material"
             ),
             mistakesTable = listOf(
                 "Adding hardware point lights to every neon tube" to "`add_neon_sign` and `add_vfx_setpiece` are emissive-only (0 extra point lights)",

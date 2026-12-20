@@ -251,6 +251,8 @@ fun BottomTimelinePanel(
     playbackFrameFlow: StateFlow<Float>? = null,
     onScrubPreviewFrame: ((Float) -> Unit)? = null,
     onCommitScrubFrame: (() -> Unit)? = null,
+    showCameraCutTrack: Boolean = true,
+    onJumpToCameraCut: ((com.example.engine.model.CameraCutMarker) -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val tl = scene.timeline
@@ -309,6 +311,21 @@ fun BottomTimelinePanel(
     ) {
         Column(modifier = Modifier.fillMaxWidth()) {
             HorizontalDivider(color = HairlineBorder, thickness = 1.dp)
+            if (showCameraCutTrack && tl.cameraCuts.isNotEmpty()) {
+                val activeFrameValue = playbackFrameFlow?.value ?: tl.currentFrame
+                com.example.ui.components.VisualCameraCutTrack(
+                    cameraCuts = tl.cameraCuts,
+                    currentFrame = activeFrameValue,
+                    fps = tl.fps,
+                    onJumpToCut = { cut ->
+                        if (onJumpToCameraCut != null) {
+                            onJumpToCameraCut(cut)
+                        } else {
+                            onScrubFrame(cut.frame.toFloat())
+                        }
+                    }
+                )
+            }
             if (!isExpanded) {
             // COLLAPSED STATE: Compact pro mobile scrub bar (~56dp) keeping 75%+ viewport unobstructed
             val nodeKeyFrames = remember(tl.keyframes, selectedNodeId) {

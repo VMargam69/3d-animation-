@@ -30,7 +30,7 @@ import java.io.File
  * 49th Test Suite: Stage 1–5 Verification
  * - Stage 1: UV Paint Kit Rasterizer (Target Color Map w/ gutter dilation + anti-aliased White-on-Black Edge Guide)
  * - Stage 2: 1-Tap Color-to-PBR Synthesis (Height, Scharr Normal, Cavity Roughness)
- * - Stage 3: Flipbook UV Rect, Emissive Glow Mask, Alpha Cutout, Double-Sided, Turnaround Planes (export-hidden), dpy 270/270
+ * - Stage 3: Flipbook UV Rect, Emissive Glow Mask, Alpha Cutout, Double-Sided, Turnaround Planes (export-hidden), dpy 273/273
  * - Stage 4: R8 previewRelease buildType & Hardened ProGuard rules (all 11 JNI bridges + Room DB v3, no blanket Compose keep)
  * - Stage 5: GitHub Actions CI workflow & Studio Hygiene guards
  */
@@ -246,10 +246,10 @@ class UvKitPbrFlipbookR8Test {
 
     @Test
     fun test6_dpy222FourWaySyncAndNewCommandsEndToEnd() {
-        // 1. Strict 4-Way Sync at 270 commands
-        assertEquals(270, DpyApiRegistry.allCommands.size)
-        assertEquals(270, DpyApiRegistry.allOps.size)
-        assertEquals(270, DraftRigScriptEngine.SUPPORTED_OPS.size)
+        // 1. Strict 4-Way Sync at 273 commands
+        assertEquals(273, DpyApiRegistry.allCommands.size)
+        assertEquals(273, DpyApiRegistry.allOps.size)
+        assertEquals(273, DraftRigScriptEngine.SUPPORTED_OPS.size)
         assertEquals(DpyApiRegistry.allOps, DraftRigScriptEngine.SUPPORTED_OPS)
 
         val newOps = listOf("export_uv_paint_kit", "generate_pbr_from_albedo", "set_material_flipbook_and_cutout")
@@ -258,13 +258,13 @@ class UvKitPbrFlipbookR8Test {
             assertTrue("Missing $op in DraftRigScriptEngine.SUPPORTED_OPS", op in DraftRigScriptEngine.SUPPORTED_OPS)
         }
 
-        // Verify C++ pocketpy_jni.cpp binds exactly 270 ops, max sig <= 270, 0 bad defaults
+        // Verify C++ pocketpy_jni.cpp binds exactly 273 ops, max sig <= 273, 0 bad defaults
         val cppFile = resolveProjectFile("app/src/main/cpp/pocketpy_jni.cpp")
         assertTrue("pocketpy_jni.cpp must exist", cppFile.exists())
         val cppText = cppFile.readText()
         val bindRegex = Regex("""py_bind\(\s*dpy\s*,\s*"([^"]+)"\s*,""")
         val matches = bindRegex.findAll(cppText).toList()
-        assertEquals("C++ pocketpy_jni.cpp must bind exactly 270 ops", 270, matches.size)
+        assertEquals("C++ pocketpy_jni.cpp must bind exactly 273 ops", 273, matches.size)
         val boundOps = matches.map { it.groupValues[1].substringBefore('(').trim() }.toSet()
         assertEquals(DpyApiRegistry.allOps, boundOps)
         val maxSigLen = matches.maxOf { it.groupValues[1].length }

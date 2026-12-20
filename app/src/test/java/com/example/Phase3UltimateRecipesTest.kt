@@ -60,9 +60,9 @@ class Phase3UltimateRecipesTest {
 
     @Test
     fun test1_fourWaySync244AndPocketPyLimits() {
-        assertEquals(270, DpyApiRegistry.allCommands.size)
-        assertEquals(270, DpyApiRegistry.allOps.size)
-        assertEquals(270, DraftRigScriptEngine.SUPPORTED_OPS.size)
+        assertEquals(273, DpyApiRegistry.allCommands.size)
+        assertEquals(273, DpyApiRegistry.allOps.size)
+        assertEquals(273, DraftRigScriptEngine.SUPPORTED_OPS.size)
         assertEquals(DpyApiRegistry.allOps, DraftRigScriptEngine.SUPPORTED_OPS)
         assertTrue(DpyApiRegistry.allOps.containsAll(phase3NewOps))
         assertTrue(DpyApiRegistry.allOps.containsAll(phase3UpgradedOps))
@@ -70,7 +70,7 @@ class Phase3UltimateRecipesTest {
         val cppText = resolveProjectFile("app/src/main/cpp/pocketpy_jni.cpp").readText()
         val bindRegex = Regex("""py_bind\(\s*dpy\s*,\s*"([^"]+)"\s*,""")
         val matches = bindRegex.findAll(cppText).toList()
-        assertEquals("C++ pocketpy_jni.cpp must bind exactly 270 ops", 270, matches.size)
+        assertEquals("C++ pocketpy_jni.cpp must bind exactly 273 ops", 273, matches.size)
 
         val boundOps = mutableSetOf<String>()
         var maxSigLen = 0

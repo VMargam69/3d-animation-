@@ -400,6 +400,8 @@ uniform vec3 uBgColor;
 uniform int uHasShadowMap;
 uniform sampler2D uShadowMap;
 uniform float uShadowTexelSize;
+uniform int uSoftShadows;
+uniform float uShadowSoftness;
 uniform int uGroundMode;       // 0 = Studio Grid, 1 = Village Sunset Earth, 2 = Daylight Meadow, 3 = Night Turf, 4 = Ocean Sand/Ground
 uniform int uShowGridLines;    // 1 = Show studio grid lines, 0 = Ground/Shadow-catcher only
 uniform int uFogEnabled;
@@ -444,23 +446,49 @@ float computeLodGridMask(vec2 xz, float invCellSize, float invLineWidthPx, out f
     return max(lines.x * nyq.x, lines.y * nyq.y);
 }
 
-// Crisp 3x3 PCF soft directional floor shadow receiver (houses, trees, cows, carts & characters)
+const vec2 FLOOR_POISSON_DISK[16] = vec2[16](
+    vec2(-0.94201624, -0.39906216), vec2( 0.94558609, -0.76890725),
+    vec2(-0.09418410, -0.92938870), vec2( 0.34495938,  0.29387760),
+    vec2(-0.91588581,  0.45771432), vec2(-0.81544232, -0.87912464),
+    vec2(-0.38277543,  0.27676845), vec2( 0.97484398,  0.75648379),
+    vec2( 0.44323325, -0.97511554), vec2( 0.53742981, -0.47373420),
+    vec2(-0.26496911, -0.41893023), vec2( 0.79197514,  0.19090188),
+    vec2(-0.24188840,  0.99706507), vec2(-0.81409955,  0.91437590),
+    vec2( 0.19984126,  0.78641367), vec2( 0.14383161, -0.14100790)
+);
+
+// 16-tap Rotated Poisson Soft PCF (with crisp 3x3 fallback when uSoftShadows == 0)
 float sampleFloorShadow(vec4 lightSpacePos, float sunNdotL) {
     vec3 proj = lightSpacePos.xyz / max(lightSpacePos.w, 0.0001);
     proj = proj * 0.5 + 0.5;
     if (proj.z > 1.0 || proj.x < 0.0 || proj.x > 1.0 || proj.y < 0.0 || proj.y > 1.0) return 0.0;
     float texel = (uShadowTexelSize > 0.00001) ? uShadowTexelSize : (1.0 / 1024.0);
-    vec2 stepUv = vec2(texel * 1.25);
     float bias = clamp(0.0012 + (1.0 - clamp(sunNdotL, 0.0, 1.0)) * 0.0020, 0.0012, 0.0035);
     float cmp = proj.z - bias;
     float shadow = 0.0;
-    for (int x = -1; x <= 1; x++) {
-        for (int y = -1; y <= 1; y++) {
-            float pcfDepth = texture(uShadowMap, proj.xy + vec2(float(x), float(y)) * stepUv).r;
+    if (uSoftShadows == 1) {
+        float softness = clamp(uShadowSoftness > 0.001 ? uShadowSoftness : 1.2, 0.2, 3.0);
+        float angle = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715)))) * 6.2831853;
+        float ca = cos(angle);
+        float sa = sin(angle);
+        mat2 rot = mat2(ca, -sa, sa, ca);
+        float radius = texel * (1.45 * softness);
+        for (int i = 0; i < 16; i++) {
+            vec2 offset = (rot * FLOOR_POISSON_DISK[i]) * radius;
+            float pcfDepth = texture(uShadowMap, proj.xy + offset).r;
             shadow += (cmp > pcfDepth) ? 1.0 : 0.0;
         }
+        shadow /= 16.0;
+    } else {
+        vec2 stepUv = vec2(texel * 1.15);
+        for (int x = -1; x <= 1; x++) {
+            for (int y = -1; y <= 1; y++) {
+                float pcfDepth = texture(uShadowMap, proj.xy + vec2(float(x), float(y)) * stepUv).r;
+                shadow += (cmp > pcfDepth) ? 1.0 : 0.0;
+            }
+        }
+        shadow /= 9.0;
     }
-    shadow /= 9.0;
     vec2 edge = smoothstep(vec2(0.0), vec2(0.05), proj.xy) * smoothstep(vec2(0.0), vec2(0.05), 1.0 - proj.xy);
     return shadow * edge.x * edge.y;
 }
@@ -1031,6 +1059,8 @@ uniform int uHasShadowMap;
 uniform sampler2D uShadowMap;
 uniform vec3 uShadowLightDir; // Direction from surface toward primary shadow-casting light
 uniform float uShadowTexelSize; // 1.0 / shadowMapResolution (1024 live, 2048/4096 export)
+uniform int uSoftShadows;       // 1 = 16-tap rotated Poisson Soft PCF (Viewport == Export parity)
+uniform float uShadowSoftness;  // 0.2..3.0 Poisson radius multiplier
 uniform int uHighQualityExport; // 0 = live viewport, 1 = pro export (16-tap Poisson shadows, specular AA, sharp LOD)
 uniform float uTextureLodBias;  // 0.0 live, -0.40 export for razor-sharp texture detail
 
@@ -1080,6 +1110,9 @@ uniform vec4 uSkinCoatParams;    // x=clearcoat(0..1), y=clearcoatRough(0.02..0.
 uniform vec4 uSssColorAndFlag;   // rgb=sRGB SSS tint, a=customSssFlag(0/1)
 uniform vec4 uHdriIblParams;     // x=hdriEnabled(0/1), y=hdriPresetId(0..5), z=turbidity, w=ozone
 uniform vec3 uSkyHorizonLinear;  // Linear RGB horizon radiance for 3-band procedural IBL
+// Phase 6A: Glass & Water Fresnel + Specular Refraction Tint uniforms
+uniform vec4 uGlassParams;       // x=ior(1.0..2.5), y=reflectionStrength(0..1), z=ripple(0..1), w=enabled(0/1)
+uniform vec3 uRefractionTint;    // sRGB tint for transmitted/refracted glass & water glow
 
 uniform int uLightCount;
 uniform vec3 uLightPos[8];
@@ -1380,13 +1413,14 @@ float computeShadowFactor(vec4 lightSpacePos, vec3 N, vec3 lightDir) {
     float texel = (uShadowTexelSize > 0.00001) ? uShadowTexelSize : (1.0 / 1024.0);
     float shadow = 0.0;
 
-    if (uHighQualityExport == 1) {
+    if (uSoftShadows == 1 || uHighQualityExport == 1) {
+        float softness = clamp(uShadowSoftness > 0.001 ? uShadowSoftness : 1.2, 0.2, 3.0);
         float bias = clamp(0.0012 + (1.0 - ndl) * 0.0020, 0.0012, 0.0035);
         float angle = interleavedGradientNoise(gl_FragCoord.xy) * 6.2831853;
         float ca = cos(angle);
         float sa = sin(angle);
         mat2 rot = mat2(ca, -sa, sa, ca);
-        float radius = texel * 1.85;
+        float radius = texel * (1.45 * softness);
         for (int i = 0; i < 16; i++) {
             vec2 offset = (rot * POISSON_DISK[i]) * radius;
             float pcfDepth = texture(uShadowMap, projCoords.xy + offset).r;
@@ -1833,6 +1867,34 @@ void main() {
         float selFresnel = pow(clamp(1.0 - NdotV, 0.0, 1.0), 2.35);
         float rimBoost = (uIsSelected == 2) ? (0.02 + selFresnel * 0.62) : (0.01 + selFresnel * 0.36);
         lit += selectionOrange * rimBoost;
+    }
+
+    // Phase 6A: Glass & Water Fresnel + Specular Refraction Tint (active when uGlassParams.w > 0.5 && reflection > 0.005)
+    if (uGlassParams.w > 0.5 && uGlassParams.y > 0.005) {
+        float iorVal = clamp(uGlassParams.x, 1.0, 2.5);
+        float reflStr = clamp(uGlassParams.y, 0.0, 1.0);
+        float rippleAmt = clamp(uGlassParams.z, 0.0, 1.0);
+        vec3 gN = N;
+        if (rippleAmt > 0.005) {
+            float rx = cos(vWorldPos.x * 5.2 + vWorldPos.z * 3.1) * 0.14 * rippleAmt;
+            float rz = sin(vWorldPos.z * 4.7 - vWorldPos.x * 2.8) * 0.14 * rippleAmt;
+            gN = normalize(vec3(N.x + rx, N.y, N.z + rz));
+        }
+        float gNdotV = max(dot(gN, V), 0.001);
+        float f0Scalar = (iorVal - 1.0) / (iorVal + 1.0);
+        f0Scalar = f0Scalar * f0Scalar;
+        float glassFresnel = f0Scalar + (1.0 - f0Scalar) * pow(clamp(1.0 - gNdotV, 0.0, 1.0), 5.0);
+        vec3 gReflDir = reflect(-V, gN);
+        vec3 gEnv = sampleProceduralHdriIbl(gReflDir, clamp(rough * 0.45, 0.02, 0.45), zenithIbl * 1.5, horizonIbl * 1.35, groundIbl * 0.85, sunDirNorm);
+        vec3 refrDir = refract(-V, gN, 1.0 / max(iorVal, 1.01));
+        vec3 refrTintLin = srgbToLinear(uRefractionTint);
+        float refrLuma = clamp(0.45 + 0.55 * abs(refrDir.y), 0.0, 1.0);
+        vec3 transmitted = mix(albedo, refrTintLin * refrLuma, 0.62);
+        vec3 gHalf = normalize(V + sunDirNorm);
+        float gSpec = pow(max(dot(gN, gHalf), 0.0), mix(180.0, 32.0, rough)) * (0.85 + 0.65 * reflStr);
+        lit = mix(lit, transmitted, clamp((1.0 - alpha) * 0.45 + 0.22 * reflStr, 0.0, 0.72));
+        lit = mix(lit, gEnv + uRimWarmColor * gSpec, clamp(glassFresnel * reflStr * 1.25, 0.0, 0.92));
+        alpha = clamp(max(alpha, mix(alpha, 0.96, glassFresnel * reflStr)), 0.05, 1.0);
     }
 
     // Soft Bloom lift -> Atmospheric distance & height fog -> Exposure -> AgX/ACES/Neutral Filmic -> sRGB -> Live Grade + IGN dither
@@ -2443,6 +2505,170 @@ void main() {
         }
         return prog
     }
+
+    // Phase 6A: Fullscreen Triangle Vertex Shader (shared by SSAO, Bilateral Blur, Composite & PiP Border)
+    const val SSAO_VERTEX_SHADER = """#version 300 es
+precision highp float;
+
+out vec2 vUv;
+
+void main() {
+    vec2 verts[3] = vec2[3](
+        vec2(-1.0, -1.0),
+        vec2( 3.0, -1.0),
+        vec2(-1.0,  3.0)
+    );
+    vec2 pos = verts[gl_VertexID];
+    vUv = pos * 0.5 + 0.5;
+    gl_Position = vec4(pos, 0.0, 1.0);
+}
+"""
+
+    // Phase 6A: Half-resolution depth-based Screen-Space Ambient Occlusion (SSAO)
+    const val SSAO_FRAGMENT_SHADER = """#version 300 es
+precision highp float;
+
+in vec2 vUv;
+
+uniform sampler2D uDepthTex;
+uniform vec2 uTexelSize;
+uniform float uSsaoStrength;
+uniform float uSsaoRadius;
+uniform float uNear;
+uniform float uFar;
+uniform int uGreenScreen;
+
+out vec4 fragColor;
+
+float linearizeDepth(float depth) {
+    float z = depth * 2.0 - 1.0;
+    float nearP = max(uNear, 0.01);
+    float farP = max(uFar, nearP + 1.0);
+    return (2.0 * nearP * farP) / max(farP + nearP - z * (farP - nearP), 0.0001);
+}
+
+const vec2 SSAO_RING[12] = vec2[12](
+    vec2( 1.00,  0.00), vec2( 0.50,  0.86), vec2(-0.50,  0.86),
+    vec2(-1.00,  0.00), vec2(-0.50, -0.86), vec2( 0.50, -0.86),
+    vec2( 0.35,  0.35), vec2(-0.35,  0.35), vec2(-0.35, -0.35),
+    vec2( 0.35, -0.35), vec2( 0.00,  0.62), vec2( 0.00, -0.62)
+);
+
+void main() {
+    if (uGreenScreen == 1 || uSsaoStrength <= 0.005) {
+        fragColor = vec4(1.0);
+        return;
+    }
+    float centerDepth = texture(uDepthTex, vUv).r;
+    if (centerDepth >= 0.9999) {
+        fragColor = vec4(1.0);
+        return;
+    }
+    float centerLin = linearizeDepth(centerDepth);
+    float strength = clamp(uSsaoStrength, 0.0, 1.0);
+    float radiusPx = clamp(uSsaoRadius, 0.1, 2.0) * 14.0 / max(sqrt(centerLin * 0.35 + 1.0), 0.65);
+    float angle = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715)))) * 6.2831853;
+    float ca = cos(angle);
+    float sa = sin(angle);
+    mat2 rot = mat2(ca, -sa, sa, ca);
+
+    float occ = 0.0;
+    float rangeScale = clamp(uSsaoRadius, 0.1, 2.0) * 1.35;
+    float bias = 0.03 + centerLin * 0.004;
+    for (int i = 0; i < 12; i++) {
+        vec2 offUv = (rot * SSAO_RING[i]) * (radiusPx * uTexelSize);
+        float sampleDepth = texture(uDepthTex, clamp(vUv + offUv, vec2(0.001), vec2(0.999))).r;
+        float sampleLin = linearizeDepth(sampleDepth);
+        float diff = centerLin - sampleLin;
+        float inRange = smoothstep(0.0, 1.0, rangeScale / max(abs(diff), 0.001));
+        occ += (diff > bias ? 1.0 : 0.0) * inRange;
+    }
+    occ /= 12.0;
+    float ao = clamp(1.0 - occ * strength * 0.92, 0.25, 1.0);
+    fragColor = vec4(ao, ao, ao, 1.0);
+}
+"""
+
+    // Phase 6A: Separable edge-preserving bilateral blur for SSAO
+    const val SSAO_BLUR_FRAGMENT_SHADER = """#version 300 es
+precision highp float;
+
+in vec2 vUv;
+
+uniform sampler2D uAoTex;
+uniform sampler2D uDepthTex;
+uniform vec2 uDirection;
+uniform vec2 uTexelSize;
+
+out vec4 fragColor;
+
+void main() {
+    float centerAo = texture(uAoTex, vUv).r;
+    float centerD = texture(uDepthTex, vUv).r;
+    float sum = centerAo * 0.26;
+    float wSum = 0.26;
+    vec2 stepUv = uDirection * uTexelSize * 1.5;
+
+    for (int i = -2; i <= 2; i++) {
+        if (i == 0) continue;
+        vec2 suv = clamp(vUv + stepUv * float(i), vec2(0.001), vec2(0.999));
+        float sAo = texture(uAoTex, suv).r;
+        float sD = texture(uDepthTex, suv).r;
+        float depthWeight = exp(-abs(sD - centerD) * 420.0);
+        float spatial = (abs(i) == 1) ? 0.22 : 0.15;
+        float w = spatial * depthWeight;
+        sum += sAo * w;
+        wSum += w;
+    }
+    float blurred = clamp(sum / max(wSum, 0.0001), 0.25, 1.0);
+    fragColor = vec4(blurred, blurred, blurred, 1.0);
+}
+"""
+
+    // Phase 6A: Multiplicative SSAO composite pass (100% pure white bypass in Green Screen)
+    const val SSAO_COMPOSITE_FRAGMENT_SHADER = """#version 300 es
+precision highp float;
+
+in vec2 vUv;
+
+uniform sampler2D uAoTex;
+uniform int uGreenScreen;
+
+out vec4 fragColor;
+
+void main() {
+    if (uGreenScreen == 1) {
+        fragColor = vec4(1.0);
+        return;
+    }
+    float ao = clamp(texture(uAoTex, vUv).r, 0.25, 1.0);
+    fragColor = vec4(ao, ao, ao, 1.0);
+}
+"""
+
+    // Phase 6A: Crisp 2px Live Cinema Camera PiP inset border overlay
+    const val PIP_BORDER_FRAGMENT_SHADER = """#version 300 es
+precision highp float;
+
+uniform vec4 uPipRectPx;     // (minX, minY, maxX, maxY) in GL pixel coords
+uniform vec4 uBorderColor;
+uniform float uThicknessPx;
+
+out vec4 fragColor;
+
+void main() {
+    vec2 p = gl_FragCoord.xy;
+    float t = max(uThicknessPx, 1.0);
+    bool inOuter = p.x >= (uPipRectPx.x - t) && p.x <= (uPipRectPx.z + t) &&
+                   p.y >= (uPipRectPx.y - t) && p.y <= (uPipRectPx.w + t);
+    bool inInner = p.x >= uPipRectPx.x && p.x <= uPipRectPx.z &&
+                   p.y >= uPipRectPx.y && p.y <= uPipRectPx.w;
+    if (!inOuter || inInner) {
+        discard;
+    }
+    fragColor = uBorderColor;
+}
+"""
 
     private fun compileShader(type: Int, src: String): Int {
         val shader = GLES30.glCreateShader(type)

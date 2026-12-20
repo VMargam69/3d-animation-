@@ -103,7 +103,9 @@ enum class AspectRatioPreset(
 ) {
     RATIO_16_9("16:9 YouTube", "16:9", 16f / 9f),
     RATIO_9_16("9:16 Reels / Shorts", "9:16", 9f / 16f),
-    RATIO_1_1("1:1 Square", "1:1", 1f);
+    RATIO_1_1("1:1 Square", "1:1", 1f),
+    RATIO_4_5("4:5 Portrait", "4:5", 4f / 5f),
+    RATIO_21_9("21:9 Cinema", "21:9", 21f / 9f);
 
     fun resolveAlignedDimensions(baseResolution: ExportResolution): Pair<Int, Int> {
         val shortEdgeBase = minOf(baseResolution.width, baseResolution.height).coerceAtLeast(360)
@@ -122,6 +124,14 @@ enum class AspectRatioPreset(
                 rawW = shortEdgeBase
                 rawH = shortEdgeBase
             }
+            RATIO_4_5 -> {
+                rawW = shortEdgeBase
+                rawH = kotlin.math.round(shortEdgeBase * (5f / 4f)).toInt()
+            }
+            RATIO_21_9 -> {
+                rawH = shortEdgeBase
+                rawW = kotlin.math.round(shortEdgeBase * (21f / 9f)).toInt()
+            }
         }
         val alignedW = (((rawW + 8) / 16) * 16).coerceAtLeast(16)
         val alignedH = (((rawH + 8) / 16) * 16).coerceAtLeast(16)
@@ -129,12 +139,48 @@ enum class AspectRatioPreset(
     }
 
     companion object {
-        fun fromString(raw: String): AspectRatioPreset = when (raw.trim().uppercase().replace(" ", "")) {
-            "9:16", "RATIO_9_16", "REELS", "SHORTS", "VERTICAL", "PORTRAIT" -> RATIO_9_16
-            "1:1", "RATIO_1_1", "SQUARE" -> RATIO_1_1
+        fun fromString(raw: String): AspectRatioPreset = when (raw.trim().uppercase().replace(" ", "").replace("-", "_")) {
+            "9:16", "RATIO_9_16", "9:16_REELS", "REELS", "SHORTS", "VERTICAL", "PORTRAIT_9_16" -> RATIO_9_16
+            "1:1", "RATIO_1_1", "1:1_SQUARE", "SQUARE" -> RATIO_1_1
+            "4:5", "RATIO_4_5", "4:5_PORTRAIT", "PORTRAIT", "IG_PORTRAIT" -> RATIO_4_5
+            "21:9", "RATIO_21_9", "21:9_CINEMA", "CINEMA", "ULTRAWIDE", "SCOPE" -> RATIO_21_9
             else -> RATIO_16_9
         }
     }
+}
+
+enum class CameraPipCorner(val label: String) {
+    TOP_RIGHT("Top Right"),
+    TOP_LEFT("Top Left"),
+    BOTTOM_RIGHT("Bottom Right"),
+    BOTTOM_LEFT("Bottom Left");
+
+    fun next(): CameraPipCorner = entries[(ordinal + 1) % entries.size]
+
+    companion object {
+        fun fromString(raw: String): CameraPipCorner = when (raw.trim().uppercase().replace(" ", "_").replace("-", "_")) {
+            "TOP_LEFT", "TL", "UPPER_LEFT" -> TOP_LEFT
+            "BOTTOM_RIGHT", "BR", "LOWER_RIGHT" -> BOTTOM_RIGHT
+            "BOTTOM_LEFT", "BL", "LOWER_LEFT" -> BOTTOM_LEFT
+            else -> TOP_RIGHT
+        }
+    }
+}
+
+@Immutable
+data class RealismPassConfig(
+    val ssaoEnabled: Boolean = false,
+    val ssaoStrength: Float = 0.45f,
+    val ssaoRadius: Float = 0.6f,
+    val softShadows: Boolean = true,
+    val shadowSoftness: Float = 1.2f,
+    val glassRefractionEnabled: Boolean = true
+) {
+    fun clamped(): RealismPassConfig = copy(
+        ssaoStrength = ssaoStrength.coerceIn(0f, 1f),
+        ssaoRadius = ssaoRadius.coerceIn(0.1f, 2.0f),
+        shadowSoftness = shadowSoftness.coerceIn(0.2f, 3.0f)
+    )
 }
 
 enum class PhysicsBodyType(val label: String) {
@@ -1057,7 +1103,11 @@ data class MaterialData(
     val proceduralSecondaryColor: Long = 0xFF888888,
     val proceduralPatternId: Int = 0,
     val proceduralWeaveFreq: Float = 1.0f,
-    val proceduralAnisotropy: Float = 0.0f
+    val proceduralAnisotropy: Float = 0.0f,
+    val ior: Float = 1.45f,
+    val reflectionStrength: Float = 0.0f,
+    val refractionTintColor: Long = 0xFFBAE6FD,
+    val rippleStrength: Float = 0.0f
 ) {
     fun effectiveProceduralPatternId(): Int =
         if (proceduralPatternId > 0) proceduralPatternId else proceduralPbrType.shaderId
@@ -1844,7 +1894,8 @@ data class SceneDocument(
     val sceneFarCullDistance: Float = 400f,
     val turnaroundPlanes: List<TurnaroundPlaneConfig> = emptyList(),
     val onionSkin: OnionSkinConfig = OnionSkinConfig(),
-    val vfxEmitters: List<VfxEmitterConfig> = emptyList()
+    val vfxEmitters: List<VfxEmitterConfig> = emptyList(),
+    val realismPass: RealismPassConfig = RealismPassConfig()
 )
 
 @Immutable

@@ -5928,6 +5928,69 @@ static bool dpy_add_dialogue_cameras(int /*argc*/, py_StackRef argv) {
     return true;
 }
 
+static bool dpy_set_realism_pass(int /*argc*/, py_StackRef argv) {
+    bool ssao = true, softShadows = true, glassRefraction = true;
+    double ssaoStrength = 0.45, ssaoRadius = 0.6, shadowSoftness = 1.2;
+    if (!readBoolArg(py_arg(0), &ssao)) return false;
+    if (!readFloatArg(py_arg(1), &ssaoStrength)) return false;
+    if (!readFloatArg(py_arg(2), &ssaoRadius)) return false;
+    if (!readBoolArg(py_arg(3), &softShadows)) return false;
+    if (!readFloatArg(py_arg(4), &shadowSoftness)) return false;
+    if (!readBoolArg(py_arg(5), &glassRefraction)) return false;
+    std::ostringstream oss;
+    oss << "{\"op\":\"set_realism_pass\",\"ssao\":" << (ssao ? "true" : "false")
+        << ",\"ssao_strength\":" << jsonNum(ssaoStrength)
+        << ",\"ssao_radius\":" << jsonNum(ssaoRadius)
+        << ",\"soft_shadows\":" << (softShadows ? "true" : "false")
+        << ",\"shadow_softness\":" << jsonNum(shadowSoftness)
+        << ",\"glass_refraction\":" << (glassRefraction ? "true" : "false") << "}";
+    if (!checkGuardsAndPush(activeCtx(), oss.str())) return false;
+    py_newstr(py_retval(), "realism_pass");
+    return true;
+}
+
+static bool dpy_set_glass_water_material(int /*argc*/, py_StackRef argv) {
+    std::string name = "", kind = "glass", tint = "#BAE6FD";
+    double ior = 1.45, opacity = 0.32, reflection = 0.75, ripple = 0.0;
+    if (!readStringArg(py_arg(0), &name)) return false;
+    if (!readStringArg(py_arg(1), &kind)) return false;
+    if (!readFloatArg(py_arg(2), &ior)) return false;
+    if (!readFloatArg(py_arg(3), &opacity)) return false;
+    if (!readStringArg(py_arg(4), &tint)) return false;
+    if (!readFloatArg(py_arg(5), &reflection)) return false;
+    if (!readFloatArg(py_arg(6), &ripple)) return false;
+    std::ostringstream oss;
+    oss << "{\"op\":\"set_glass_water_material\",\"name\":" << jsonQuoted(name)
+        << ",\"kind\":" << jsonQuoted(kind)
+        << ",\"ior\":" << jsonNum(ior)
+        << ",\"opacity\":" << jsonNum(opacity)
+        << ",\"tint\":" << jsonQuoted(tint)
+        << ",\"reflection\":" << jsonNum(reflection)
+        << ",\"ripple\":" << jsonNum(ripple) << "}";
+    if (!checkGuardsAndPush(activeCtx(), oss.str())) return false;
+    py_newstr(py_retval(), name.empty() ? kind.c_str() : name.c_str());
+    return true;
+}
+
+static bool dpy_set_director_reel_mode(int /*argc*/, py_StackRef argv) {
+    std::string preset = "9:16_REELS", pipCorner = "TOP_RIGHT";
+    bool cameraPip = true, showSafeFrame = true, showCutTrack = true;
+    if (!readStringArg(py_arg(0), &preset)) return false;
+    if (!readBoolArg(py_arg(1), &cameraPip)) return false;
+    if (!readStringArg(py_arg(2), &pipCorner)) return false;
+    if (!readBoolArg(py_arg(3), &showSafeFrame)) return false;
+    if (!readBoolArg(py_arg(4), &showCutTrack)) return false;
+    std::ostringstream oss;
+    oss << "{\"op\":\"set_director_reel_mode\",\"preset\":" << jsonQuoted(preset)
+        << ",\"camera_pip\":" << (cameraPip ? "true" : "false")
+        << ",\"pip_corner\":" << jsonQuoted(pipCorner)
+        << ",\"show_safe_frame\":" << (showSafeFrame ? "true" : "false")
+        << ",\"show_cut_track\":" << (showCutTrack ? "true" : "false") << "}";
+    if (!checkGuardsAndPush(activeCtx(), oss.str())) return false;
+    py_newstr(py_retval(), preset.c_str());
+    return true;
+}
+
 static int levenshteinDist(const std::string& a, const std::string& b) {
     const size_t n = a.size();
     const size_t m = b.size();
@@ -6381,6 +6444,11 @@ void hardenSandboxAndRegisterDpy() {
     py_bind(dpy, "add_gear_mechanism(prefix='Gears', teeth_a=12, teeth_b=18, module=0.12, thickness=0.25, pos=(0,1,0), rpm=20.0, start_frame=0, end_frame=120, color='#94A3B8')", dpy_add_gear_mechanism);
     py_bind(dpy, "add_neon_sign(prefix='Neon', style='frame_bar', pos=(0,3,0), rot_y=0.0, width=3.2, height=1.2, color='#F43F5E', accent_color='#38BDF8', flicker=True, start_frame=0, end_frame=120)", dpy_add_neon_sign);
     py_bind(dpy, "add_dialogue_cameras(speaker_a='', speaker_b='', start_frame=0, seconds_per_cut=2.5, cuts=4, fov=42.0)", dpy_add_dialogue_cameras);
+
+    // Phase 6A Pro Realism Pass, Glass/Water & Social Reel Director UX (3 new; 270 -> 273)
+    py_bind(dpy, "set_realism_pass(ssao=True, ssao_strength=0.45, ssao_radius=0.6, soft_shadows=True, shadow_softness=1.2, glass_refraction=True)", dpy_set_realism_pass);
+    py_bind(dpy, "set_glass_water_material(name='', kind='glass', ior=1.45, opacity=0.32, tint='#BAE6FD', reflection=0.75, ripple=0.0)", dpy_set_glass_water_material);
+    py_bind(dpy, "set_director_reel_mode(preset='9:16_REELS', camera_pip=True, pip_corner='TOP_RIGHT', show_safe_frame=True, show_cut_track=True)", dpy_set_director_reel_mode);
 
     // Attach Pythonic _DpyHandle, dpy.get(name), and dpy.active() helpers inside `dpy`
     if (!py_exec(kDpyPythonHelpers, "<dpy_helpers>", EXEC_MODE, dpy)) {
@@ -6951,6 +7019,7 @@ std::string executeDraftRigPythonUtf8(
                             "spawn_preset_scene", "add_camera_shake_rig", "animate_exploded_view",
                             "add_data_chart_3d", "animate_beat_sync", "add_flock_formation",
                             "add_gear_mechanism", "add_neon_sign", "add_dialogue_cameras",
+                            "set_realism_pass", "set_glass_water_material", "set_director_reel_mode",
                             "add_water_lake", "add_landscape", "set_weather_preset", "clear_scene"
                         };
                         std::string best = "add_primitive";

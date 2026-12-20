@@ -970,6 +970,45 @@ class StudioAppViewModel(application: Application) : AndroidViewModel(applicatio
         notify("Frame aspect: ${preset.label}")
     }
 
+    // --- Phase 6A: Social Reel Director, Live Camera PiP & Pro Realism ---
+
+    fun applySocialReelPreset(preset: AspectRatioPreset) {
+        mutateScene(recordUndo = false) { doc ->
+            doc.copy(aspectRatioPreset = preset)
+        }
+        _uiState.update { state ->
+            state.copy(showSafeFrame = true)
+        }
+        notify("Director Reel: ${preset.label}")
+    }
+
+    fun toggleDirectorBar() = _uiState.update { it.copy(directorBarOpen = !it.directorBarOpen) }
+
+    fun setDirectorBarOpen(open: Boolean) = _uiState.update { it.copy(directorBarOpen = open) }
+
+    fun toggleCameraPip() = _uiState.update { state ->
+        val next = !state.cameraPipEnabled
+        state.copy(cameraPipEnabled = next)
+    }
+
+    fun cycleCameraPipCorner() = _uiState.update { state ->
+        state.copy(cameraPipCorner = state.cameraPipCorner.next())
+    }
+
+    fun toggleCameraCutTrack() = _uiState.update { it.copy(showCameraCutTrack = !it.showCameraCutTrack) }
+
+    fun updateRealismPass(transform: (com.example.engine.model.RealismPassConfig) -> com.example.engine.model.RealismPassConfig) {
+        mutateScene(recordUndo = false) { doc ->
+            doc.copy(realismPass = transform(doc.realismPass).clamped())
+        }
+    }
+
+    fun jumpToCameraCut(cut: com.example.engine.model.CameraCutMarker) {
+        scrubToFrame(cut.frame.toFloat())
+        val label = cut.label.ifBlank { "Frame ${cut.frame}" }
+        notify("Jumped to $label")
+    }
+
     fun addBackdropPlane(
         name: String = "Backdrop Plane",
         imagePath: String? = null,
@@ -3842,7 +3881,11 @@ class StudioAppViewModel(application: Application) : AndroidViewModel(applicatio
                         isScriptRunning = false,
                         lastScriptLogs = result.logs,
                         lastScriptError = null,
-                        lastScriptStats = stats
+                        lastScriptStats = stats,
+                        cameraPipEnabled = result.directorCameraPip ?: state.cameraPipEnabled,
+                        cameraPipCorner = result.directorPipCorner ?: state.cameraPipCorner,
+                        showSafeFrame = result.directorShowSafeFrame ?: state.showSafeFrame,
+                        showCameraCutTrack = result.directorShowCutTrack ?: state.showCameraCutTrack
                     )
                 }
                 notify("Python script applied (${result.appliedOps} ops) • 1-Tap Undo ready")

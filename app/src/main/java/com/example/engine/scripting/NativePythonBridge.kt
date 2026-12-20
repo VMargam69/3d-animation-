@@ -3718,6 +3718,36 @@ object NativePythonBridge {
                     .put("fov", numArg(5, "fov", 42.0))
                 retVal = "$spA<->$spB"
             }
+            "set_realism_pass" -> {
+                cmd.put("ssao", boolArg(0, "ssao", true))
+                    .put("ssao_strength", numArg(1, "ssao_strength", 0.45))
+                    .put("ssao_radius", numArg(2, "ssao_radius", 0.6))
+                    .put("soft_shadows", boolArg(3, "soft_shadows", true))
+                    .put("shadow_softness", numArg(4, "shadow_softness", 1.2))
+                    .put("glass_refraction", boolArg(5, "glass_refraction", true))
+                retVal = "realism_pass"
+            }
+            "set_glass_water_material" -> {
+                val targetName = strArg(0, "name", "")
+                val kind = strArg(1, "kind", "glass")
+                cmd.put("name", targetName)
+                    .put("kind", kind)
+                    .put("ior", numArg(2, "ior", 1.45))
+                    .put("opacity", numArg(3, "opacity", 0.32))
+                    .put("tint", strArg(4, "tint", "#BAE6FD"))
+                    .put("reflection", numArg(5, "reflection", 0.75))
+                    .put("ripple", numArg(6, "ripple", 0.0))
+                retVal = targetName.ifBlank { kind }
+            }
+            "set_director_reel_mode" -> {
+                val preset = strArg(0, "preset", "9:16_REELS")
+                cmd.put("preset", preset)
+                    .put("camera_pip", boolArg(1, "camera_pip", true))
+                    .put("pip_corner", strArg(2, "pip_corner", "TOP_RIGHT"))
+                    .put("show_safe_frame", boolArg(3, "show_safe_frame", true))
+                    .put("show_cut_track", boolArg(4, "show_cut_track", true))
+                retVal = preset
+            }
             else -> {
                 val closest = DraftRigScriptEngine.suggestClosestDpyCommand(op) ?: findClosestDpyOp(op)
                 val hint = if (closest != null) " Did you mean dpy.$closest()?" else ""

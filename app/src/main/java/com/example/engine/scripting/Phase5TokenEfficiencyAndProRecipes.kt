@@ -1,12 +1,15 @@
 package com.example.engine.scripting
 
+import com.example.engine.model.AspectRatioPreset
 import com.example.engine.model.CameraCutMarker
 import com.example.engine.model.CameraData
+import com.example.engine.model.CameraPipCorner
 import com.example.engine.model.InterpolationType
 import com.example.engine.model.Keyframe
 import com.example.engine.model.KeyframeProperty
 import com.example.engine.model.MaterialData
 import com.example.engine.model.MeshData
+import com.example.engine.model.RealismPassConfig
 import com.example.engine.model.NodeType
 import com.example.engine.model.PrimitiveKind
 import com.example.engine.model.PrimitiveMeshFactory
@@ -905,4 +908,103 @@ object Phase5TokenEfficiencyAndProRecipes {
         cameraCuts.sortBy { it.frame }
         commandLogs.add("ADD_DIALOGUE_CAMERAS: $camAName <-> $camBName cuts=$cuts rule=180deg")
     }
+
+    // -------------------------------------------------------------------------
+    // Phase 6A handlers (non-recursive, R8 safe; 270 -> 273 dpy)
+    // -------------------------------------------------------------------------
+
+    fun handlePhase6ASetRealismPass(
+        j: JSONObject,
+        current: RealismPassConfig,
+        onUpdate: (RealismPassConfig) -> Unit,
+        commandLogs: MutableList<String>
+    ) {
+        val next = current.copy(
+            ssaoEnabled = j.optBoolean("ssao", current.ssaoEnabled),
+            ssaoStrength = j.optDouble("ssao_strength", current.ssaoStrength.toDouble()).toFloat(),
+            ssaoRadius = j.optDouble("ssao_radius", current.ssaoRadius.toDouble()).toFloat(),
+            softShadows = j.optBoolean("soft_shadows", current.softShadows),
+            shadowSoftness = j.optDouble("shadow_softness", current.shadowSoftness.toDouble()).toFloat(),
+            glassRefractionEnabled = j.optBoolean("glass_refraction", current.glassRefractionEnabled)
+        ).clamped()
+        onUpdate(next)
+        commandLogs.add(
+            "SET_REALISM_PASS: ssao=${next.ssaoEnabled}(${next.ssaoStrength}, r=${next.ssaoRadius}) " +
+                "softShadows=${next.softShadows}(${next.shadowSoftness}) glassRefraction=${next.glassRefractionEnabled}"
+        )
+    }
+
+    fun handlePhase6ASetGlassWaterMaterial(
+        j: JSONObject,
+        nodes: MutableList<SceneNode>,
+        findNodeIndex: (String) -> Int,
+        commandLogs: MutableList<String>
+    ) {
+        val targetName = j.optString("name", "").trim()
+        val idx = findNodeIndex(targetName)
+        if (idx < 0) {
+            commandLogs.add("SET_GLASS_WATER_MATERIAL: warning - node '${targetName.ifBlank { "<empty>" }}' not found.")
+            return
+        }
+        val kind = j.optString("kind", "glass").trim().lowercase()
+        val preset = when (kind) {
+            "clear_water" -> GlassWaterPreset(1.33f, 0.42f, 0.04f, 0.0f, 0.85f, 0.35f, "#7DD3FC")
+            "frosted_glass" -> GlassWaterPreset(1.48f, 0.62f, 0.42f, 0.0f, 0.45f, 0.0f, "#E2E8F0")
+            "ocean" -> GlassWaterPreset(1.34f, 0.72f, 0.08f, 0.05f, 0.90f, 0.65f, "#0369A1")
+            "crystal" -> GlassWaterPreset(2.10f, 0.36f, 0.02f, 0.12f, 0.95f, 0.0f, "#C4B5FD")
+            else -> GlassWaterPreset(1.45f, 0.32f, 0.05f, 0.0f, 0.75f, 0.0f, "#BAE6FD") // glass
+        }
+        val ior = (if (j.has("ior")) j.optDouble("ior", preset.ior.toDouble()).toFloat() else preset.ior).coerceIn(1.0f, 2.5f)
+        val opacity = (if (j.has("opacity")) j.optDouble("opacity", preset.opacity.toDouble()).toFloat() else preset.opacity).coerceIn(0.05f, 1.0f)
+        val reflection = (if (j.has("reflection")) j.optDouble("reflection", preset.reflection.toDouble()).toFloat() else preset.reflection).coerceIn(0.0f, 1.0f)
+        val ripple = (if (j.has("ripple")) j.optDouble("ripple", preset.ripple.toDouble()).toFloat() else preset.ripple).coerceIn(0.0f, 1.0f)
+        val tintStr = j.optString("tint", preset.tintHex).trim().ifBlank { preset.tintHex }
+        val tintColor = Phase4WorldAndCharacterRecipes.parseHex(tintStr, Phase4WorldAndCharacterRecipes.parseHex(preset.tintHex, 0xFFBAE6FDL))
+
+        val node = nodes[idx]
+        val updatedMat = node.material.copy(
+            baseColor = tintColor,
+            metallic = preset.metallic,
+            roughness = preset.roughness,
+            opacity = opacity,
+            ior = ior,
+            reflectionStrength = reflection,
+            refractionTintColor = tintColor,
+            rippleStrength = ripple
+        )
+        nodes[idx] = node.copy(material = updatedMat)
+        commandLogs.add(
+            "SET_GLASS_WATER_MATERIAL[${node.name}]: kind=$kind ior=$ior opacity=$opacity reflection=$reflection ripple=$ripple tint=$tintStr"
+        )
+    }
+
+    fun handlePhase6ADirectorReelMode(
+        j: JSONObject,
+        onUpdateAspect: (AspectRatioPreset) -> Unit,
+        onUpdateDirector: (cameraPip: Boolean, corner: CameraPipCorner, showSafeFrame: Boolean, showCutTrack: Boolean) -> Unit,
+        commandLogs: MutableList<String>
+    ) {
+        val rawPreset = j.optString("preset", "9:16_REELS").trim()
+        val aspectPreset = AspectRatioPreset.fromString(rawPreset)
+        val cameraPip = j.optBoolean("camera_pip", true)
+        val corner = CameraPipCorner.fromString(j.optString("pip_corner", "TOP_RIGHT"))
+        val showSafeFrame = j.optBoolean("show_safe_frame", true)
+        val showCutTrack = j.optBoolean("show_cut_track", true)
+        onUpdateAspect(aspectPreset)
+        onUpdateDirector(cameraPip, corner, showSafeFrame, showCutTrack)
+        commandLogs.add(
+            "SET_DIRECTOR_REEL_MODE: preset=${aspectPreset.label} camera_pip=$cameraPip corner=${corner.name} " +
+                "safe_frame=$showSafeFrame cut_track=$showCutTrack"
+        )
+    }
+
+    private data class GlassWaterPreset(
+        val ior: Float,
+        val opacity: Float,
+        val roughness: Float,
+        val metallic: Float,
+        val reflection: Float,
+        val ripple: Float,
+        val tintHex: String
+    )
 }

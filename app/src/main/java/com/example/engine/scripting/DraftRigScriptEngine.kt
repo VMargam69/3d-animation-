@@ -31,7 +31,9 @@ import com.example.engine.model.AspectRatioPreset
 import com.example.engine.model.AudioTrackData
 import com.example.engine.model.CameraCutMarker
 import com.example.engine.model.CameraData
+import com.example.engine.model.CameraPipCorner
 import com.example.engine.model.CameraShakePreset
+import com.example.engine.model.RealismPassConfig
 import com.example.engine.model.CharacterBuildSpec
 import com.example.engine.model.CharacterCategory
 import com.example.engine.model.CharacterMeshBuilder
@@ -149,7 +151,11 @@ data class ScriptApplyResult(
     val logs: List<String> = emptyList(),
     val error: String = "",
     val elapsedMs: Long = 0L,
-    val usedNativePocketPy: Boolean = false
+    val usedNativePocketPy: Boolean = false,
+    val directorCameraPip: Boolean? = null,
+    val directorPipCorner: CameraPipCorner? = null,
+    val directorShowSafeFrame: Boolean? = null,
+    val directorShowCutTrack: Boolean? = null
 )
 
 data class ScriptTemplate(
@@ -482,7 +488,9 @@ object DraftRigScriptEngine {
         // Phase 5 Token-Efficiency, Motion Graphics & Pro Cinema Recipes (9 new; 261 -> 270)
         "spawn_preset_scene", "add_camera_shake_rig", "animate_exploded_view",
         "add_data_chart_3d", "animate_beat_sync", "add_flock_formation",
-        "add_gear_mechanism", "add_neon_sign", "add_dialogue_cameras"
+        "add_gear_mechanism", "add_neon_sign", "add_dialogue_cameras",
+        // Phase 6A Pro Realism Pass, Glass/Water & Social Reel Director UX (3 new; 270 -> 273)
+        "set_realism_pass", "set_glass_water_material", "set_director_reel_mode"
     )
 
     private val DPY_ALIAS_MAP: Map<String, String> = mapOf(
@@ -723,6 +731,11 @@ object DraftRigScriptEngine {
         val renderDisabledLayers = scene.renderDisabledLayers.toMutableSet()
         var proportionalEdit = scene.proportionalEdit
         var aspectRatioPreset = scene.aspectRatioPreset
+        var realismPass = scene.realismPass
+        var directorCameraPip: Boolean? = null
+        var directorPipCorner: CameraPipCorner? = null
+        var directorShowSafeFrame: Boolean? = null
+        var directorShowCutTrack: Boolean? = null
         var sceneLodDistance = scene.sceneLodDistance
         var sceneFarCullDistance = scene.sceneFarCullDistance
         var autoDefaultKeyLightId: String? = null
@@ -4788,7 +4801,41 @@ object DraftRigScriptEngine {
                                 }
                             },
                             commandLogs = commandLogs
-                        )
+                        ) || when (cmd.op) {
+                            "set_realism_pass" -> {
+                                Phase5TokenEfficiencyAndProRecipes.handlePhase6ASetRealismPass(
+                                    j = j,
+                                    current = realismPass,
+                                    onUpdate = { next -> realismPass = next },
+                                    commandLogs = commandLogs
+                                )
+                                true
+                            }
+                            "set_glass_water_material" -> {
+                                Phase5TokenEfficiencyAndProRecipes.handlePhase6ASetGlassWaterMaterial(
+                                    j = j,
+                                    nodes = nodes,
+                                    findNodeIndex = ::findNodeIndex,
+                                    commandLogs = commandLogs
+                                )
+                                true
+                            }
+                            "set_director_reel_mode" -> {
+                                Phase5TokenEfficiencyAndProRecipes.handlePhase6ADirectorReelMode(
+                                    j = j,
+                                    onUpdateAspect = { p -> aspectRatioPreset = p },
+                                    onUpdateDirector = { pip, corner, safeFrame, cutTrack ->
+                                        directorCameraPip = pip
+                                        directorPipCorner = corner
+                                        directorShowSafeFrame = safeFrame
+                                        directorShowCutTrack = cutTrack
+                                    },
+                                    commandLogs = commandLogs
+                                )
+                                true
+                            }
+                            else -> false
+                        }
                         if (!handled) {
                             throw IllegalArgumentException(formatUnsupportedDpyError(cmd.op))
                         }
@@ -4825,6 +4872,7 @@ object DraftRigScriptEngine {
                 renderDisabledLayers = renderDisabledLayers.toSet(),
                 proportionalEdit = proportionalEdit,
                 aspectRatioPreset = aspectRatioPreset,
+                realismPass = realismPass,
                 sceneLodDistance = sceneLodDistance,
                 sceneFarCullDistance = sceneFarCullDistance,
                 onionSkin = onionSkin,
@@ -4836,7 +4884,11 @@ object DraftRigScriptEngine {
                 scene = updatedScene,
                 appliedOps = commands.size,
                 createdNodes = createdNodes,
-                logs = commandLogs
+                logs = commandLogs,
+                directorCameraPip = directorCameraPip,
+                directorPipCorner = directorPipCorner,
+                directorShowSafeFrame = directorShowSafeFrame,
+                directorShowCutTrack = directorShowCutTrack
             )
         } catch (t: Throwable) {
             ScriptApplyResult(

@@ -410,6 +410,8 @@ fun EditorScreen(
         state.weightPaintConfig.enabled,
         state.texturePaintConfig.enabled,
         state.isSculptMode,
+        state.cameraPipEnabled,
+        state.cameraPipCorner,
         state.scene.proportionalEdit
     ) {
         val colorCodedPinsActive = state.inspectorOpen &&
@@ -437,6 +439,8 @@ fun EditorScreen(
             weightPaintEnabled = state.weightPaintConfig.enabled,
             texturePaintEnabled = state.texturePaintConfig.enabled,
             sculptModeEnabled = state.isSculptMode,
+            cameraPipEnabled = state.cameraPipEnabled,
+            cameraPipCorner = state.cameraPipCorner,
             proportionalEdit = state.scene.proportionalEdit,
             onFpsSample = { fps ->
                 mainHandler.post {
@@ -1009,7 +1013,58 @@ fun EditorScreen(
                                 }
                             }
                         }
+                        Surface(
+                            onClick = viewModel::toggleDirectorBar,
+                            shape = RoundedCornerShape(7.dp),
+                            color = if (state.directorBarOpen || state.cameraPipEnabled) KeyframeAmber.copy(alpha = 0.24f) else Color.Transparent,
+                            border = if (state.directorBarOpen || state.cameraPipEnabled) BorderStroke(1.dp, KeyframeAmber.copy(alpha = 0.78f)) else null,
+                            modifier = Modifier
+                                .height(26.dp)
+                                .testTag("editor_director_reel_toggle")
+                        ) {
+                            Box(
+                                modifier = Modifier.padding(horizontal = 7.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    text = "Director",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = if (state.directorBarOpen || state.cameraPipEnabled) KeyframeAmber else TextSecondary,
+                                    maxLines = 1,
+                                    softWrap = false
+                                )
+                            }
+                        }
                     }
+                }
+
+                // Phase 6A: Collapsible Social Reel Director & Pro Realism Bar
+                if (state.directorBarOpen) {
+                    com.example.ui.components.DirectorReelControlsBar(
+                        aspectRatioPreset = state.scene.aspectRatioPreset,
+                        realismPass = state.scene.realismPass,
+                        cameraPipEnabled = state.cameraPipEnabled,
+                        cameraPipCorner = state.cameraPipCorner,
+                        showCameraCutTrack = state.showCameraCutTrack,
+                        panelStyle = panelStyle,
+                        onSelectAspectPreset = viewModel::applySocialReelPreset,
+                        onToggleCameraPip = viewModel::toggleCameraPip,
+                        onCyclePipCorner = viewModel::cycleCameraPipCorner,
+                        onToggleCameraCutTrack = viewModel::toggleCameraCutTrack,
+                        onToggleSsao = { viewModel.updateRealismPass { it.copy(ssaoEnabled = !it.ssaoEnabled) } },
+                        onSsaoStrengthChange = { v -> viewModel.updateRealismPass { it.copy(ssaoStrength = v) } },
+                        onToggleSoftShadows = { viewModel.updateRealismPass { it.copy(softShadows = !it.softShadows) } },
+                        onToggleGlassRefraction = { viewModel.updateRealismPass { it.copy(glassRefractionEnabled = !it.glassRefractionEnabled) } },
+                        onClose = { viewModel.setDirectorBarOpen(false) },
+                        modifier = Modifier
+                            .align(Alignment.TopStart)
+                            .then(topInsetModifier)
+                            .padding(
+                                top = if (compactRightStack) 80.dp else 88.dp,
+                                start = 8.dp,
+                                end = 56.dp
+                            )
+                    )
                 }
 
                 // Clean Right-Edge Utility Mini-Stack (Zen Fullscreen, Inspector, Quick Add +, Camera Views)
@@ -1939,7 +1994,9 @@ fun EditorScreen(
             panelStyle = panelStyle,
             playbackFrameFlow = viewModel.playbackFrameFlow,
             onScrubPreviewFrame = viewModel::scrubPreviewFrame,
-            onCommitScrubFrame = viewModel::commitPlaybackFrame
+            onCommitScrubFrame = viewModel::commitPlaybackFrame,
+            showCameraCutTrack = state.showCameraCutTrack,
+            onJumpToCameraCut = viewModel::jumpToCameraCut
         )
     }
 
