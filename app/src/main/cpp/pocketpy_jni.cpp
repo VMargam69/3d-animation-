@@ -5198,9 +5198,10 @@ static bool dpy_add_scatter_zone(int /*argc*/, py_StackRef argv) {
 }
 
 static bool dpy_add_building_block(int /*argc*/, py_StackRef argv) {
-    std::string prefix = "Bldg", wallColor = "#64748B", windowColor = "#FDE68A";
+    std::string prefix = "Bldg", wallColor = "#64748B", windowColor = "#FDE68A", style = "modern", roof = "flat";
     double px = 0.0, py = 0.0, pz = 0.0, width = 6.0, depth = 6.0, floorH = 3.0, litRatio = 0.5;
     int64_t floors = 4, seed = 42;
+    bool grouped = true;
     if (!readStringArg(py_arg(0), &prefix)) return false;
     if (!readVec3Arg(py_arg(1), &px, &py, &pz)) return false;
     if (!readFloatArg(py_arg(2), &width)) return false;
@@ -5211,6 +5212,9 @@ static bool dpy_add_building_block(int /*argc*/, py_StackRef argv) {
     if (!readStringArg(py_arg(7), &windowColor)) return false;
     if (!readFloatArg(py_arg(8), &litRatio)) return false;
     if (!readIntArg(py_arg(9), &seed)) return false;
+    if (!readStringArg(py_arg(10), &style)) return false;
+    if (!readStringArg(py_arg(11), &roof)) return false;
+    if (!readBoolArg(py_arg(12), &grouped)) return false;
 
     std::ostringstream oss;
     oss << "{\"op\":\"add_building_block\",\"prefix\":" << jsonQuoted(prefix)
@@ -5220,7 +5224,10 @@ static bool dpy_add_building_block(int /*argc*/, py_StackRef argv) {
         << ",\"wall_color\":" << jsonQuoted(wallColor)
         << ",\"window_color\":" << jsonQuoted(windowColor)
         << ",\"lit_ratio\":" << jsonNum(litRatio)
-        << ",\"seed\":" << seed << "}";
+        << ",\"seed\":" << seed
+        << ",\"style\":" << jsonQuoted(style)
+        << ",\"roof\":" << jsonQuoted(roof)
+        << ",\"grouped\":" << (grouped ? "true" : "false") << "}";
     if (!checkGuardsAndPush(activeCtx(), oss.str())) return false;
     py_newstr(py_retval(), prefix.c_str());
     return true;
@@ -5230,6 +5237,7 @@ static bool dpy_add_street_segment(int /*argc*/, py_StackRef argv) {
     std::string prefix = "Street";
     double px = 0.0, py = 0.0, pz = 0.0, length = 24.0, roadW = 6.0, sidewalkW = 2.0, rotY = 0.0, wetRough = 0.25;
     int64_t lampCount = 4;
+    bool grouped = true;
     if (!readStringArg(py_arg(0), &prefix)) return false;
     if (!readVec3Arg(py_arg(1), &px, &py, &pz)) return false;
     if (!readFloatArg(py_arg(2), &length)) return false;
@@ -5238,6 +5246,7 @@ static bool dpy_add_street_segment(int /*argc*/, py_StackRef argv) {
     if (!readIntArg(py_arg(5), &lampCount)) return false;
     if (!readFloatArg(py_arg(6), &rotY)) return false;
     if (!readFloatArg(py_arg(7), &wetRough)) return false;
+    if (!readBoolArg(py_arg(8), &grouped)) return false;
 
     std::ostringstream oss;
     oss << "{\"op\":\"add_street_segment\",\"prefix\":" << jsonQuoted(prefix)
@@ -5247,14 +5256,15 @@ static bool dpy_add_street_segment(int /*argc*/, py_StackRef argv) {
         << ",\"sidewalk_width\":" << jsonNum(sidewalkW)
         << ",\"lamp_count\":" << lampCount
         << ",\"rot_y\":" << jsonNum(rotY)
-        << ",\"wet_roughness\":" << jsonNum(wetRough) << "}";
+        << ",\"wet_roughness\":" << jsonNum(wetRough)
+        << ",\"grouped\":" << (grouped ? "true" : "false") << "}";
     if (!checkGuardsAndPush(activeCtx(), oss.str())) return false;
     py_newstr(py_retval(), prefix.c_str());
     return true;
 }
 
 static bool dpy_add_storyboard_shots(int /*argc*/, py_StackRef argv) {
-    std::string target, shots = "wide,closeup,orbit";
+    std::string target, shots = "wide,closeup,orbit", trackingMode = "STATIC";
     double secPerShot = 2.5, radius = 6.0, height = 2.2, fov = 44.0;
     if (!readStringArg(py_arg(0), &target)) return false;
     if (!readStringArg(py_arg(1), &shots)) return false;
@@ -5262,6 +5272,7 @@ static bool dpy_add_storyboard_shots(int /*argc*/, py_StackRef argv) {
     if (!readFloatArg(py_arg(3), &radius)) return false;
     if (!readFloatArg(py_arg(4), &height)) return false;
     if (!readFloatArg(py_arg(5), &fov)) return false;
+    if (!readStringArg(py_arg(6), &trackingMode)) return false;
 
     std::ostringstream oss;
     oss << "{\"op\":\"add_storyboard_shots\",\"target\":" << jsonQuoted(target)
@@ -5269,7 +5280,8 @@ static bool dpy_add_storyboard_shots(int /*argc*/, py_StackRef argv) {
         << ",\"seconds_per_shot\":" << jsonNum(secPerShot)
         << ",\"radius\":" << jsonNum(radius)
         << ",\"height\":" << jsonNum(height)
-        << ",\"fov\":" << jsonNum(fov) << "}";
+        << ",\"fov\":" << jsonNum(fov)
+        << ",\"tracking_mode\":" << jsonQuoted(trackingMode) << "}";
     if (!checkGuardsAndPush(activeCtx(), oss.str())) return false;
     py_newstr(py_retval(), shots.c_str());
     return true;
@@ -5331,6 +5343,374 @@ static bool dpy_sculpt_path(int /*argc*/, py_StackRef argv) {
         << ",\"steps\":" << steps << "}";
     if (!checkGuardsAndPush(activeCtx(), oss.str())) return false;
     py_newstr(py_retval(), name.c_str());
+    return true;
+}
+
+// Phase 4A+4B Ultimate 1-Line Recipes & Universal Builders (15 new; 246 -> 261)
+static bool dpy_add_room_shell(int /*argc*/, py_StackRef argv) {
+    std::string prefix = "Room", doorWall = "front", windowWall = "right", wallColor = "#E2E8F0", floorColor = "#8B5A2B";
+    double w = 6.0, d = 5.0, h = 3.0, t = 0.2, px = 0.0, py = 0.0, pz = 0.0, rotY = 0.0;
+    if (!readStringArg(py_arg(0), &prefix)) return false;
+    if (!readFloatArg(py_arg(1), &w)) return false;
+    if (!readFloatArg(py_arg(2), &d)) return false;
+    if (!readFloatArg(py_arg(3), &h)) return false;
+    if (!readFloatArg(py_arg(4), &t)) return false;
+    if (!readVec3Arg(py_arg(5), &px, &py, &pz)) return false;
+    if (!readFloatArg(py_arg(6), &rotY)) return false;
+    if (!readStringArg(py_arg(7), &doorWall)) return false;
+    if (!readStringArg(py_arg(8), &windowWall)) return false;
+    if (!readStringArg(py_arg(9), &wallColor)) return false;
+    if (!readStringArg(py_arg(10), &floorColor)) return false;
+    std::ostringstream oss;
+    oss << "{\"op\":\"add_room_shell\",\"prefix\":" << jsonQuoted(prefix)
+        << ",\"width\":" << jsonNum(w) << ",\"depth\":" << jsonNum(d)
+        << ",\"height\":" << jsonNum(h) << ",\"wall_thick\":" << jsonNum(t)
+        << ",\"px\":" << jsonNum(px) << ",\"py\":" << jsonNum(py) << ",\"pz\":" << jsonNum(pz)
+        << ",\"rot_y\":" << jsonNum(rotY)
+        << ",\"door_wall\":" << jsonQuoted(doorWall) << ",\"window_wall\":" << jsonQuoted(windowWall)
+        << ",\"wall_color\":" << jsonQuoted(wallColor) << ",\"floor_color\":" << jsonQuoted(floorColor) << "}";
+    if (!checkGuardsAndPush(activeCtx(), oss.str())) return false;
+    py_newstr(py_retval(), prefix.c_str());
+    return true;
+}
+
+static bool dpy_add_furniture_prop(int /*argc*/, py_StackRef argv) {
+    std::string name = "Prop", kind = "sofa", color = "#475569", accent = "#94A3B8";
+    double px = 0.0, py = 0.0, pz = 0.0, rotY = 0.0, scale = 1.0, rough = 0.65;
+    if (!readStringArg(py_arg(0), &name)) return false;
+    if (!readStringArg(py_arg(1), &kind)) return false;
+    if (!readVec3Arg(py_arg(2), &px, &py, &pz)) return false;
+    if (!readFloatArg(py_arg(3), &rotY)) return false;
+    if (!readFloatArg(py_arg(4), &scale)) return false;
+    if (!readStringArg(py_arg(5), &color)) return false;
+    if (!readStringArg(py_arg(6), &accent)) return false;
+    if (!readFloatArg(py_arg(7), &rough)) return false;
+    std::ostringstream oss;
+    oss << "{\"op\":\"add_furniture_prop\",\"name\":" << jsonQuoted(name)
+        << ",\"kind\":" << jsonQuoted(kind)
+        << ",\"px\":" << jsonNum(px) << ",\"py\":" << jsonNum(py) << ",\"pz\":" << jsonNum(pz)
+        << ",\"rot_y\":" << jsonNum(rotY) << ",\"scale\":" << jsonNum(scale)
+        << ",\"color\":" << jsonQuoted(color) << ",\"accent_color\":" << jsonQuoted(accent)
+        << ",\"roughness\":" << jsonNum(rough) << "}";
+    if (!checkGuardsAndPush(activeCtx(), oss.str())) return false;
+    py_newstr(py_retval(), name.c_str());
+    return true;
+}
+
+static bool dpy_add_vehicle(int /*argc*/, py_StackRef argv) {
+    std::string name = "Car", kind = "sedan", color = "#DC2626", glass = "#1E293B";
+    double px = 0.0, py = 0.0, pz = 0.0, rotY = 0.0, scale = 1.0, wheelSpin = 0.0;
+    if (!readStringArg(py_arg(0), &name)) return false;
+    if (!readStringArg(py_arg(1), &kind)) return false;
+    if (!readVec3Arg(py_arg(2), &px, &py, &pz)) return false;
+    if (!readFloatArg(py_arg(3), &rotY)) return false;
+    if (!readFloatArg(py_arg(4), &scale)) return false;
+    if (!readStringArg(py_arg(5), &color)) return false;
+    if (!readStringArg(py_arg(6), &glass)) return false;
+    if (!readFloatArg(py_arg(7), &wheelSpin)) return false;
+    std::ostringstream oss;
+    oss << "{\"op\":\"add_vehicle\",\"name\":" << jsonQuoted(name)
+        << ",\"kind\":" << jsonQuoted(kind)
+        << ",\"px\":" << jsonNum(px) << ",\"py\":" << jsonNum(py) << ",\"pz\":" << jsonNum(pz)
+        << ",\"rot_y\":" << jsonNum(rotY) << ",\"scale\":" << jsonNum(scale)
+        << ",\"color\":" << jsonQuoted(color) << ",\"glass_color\":" << jsonQuoted(glass)
+        << ",\"wheel_spin_fps\":" << jsonNum(wheelSpin) << "}";
+    if (!checkGuardsAndPush(activeCtx(), oss.str())) return false;
+    py_newstr(py_retval(), name.c_str());
+    return true;
+}
+
+static bool dpy_choreograph_character(int /*argc*/, py_StackRef argv) {
+    std::string name, action = "walk", points;
+    int64_t startF = 0, endF = 60;
+    double speed = 1.0;
+    bool loop = false;
+    if (!readStringArg(py_arg(0), &name)) return false;
+    if (!readStringArg(py_arg(1), &action)) return false;
+    if (!readStringArg(py_arg(2), &points)) return false;
+    if (!readIntArg(py_arg(3), &startF)) return false;
+    if (!readIntArg(py_arg(4), &endF)) return false;
+    if (!readFloatArg(py_arg(5), &speed)) return false;
+    if (!readBoolArg(py_arg(6), &loop)) return false;
+    std::ostringstream oss;
+    oss << "{\"op\":\"choreograph_character\",\"name\":" << jsonQuoted(name)
+        << ",\"action\":" << jsonQuoted(action) << ",\"points\":" << jsonQuoted(points)
+        << ",\"start_frame\":" << startF << ",\"end_frame\":" << endF
+        << ",\"speed\":" << jsonNum(speed) << ",\"loop\":" << (loop ? "true" : "false") << "}";
+    if (!checkGuardsAndPush(activeCtx(), oss.str())) return false;
+    py_newstr(py_retval(), name.c_str());
+    return true;
+}
+
+static bool dpy_apply_palette_theme(int /*argc*/, py_StackRef argv) {
+    std::string theme = "cyberpunk", prefixFilter;
+    double strength = 1.0;
+    if (!readStringArg(py_arg(0), &theme)) return false;
+    if (!readStringArg(py_arg(1), &prefixFilter)) return false;
+    if (!readFloatArg(py_arg(2), &strength)) return false;
+    std::ostringstream oss;
+    oss << "{\"op\":\"apply_palette_theme\",\"theme\":" << jsonQuoted(theme)
+        << ",\"prefix_filter\":" << jsonQuoted(prefixFilter)
+        << ",\"strength\":" << jsonNum(strength) << "}";
+    if (!checkGuardsAndPush(activeCtx(), oss.str())) return false;
+    py_newstr(py_retval(), theme.c_str());
+    return true;
+}
+
+static bool dpy_add_nature_cluster(int /*argc*/, py_StackRef argv) {
+    std::string prefix = "Nature", kind = "pine", color = "#2F6F4E";
+    int64_t count = 5, seed = 42;
+    double cx = 0.0, cy = 0.0, cz = 0.0, radius = 4.0, minS = 0.7, maxS = 1.3;
+    if (!readStringArg(py_arg(0), &prefix)) return false;
+    if (!readStringArg(py_arg(1), &kind)) return false;
+    if (!readIntArg(py_arg(2), &count)) return false;
+    if (!readVec3Arg(py_arg(3), &cx, &cy, &cz)) return false;
+    if (!readFloatArg(py_arg(4), &radius)) return false;
+    if (!readFloatArg(py_arg(5), &minS)) return false;
+    if (!readFloatArg(py_arg(6), &maxS)) return false;
+    if (!readIntArg(py_arg(7), &seed)) return false;
+    if (!readStringArg(py_arg(8), &color)) return false;
+    std::ostringstream oss;
+    oss << "{\"op\":\"add_nature_cluster\",\"prefix\":" << jsonQuoted(prefix)
+        << ",\"kind\":" << jsonQuoted(kind) << ",\"count\":" << count
+        << ",\"cx\":" << jsonNum(cx) << ",\"cy\":" << jsonNum(cy) << ",\"cz\":" << jsonNum(cz)
+        << ",\"radius\":" << jsonNum(radius) << ",\"min_scale\":" << jsonNum(minS)
+        << ",\"max_scale\":" << jsonNum(maxS) << ",\"seed\":" << seed
+        << ",\"color\":" << jsonQuoted(color) << "}";
+    if (!checkGuardsAndPush(activeCtx(), oss.str())) return false;
+    py_newstr(py_retval(), prefix.c_str());
+    return true;
+}
+
+static bool dpy_add_loft_profile(int /*argc*/, py_StackRef argv) {
+    std::string name = "Loft", profile = "0.5,0;0.7,0.6;0.3,1.4;0.45,1.8", color = "#CBD5E1";
+    double px = 0.0, py = 0.0, pz = 0.0, twist = 0.0, tx = 1.0, tz = 1.0, rough = 0.4;
+    int64_t segs = 20;
+    bool capB = true, capT = true;
+    if (!readStringArg(py_arg(0), &name)) return false;
+    if (!readStringArg(py_arg(1), &profile)) return false;
+    if (!readVec3Arg(py_arg(2), &px, &py, &pz)) return false;
+    if (!readIntArg(py_arg(3), &segs)) return false;
+    if (!readFloatArg(py_arg(4), &twist)) return false;
+    if (!readFloatArg(py_arg(5), &tx)) return false;
+    if (!readFloatArg(py_arg(6), &tz)) return false;
+    if (!readBoolArg(py_arg(7), &capB)) return false;
+    if (!readBoolArg(py_arg(8), &capT)) return false;
+    if (!readStringArg(py_arg(9), &color)) return false;
+    if (!readFloatArg(py_arg(10), &rough)) return false;
+    std::ostringstream oss;
+    oss << "{\"op\":\"add_loft_profile\",\"name\":" << jsonQuoted(name)
+        << ",\"profile\":" << jsonQuoted(profile)
+        << ",\"px\":" << jsonNum(px) << ",\"py\":" << jsonNum(py) << ",\"pz\":" << jsonNum(pz)
+        << ",\"segments\":" << segs << ",\"twist_deg\":" << jsonNum(twist)
+        << ",\"taper_x\":" << jsonNum(tx) << ",\"taper_z\":" << jsonNum(tz)
+        << ",\"cap_bottom\":" << (capB ? "true" : "false") << ",\"cap_top\":" << (capT ? "true" : "false")
+        << ",\"color\":" << jsonQuoted(color) << ",\"roughness\":" << jsonNum(rough) << "}";
+    if (!checkGuardsAndPush(activeCtx(), oss.str())) return false;
+    py_newstr(py_retval(), name.c_str());
+    return true;
+}
+
+static bool dpy_connect_points_beam(int /*argc*/, py_StackRef argv) {
+    std::string name = "Beam", shape = "cylinder", color = "#94A3B8", parent;
+    double x1 = 0.0, y1 = 0.0, z1 = 0.0, x2 = 0.0, y2 = 2.0, z2 = 0.0;
+    double thick = 0.12, sag = 0.0, rough = 0.45, metal = 0.3, emissive = 0.0;
+    int64_t segs = 1;
+    if (!readStringArg(py_arg(0), &name)) return false;
+    if (!readVec3Arg(py_arg(1), &x1, &y1, &z1)) return false;
+    if (!readVec3Arg(py_arg(2), &x2, &y2, &z2)) return false;
+    if (!readFloatArg(py_arg(3), &thick)) return false;
+    if (!readStringArg(py_arg(4), &shape)) return false;
+    if (!readFloatArg(py_arg(5), &sag)) return false;
+    if (!readIntArg(py_arg(6), &segs)) return false;
+    if (!readStringArg(py_arg(7), &color)) return false;
+    if (!readFloatArg(py_arg(8), &rough)) return false;
+    if (!readFloatArg(py_arg(9), &metal)) return false;
+    if (!readFloatArg(py_arg(10), &emissive)) return false;
+    if (!readStringArg(py_arg(11), &parent)) return false;
+    std::ostringstream oss;
+    oss << "{\"op\":\"connect_points_beam\",\"name\":" << jsonQuoted(name)
+        << ",\"x1\":" << jsonNum(x1) << ",\"y1\":" << jsonNum(y1) << ",\"z1\":" << jsonNum(z1)
+        << ",\"x2\":" << jsonNum(x2) << ",\"y2\":" << jsonNum(y2) << ",\"z2\":" << jsonNum(z2)
+        << ",\"thickness\":" << jsonNum(thick) << ",\"shape\":" << jsonQuoted(shape)
+        << ",\"sag\":" << jsonNum(sag) << ",\"segments\":" << segs
+        << ",\"color\":" << jsonQuoted(color) << ",\"roughness\":" << jsonNum(rough)
+        << ",\"metallic\":" << jsonNum(metal) << ",\"emissive\":" << jsonNum(emissive)
+        << ",\"parent\":" << jsonQuoted(parent) << "}";
+    if (!checkGuardsAndPush(activeCtx(), oss.str())) return false;
+    py_newstr(py_retval(), name.c_str());
+    return true;
+}
+
+static bool dpy_add_grid_surface(int /*argc*/, py_StackRef argv) {
+    std::string name = "Surface", kind = "wave", color = "#38BDF8";
+    double w = 8.0, d = 8.0, amp = 0.6, freq = 1.5, px = 0.0, py = 0.0, pz = 0.0, rough = 0.5;
+    int64_t nx = 20, nz = 20, seed = 42;
+    if (!readStringArg(py_arg(0), &name)) return false;
+    if (!readStringArg(py_arg(1), &kind)) return false;
+    if (!readFloatArg(py_arg(2), &w)) return false;
+    if (!readFloatArg(py_arg(3), &d)) return false;
+    if (!readFloatArg(py_arg(4), &amp)) return false;
+    if (!readFloatArg(py_arg(5), &freq)) return false;
+    if (!readIntArg(py_arg(6), &nx)) return false;
+    if (!readIntArg(py_arg(7), &nz)) return false;
+    if (!readVec3Arg(py_arg(8), &px, &py, &pz)) return false;
+    if (!readStringArg(py_arg(9), &color)) return false;
+    if (!readFloatArg(py_arg(10), &rough)) return false;
+    if (!readIntArg(py_arg(11), &seed)) return false;
+    std::ostringstream oss;
+    oss << "{\"op\":\"add_grid_surface\",\"name\":" << jsonQuoted(name)
+        << ",\"kind\":" << jsonQuoted(kind) << ",\"width\":" << jsonNum(w) << ",\"depth\":" << jsonNum(d)
+        << ",\"amplitude\":" << jsonNum(amp) << ",\"freq\":" << jsonNum(freq)
+        << ",\"nx\":" << nx << ",\"nz\":" << nz
+        << ",\"px\":" << jsonNum(px) << ",\"py\":" << jsonNum(py) << ",\"pz\":" << jsonNum(pz)
+        << ",\"color\":" << jsonQuoted(color) << ",\"roughness\":" << jsonNum(rough)
+        << ",\"seed\":" << seed << "}";
+    if (!checkGuardsAndPush(activeCtx(), oss.str())) return false;
+    py_newstr(py_retval(), name.c_str());
+    return true;
+}
+
+static bool dpy_apply_surface_recipe(int /*argc*/, py_StackRef argv) {
+    std::string name, recipe = "brick_weathered", tint;
+    double roughBias = 0.0, wear = 0.35;
+    if (!readStringArg(py_arg(0), &name)) return false;
+    if (!readStringArg(py_arg(1), &recipe)) return false;
+    if (!readStringArg(py_arg(2), &tint)) return false;
+    if (!readFloatArg(py_arg(3), &roughBias)) return false;
+    if (!readFloatArg(py_arg(4), &wear)) return false;
+    std::ostringstream oss;
+    oss << "{\"op\":\"apply_surface_recipe\",\"name\":" << jsonQuoted(name)
+        << ",\"recipe\":" << jsonQuoted(recipe) << ",\"tint\":" << jsonQuoted(tint)
+        << ",\"roughness_bias\":" << jsonNum(roughBias) << ",\"wear\":" << jsonNum(wear) << "}";
+    if (!checkGuardsAndPush(activeCtx(), oss.str())) return false;
+    py_newstr(py_retval(), name.c_str());
+    return true;
+}
+
+static bool dpy_add_secondary_overlap(int /*argc*/, py_StackRef argv) {
+    std::string name, parentName, axis = "x";
+    int64_t lag = 3, startF = 0, endF = 90;
+    double damping = 0.65, amp = 12.0;
+    if (!readStringArg(py_arg(0), &name)) return false;
+    if (!readStringArg(py_arg(1), &parentName)) return false;
+    if (!readIntArg(py_arg(2), &lag)) return false;
+    if (!readFloatArg(py_arg(3), &damping)) return false;
+    if (!readFloatArg(py_arg(4), &amp)) return false;
+    if (!readStringArg(py_arg(5), &axis)) return false;
+    if (!readIntArg(py_arg(6), &startF)) return false;
+    if (!readIntArg(py_arg(7), &endF)) return false;
+    std::ostringstream oss;
+    oss << "{\"op\":\"add_secondary_overlap\",\"name\":" << jsonQuoted(name)
+        << ",\"parent_name\":" << jsonQuoted(parentName)
+        << ",\"lag_frames\":" << lag << ",\"damping\":" << jsonNum(damping)
+        << ",\"amplitude\":" << jsonNum(amp) << ",\"axis\":" << jsonQuoted(axis)
+        << ",\"start_frame\":" << startF << ",\"end_frame\":" << endF << "}";
+    if (!checkGuardsAndPush(activeCtx(), oss.str())) return false;
+    py_newstr(py_retval(), name.c_str());
+    return true;
+}
+
+static bool dpy_add_product_studio(int /*argc*/, py_StackRef argv) {
+    std::string prefix = "Studio", target, bg = "#0F172A", ped = "#1E293B", preset = "PRODUCT_SOFT";
+    double w = 10.0, h = 5.0;
+    bool frameHero = true;
+    if (!readStringArg(py_arg(0), &prefix)) return false;
+    if (!readStringArg(py_arg(1), &target)) return false;
+    if (!readStringArg(py_arg(2), &bg)) return false;
+    if (!readStringArg(py_arg(3), &ped)) return false;
+    if (!readFloatArg(py_arg(4), &w)) return false;
+    if (!readFloatArg(py_arg(5), &h)) return false;
+    if (!readStringArg(py_arg(6), &preset)) return false;
+    if (!readBoolArg(py_arg(7), &frameHero)) return false;
+    std::ostringstream oss;
+    oss << "{\"op\":\"add_product_studio\",\"prefix\":" << jsonQuoted(prefix)
+        << ",\"target\":" << jsonQuoted(target)
+        << ",\"backdrop_color\":" << jsonQuoted(bg) << ",\"pedestal_color\":" << jsonQuoted(ped)
+        << ",\"width\":" << jsonNum(w) << ",\"height\":" << jsonNum(h)
+        << ",\"preset\":" << jsonQuoted(preset) << ",\"frame_hero\":" << (frameHero ? "true" : "false") << "}";
+    if (!checkGuardsAndPush(activeCtx(), oss.str())) return false;
+    py_newstr(py_retval(), prefix.c_str());
+    return true;
+}
+
+static bool dpy_add_title_card_3d(int /*argc*/, py_StackRef argv) {
+    std::string prefix = "Title", text = "DRAFTRIG", plate = "#0F172A", accent = "#38BDF8";
+    double px = 0.0, py = 2.0, pz = 0.0, w = 4.5, h = 1.4;
+    bool animIn = true;
+    int64_t startF = 0, endF = 36;
+    if (!readStringArg(py_arg(0), &prefix)) return false;
+    if (!readStringArg(py_arg(1), &text)) return false;
+    if (!readVec3Arg(py_arg(2), &px, &py, &pz)) return false;
+    if (!readFloatArg(py_arg(3), &w)) return false;
+    if (!readFloatArg(py_arg(4), &h)) return false;
+    if (!readStringArg(py_arg(5), &plate)) return false;
+    if (!readStringArg(py_arg(6), &accent)) return false;
+    if (!readBoolArg(py_arg(7), &animIn)) return false;
+    if (!readIntArg(py_arg(8), &startF)) return false;
+    if (!readIntArg(py_arg(9), &endF)) return false;
+    std::ostringstream oss;
+    oss << "{\"op\":\"add_title_card_3d\",\"prefix\":" << jsonQuoted(prefix)
+        << ",\"text\":" << jsonQuoted(text)
+        << ",\"px\":" << jsonNum(px) << ",\"py\":" << jsonNum(py) << ",\"pz\":" << jsonNum(pz)
+        << ",\"width\":" << jsonNum(w) << ",\"height\":" << jsonNum(h)
+        << ",\"plate_color\":" << jsonQuoted(plate) << ",\"accent_color\":" << jsonQuoted(accent)
+        << ",\"animate_in\":" << (animIn ? "true" : "false")
+        << ",\"start_frame\":" << startF << ",\"end_frame\":" << endF << "}";
+    if (!checkGuardsAndPush(activeCtx(), oss.str())) return false;
+    py_newstr(py_retval(), prefix.c_str());
+    return true;
+}
+
+static bool dpy_add_vfx_setpiece(int /*argc*/, py_StackRef argv) {
+    std::string prefix = "Vfx", kind = "portal_ring", c1 = "#38BDF8", c2 = "#A855F7";
+    double px = 0.0, py = 0.0, pz = 0.0, scale = 1.0;
+    int64_t startF = 0, endF = 90;
+    if (!readStringArg(py_arg(0), &prefix)) return false;
+    if (!readStringArg(py_arg(1), &kind)) return false;
+    if (!readVec3Arg(py_arg(2), &px, &py, &pz)) return false;
+    if (!readFloatArg(py_arg(3), &scale)) return false;
+    if (!readStringArg(py_arg(4), &c1)) return false;
+    if (!readStringArg(py_arg(5), &c2)) return false;
+    if (!readIntArg(py_arg(6), &startF)) return false;
+    if (!readIntArg(py_arg(7), &endF)) return false;
+    std::ostringstream oss;
+    oss << "{\"op\":\"add_vfx_setpiece\",\"prefix\":" << jsonQuoted(prefix)
+        << ",\"kind\":" << jsonQuoted(kind)
+        << ",\"px\":" << jsonNum(px) << ",\"py\":" << jsonNum(py) << ",\"pz\":" << jsonNum(pz)
+        << ",\"scale\":" << jsonNum(scale)
+        << ",\"color\":" << jsonQuoted(c1) << ",\"secondary_color\":" << jsonQuoted(c2)
+        << ",\"start_frame\":" << startF << ",\"end_frame\":" << endF << "}";
+    if (!checkGuardsAndPush(activeCtx(), oss.str())) return false;
+    py_newstr(py_retval(), prefix.c_str());
+    return true;
+}
+
+static bool dpy_add_stairs_or_bridge(int /*argc*/, py_StackRef argv) {
+    std::string prefix = "Struct", kind = "straight_stairs", color = "#94A3B8";
+    double px = 0.0, py = 0.0, pz = 0.0, rotY = 0.0, length = 5.0, width = 1.8, height = 2.6;
+    int64_t steps = 12;
+    bool handrails = true;
+    if (!readStringArg(py_arg(0), &prefix)) return false;
+    if (!readStringArg(py_arg(1), &kind)) return false;
+    if (!readVec3Arg(py_arg(2), &px, &py, &pz)) return false;
+    if (!readFloatArg(py_arg(3), &rotY)) return false;
+    if (!readFloatArg(py_arg(4), &length)) return false;
+    if (!readFloatArg(py_arg(5), &width)) return false;
+    if (!readFloatArg(py_arg(6), &height)) return false;
+    if (!readIntArg(py_arg(7), &steps)) return false;
+    if (!readBoolArg(py_arg(8), &handrails)) return false;
+    if (!readStringArg(py_arg(9), &color)) return false;
+    std::ostringstream oss;
+    oss << "{\"op\":\"add_stairs_or_bridge\",\"prefix\":" << jsonQuoted(prefix)
+        << ",\"kind\":" << jsonQuoted(kind)
+        << ",\"px\":" << jsonNum(px) << ",\"py\":" << jsonNum(py) << ",\"pz\":" << jsonNum(pz)
+        << ",\"rot_y\":" << jsonNum(rotY) << ",\"length\":" << jsonNum(length)
+        << ",\"width\":" << jsonNum(width) << ",\"height\":" << jsonNum(height)
+        << ",\"steps\":" << steps << ",\"handrails\":" << (handrails ? "true" : "false")
+        << ",\"color\":" << jsonQuoted(color) << "}";
+    if (!checkGuardsAndPush(activeCtx(), oss.str())) return false;
+    py_newstr(py_retval(), prefix.c_str());
     return true;
 }
 
@@ -5752,13 +6132,30 @@ void hardenSandboxAndRegisterDpy() {
     py_bind(dpy, "add_lighting_rig(preset='STUDIO_3PT', target='', radius=6.0, height=4.0, key_intensity=1.2, fill_intensity=0.45, rim_intensity=0.6, key_color='#FFF5E4', fill_color='#B9D8FF', rim_color='#FFE4B5')", dpy_add_lighting_rig);
     py_bind(dpy, "add_arch_or_frame(prefix='Arch', width=3.0, height=3.2, depth=0.4, thickness=0.35, pos=(0,0,0), rot_y=0.0, color='#CBD5E1', roughness=0.6, arch_segments=0)", dpy_add_arch_or_frame);
     py_bind(dpy, "add_scatter_zone(prefix='Prop', count=16, center=(0,0,0), radius_x=8.0, radius_z=8.0, kind='rock', min_scale=0.4, max_scale=1.2, color='#64748B', roughness=0.75, seed=42, clear_radius=1.5)", dpy_add_scatter_zone);
-    py_bind(dpy, "add_building_block(prefix='Bldg', pos=(0,0,0), width=6.0, depth=6.0, floors=4, floor_height=3.0, wall_color='#64748B', window_color='#FDE68A', lit_ratio=0.5, seed=42)", dpy_add_building_block);
-    py_bind(dpy, "add_street_segment(prefix='Street', pos=(0,0,0), length=24.0, road_width=6.0, sidewalk_width=2.0, lamp_count=4, rot_y=0.0, wet_roughness=0.25)", dpy_add_street_segment);
-    py_bind(dpy, "add_storyboard_shots(target='', shots='wide,closeup,orbit', seconds_per_shot=2.5, radius=6.0, height=2.2, fov=44.0)", dpy_add_storyboard_shots);
+    py_bind(dpy, "add_building_block(prefix='Bldg', pos=(0,0,0), width=6.0, depth=6.0, floors=4, floor_height=3.0, wall_color='#64748B', window_color='#FDE68A', lit_ratio=0.5, seed=42, style='modern', roof='flat', grouped=True)", dpy_add_building_block);
+    py_bind(dpy, "add_street_segment(prefix='Street', pos=(0,0,0), length=24.0, road_width=6.0, sidewalk_width=2.0, lamp_count=4, rot_y=0.0, wet_roughness=0.25, grouped=True)", dpy_add_street_segment);
+    py_bind(dpy, "add_storyboard_shots(target='', shots='wide,closeup,orbit', seconds_per_shot=2.5, radius=6.0, height=2.2, fov=44.0, tracking_mode='STATIC')", dpy_add_storyboard_shots);
 
     // Pro C++17 Real-Time Sculpting APIs (2 new; 244 -> 246)
     py_bind(dpy, "sculpt_stroke(name='', brush='CLAY', pos=(0,0,0), delta=(0,0,0), radius=0.4, strength=0.35, subtract=False, mirror_x=True, mirror_y=False, mirror_z=False)", dpy_sculpt_stroke);
     py_bind(dpy, "sculpt_path(name='', brush='CREASE', points='', radius=0.3, strength=0.4, subtract=False, mirror_x=True, steps=12)", dpy_sculpt_path);
+
+    // Phase 4A+4B Ultimate 1-Line Recipes & Universal Builders (15 new; 246 -> 261)
+    py_bind(dpy, "add_room_shell(prefix='Room', width=6.0, depth=5.0, height=3.0, wall_thick=0.2, pos=(0,0,0), rot_y=0.0, door_wall='front', window_wall='right', wall_color='#E2E8F0', floor_color='#8B5A2B')", dpy_add_room_shell);
+    py_bind(dpy, "add_furniture_prop(name='Prop', kind='sofa', pos=(0,0,0), rot_y=0.0, scale=1.0, color='#475569', accent_color='#94A3B8', roughness=0.65)", dpy_add_furniture_prop);
+    py_bind(dpy, "add_vehicle(name='Car', kind='sedan', pos=(0,0,0), rot_y=0.0, scale=1.0, color='#DC2626', glass_color='#1E293B', wheel_spin_fps=0.0)", dpy_add_vehicle);
+    py_bind(dpy, "choreograph_character(name='', action='walk', points='', start_frame=0, end_frame=60, speed=1.0, loop=False)", dpy_choreograph_character);
+    py_bind(dpy, "apply_palette_theme(theme='cyberpunk', prefix_filter='', strength=1.0)", dpy_apply_palette_theme);
+    py_bind(dpy, "add_nature_cluster(prefix='Nature', kind='pine', count=5, center=(0,0,0), radius=4.0, min_scale=0.7, max_scale=1.3, seed=42, color='#2F6F4E')", dpy_add_nature_cluster);
+    py_bind(dpy, "add_loft_profile(name='Loft', profile='0.5,0;0.7,0.6;0.3,1.4;0.45,1.8', pos=(0,0,0), segments=20, twist_deg=0.0, taper_x=1.0, taper_z=1.0, cap_bottom=True, cap_top=True, color='#CBD5E1', roughness=0.4)", dpy_add_loft_profile);
+    py_bind(dpy, "connect_points_beam(name='Beam', p1=(0,0,0), p2=(0,2,0), thickness=0.12, shape='cylinder', sag=0.0, segments=1, color='#94A3B8', roughness=0.45, metallic=0.3, emissive=0.0, parent='')", dpy_connect_points_beam);
+    py_bind(dpy, "add_grid_surface(name='Surface', kind='wave', width=8.0, depth=8.0, amplitude=0.6, freq=1.5, nx=20, nz=20, pos=(0,0,0), color='#38BDF8', roughness=0.5, seed=42)", dpy_add_grid_surface);
+    py_bind(dpy, "apply_surface_recipe(name='', recipe='brick_weathered', tint='', roughness_bias=0.0, wear=0.35)", dpy_apply_surface_recipe);
+    py_bind(dpy, "add_secondary_overlap(name='', parent_name='', lag_frames=3, damping=0.65, amplitude=12.0, axis='x', start_frame=0, end_frame=90)", dpy_add_secondary_overlap);
+    py_bind(dpy, "add_product_studio(prefix='Studio', target='', backdrop_color='#0F172A', pedestal_color='#1E293B', width=10.0, height=5.0, preset='PRODUCT_SOFT', frame_hero=True)", dpy_add_product_studio);
+    py_bind(dpy, "add_title_card_3d(prefix='Title', text='DRAFTRIG', pos=(0,2,0), width=4.5, height=1.4, plate_color='#0F172A', accent_color='#38BDF8', animate_in=True, start_frame=0, end_frame=36)", dpy_add_title_card_3d);
+    py_bind(dpy, "add_vfx_setpiece(prefix='Vfx', kind='portal_ring', pos=(0,0,0), scale=1.0, color='#38BDF8', secondary_color='#A855F7', start_frame=0, end_frame=90)", dpy_add_vfx_setpiece);
+    py_bind(dpy, "add_stairs_or_bridge(prefix='Struct', kind='straight_stairs', pos=(0,0,0), rot_y=0.0, length=5.0, width=1.8, height=2.6, steps=12, handrails=True, color='#94A3B8')", dpy_add_stairs_or_bridge);
 
     // Attach Pythonic _DpyHandle, dpy.get(name), and dpy.active() helpers inside `dpy`
     if (!py_exec(kDpyPythonHelpers, "<dpy_helpers>", EXEC_MODE, dpy)) {
@@ -6321,6 +6718,11 @@ std::string executeDraftRigPythonUtf8(
                             "add_arch_or_frame", "add_scatter_zone", "add_building_block",
                             "add_street_segment", "add_storyboard_shots",
                             "sculpt_stroke", "sculpt_path",
+                            "add_room_shell", "add_furniture_prop", "add_vehicle",
+                            "choreograph_character", "apply_palette_theme", "add_nature_cluster",
+                            "add_loft_profile", "connect_points_beam", "add_grid_surface",
+                            "apply_surface_recipe", "add_secondary_overlap", "add_product_studio",
+                            "add_title_card_3d", "add_vfx_setpiece", "add_stairs_or_bridge",
                             "add_water_lake", "add_landscape", "set_weather_preset", "clear_scene"
                         };
                         std::string best = "add_primitive";

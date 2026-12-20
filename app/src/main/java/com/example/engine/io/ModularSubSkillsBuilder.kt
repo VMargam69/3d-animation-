@@ -77,7 +77,8 @@ object ModularSubSkillsBuilder {
                 dpy.audit_scene(ground_tol=0.05, max_lights=8)
             """,
             ops = listOf(
-                "setup_stage", "add_lighting_rig", "set_sky", "add_light", "set_light_mask",
+                "setup_stage", "add_lighting_rig", "add_product_studio", "apply_palette_theme",
+                "set_sky", "add_light", "set_light_mask",
                 "animate_flicker", "apply_studio_lookdev", "set_procedural_hdri",
                 "set_bloom", "set_color_grading", "set_aspect_ratio", "set_green_screen"
             ),
@@ -103,7 +104,10 @@ object ModularSubSkillsBuilder {
             ops = listOf(
                 "add_part", "add_batch_parts", "add_styled_row", "place_relative",
                 "add_radial_ring", "add_scatter_zone", "add_arch_or_frame",
-                "add_building_block", "add_street_segment", "add_primitive",
+                "add_building_block", "add_street_segment", "add_room_shell",
+                "add_furniture_prop", "add_vehicle", "add_nature_cluster",
+                "add_stairs_or_bridge", "add_loft_profile", "connect_points_beam",
+                "add_grid_surface", "add_title_card_3d", "add_primitive",
                 "sculpt_stroke", "sculpt_path",
                 "add_loft_limb", "add_limb_between", "mirror_part", "verify_assembly"
             ),
@@ -111,7 +115,7 @@ object ModularSubSkillsBuilder {
                 "Calling `dpy.add_cube`, `add_sphere`, or `add_ground_plane`" to "Use `dpy.add_primitive(kind='cube'|'sphere'|'plane', ...)` or `dpy.add_part(...)`",
                 "Passing positional numbers for `x/y/z`" to "Always pass explicit keyword args (`pos=(x, y, z)` or `x=`, `y=`, `z=`)",
                 "Setting `y=0.0` on a box of height `sy`" to "Place center at `y = sy * 0.5` so `minY` sits flush at `Y = 0`",
-                "Writing 30 repetitive single-primitive calls" to "Collapse repeated props into `dpy.add_batch_parts(...)` or `dpy.add_styled_row(...)`"
+                "Manually building rooms, cars, stairs, or cables with dozens of boxes" to "Use Auto-Parented 1-line recipes (`add_room_shell`, `add_vehicle`, `add_stairs_or_bridge`, `connect_points_beam`, `add_loft_profile`)"
             )
         ),
         buildSubSkill(
@@ -127,7 +131,7 @@ object ModularSubSkillsBuilder {
                 dpy.verify_rig(node_name='Hero')
             """,
             ops = listOf(
-                "add_character", "auto_rig_mesh", "place_rig_landmarks", "add_rig_limb",
+                "add_character", "choreograph_character", "auto_rig_mesh", "place_rig_landmarks", "add_rig_limb",
                 "match_rebuild_rig", "smart_bind_rig", "rig_hand_fingers", "paint_bone_weight",
                 "sculpt_stroke", "sculpt_path",
                 "solve_3bone_ik", "toggle_facial_rig", "set_facial_expression", "verify_rig"
@@ -151,7 +155,8 @@ object ModularSubSkillsBuilder {
                 dpy.set_onion_skinning(enabled=True, prev_frames=2, next_frames=2, opacity=0.3)
             """,
             ops = listOf(
-                "animate_prop_loop", "frame_camera", "add_storyboard_shots", "setup_turntable",
+                "animate_prop_loop", "add_secondary_overlap", "frame_camera", "add_storyboard_shots",
+                "setup_turntable", "add_title_card_3d",
                 "add_camera_move", "add_camera_shot", "animate_orbit", "keyframe",
                 "set_keyframe_easing", "set_keyframe_curve", "set_onion_skinning", "set_timeline"
             ),
@@ -174,7 +179,8 @@ object ModularSubSkillsBuilder {
                 dpy.auto_uv_pack(object_name='Prop', resolution=1024, padding=8, pre_rotate_deg=90)
             """,
             ops = listOf(
-                "set_material", "list_vault_materials", "apply_vault_material",
+                "set_material", "apply_surface_recipe", "apply_palette_theme",
+                "list_vault_materials", "apply_vault_material",
                 "set_procedural_pbr", "set_advanced_skin_mat", "set_toon_shader",
                 "auto_uv_pack", "paint_texture_3d", "generate_pbr_from_albedo",
                 "bake_high_to_low", "set_material_flipbook_and_cutout"
@@ -201,7 +207,7 @@ object ModularSubSkillsBuilder {
             ops = listOf(
                 "set_physics", "bake_physics", "bake_ragdoll", "add_cloth",
                 "attach_character_cloth", "set_cloth_v2_solver", "add_cloth_seam_or_softbody",
-                "add_spring_bone", "add_vfx_particle_emitter", "add_particles",
+                "add_spring_bone", "add_vfx_setpiece", "add_vfx_particle_emitter", "add_particles",
                 "add_water_lake", "set_weather_preset"
             ),
             mistakesTable = listOf(

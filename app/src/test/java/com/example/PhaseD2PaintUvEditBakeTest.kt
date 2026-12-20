@@ -421,10 +421,10 @@ class PhaseD2PaintUvEditBakeTest {
 
     @Test
     fun test7_dpy222FourWaySyncAllSixPhaseD2CommandsExportPurityAndHygiene() {
-        // 1. Exact 246 commands across DpyApiRegistry, DraftRigScriptEngine, and C++ pocketpy_jni.cpp
-        assertEquals(246, DpyApiRegistry.allCommands.size)
-        assertEquals(246, DpyApiRegistry.allOps.size)
-        assertEquals(246, DraftRigScriptEngine.SUPPORTED_OPS.size)
+        // 1. Exact 261 commands across DpyApiRegistry, DraftRigScriptEngine, and C++ pocketpy_jni.cpp
+        assertEquals(261, DpyApiRegistry.allCommands.size)
+        assertEquals(261, DpyApiRegistry.allOps.size)
+        assertEquals(261, DraftRigScriptEngine.SUPPORTED_OPS.size)
         assertEquals(DpyApiRegistry.allOps, DraftRigScriptEngine.SUPPORTED_OPS)
 
         val phaseD2Ops = listOf(
@@ -440,7 +440,7 @@ class PhaseD2PaintUvEditBakeTest {
             assertTrue("Missing $op in DraftRigScriptEngine.SUPPORTED_OPS", op in DraftRigScriptEngine.SUPPORTED_OPS)
         }
 
-        // Verify C++ pocketpy_jni.cpp binds all 246 ops, max sig <= 246, 0 bad defaults
+        // Verify C++ pocketpy_jni.cpp binds all 261 ops, max sig <= 261, 0 bad defaults
         val cppFile = listOf(
             File("src/main/cpp/pocketpy_jni.cpp"),
             File("app/src/main/cpp/pocketpy_jni.cpp")
@@ -449,7 +449,7 @@ class PhaseD2PaintUvEditBakeTest {
         val cppText = cppFile!!.readText()
         val bindRegex = Regex("""py_bind\(dpy,\s*"([^"]+)",\s*dpy_([a-z0-9_]+)\)""")
         val matches = bindRegex.findAll(cppText).toList()
-        assertEquals("C++ pocketpy_jni.cpp must bind exactly 246 ops", 246, matches.size)
+        assertEquals("C++ pocketpy_jni.cpp must bind exactly 261 ops", 261, matches.size)
         val cppOps = matches.map { it.groupValues[1].substringBefore('(') }.toSet()
         assertEquals("C++ bound ops must match DpyApiRegistry 1:1", DpyApiRegistry.allOps, cppOps)
         for (m in matches) {

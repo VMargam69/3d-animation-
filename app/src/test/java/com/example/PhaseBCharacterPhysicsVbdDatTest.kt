@@ -582,10 +582,10 @@ class PhaseBCharacterPhysicsVbdDatTest {
 
     @Test
     fun test7_Dpy222FourWaySyncAllSixPhaseBCommandsPersistenceAndTimelineBake() {
-        // 1. Strict 4-Way Sync at 246 commands
-        assertEquals(246, DpyApiRegistry.allCommands.size)
-        assertEquals(246, DpyApiRegistry.allOps.size)
-        assertEquals(246, DraftRigScriptEngine.SUPPORTED_OPS.size)
+        // 1. Strict 4-Way Sync at 261 commands
+        assertEquals(261, DpyApiRegistry.allCommands.size)
+        assertEquals(261, DpyApiRegistry.allOps.size)
+        assertEquals(261, DraftRigScriptEngine.SUPPORTED_OPS.size)
         assertEquals(DpyApiRegistry.allOps, DraftRigScriptEngine.SUPPORTED_OPS)
 
         val expectedNewOps = listOf(
@@ -611,7 +611,7 @@ class PhaseBCharacterPhysicsVbdDatTest {
         val cppText = cppFile.readText()
         val pyBindRegex = Regex("""py_bind\(\s*dpy\s*,\s*"([^"]+)"\s*,""")
         val matches = pyBindRegex.findAll(cppText).toList()
-        assertEquals("C++ pocketpy_jni.cpp must bind exactly 246 ops", 246, matches.size)
+        assertEquals("C++ pocketpy_jni.cpp must bind exactly 261 ops", 261, matches.size)
         val boundOps = matches.map { it.groupValues[1].substringBefore('(') }.toSet()
         assertEquals("C++ bindings must match DpyApiRegistry 1:1", DpyApiRegistry.allOps, boundOps)
         val maxSigLen = matches.maxOf { it.groupValues[1].length }

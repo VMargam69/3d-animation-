@@ -3346,6 +3346,9 @@ object NativePythonBridge {
                     .put("window_color", strArg(7, "window_color", "#FDE68A"))
                     .put("lit_ratio", numArg(8, "lit_ratio", 0.5))
                     .put("seed", intArg(9, "seed", 42L))
+                    .put("style", strArg(10, "style", "modern"))
+                    .put("roof", strArg(11, "roof", "flat"))
+                    .put("grouped", boolArg(12, "grouped", true))
                 retVal = prefix
             }
             "add_street_segment" -> {
@@ -3359,6 +3362,7 @@ object NativePythonBridge {
                     .put("lamp_count", intArg(5, "lamp_count", 4L))
                     .put("rot_y", numArg(6, "rot_y", 0.0))
                     .put("wet_roughness", numArg(7, "wet_roughness", 0.25))
+                    .put("grouped", boolArg(8, "grouped", true))
                 retVal = prefix
             }
             "add_storyboard_shots" -> {
@@ -3369,6 +3373,7 @@ object NativePythonBridge {
                     .put("radius", numArg(3, "radius", 6.0))
                     .put("height", numArg(4, "height", 2.2))
                     .put("fov", numArg(5, "fov", 44.0))
+                    .put("tracking_mode", strArg(6, "tracking_mode", "STATIC"))
                 retVal = shots
             }
             "sculpt_stroke" -> {
@@ -3398,6 +3403,207 @@ object NativePythonBridge {
                     .put("mirror_x", boolArg(6, "mirror_x", true))
                     .put("steps", intArg(7, "steps", 12L))
                 retVal = targetName
+            }
+            "add_room_shell" -> {
+                val prefix = strArg(0, "prefix", "Room")
+                val (px, py, pz) = vec3Arg(5, "pos", 0.0, 0.0, 0.0)
+                cmd.put("prefix", prefix)
+                    .put("width", numArg(1, "width", 6.0))
+                    .put("depth", numArg(2, "depth", 5.0))
+                    .put("height", numArg(3, "height", 3.0))
+                    .put("wall_thick", numArg(4, "wall_thick", 0.2))
+                    .put("px", px).put("py", py).put("pz", pz)
+                    .put("rot_y", numArg(6, "rot_y", 0.0))
+                    .put("door_wall", strArg(7, "door_wall", "front"))
+                    .put("window_wall", strArg(8, "window_wall", "right"))
+                    .put("wall_color", strArg(9, "wall_color", "#E2E8F0"))
+                    .put("floor_color", strArg(10, "floor_color", "#8B5A2B"))
+                retVal = prefix
+            }
+            "add_furniture_prop" -> {
+                val name = strArg(0, "name", "Prop")
+                val (px, py, pz) = vec3Arg(2, "pos", 0.0, 0.0, 0.0)
+                cmd.put("name", name)
+                    .put("kind", strArg(1, "kind", "sofa"))
+                    .put("px", px).put("py", py).put("pz", pz)
+                    .put("rot_y", numArg(3, "rot_y", 0.0))
+                    .put("scale", numArg(4, "scale", 1.0))
+                    .put("color", strArg(5, "color", "#475569"))
+                    .put("accent_color", strArg(6, "accent_color", "#94A3B8"))
+                    .put("roughness", numArg(7, "roughness", 0.65))
+                retVal = name
+            }
+            "add_vehicle" -> {
+                val name = strArg(0, "name", "Car")
+                val (px, py, pz) = vec3Arg(2, "pos", 0.0, 0.0, 0.0)
+                cmd.put("name", name)
+                    .put("kind", strArg(1, "kind", "sedan"))
+                    .put("px", px).put("py", py).put("pz", pz)
+                    .put("rot_y", numArg(3, "rot_y", 0.0))
+                    .put("scale", numArg(4, "scale", 1.0))
+                    .put("color", strArg(5, "color", "#DC2626"))
+                    .put("glass_color", strArg(6, "glass_color", "#1E293B"))
+                    .put("wheel_spin_fps", numArg(7, "wheel_spin_fps", 0.0))
+                retVal = name
+            }
+            "choreograph_character" -> {
+                val name = strArg(0, "name", "")
+                cmd.put("name", name)
+                    .put("action", strArg(1, "action", "walk"))
+                    .put("points", strArg(2, "points", ""))
+                    .put("start_frame", intArg(3, "start_frame", 0L))
+                    .put("end_frame", intArg(4, "end_frame", 60L))
+                    .put("speed", numArg(5, "speed", 1.0))
+                    .put("loop", boolArg(6, "loop", false))
+                retVal = name
+            }
+            "apply_palette_theme" -> {
+                val theme = strArg(0, "theme", "cyberpunk")
+                cmd.put("theme", theme)
+                    .put("prefix_filter", strArg(1, "prefix_filter", ""))
+                    .put("strength", numArg(2, "strength", 1.0))
+                retVal = theme
+            }
+            "add_nature_cluster" -> {
+                val prefix = strArg(0, "prefix", "Nature")
+                val (cx, cy, cz) = vec3Arg(3, "center", 0.0, 0.0, 0.0)
+                cmd.put("prefix", prefix)
+                    .put("kind", strArg(1, "kind", "pine"))
+                    .put("count", intArg(2, "count", 5L))
+                    .put("cx", cx).put("cy", cy).put("cz", cz)
+                    .put("radius", numArg(4, "radius", 4.0))
+                    .put("min_scale", numArg(5, "min_scale", 0.7))
+                    .put("max_scale", numArg(6, "max_scale", 1.3))
+                    .put("seed", intArg(7, "seed", 42L))
+                    .put("color", strArg(8, "color", "#2F6F4E"))
+                retVal = prefix
+            }
+            "add_loft_profile" -> {
+                val name = strArg(0, "name", "Loft")
+                val (px, py, pz) = vec3Arg(2, "pos", 0.0, 0.0, 0.0)
+                cmd.put("name", name)
+                    .put("profile", strArg(1, "profile", "0.5,0;0.7,0.6;0.3,1.4;0.45,1.8"))
+                    .put("px", px).put("py", py).put("pz", pz)
+                    .put("segments", intArg(3, "segments", 20L))
+                    .put("twist_deg", numArg(4, "twist_deg", 0.0))
+                    .put("taper_x", numArg(5, "taper_x", 1.0))
+                    .put("taper_z", numArg(6, "taper_z", 1.0))
+                    .put("cap_bottom", boolArg(7, "cap_bottom", true))
+                    .put("cap_top", boolArg(8, "cap_top", true))
+                    .put("color", strArg(9, "color", "#CBD5E1"))
+                    .put("roughness", numArg(10, "roughness", 0.4))
+                retVal = name
+            }
+            "connect_points_beam" -> {
+                val name = strArg(0, "name", "Beam")
+                val (x1, y1, z1) = vec3Arg(1, "p1", 0.0, 0.0, 0.0)
+                val (x2, y2, z2) = vec3Arg(2, "p2", 0.0, 2.0, 0.0)
+                cmd.put("name", name)
+                    .put("x1", x1).put("y1", y1).put("z1", z1)
+                    .put("x2", x2).put("y2", y2).put("z2", z2)
+                    .put("thickness", numArg(3, "thickness", 0.12))
+                    .put("shape", strArg(4, "shape", "cylinder"))
+                    .put("sag", numArg(5, "sag", 0.0))
+                    .put("segments", intArg(6, "segments", 1L))
+                    .put("color", strArg(7, "color", "#94A3B8"))
+                    .put("roughness", numArg(8, "roughness", 0.45))
+                    .put("metallic", numArg(9, "metallic", 0.3))
+                    .put("emissive", numArg(10, "emissive", 0.0))
+                    .put("parent", strArg(11, "parent", ""))
+                retVal = name
+            }
+            "add_grid_surface" -> {
+                val name = strArg(0, "name", "Surface")
+                val (px, py, pz) = vec3Arg(8, "pos", 0.0, 0.0, 0.0)
+                cmd.put("name", name)
+                    .put("kind", strArg(1, "kind", "wave"))
+                    .put("width", numArg(2, "width", 8.0))
+                    .put("depth", numArg(3, "depth", 8.0))
+                    .put("amplitude", numArg(4, "amplitude", 0.6))
+                    .put("freq", numArg(5, "freq", 1.5))
+                    .put("nx", intArg(6, "nx", 20L))
+                    .put("nz", intArg(7, "nz", 20L))
+                    .put("px", px).put("py", py).put("pz", pz)
+                    .put("color", strArg(9, "color", "#38BDF8"))
+                    .put("roughness", numArg(10, "roughness", 0.5))
+                    .put("seed", intArg(11, "seed", 42L))
+                retVal = name
+            }
+            "apply_surface_recipe" -> {
+                val name = strArg(0, "name", "")
+                cmd.put("name", name)
+                    .put("recipe", strArg(1, "recipe", "brick_weathered"))
+                    .put("tint", strArg(2, "tint", ""))
+                    .put("roughness_bias", numArg(3, "roughness_bias", 0.0))
+                    .put("wear", numArg(4, "wear", 0.35))
+                retVal = name
+            }
+            "add_secondary_overlap" -> {
+                val name = strArg(0, "name", "")
+                cmd.put("name", name)
+                    .put("parent_name", strArg(1, "parent_name", ""))
+                    .put("lag_frames", intArg(2, "lag_frames", 3L))
+                    .put("damping", numArg(3, "damping", 0.65))
+                    .put("amplitude", numArg(4, "amplitude", 12.0))
+                    .put("axis", strArg(5, "axis", "x"))
+                    .put("start_frame", intArg(6, "start_frame", 0L))
+                    .put("end_frame", intArg(7, "end_frame", 90L))
+                retVal = name
+            }
+            "add_product_studio" -> {
+                val prefix = strArg(0, "prefix", "Studio")
+                cmd.put("prefix", prefix)
+                    .put("target", strArg(1, "target", ""))
+                    .put("backdrop_color", strArg(2, "backdrop_color", "#0F172A"))
+                    .put("pedestal_color", strArg(3, "pedestal_color", "#1E293B"))
+                    .put("width", numArg(4, "width", 10.0))
+                    .put("height", numArg(5, "height", 5.0))
+                    .put("preset", strArg(6, "preset", "PRODUCT_SOFT"))
+                    .put("frame_hero", boolArg(7, "frame_hero", true))
+                retVal = prefix
+            }
+            "add_title_card_3d" -> {
+                val prefix = strArg(0, "prefix", "Title")
+                val (px, py, pz) = vec3Arg(2, "pos", 0.0, 2.0, 0.0)
+                cmd.put("prefix", prefix)
+                    .put("text", strArg(1, "text", "DRAFTRIG"))
+                    .put("px", px).put("py", py).put("pz", pz)
+                    .put("width", numArg(3, "width", 4.5))
+                    .put("height", numArg(4, "height", 1.4))
+                    .put("plate_color", strArg(5, "plate_color", "#0F172A"))
+                    .put("accent_color", strArg(6, "accent_color", "#38BDF8"))
+                    .put("animate_in", boolArg(7, "animate_in", true))
+                    .put("start_frame", intArg(8, "start_frame", 0L))
+                    .put("end_frame", intArg(9, "end_frame", 36L))
+                retVal = prefix
+            }
+            "add_vfx_setpiece" -> {
+                val prefix = strArg(0, "prefix", "Vfx")
+                val (px, py, pz) = vec3Arg(2, "pos", 0.0, 0.0, 0.0)
+                cmd.put("prefix", prefix)
+                    .put("kind", strArg(1, "kind", "portal_ring"))
+                    .put("px", px).put("py", py).put("pz", pz)
+                    .put("scale", numArg(3, "scale", 1.0))
+                    .put("color", strArg(4, "color", "#38BDF8"))
+                    .put("secondary_color", strArg(5, "secondary_color", "#A855F7"))
+                    .put("start_frame", intArg(6, "start_frame", 0L))
+                    .put("end_frame", intArg(7, "end_frame", 90L))
+                retVal = prefix
+            }
+            "add_stairs_or_bridge" -> {
+                val prefix = strArg(0, "prefix", "Struct")
+                val (px, py, pz) = vec3Arg(2, "pos", 0.0, 0.0, 0.0)
+                cmd.put("prefix", prefix)
+                    .put("kind", strArg(1, "kind", "straight_stairs"))
+                    .put("px", px).put("py", py).put("pz", pz)
+                    .put("rot_y", numArg(3, "rot_y", 0.0))
+                    .put("length", numArg(4, "length", 5.0))
+                    .put("width", numArg(5, "width", 1.8))
+                    .put("height", numArg(6, "height", 2.6))
+                    .put("steps", intArg(7, "steps", 12L))
+                    .put("handrails", boolArg(8, "handrails", true))
+                    .put("color", strArg(9, "color", "#94A3B8"))
+                retVal = prefix
             }
             else -> {
                 val closest = DraftRigScriptEngine.suggestClosestDpyCommand(op) ?: findClosestDpyOp(op)

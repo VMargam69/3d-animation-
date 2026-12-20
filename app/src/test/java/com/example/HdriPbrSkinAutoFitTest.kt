@@ -207,8 +207,8 @@ dpy.auto_fit_asset(name='Hero_Pillar', category='HUMAN', target_surface='GROUND'
 
     @Test
     fun testDpy222RegistryAndAiKnowledgeCoreClipboardCapAndHygiene() {
-        assertEquals(246, DpyApiRegistry.allCommands.size)
-        assertEquals(246, DraftRigScriptEngine.SUPPORTED_OPS.size)
+        assertEquals(261, DpyApiRegistry.allCommands.size)
+        assertEquals(261, DraftRigScriptEngine.SUPPORTED_OPS.size)
         assertEquals(DpyApiRegistry.allOps, DraftRigScriptEngine.SUPPORTED_OPS)
 
         val newPrompt = ProjectTelemetryBuilder.buildNewProjectPrompt()
