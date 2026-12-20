@@ -200,17 +200,17 @@ class StudioMaterialVaultTest {
 
     @Test
     fun testDpy222FourWaySyncVaultCommandsUndoAndRoundTripPersistence() {
-        // 1. Exact 231 commands across Registry, Engine, and C++ pocketpy_jni.cpp
-        assertEquals(231, DpyApiRegistry.allCommands.size)
-        assertEquals(231, DpyApiRegistry.allOps.size)
-        assertEquals(231, DraftRigScriptEngine.SUPPORTED_OPS.size)
+        // 1. Exact 235 commands across Registry, Engine, and C++ pocketpy_jni.cpp
+        assertEquals(235, DpyApiRegistry.allCommands.size)
+        assertEquals(235, DpyApiRegistry.allOps.size)
+        assertEquals(235, DraftRigScriptEngine.SUPPORTED_OPS.size)
         assertEquals(DpyApiRegistry.allOps, DraftRigScriptEngine.SUPPORTED_OPS)
 
         val cppFile = resolveProjectFile("app/src/main/cpp/pocketpy_jni.cpp")
         val cppSrc = cppFile.readText()
         val pyBindRegex = Regex("""py_bind\(\s*dpy\s*,\s*"([^"]+)"\s*,""")
         val matches = pyBindRegex.findAll(cppSrc).toList()
-        assertEquals("C++ pocketpy_jni.cpp must bind exactly 231 ops", 231, matches.size)
+        assertEquals("C++ pocketpy_jni.cpp must bind exactly 235 ops", 235, matches.size)
 
         val boundOps = mutableSetOf<String>()
         for (m in matches) {
@@ -302,9 +302,9 @@ dpy.customize_vault_material(object_name='Hero_Wall', roughness=0.78, metallic=0
         val newPrompt = ProjectTelemetryBuilder.buildNewProjectPrompt()
         val editPrompt = ProjectTelemetryBuilder.buildExistingProjectEditPrompt(SceneDocument(projectName = "VaultCap"))
         val charPrompt = ProjectTelemetryBuilder.buildCharacterBuilderPrompt(SceneDocument(projectName = "VaultCap"))
-        assertTrue("New prompt > 48 KB (${newPrompt.toByteArray().size} B)", newPrompt.toByteArray().size <= ProjectTelemetryBuilder.MAX_CLIPBOARD_BYTES)
-        assertTrue("Edit prompt > 48 KB (${editPrompt.toByteArray().size} B)", editPrompt.toByteArray().size <= ProjectTelemetryBuilder.MAX_CLIPBOARD_BYTES)
-        assertTrue("Char prompt > 48 KB (${charPrompt.toByteArray().size} B)", charPrompt.toByteArray().size <= ProjectTelemetryBuilder.MAX_CLIPBOARD_BYTES)
+        assertTrue("New prompt must be untruncated", newPrompt.isNotBlank() && !newPrompt.contains("[Truncated safely"))
+        assertTrue("Edit prompt must be untruncated", editPrompt.isNotBlank() && !editPrompt.contains("[Truncated safely"))
+        assertTrue("Char prompt must be untruncated", charPrompt.isNotBlank() && !charPrompt.contains("[Truncated safely"))
 
         val core = DraftRigAiKnowledgeCore.buildKnowledgeCore(compactForClipboard = false)
         assertTrue(core.contains("list_vault_materials"))

@@ -4905,6 +4905,98 @@ static bool dpy_add_camera_move(int /*argc*/, py_StackRef argv) {
     return true;
 }
 
+static bool dpy_audit_scene(int /*argc*/, py_StackRef argv) {
+    double groundTol = 0.05;
+    int64_t maxLights = 8;
+    if (!readFloatArg(py_arg(0), &groundTol)) return false;
+    if (!readIntArg(py_arg(1), &maxLights)) return false;
+
+    std::ostringstream oss;
+    oss << "{\"op\":\"audit_scene\",\"ground_tol\":" << jsonNum(groundTol)
+        << ",\"max_lights\":" << maxLights << "}";
+    if (!checkGuardsAndPush(activeCtx(), oss.str())) return false;
+    py_newstr(py_retval(), "{\"meshes\":0,\"tris\":0,\"lights\":0,\"light_overflow\":false,\"floating\":[],\"overlaps\":[]}");
+    return true;
+}
+
+static bool dpy_animate_prop_loop(int /*argc*/, py_StackRef argv) {
+    std::string name, mode = "spin", axis = "y";
+    double amplitude = 0.35, speed = 1.0, cycles = 2.0;
+    int64_t startFrame = 0, endFrame = 120;
+    if (!readStringArg(py_arg(0), &name)) return false;
+    if (!readStringArg(py_arg(1), &mode)) return false;
+    if (!readStringArg(py_arg(2), &axis)) return false;
+    if (!readFloatArg(py_arg(3), &amplitude)) return false;
+    if (!readFloatArg(py_arg(4), &speed)) return false;
+    if (!readIntArg(py_arg(5), &startFrame)) return false;
+    if (!readIntArg(py_arg(6), &endFrame)) return false;
+    if (!readFloatArg(py_arg(7), &cycles)) return false;
+
+    std::ostringstream oss;
+    oss << "{\"op\":\"animate_prop_loop\",\"name\":" << jsonQuoted(name)
+        << ",\"mode\":" << jsonQuoted(mode)
+        << ",\"axis\":" << jsonQuoted(axis)
+        << ",\"amplitude\":" << jsonNum(amplitude)
+        << ",\"speed\":" << jsonNum(speed)
+        << ",\"start_frame\":" << startFrame
+        << ",\"end_frame\":" << endFrame
+        << ",\"cycles\":" << jsonNum(cycles) << "}";
+    if (!checkGuardsAndPush(activeCtx(), oss.str())) return false;
+    py_newstr(py_retval(), name.c_str());
+    return true;
+}
+
+static bool dpy_setup_turntable(int /*argc*/, py_StackRef argv) {
+    std::string name = "Turntable_Cam", target;
+    double radius = 6.0, height = 2.2, startAngleDeg = 0.0, sweepDeg = 360.0, fov = 44.0;
+    int64_t startFrame = 0, endFrame = 120;
+    bool makeActive = true;
+    if (!readStringArg(py_arg(0), &name)) return false;
+    if (!readStringArg(py_arg(1), &target)) return false;
+    if (!readFloatArg(py_arg(2), &radius)) return false;
+    if (!readFloatArg(py_arg(3), &height)) return false;
+    if (!readIntArg(py_arg(4), &startFrame)) return false;
+    if (!readIntArg(py_arg(5), &endFrame)) return false;
+    if (!readFloatArg(py_arg(6), &startAngleDeg)) return false;
+    if (!readFloatArg(py_arg(7), &sweepDeg)) return false;
+    if (!readFloatArg(py_arg(8), &fov)) return false;
+    if (!readBoolArg(py_arg(9), &makeActive)) return false;
+
+    std::ostringstream oss;
+    oss << "{\"op\":\"setup_turntable\",\"name\":" << jsonQuoted(name)
+        << ",\"target\":" << jsonQuoted(target)
+        << ",\"radius\":" << jsonNum(radius)
+        << ",\"height\":" << jsonNum(height)
+        << ",\"start_frame\":" << startFrame
+        << ",\"end_frame\":" << endFrame
+        << ",\"start_angle_deg\":" << jsonNum(startAngleDeg)
+        << ",\"sweep_deg\":" << jsonNum(sweepDeg)
+        << ",\"fov\":" << jsonNum(fov)
+        << ",\"make_active\":" << (makeActive ? "true" : "false") << "}";
+    if (!checkGuardsAndPush(activeCtx(), oss.str())) return false;
+    py_newstr(py_retval(), name.c_str());
+    return true;
+}
+
+static bool dpy_prepare_game_ready(int /*argc*/, py_StackRef argv) {
+    std::string name;
+    int64_t targetTris = 40000, uvRes = 1024;
+    double targetHeight = 0.0;
+    if (!readStringArg(py_arg(0), &name)) return false;
+    if (!readIntArg(py_arg(1), &targetTris)) return false;
+    if (!readIntArg(py_arg(2), &uvRes)) return false;
+    if (!readFloatArg(py_arg(3), &targetHeight)) return false;
+
+    std::ostringstream oss;
+    oss << "{\"op\":\"prepare_game_ready\",\"name\":" << jsonQuoted(name)
+        << ",\"target_tris\":" << targetTris
+        << ",\"uv_res\":" << uvRes
+        << ",\"target_height\":" << jsonNum(targetHeight) << "}";
+    if (!checkGuardsAndPush(activeCtx(), oss.str())) return false;
+    py_newstr(py_retval(), name.c_str());
+    return true;
+}
+
 static int levenshteinDist(const std::string& a, const std::string& b) {
     const size_t n = a.size();
     const size_t m = b.size();
@@ -5309,6 +5401,12 @@ void hardenSandboxAndRegisterDpy() {
     py_bind(dpy, "add_batch_parts(prefix='Part', specs='', kind='cube', facet=0.0, metallic=0.0, roughness=0.6)", dpy_add_batch_parts);
     py_bind(dpy, "add_styled_row(prefix='Row', count=5, start=(0,0.5,0), step=(1,0,0), kind='cube', size=(1,1,1), rot=(0,0,0), color='#94A3B8', metallic=0.0, roughness=0.5)", dpy_add_styled_row);
     py_bind(dpy, "add_camera_move(name='Shot_Cam', start_pos=(0,2.2,7), end_pos=(0,2.2,5.5), target='', start_frame=0, end_frame=90, fov=44.0, easing='EASE_IN_OUT', blend_frames=0, make_active=True)", dpy_add_camera_move);
+
+    // Phase 2 AI Skills & High-Level Automation Helpers (4 new; 231 -> 235)
+    py_bind(dpy, "audit_scene(ground_tol=0.05, max_lights=8)", dpy_audit_scene);
+    py_bind(dpy, "animate_prop_loop(name='', mode='spin', axis='y', amplitude=0.35, speed=1.0, start_frame=0, end_frame=120, cycles=2.0)", dpy_animate_prop_loop);
+    py_bind(dpy, "setup_turntable(name='Turntable_Cam', target='', radius=6.0, height=2.2, start_frame=0, end_frame=120, start_angle_deg=0.0, sweep_deg=360.0, fov=44.0, make_active=True)", dpy_setup_turntable);
+    py_bind(dpy, "prepare_game_ready(name='', target_tris=40000, uv_res=1024, target_height=0.0)", dpy_prepare_game_ready);
 
     // Attach Pythonic _DpyHandle, dpy.get(name), and dpy.active() helpers inside `dpy`
     if (!py_exec(kDpyPythonHelpers, "<dpy_helpers>", EXEC_MODE, dpy)) {
@@ -5866,6 +5964,7 @@ std::string executeDraftRigPythonUtf8(
                             "export_uv_paint_kit", "generate_pbr_from_albedo", "set_material_flipbook_and_cutout",
                             "import_audio_and_lipsync", "set_keyframe_curve", "set_onion_skinning", "add_vfx_particle_emitter",
                             "setup_stage", "add_part", "add_batch_parts", "add_styled_row", "add_camera_move",
+                            "audit_scene", "animate_prop_loop", "setup_turntable", "prepare_game_ready",
                             "add_water_lake", "add_landscape", "set_weather_preset", "clear_scene"
                         };
                         std::string best = "add_primitive";

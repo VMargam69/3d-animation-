@@ -207,17 +207,17 @@ dpy.auto_fit_asset(name='Hero_Pillar', category='HUMAN', target_surface='GROUND'
 
     @Test
     fun testDpy222RegistryAndAiKnowledgeCoreClipboardCapAndHygiene() {
-        assertEquals(231, DpyApiRegistry.allCommands.size)
-        assertEquals(231, DraftRigScriptEngine.SUPPORTED_OPS.size)
+        assertEquals(235, DpyApiRegistry.allCommands.size)
+        assertEquals(235, DraftRigScriptEngine.SUPPORTED_OPS.size)
         assertEquals(DpyApiRegistry.allOps, DraftRigScriptEngine.SUPPORTED_OPS)
 
         val newPrompt = ProjectTelemetryBuilder.buildNewProjectPrompt()
         val editPrompt = ProjectTelemetryBuilder.buildExistingProjectEditPrompt(SceneDocument(projectName = "HygieneCheck"))
         val charPrompt = ProjectTelemetryBuilder.buildCharacterBuilderPrompt(SceneDocument(projectName = "HygieneCheck"))
 
-        assertTrue("New prompt must stay <= 48 KB (${newPrompt.toByteArray().size} B)", newPrompt.toByteArray().size <= ProjectTelemetryBuilder.MAX_CLIPBOARD_BYTES)
-        assertTrue("Edit prompt must stay <= 48 KB (${editPrompt.toByteArray().size} B)", editPrompt.toByteArray().size <= ProjectTelemetryBuilder.MAX_CLIPBOARD_BYTES)
-        assertTrue("Char prompt must stay <= 48 KB (${charPrompt.toByteArray().size} B)", charPrompt.toByteArray().size <= ProjectTelemetryBuilder.MAX_CLIPBOARD_BYTES)
+        assertTrue("New prompt must be untruncated", newPrompt.isNotBlank() && !newPrompt.contains("[Truncated safely"))
+        assertTrue("Edit prompt must be untruncated", editPrompt.isNotBlank() && !editPrompt.contains("[Truncated safely"))
+        assertTrue("Char prompt must be untruncated", charPrompt.isNotBlank() && !charPrompt.contains("[Truncated safely"))
 
         val core = DraftRigAiKnowledgeCore.buildKnowledgeCore(compactForClipboard = false)
         assertTrue(core.contains("set_procedural_hdri"))

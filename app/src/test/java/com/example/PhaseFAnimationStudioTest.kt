@@ -40,7 +40,7 @@ import kotlin.math.sin
  * - Stage 2: Cubic Bezier 64-LUT + Newton-Raphson F-Curve Evaluator & 18k-Frame Speed Budget
  * - Stage 3: 3D Onion Skinning Config Clamping & Export/Green-Screen Purity Guards
  * - Stage 4: Deterministic VFX Particle System (6 presets, 2,000 hard cap, bit-exact scrubbing)
- * - Stage 5: SceneSerializer Round-Trip, 231/231 dpy 4-Way Sync & Repo Hygiene
+ * - Stage 5: SceneSerializer Round-Trip, 235/235 dpy 4-Way Sync & Repo Hygiene
  */
 @RunWith(RobolectricTestRunner::class)
 class PhaseFAnimationStudioTest {
@@ -298,9 +298,9 @@ class PhaseFAnimationStudioTest {
 
     @Test
     fun test6_dpy226FourWaySyncAndExecution() {
-        assertEquals(231, DpyApiRegistry.allCommands.size)
-        assertEquals(231, DpyApiRegistry.allOps.size)
-        assertEquals(231, DraftRigScriptEngine.SUPPORTED_OPS.size)
+        assertEquals(235, DpyApiRegistry.allCommands.size)
+        assertEquals(235, DpyApiRegistry.allOps.size)
+        assertEquals(235, DraftRigScriptEngine.SUPPORTED_OPS.size)
         assertEquals(DpyApiRegistry.allOps, DraftRigScriptEngine.SUPPORTED_OPS)
 
         val phaseFOps = setOf(
@@ -314,12 +314,12 @@ class PhaseFAnimationStudioTest {
         val cppText = resolveProjectFile("app/src/main/cpp/pocketpy_jni.cpp").readText()
         val bindRegex = Regex("""py_bind\(\s*dpy\s*,\s*"([^"]+)"\s*,""")
         val matches = bindRegex.findAll(cppText).toList()
-        assertEquals(231, matches.size)
+        assertEquals(235, matches.size)
         val maxSigLen = matches.maxOf { it.groupValues[1].length }
         assertTrue("Max PocketPy sig <= 244 (got $maxSigLen)", maxSigLen <= 244)
 
         val quickPrompt = DraftRigAiKnowledgeCore.buildKnowledgeCore(compactForClipboard = true)
-        assertTrue("Quick Copy <= 48 KB (got ${quickPrompt.toByteArray().size})", quickPrompt.toByteArray().size <= 49_152)
+        assertTrue("Quick Copy must be non-blank and untruncated", quickPrompt.isNotBlank() && !quickPrompt.contains("[Truncated safely"))
 
         val baseScene = SceneDocument(
             nodes = listOf(SceneNode(id = "actor_1", name = "Hero", nodeType = NodeType.MESH)),

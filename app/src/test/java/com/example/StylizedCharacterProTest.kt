@@ -478,8 +478,8 @@ class StylizedCharacterProTest {
 
     @Test
     fun test8_dpy161Commands4WaySyncedExecutePhase4DEndToEndAndPassUiHygieneAudit() {
-        assertEquals(231, DpyApiRegistry.allCommands.size)
-        assertEquals(231, DpyApiRegistry.allOps.size)
+        assertEquals(235, DpyApiRegistry.allCommands.size)
+        assertEquals(235, DpyApiRegistry.allOps.size)
         assertEquals(DpyApiRegistry.allOps, DraftRigScriptEngine.SUPPORTED_OPS)
 
         val phase4DOps = setOf(
@@ -507,8 +507,8 @@ class StylizedCharacterProTest {
             assertFalse("Forbidden {} default: $sig", sig.contains("={}") || sig.contains("= {}"))
             boundOps.add(sig.substringBefore("(").trim())
         }
-        assertEquals("Zero duplicate C++ py_bind ops allowed", 231, bindCount)
-        assertEquals("C++ pocketpy_jni.cpp must match DpyApiRegistry 1:1 (231 ops)", DpyApiRegistry.allOps, boundOps)
+        assertEquals("Zero duplicate C++ py_bind ops allowed", 235, bindCount)
+        assertEquals("C++ pocketpy_jni.cpp must match DpyApiRegistry 1:1 (235 ops)", DpyApiRegistry.allOps, boundOps)
 
         val prompt = DpyApiRegistry.buildDynamicAiStoryPrompt()
         phase4DOps.forEach { assertTrue("AI prompt missing dpy.$it", prompt.contains("dpy.$it(")) }

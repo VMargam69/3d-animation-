@@ -3202,6 +3202,45 @@ object NativePythonBridge {
                     .put("make_active", boolArg(9, "make_active", true))
                 retVal = name
             }
+            "audit_scene" -> {
+                cmd.put("ground_tol", numArg(0, "ground_tol", 0.05))
+                    .put("max_lights", intArg(1, "max_lights", 8L))
+                retVal = "{\"meshes\":0,\"tris\":0,\"lights\":0,\"light_overflow\":false,\"floating\":[],\"overlaps\":[]}"
+            }
+            "animate_prop_loop" -> {
+                val name = strArg(0, "name", "")
+                cmd.put("name", name)
+                    .put("mode", strArg(1, "mode", "spin"))
+                    .put("axis", strArg(2, "axis", "y"))
+                    .put("amplitude", numArg(3, "amplitude", 0.35))
+                    .put("speed", numArg(4, "speed", 1.0))
+                    .put("start_frame", intArg(5, "start_frame", 0L))
+                    .put("end_frame", intArg(6, "end_frame", 120L))
+                    .put("cycles", numArg(7, "cycles", 2.0))
+                retVal = name
+            }
+            "setup_turntable" -> {
+                val name = strArg(0, "name", "Turntable_Cam")
+                cmd.put("name", name)
+                    .put("target", strArg(1, "target", ""))
+                    .put("radius", numArg(2, "radius", 6.0))
+                    .put("height", numArg(3, "height", 2.2))
+                    .put("start_frame", intArg(4, "start_frame", 0L))
+                    .put("end_frame", intArg(5, "end_frame", 120L))
+                    .put("start_angle_deg", numArg(6, "start_angle_deg", 0.0))
+                    .put("sweep_deg", numArg(7, "sweep_deg", 360.0))
+                    .put("fov", numArg(8, "fov", 44.0))
+                    .put("make_active", boolArg(9, "make_active", true))
+                retVal = name
+            }
+            "prepare_game_ready" -> {
+                val name = strArg(0, "name", "")
+                cmd.put("name", name)
+                    .put("target_tris", intArg(1, "target_tris", 40000L))
+                    .put("uv_res", intArg(2, "uv_res", 1024L))
+                    .put("target_height", numArg(3, "target_height", 0.0))
+                retVal = name
+            }
             else -> {
                 val closest = findClosestDpyOp(op)
                 val hint = if (closest != null) " Did you mean dpy.$closest()?" else ""

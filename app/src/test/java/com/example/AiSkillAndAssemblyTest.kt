@@ -217,7 +217,8 @@ class AiSkillAndAssemblyTest {
 
         val newPrompt = ProjectTelemetryBuilder.buildNewProjectPrompt(vault)
         assertTrue("New Project prompt must allow dpy.clear_scene()", newPrompt.contains("dpy.clear_scene()"))
-        assertTrue("New Project prompt must stay <= 48 KB", newPrompt.toByteArray(Charsets.UTF_8).size <= ProjectTelemetryBuilder.MAX_CLIPBOARD_BYTES)
+        assertTrue("New Project prompt must be non-blank", newPrompt.isNotBlank())
+        assertTrue("New Project prompt must not be truncated", !newPrompt.contains("[Truncated safely"))
 
         val editPrompt = ProjectTelemetryBuilder.buildExistingProjectEditPrompt(
             scene = scene,
@@ -230,7 +231,8 @@ class AiSkillAndAssemblyTest {
             editPrompt.contains("CRITICAL: This is an EXISTING 3D project. DO NOT call dpy.clear_scene().")
         )
         assertTrue("Existing Project prompt must include selected hero name", editPrompt.contains("Rohan_Hero"))
-        assertTrue("Existing Project prompt must stay <= 48 KB", editPrompt.toByteArray(Charsets.UTF_8).size <= ProjectTelemetryBuilder.MAX_CLIPBOARD_BYTES)
+        assertTrue("Existing Project prompt must be non-blank", editPrompt.isNotBlank())
+        assertTrue("Existing Project prompt must not be truncated", !editPrompt.contains("[Truncated safely"))
 
         val charPrompt = ProjectTelemetryBuilder.buildCharacterBuilderPrompt(
             scene = scene,
@@ -239,12 +241,13 @@ class AiSkillAndAssemblyTest {
         )
         assertTrue("Character prompt must mention add_loft_limb", charPrompt.contains("add_loft_limb"))
         assertTrue("Character prompt must mention add_limb_between", charPrompt.contains("add_limb_between"))
-        assertTrue("Character prompt must stay <= 48 KB", charPrompt.toByteArray(Charsets.UTF_8).size <= ProjectTelemetryBuilder.MAX_CLIPBOARD_BYTES)
+        assertTrue("Character prompt must be non-blank", charPrompt.isNotBlank())
+        assertTrue("Character prompt must not be truncated", !charPrompt.contains("[Truncated safely"))
 
-        // Verify clipboard truncation guard on oversized string
+        // Verify explicit clipboard truncation utility remains functional when invoked directly
         val huge = "X".repeat(90 * 1024)
-        val capped = ProjectTelemetryBuilder.enforceClipboardLimit(huge)
-        assertTrue("Enforced clipboard text must be <= 48 KB", capped.toByteArray(Charsets.UTF_8).size <= ProjectTelemetryBuilder.MAX_CLIPBOARD_BYTES)
+        val capped = ProjectTelemetryBuilder.enforceClipboardLimit(huge, 48 * 1024)
+        assertTrue("Enforced clipboard text must be <= 48 KB", capped.toByteArray(Charsets.UTF_8).size <= 48 * 1024)
     }
 
     @Test
@@ -424,8 +427,8 @@ class AiSkillAndAssemblyTest {
 
     @Test
     fun test6_dpy174Commands4WaySyncAndUiHygieneAudit() {
-        assertEquals(231, DpyApiRegistry.allCommands.size)
-        assertEquals(231, DpyApiRegistry.allOps.size)
+        assertEquals(235, DpyApiRegistry.allCommands.size)
+        assertEquals(235, DpyApiRegistry.allOps.size)
         assertEquals(DpyApiRegistry.allOps, DraftRigScriptEngine.SUPPORTED_OPS)
 
         val phase5Ops = setOf(
@@ -458,8 +461,8 @@ class AiSkillAndAssemblyTest {
             assertFalse("Forbidden {} default: $sig", sig.contains("={}") || sig.contains("= {}"))
             boundOps.add(sig.substringBefore("(").trim())
         }
-        assertEquals("Zero duplicate C++ py_bind ops allowed", 231, bindCount)
-        assertEquals("C++ pocketpy_jni.cpp must match DpyApiRegistry 1:1 (231 ops)", DpyApiRegistry.allOps, boundOps)
+        assertEquals("Zero duplicate C++ py_bind ops allowed", 235, bindCount)
+        assertEquals("C++ pocketpy_jni.cpp must match DpyApiRegistry 1:1 (235 ops)", DpyApiRegistry.allOps, boundOps)
         assertTrue("Max signature length ($maxSigLen) must be < 244", maxSigLen < 244)
 
         // UI Hygiene Audit across all UI files

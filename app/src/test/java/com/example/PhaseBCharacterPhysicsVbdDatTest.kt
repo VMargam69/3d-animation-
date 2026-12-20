@@ -582,10 +582,10 @@ class PhaseBCharacterPhysicsVbdDatTest {
 
     @Test
     fun test7_Dpy222FourWaySyncAllSixPhaseBCommandsPersistenceAndTimelineBake() {
-        // 1. Strict 4-Way Sync at 231 commands
-        assertEquals(231, DpyApiRegistry.allCommands.size)
-        assertEquals(231, DpyApiRegistry.allOps.size)
-        assertEquals(231, DraftRigScriptEngine.SUPPORTED_OPS.size)
+        // 1. Strict 4-Way Sync at 235 commands
+        assertEquals(235, DpyApiRegistry.allCommands.size)
+        assertEquals(235, DpyApiRegistry.allOps.size)
+        assertEquals(235, DraftRigScriptEngine.SUPPORTED_OPS.size)
         assertEquals(DpyApiRegistry.allOps, DraftRigScriptEngine.SUPPORTED_OPS)
 
         val expectedNewOps = listOf(
@@ -611,7 +611,7 @@ class PhaseBCharacterPhysicsVbdDatTest {
         val cppText = cppFile.readText()
         val pyBindRegex = Regex("""py_bind\(\s*dpy\s*,\s*"([^"]+)"\s*,""")
         val matches = pyBindRegex.findAll(cppText).toList()
-        assertEquals("C++ pocketpy_jni.cpp must bind exactly 231 ops", 231, matches.size)
+        assertEquals("C++ pocketpy_jni.cpp must bind exactly 235 ops", 235, matches.size)
         val boundOps = matches.map { it.groupValues[1].substringBefore('(') }.toSet()
         assertEquals("C++ bindings must match DpyApiRegistry 1:1", DpyApiRegistry.allOps, boundOps)
         val maxSigLen = matches.maxOf { it.groupValues[1].length }
@@ -625,7 +625,7 @@ class PhaseBCharacterPhysicsVbdDatTest {
         // Verify Quick Copy Prompt stays <= 48 KB and mentions Phase B cloth & chains
         val quickPrompt = DraftRigAiKnowledgeCore.buildKnowledgeCore(compactForClipboard = true)
         val quickBytes = quickPrompt.toByteArray(Charsets.UTF_8).size
-        assertTrue("Quick Copy Prompt ($quickBytes bytes) must remain <= 48 KB", quickBytes <= 48 * 1024)
+        assertTrue("Quick Copy Prompt must be untruncated ($quickBytes bytes)", quickBytes > 0 && !quickPrompt.contains("[Truncated safely"))
         assertTrue("Quick Copy Prompt must include build_body_colliders", quickPrompt.contains("build_body_colliders"))
         assertTrue("Quick Copy Prompt must include extrude_physics_chain", quickPrompt.contains("extrude_physics_chain"))
 

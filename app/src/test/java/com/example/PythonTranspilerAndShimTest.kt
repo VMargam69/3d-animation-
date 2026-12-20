@@ -317,7 +317,7 @@ class PythonTranspilerAndShimTest {
         // Verify AI Knowledge Core & Skill ZIP docs stay synchronized and Quick Copy <= 48 KB
         val quickPrompt = DpyApiRegistry.buildDynamicAiStoryPrompt()
         val quickBytes = quickPrompt.toByteArray(Charsets.UTF_8).size
-        assertTrue("Quick Copy prompt must stay <= 48 KB (actual=$quickBytes)", quickBytes <= 48 * 1024)
+        assertTrue("Quick Copy prompt must be untruncated (actual=$quickBytes)", quickBytes > 0 && !quickPrompt.contains("[Truncated safely"))
         assertTrue(quickPrompt.contains("colorsys"))
         assertTrue(quickPrompt.contains("itertools"))
         assertTrue(quickPrompt.contains("statistics"))
@@ -352,8 +352,8 @@ class PythonTranspilerAndShimTest {
         assertTrue("JNI must install CPython runtime shim", jni.contains("installCpythonCompatShim"))
         assertTrue("JNI must remap traceback lines via lineMap", jni.contains("remapTracebackLines"))
 
-        assertEquals(231, DpyApiRegistry.allCommands.size)
-        assertEquals(231, DraftRigScriptEngine.SUPPORTED_OPS.size)
+        assertEquals(235, DpyApiRegistry.allCommands.size)
+        assertEquals(235, DraftRigScriptEngine.SUPPORTED_OPS.size)
     }
 
     private fun locateProjectRoot(): File {

@@ -126,7 +126,9 @@ object DraftRigAiKnowledgeCore {
    - ONLY call verified commands listed in `<COMPLETE_DPY_API>` (${DpyApiRegistry.allCommands.size} commands).
    - Interactive viewport-only tools (`X-Mirror Sculpt` brush strokes, `Reference Image Pin` overlay, interactive gizmo drags, manual export screen) have NO `dpy.*` commands — NEVER invent `dpy.sculpt_*` or `dpy.pin_reference*`.
 11. Recipe-First Compact Authoring (45–80 lines, NOT 300+):
-   - Prefer `setup_stage`, `add_part(..., mirror_x=True)`, `add_batch_parts`, `add_styled_row`, and `add_camera_move` over repetitive single-property calls.
+   - Prefer `setup_stage`, `add_part(..., mirror_x=True)`, `add_batch_parts`, `add_styled_row`, `add_camera_move`, `animate_prop_loop`, `setup_turntable`, `prepare_game_ready`, and `audit_scene` over repetitive single-property calls.
+12. 5-Step Agent Pipeline (`1. Stage -> 2. Block -> 3. Detail -> 4. Animate -> 5. Audit`):
+   - Always finish multi-object scenes with `dpy.audit_scene(ground_tol=0.05, max_lights=8)` to verify grounded contact, zero overlaps, triangle budget, and light count.
 </HARD_RULES>
     """.trimIndent()
 
@@ -173,13 +175,32 @@ dpy.add_batch_parts(prefix='Crate', specs='A,-2.8,0.35,-2.5,0.7,0.7,0.7,#8B5A2B;
 dpy.add_styled_row(prefix='Fence', count=5, start=(-4.0, 0.45, -1.5), step=(2.0, 0.0, 0.0), kind='cube', size=(0.18, 0.9, 0.18), color='#4B3621', roughness=0.9)
 dpy.add_light(kind='POINT', name='Lantern_Warm', x=0.0, y=2.0, z=-2.8, color='#FDBA74', intensity=1.0, radius=10.0)
 dpy.add_camera_move(name='Night_Shot', start_pos=(4.5, 2.4, 7.5), end_pos=(2.0, 1.9, 5.2), target='Cabin_Wall', start_frame=0, end_frame=150, fov=42.0, easing='EASE_IN_OUT', make_active=True)
+
+# Example 6 — Recipe-First Animated Hero Showcase (5-Step Agent Pipeline: Stage -> Block -> Detail -> Animate -> Audit)
+import dpy
+# 1. Stage
+dpy.setup_stage(sky='GOLDEN_HOUR', seconds=4.0, fps=30, aspect='16:9', bloom=0.0, vignette=0.18, key_light_color='#FFE4B5', key_light_intensity=1.0, clear=True)
+# 2. Block (Y=0 flush)
+dpy.add_part(name='Ground', kind='plane', pos=(0.0, 0.0, 0.0), size=(20.0, 1.0, 20.0), color='#334155', roughness=0.9)
+dpy.add_part(name='Pedestal', kind='cylinder', pos=(0.0, 0.25, 0.0), size=(2.2, 0.5, 2.2), color='#475569', metallic=0.2, roughness=0.55)
+dpy.add_part(name='Hero_Crystal', kind='icosphere', pos=(0.0, 1.6, 0.0), size=(0.9, 1.4, 0.9), color='#38BDF8', metallic=0.15, roughness=0.15, emission=1.2, emission_color='#0EA5E9', facet=0.04)
+# 3. Detail (mirrored accents + mobile prep)
+dpy.add_part(name='Fin_R', kind='cube', pos=(0.75, 1.2, 0.0), size=(0.25, 0.7, 0.12), color='#94A3B8', metallic=0.75, roughness=0.3, mirror_x=True, parent='Hero_Crystal')
+dpy.prepare_game_ready(name='Pedestal', target_tris=8000, uv_res=1024, target_height=0.5)
+# 4. Animate (1-line loop + 360 turntable camera)
+dpy.animate_prop_loop(name='Hero_Crystal', mode='spin', axis='y', start_frame=0, end_frame=120, cycles=2.0)
+dpy.animate_prop_loop(name='Hero_Crystal', mode='bob', amplitude=0.18, start_frame=0, end_frame=120, cycles=2.0)
+dpy.setup_turntable(name='Hero_Orbit', target='Hero_Crystal', radius=5.2, height=1.6, start_frame=0, end_frame=120, fov=42.0, make_active=True)
+# 5. Audit
+dpy.audit_scene(ground_tol=0.05, max_lights=8)
 </FEW_SHOT_EXAMPLES>
     """.trimIndent()
 
     fun buildWorkflowRecipesBlock(): String = """
 <A_TO_Z_WORKFLOW_RECIPES>
-- 5-STEP CINEMA STORY BLUEPRINT: (1) Stage/Sky/Ground/Lights -> (2) Background Props (z=-6..-3) -> (3) Hero Characters & Desi Presets (z=-1..+1) -> (4) Cloth/Particles/3D Title -> (5) 2+ Cameras with Look-At, Follow & Smooth Blend Cuts.
-- Compact High-Level Recipes: `setup_stage` -> `add_part(..., mirror_x=True)` -> `add_batch_parts` / `add_styled_row` -> `add_camera_move` (1-line stage, styled/mirrored parts, batch CSV, arrays & animated shots).
+- 5-STEP AGENT PIPELINE (`1. Stage -> 2. Block -> 3. Detail -> 4. Animate -> 5. Audit`):
+  (1) `setup_stage` (sky/timeline/fog/grade/key light) -> (2) `add_part` / `add_batch_parts` / `add_styled_row` (Y=0 grounded) -> (3) PBR/Vault materials + `mirror_x=True` + `prepare_game_ready` (optional LOD/UV/height) -> (4) `animate_prop_loop` (`spin`/`wheel_roll`/`bob`/`sway`/`pulse`) + `add_camera_move` / `setup_turntable` -> (5) `audit_scene(ground_tol=0.05, max_lights=8)`.
+- Compact High-Level Recipes: `setup_stage` -> `add_part(..., mirror_x=True)` -> `add_batch_parts` / `add_styled_row` -> `add_camera_move` -> `animate_prop_loop` / `setup_turntable` -> `prepare_game_ready` -> `audit_scene`.
 - Timeline & Easing (up to 5 min / 300s): `set_timeline_duration(seconds=30.0, fps=30)` or `set_timeline` -> `keyframe` / `keyframe_transform` / `animate_along_path` / `animate_orbit` -> `set_keyframe_easing(..., easing='EASE_IN_OUT')`.
 - Physics, Ragdoll & Cloth: `set_physics(dynamic=False)` on ground + `set_physics(dynamic=True)` on props -> `bake_physics`; characters use `bake_ragdoll`; wind fabrics use `add_cloth(preset='CAPE'|'FLAG'|'CURTAIN'|'DUPATTA')`.
 - Auto-Rig, DQS & Bone Sockets: `auto_rig_mesh(template='HUMAN'|'QUADRUPED'|'BIRD'|'SNAKE'|'DRAGON'|'OCTOPUS')` -> `list_bones` -> `pose_bone` / `animate_bone_wave` / `animate_wing_flap` / `animate_quadruped_walk` + `attach_to_bone(prop_name, char_name, bone_name='RightHand')`.

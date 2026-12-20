@@ -69,13 +69,12 @@ data class SceneMapBounds(
 
 /**
  * Single-Source-of-Truth A-to-Z Project Telemetry & 3-Mode AI Prompt Builder.
- * Shared identically by Quick Copy Prompts and Downloadable Agent Skill (.zip) packages.
- * Pure, fast (< 5 ms), strictly Locale.US formatted, with Smart Instance Folding (>= 4)
- * and a hard <= 48 KB clipboard cap to prevent Android TransactionTooLargeException.
+ * Shared identically by Quick Copy Prompts, `.md`/`.txt` Prompt Exports, and Agent Skill (.zip) packages.
+ * Pure, fast (< 5 ms), strictly Locale.US formatted, with Smart Instance Folding (>= 4).
  */
 object ProjectTelemetryBuilder {
 
-    const val MAX_CLIPBOARD_BYTES: Int = 48 * 1024
+    const val MAX_CLIPBOARD_BYTES: Int = 512 * 1024
     const val INSTANCE_FOLD_THRESHOLD: Int = 4
 
     fun fmt(v: Float): String {
@@ -749,27 +748,27 @@ object ProjectTelemetryBuilder {
     }
 
     /**
-     * Mode 1: New Project Quick Copy Prompt (permits `dpy.clear_scene()`, <= 48 KB).
+     * Mode 1: New Project Full Prompt (permits `dpy.clear_scene()`, untruncated full knowledge core).
      */
     fun buildNewProjectPrompt(
         vaultAssets: List<VaultAssetSummary> = emptyList()
     ): String {
-        val sb = StringBuilder(24_000)
+        val sb = StringBuilder(64_000)
         sb.appendLine("=== DRAFTRIG 3D — NEW PROJECT AI DIRECTOR PROMPT ===")
         sb.appendLine("MODE: NEW PROJECT — You MAY call `dpy.clear_scene()` at the top to start from a clean stage.")
         sb.appendLine()
         sb.append(
             DraftRigAiKnowledgeCore.buildKnowledgeCore(
                 vaultAssets = vaultAssets,
-                compactForClipboard = true,
+                compactForClipboard = false,
                 includePromptFooter = true
             )
         )
-        return enforceClipboardLimit(sb.toString())
+        return sb.toString()
     }
 
     /**
-     * Mode 2: Existing Project Edit Quick Copy Prompt (strictly FORBIDS `dpy.clear_scene()`, <= 48 KB).
+     * Mode 2: Existing Project Edit Full Prompt (strictly FORBIDS `dpy.clear_scene()`, untruncated full knowledge core).
      */
     fun buildExistingProjectEditPrompt(
         scene: SceneDocument,
@@ -777,7 +776,7 @@ object ProjectTelemetryBuilder {
         activeTool: TransformTool = TransformTool.MOVE,
         vaultAssets: List<VaultAssetSummary> = emptyList()
     ): String {
-        val sb = StringBuilder(32_000)
+        val sb = StringBuilder(72_000)
         sb.appendLine("=== DRAFTRIG 3D — EXISTING PROJECT EDIT PROMPT ===")
         sb.appendLine("CRITICAL: This is an EXISTING 3D project. DO NOT call dpy.clear_scene(). Modify, animate, or improve using the EXACT object names below.")
         sb.appendLine("Every run executes atomically under 1-Tap Undo. Prefer `dpy.get('ExactName')` or exact `name='ExactName'` arguments.")
@@ -789,22 +788,22 @@ object ProjectTelemetryBuilder {
         sb.append(
             DraftRigAiKnowledgeCore.buildKnowledgeCore(
                 vaultAssets = emptyList(), // Already included in telemetry above
-                compactForClipboard = true,
+                compactForClipboard = false,
                 includePromptFooter = true
             )
         )
-        return enforceClipboardLimit(sb.toString())
+        return sb.toString()
     }
 
     /**
-     * Mode 3: Character & Model Builder Quick Copy Prompt (<= 48 KB).
+     * Mode 3: Character & Model Builder Full Prompt (untruncated full knowledge core).
      */
     fun buildCharacterBuilderPrompt(
         scene: SceneDocument? = null,
         selectedNodeId: String? = null,
         vaultAssets: List<VaultAssetSummary> = emptyList()
     ): String {
-        val sb = StringBuilder(32_000)
+        val sb = StringBuilder(72_000)
         sb.appendLine("=== DRAFTRIG 3D — CHARACTER & 3D MODEL BUILDER PROMPT ===")
         sb.appendLine("MODE: MODULAR 3D CHARACTER & PROP BUILDER (Clean-Room Offline PocketPy Studio)")
         sb.appendLine()
@@ -822,11 +821,11 @@ object ProjectTelemetryBuilder {
         sb.append(
             DraftRigAiKnowledgeCore.buildKnowledgeCore(
                 vaultAssets = if (scene != null && scene.nodes.isNotEmpty()) emptyList() else vaultAssets,
-                compactForClipboard = true,
+                compactForClipboard = false,
                 includePromptFooter = true
             )
         )
-        return enforceClipboardLimit(sb.toString())
+        return sb.toString()
     }
 
     fun enforceClipboardLimit(text: String, maxBytes: Int = MAX_CLIPBOARD_BYTES): String {

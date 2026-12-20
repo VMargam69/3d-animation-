@@ -117,7 +117,8 @@ class AiKnowledgeCoreAndUiFullPageTest {
 
         listOf("QuickNew" to quickNew, "QuickEdit" to quickEdit, "QuickChar" to quickChar).forEach { (name, prompt) ->
             val byteSize = prompt.toByteArray(Charsets.UTF_8).size
-            assertTrue("$name ($byteSize B) must stay <= 48 KB", byteSize <= ProjectTelemetryBuilder.MAX_CLIPBOARD_BYTES)
+            assertTrue("$name must be non-blank", prompt.isNotBlank())
+            assertTrue("$name must not be truncated", !prompt.contains("[Truncated safely"))
             assertTrue("$name must reference PocketPy v2.2.0 (MIT)", prompt.contains(DraftRigAiKnowledgeCore.RUNTIME_VERSION_LABEL))
             assertTrademarkFreeAndCurrentRuntime(name, prompt)
             for (tag in requiredXmlTags) {

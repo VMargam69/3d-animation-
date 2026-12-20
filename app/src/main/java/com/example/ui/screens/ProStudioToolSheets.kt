@@ -67,8 +67,11 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.material.icons.automirrored.rounded.Undo
 import androidx.compose.material.icons.rounded.Archive
+import androidx.compose.material.icons.rounded.Download
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
@@ -964,12 +967,62 @@ fun PythonScriptStudioSheet(
 ) {
     var scriptCode by remember { mutableStateOf(DraftRigScriptTemplates.ALL.first().code) }
     var activeTemplateId by remember { mutableStateOf<String?>(DraftRigScriptTemplates.ALL.first().id) }
+    var promptFormatExt by remember { mutableStateOf("md") }
+    var pendingDownloadText by remember { mutableStateOf<String?>(null) }
+    var pendingDownloadFileName by remember { mutableStateOf("draftrig_new_project_prompt.md") }
     val context = LocalContext.current
+
+    fun writePromptToUri(uri: android.net.Uri?) {
+        val text = pendingDownloadText ?: return
+        val fileName = pendingDownloadFileName
+        if (uri == null) return
+        val bytes = text.toByteArray(Charsets.UTF_8)
+        runCatching {
+            val stream = context.contentResolver.openOutputStream(uri)
+                ?: error("Could not open destination file.")
+            stream.use { it.write(bytes) }
+        }.onSuccess {
+            val kb = ((bytes.size + 1023) / 1024).coerceAtLeast(1)
+            onShowMessage("Saved $fileName ($kb KB)!")
+        }.onFailure { err ->
+            onShowMessage("Could not save $fileName: ${err.message ?: "Write failed"}")
+        }
+    }
+
+    val saveMarkdownLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("text/markdown")
+    ) { uri -> writePromptToUri(uri) }
+
+    val savePlainTextLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("text/plain")
+    ) { uri -> writePromptToUri(uri) }
+
+    fun triggerPromptDownload(mode: AiPromptMode) {
+        val prompt = onCopyAiPromptMode(mode)
+        val base = when (mode) {
+            AiPromptMode.NEW_PROJECT -> "draftrig_new_project_prompt"
+            AiPromptMode.EXISTING_PROJECT -> "draftrig_edit_project_prompt"
+            AiPromptMode.CHARACTER_BUILDER -> "draftrig_character_prompt"
+        }
+        val fileName = "$base.$promptFormatExt"
+        pendingDownloadText = prompt
+        pendingDownloadFileName = fileName
+        if (promptFormatExt == "md") {
+            saveMarkdownLauncher.launch(fileName)
+        } else {
+            savePlainTextLauncher.launch(fileName)
+        }
+    }
 
     fun copyToClipboard(label: String, text: String, toast: String) {
         val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-        cm?.setPrimaryClip(ClipData.newPlainText(label, text))
-        onShowMessage(toast)
+        runCatching {
+            cm?.setPrimaryClip(ClipData.newPlainText(label, text))
+        }.onSuccess {
+            onShowMessage(toast)
+        }.onFailure {
+            onShowMessage("Prompt too large for Android Clipboard — use Download (.md / .txt) or Skill .zip instead.")
+        }
     }
 
     fun triggerSkillExport(mode: AiPromptMode) {
@@ -1121,6 +1174,83 @@ fun PythonScriptStudioSheet(
                 Spacer(Modifier.width(6.dp))
                 val boneBadge = selectedNode?.skeleton?.bones?.size?.takeIf { it > 0 }?.let { " ($it)" } ?: ""
                 Text("Bone Map$boneBadge", color = TextPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+        }
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Text(
+                "Download Full Prompt File",
+                style = MaterialTheme.typography.labelMedium,
+                color = TextSecondary
+            )
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                FilterChip(
+                    selected = promptFormatExt == "md",
+                    onClick = { promptFormatExt = "md" },
+                    label = { Text(".md", maxLines = 1) },
+                    colors = FilterChipDefaults.filterChipColors(
+                        selectedContainerColor = StudioCyan.copy(alpha = 0.22f),
+                        selectedLabelColor = StudioCyan
+                    ),
+                    modifier = Modifier.testTag("python_download_format_md_chip")
+                )
+                FilterChip(
+                    selected = promptFormatExt == "txt",
+                    onClick = { promptFormatExt = "txt" },
+                    label = { Text(".txt", maxLines = 1) },
+                    colors = FilterChipDefaults.filterChipColors(
+                        selectedContainerColor = StudioCyan.copy(alpha = 0.22f),
+                        selectedLabelColor = StudioCyan
+                    ),
+                    modifier = Modifier.testTag("python_download_format_txt_chip")
+                )
+            }
+        }
+
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            OutlinedButton(
+                onClick = { triggerPromptDownload(AiPromptMode.NEW_PROJECT) },
+                border = BorderStroke(1.dp, StudioCyan.copy(alpha = 0.55f)),
+                modifier = Modifier
+                    .height(48.dp)
+                    .testTag("python_download_new_prompt_button")
+            ) {
+                Icon(Icons.Rounded.Download, contentDescription = "Download New Project Prompt", tint = StudioCyan, modifier = Modifier.size(16.dp))
+                Spacer(Modifier.width(6.dp))
+                Text("New Project", color = StudioCyan, maxLines = 1)
+            }
+
+            OutlinedButton(
+                onClick = { triggerPromptDownload(AiPromptMode.EXISTING_PROJECT) },
+                border = BorderStroke(1.dp, ElectricIndigo.copy(alpha = 0.7f)),
+                modifier = Modifier
+                    .height(48.dp)
+                    .testTag("python_download_edit_prompt_button")
+            ) {
+                Icon(Icons.Rounded.Download, contentDescription = "Download Edit Current Prompt", tint = ElectricIndigo, modifier = Modifier.size(16.dp))
+                Spacer(Modifier.width(6.dp))
+                Text("Edit Current", color = TextPrimary, maxLines = 1)
+            }
+
+            OutlinedButton(
+                onClick = { triggerPromptDownload(AiPromptMode.CHARACTER_BUILDER) },
+                border = BorderStroke(1.dp, StudioCyan.copy(alpha = 0.45f)),
+                modifier = Modifier
+                    .height(48.dp)
+                    .testTag("python_download_character_prompt_button")
+            ) {
+                Icon(Icons.Rounded.Download, contentDescription = "Download Character Prompt", tint = StudioCyan, modifier = Modifier.size(16.dp))
+                Spacer(Modifier.width(6.dp))
+                Text("Character", color = TextPrimary, maxLines = 1)
             }
         }
 

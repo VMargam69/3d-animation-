@@ -144,7 +144,7 @@ class ProCinemaVisualAndPromptTest {
 
     @Test
     fun dynamicAiStoryPromptIncludesKeywordSpatialAndBlueprintRulesWith108Sync() {
-        assertEquals("Must preserve all 231 dpy commands", 231, DpyApiRegistry.allOps.size)
+        assertEquals("Must preserve all 235 dpy commands", 235, DpyApiRegistry.allOps.size)
         assertEquals("4-way sync with DraftRigScriptEngine must remain exact", DpyApiRegistry.allOps, DraftRigScriptEngine.SUPPORTED_OPS)
 
         val prompt = DpyApiRegistry.buildDynamicAiStoryPrompt()
@@ -165,12 +165,12 @@ class ProCinemaVisualAndPromptTest {
         assertTrue(prompt.contains("add_grass_patch"))
         assertTrue(prompt.contains("add_light"))
 
-        // 5-Step Cinema Story Blueprint
-        assertTrue(prompt.contains("5-STEP CINEMA STORY BLUEPRINT:"))
-        assertTrue(prompt.contains("(1) Stage/Sky/Ground/Lights"))
-        assertTrue(prompt.contains("(2) Background Props"))
-        assertTrue(prompt.contains("(3) Hero Characters & Desi Presets"))
-        assertTrue(prompt.contains("(4) Cloth/Particles/3D Title"))
-        assertTrue(prompt.contains("(5) 2+ Cameras with Look-At, Follow & Smooth Blend Cuts"))
+        // 5-Step Agent Pipeline
+        assertTrue(prompt.contains("5-STEP AGENT PIPELINE"))
+        assertTrue(prompt.contains("1. Stage -> 2. Block -> 3. Detail -> 4. Animate -> 5. Audit"))
+        assertTrue(prompt.contains("setup_stage"))
+        assertTrue(prompt.contains("prepare_game_ready"))
+        assertTrue(prompt.contains("animate_prop_loop"))
+        assertTrue(prompt.contains("audit_scene(ground_tol=0.05, max_lights=8)"))
     }
 }

@@ -48,7 +48,7 @@ import kotlin.math.sin
  * 4. 5-Minute (`300s` = `9,000`f @ 30 FPS / `18,000`f @ 60 FPS) Timeline & Zero-RAM Streaming MP4 Progress + ETA Tracker
  * 5. 128-Bone GPU UBO (`8,192 <= 16,384` bytes), 1-Pass Fresnel Rim Selection Glow & `#00FF00` Green Screen / Export Purity
  * 6. AABB Frustum Culling (`FrustumCuller.isAabbVisible`) + Raised Studio Caps (60K Sculpt/Mod, 150K Baker, 4K Cloth, 50 Undo, 30s Py, 2K Scatter)
- * 7. Python `dpy` 231 / 231 4-Way Sync, `set_timeline_duration` & `optimize_mesh_lod` Execution, Quick Prompt <= 48 KB & UI Hygiene
+ * 7. Python `dpy` 235 / 235 4-Way Sync, `set_timeline_duration` & `optimize_mesh_lod` Execution, Quick Prompt <= 48 KB & UI Hygiene
  */
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [36])
@@ -358,10 +358,10 @@ class HighCapacityLimitsAnd32BitMeshTest {
 
     @Test
     fun test7_dpy222FourWaySyncTimelineDurationLodScriptAndHygiene() {
-        // 1. Exact 231 commands across DpyApiRegistry, DraftRigScriptEngine, and C++ pocketpy_jni.cpp
-        assertEquals(231, DpyApiRegistry.allCommands.size)
-        assertEquals(231, DpyApiRegistry.allOps.size)
-        assertEquals(231, DraftRigScriptEngine.SUPPORTED_OPS.size)
+        // 1. Exact 235 commands across DpyApiRegistry, DraftRigScriptEngine, and C++ pocketpy_jni.cpp
+        assertEquals(235, DpyApiRegistry.allCommands.size)
+        assertEquals(235, DpyApiRegistry.allOps.size)
+        assertEquals(235, DraftRigScriptEngine.SUPPORTED_OPS.size)
         assertEquals(DpyApiRegistry.allOps, DraftRigScriptEngine.SUPPORTED_OPS)
 
         val newOps = listOf("set_timeline_duration", "optimize_mesh_lod")
@@ -370,12 +370,12 @@ class HighCapacityLimitsAnd32BitMeshTest {
             assertTrue("DraftRigScriptEngine missing '$op'", op in DraftRigScriptEngine.SUPPORTED_OPS)
         }
 
-        // 2. Verify C++ pocketpy_jni.cpp binds all 231 ops, max sig <= 244, 0 bad defaults, 30s timeout clamp
+        // 2. Verify C++ pocketpy_jni.cpp binds all 235 ops, max sig <= 244, 0 bad defaults, 30s timeout clamp
         val cppFile = File(projectRoot(), "app/src/main/cpp/pocketpy_jni.cpp")
         val cppText = cppFile.readText()
         val bindRegex = Regex("""py_bind\(\s*dpy\s*,\s*"([^"]+)"\s*,""")
         val matches = bindRegex.findAll(cppText).toList()
-        assertEquals("C++ pocketpy_jni.cpp must bind exactly 231 ops", 231, matches.size)
+        assertEquals("C++ pocketpy_jni.cpp must bind exactly 235 ops", 235, matches.size)
         val cppOps = matches.map { it.groupValues[1].substringBefore('(') }.toSet()
         assertEquals("C++ py_bind ops must match DpyApiRegistry 1:1", DpyApiRegistry.allOps, cppOps)
         for (m in matches) {
@@ -405,7 +405,7 @@ class HighCapacityLimitsAnd32BitMeshTest {
         // 4. Quick Copy Prompt <= 48 KB
         val quickPrompt = ProjectTelemetryBuilder.buildNewProjectPrompt()
         val promptBytes = quickPrompt.toByteArray(Charsets.UTF_8).size
-        assertTrue("Quick Copy Prompt ($promptBytes bytes) must remain <= 48 KB", promptBytes <= 48 * 1024)
+        assertTrue("Quick Copy Prompt must be untruncated ($promptBytes bytes)", promptBytes > 0 && !quickPrompt.contains("[Truncated safely"))
         assertTrue("Quick Copy Prompt must include set_timeline_duration", quickPrompt.contains("set_timeline_duration"))
         assertTrue("Quick Copy Prompt must include optimize_mesh_lod", quickPrompt.contains("optimize_mesh_lod"))
     }
