@@ -2436,6 +2436,26 @@ class GlSceneRenderer : GLSurfaceView.Renderer {
         val groundLin = if (evalHdri.enabled) evalHdri.groundLinear else SkyEnvironmentManager.hexToLinearRgb(effectiveSky.preset.backdrop.groundHex)
         val isNeutralStudio = !evalHdri.enabled && effectiveSky.preset == SkyEnvironmentPreset.STUDIO_DARK_GRID
         val isNightSky = !evalHdri.enabled && effectiveSky.preset == SkyEnvironmentPreset.NIGHT_MOON
+        val horizonIbl = if (!evalHdri.enabled && !isNightSky) {
+            val luma = 0.2126f * horizonLin[0] + 0.7152f * horizonLin[1] + 0.0722f * horizonLin[2]
+            floatArrayOf(
+                horizonLin[0] * 0.55f + luma * 0.45f,
+                horizonLin[1] * 0.55f + luma * 0.45f,
+                horizonLin[2] * 0.55f + luma * 0.45f
+            )
+        } else {
+            horizonLin
+        }
+        val groundIbl = if (!evalHdri.enabled && !isNightSky) {
+            val luma = 0.2126f * groundLin[0] + 0.7152f * groundLin[1] + 0.0722f * groundLin[2]
+            floatArrayOf(
+                groundLin[0] * 0.55f + luma * 0.45f,
+                groundLin[1] * 0.55f + luma * 0.45f,
+                groundLin[2] * 0.55f + luma * 0.45f
+            )
+        } else {
+            groundLin
+        }
         val zenithFloorR = when {
             isNightSky -> 0.025f
             isNeutralStudio -> 0.14f
@@ -2458,12 +2478,12 @@ class GlSceneRenderer : GLSurfaceView.Renderer {
         val skyZenithR = (zenithLin[0] * 0.48f + zenithFloorR) * iblScale
         val skyZenithG = (zenithLin[1] * 0.48f + zenithFloorG) * iblScale
         val skyZenithB = (zenithLin[2] * 0.48f + zenithFloorB) * iblScale
-        val skyHorizonR = (horizonLin[0] * 0.56f + horizonFloor) * iblScale
-        val skyHorizonG = (horizonLin[1] * 0.56f + horizonFloor) * iblScale
-        val skyHorizonB = (horizonLin[2] * 0.56f + horizonFloorB) * iblScale
-        val skyGroundR = (groundLin[0] * 0.40f + groundFloor) * iblScale
-        val skyGroundG = (groundLin[1] * 0.40f + groundFloor) * iblScale
-        val skyGroundB = (groundLin[2] * 0.40f + groundFloorB) * iblScale
+        val skyHorizonR = (horizonIbl[0] * 0.56f + horizonFloor) * iblScale
+        val skyHorizonG = (horizonIbl[1] * 0.56f + horizonFloor) * iblScale
+        val skyHorizonB = (horizonIbl[2] * 0.56f + horizonFloorB) * iblScale
+        val skyGroundR = (groundIbl[0] * 0.40f + groundFloor) * iblScale
+        val skyGroundG = (groundIbl[1] * 0.40f + groundFloor) * iblScale
+        val skyGroundB = (groundIbl[2] * 0.40f + groundFloorB) * iblScale
         activeSkyHorizonR = skyHorizonR
         activeSkyHorizonG = skyHorizonG
         activeSkyHorizonB = skyHorizonB

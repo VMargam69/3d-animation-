@@ -221,9 +221,9 @@ enum class SkyEnvironmentPreset(
         sunAzimuthDeg = -35f,
         sunIntensity = 96_000f,
         iblIntensity = 26_000f,
-        fogDistance = 30f,
-        fogOpacity = 0.35f,
-        fogColorHex = 0xFFE69B5C,
+        fogDistance = 42f,
+        fogOpacity = 0.16f,
+        fogColorHex = 0xFFEBC39C,
         showHorizonHills = true,
         showStudioGrid = false
     ),

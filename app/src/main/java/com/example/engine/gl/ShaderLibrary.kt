@@ -1188,8 +1188,8 @@ vec3 applyAtmosphericFog(vec3 linearColor) {
     }
     if (uHeightFogDensity > 0.005) {
         float altFactor = exp(-max(vWorldPos.y, 0.0) / max(uHeightFogHeight, 0.35));
-        float distFactor = 1.0 - exp(-max(dist - 1.5, 0.0) * 0.065);
-        float hf = clamp(altFactor * distFactor * uHeightFogDensity * 0.92, 0.0, 0.88);
+        float distFactor = 1.0 - exp(-max(dist - 4.5, 0.0) * 0.045);
+        float hf = clamp(altFactor * distFactor * uHeightFogDensity * 0.92, 0.0, 0.65);
         col = mix(col, uHeightFogColor, hf);
     }
     return col;

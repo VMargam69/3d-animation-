@@ -99,6 +99,36 @@ object SkyEnvironmentManager {
         val sunLin = hexToLinearRgb(preset.backdrop.sunColorHex)
         val fogLin = hexToLinearRgb(preset.fogColorHex)
 
+        // Blender-style IBL Chroma Neutralizer: preserve the vivid sunset sky dome gradient
+        // (skyClearColorLinear) while white-balancing diffuse SH irradiance so white, grey,
+        // and green albedos never get crushed into orange-red shadows.
+        val isNightPreset = preset == SkyEnvironmentPreset.NIGHT_MOON
+        val horizonIbl = if (!isNightPreset) {
+            val luma = 0.2126f * horizonLin[0] + 0.7152f * horizonLin[1] + 0.0722f * horizonLin[2]
+            floatArrayOf(
+                horizonLin[0] * 0.55f + luma * 0.45f,
+                horizonLin[1] * 0.55f + luma * 0.45f,
+                horizonLin[2] * 0.55f + luma * 0.45f
+            )
+        } else {
+            horizonLin
+        }
+        val groundIbl = if (!isNightPreset) {
+            val luma = 0.2126f * groundLin[0] + 0.7152f * groundLin[1] + 0.0722f * groundLin[2]
+            floatArrayOf(
+                groundLin[0] * 0.55f + luma * 0.45f,
+                groundLin[1] * 0.55f + luma * 0.45f,
+                groundLin[2] * 0.55f + luma * 0.45f
+            )
+        } else {
+            groundLin
+        }
+        val balancedSunLin = if (preset == SkyEnvironmentPreset.VILLAGE_SUNSET) {
+            floatArrayOf(sunLin[0], sunLin[1], maxOf(sunLin[2], sunLin[0] * 0.42f))
+        } else {
+            sunLin
+        }
+
         // Ensure healthy ambient SH band-0 floor so shadowed sides of characters & environments
         // stay richly readable under ACES tone mapping instead of crushing to pitch black.
         val ambientFloor = when (preset) {
@@ -112,12 +142,12 @@ object SkyEnvironmentManager {
         // Procedural 3-band Spherical Harmonics (27 floats = 9 RGB coefficients)
         val sh = FloatArray(27)
         for (c in 0 until 3) {
-            val rawAvg = zenithLin[c] * 0.35f + horizonLin[c] * 0.45f + groundLin[c] * 0.20f
+            val rawAvg = zenithLin[c] * 0.35f + horizonIbl[c] * 0.45f + groundIbl[c] * 0.20f
             val l00 = (rawAvg * 0.65f + ambientFloor).coerceIn(ambientFloor, 1.35f)
-            val l1m1 = ((zenithLin[c] - groundLin[c]) * 0.35f).coerceIn(-0.35f, 0.35f) // Y-up gradient
-            val l10 = sunLin[c] * toSun.z * 0.22f            // Z directional fill
-            val l11 = sunLin[c] * toSun.x * 0.22f            // X directional fill
-            val l20 = ((horizonLin[c] - zenithLin[c]) * 0.14f).coerceIn(-0.20f, 0.20f)
+            val l1m1 = ((zenithLin[c] - groundIbl[c]) * 0.35f).coerceIn(-0.35f, 0.35f) // Y-up gradient
+            val l10 = balancedSunLin[c] * toSun.z * 0.22f    // Z directional fill
+            val l11 = balancedSunLin[c] * toSun.x * 0.22f    // X directional fill
+            val l20 = ((horizonIbl[c] - zenithLin[c]) * 0.14f).coerceIn(-0.20f, 0.20f)
 
             sh[0 * 3 + c] = l00
             sh[1 * 3 + c] = l1m1
@@ -156,7 +186,7 @@ object SkyEnvironmentManager {
         return EvaluatedSkyLighting(
             preset = preset,
             sunDirection = sunRayDir,
-            sunColorLinear = sunLin,
+            sunColorLinear = balancedSunLin,
             sunIntensityLux = config.sunIntensity.coerceIn(15_000f, 180_000f),
             iblIntensity = config.iblIntensity.coerceIn(8_000f, 80_000f),
             shIrradianceBands3 = sh,

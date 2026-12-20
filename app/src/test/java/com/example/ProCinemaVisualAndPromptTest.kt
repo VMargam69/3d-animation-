@@ -121,6 +121,22 @@ class ProCinemaVisualAndPromptTest {
         assertEquals(0.0f, greenLit.skyClearColorLinear[0], 1e-5f)
         assertEquals(1.0f, greenLit.skyClearColorLinear[1], 1e-5f)
         assertEquals(0.0f, greenLit.skyClearColorLinear[2], 1e-5f)
+
+        // Verify Blender-grade VILLAGE_SUNSET IBL chroma neutralizer keeps white albedo neutral
+        val sunsetLit = SkyEnvironmentManager.evaluateLighting(
+            SkyEnvironmentManager.presetConfig(SkyEnvironmentPreset.VILLAGE_SUNSET)
+        )
+        val shRatioBR = sunsetLit.shIrradianceBands3[2] / sunsetLit.shIrradianceBands3[0]
+        assertTrue(
+            "VILLAGE_SUNSET SH band-0 blue-to-red ratio must be >= 0.35 (was $shRatioBR)",
+            shRatioBR >= 0.35f
+        )
+        assertTrue(
+            "VILLAGE_SUNSET sunColorLinear blue must be >= red * 0.42",
+            sunsetLit.sunColorLinear[2] >= sunsetLit.sunColorLinear[0] * 0.42f - 1e-5f
+        )
+        assertEquals(42f, sunsetLit.fogDistance, 1e-4f)
+        assertEquals(0.16f, sunsetLit.fogOpacity, 1e-4f)
     }
 
     @Test
