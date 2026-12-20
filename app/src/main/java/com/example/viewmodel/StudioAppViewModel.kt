@@ -219,6 +219,8 @@ class StudioAppViewModel(application: Application) : AndroidViewModel(applicatio
     private var autosaveJob: Job? = null
     private var modularPreviewSnapshot: SceneDocument? = null
     private var fullBodyPreviewSnapshot: SceneDocument? = null
+    private var sculptPreStrokeSnapshot: SceneDocument? = null
+    private var sculptStrokeAffectedAny: Boolean = false
     private val audioManager = TimelineAudioManager()
 
     private val timelineController = TimelineController(
@@ -5604,6 +5606,125 @@ class StudioAppViewModel(application: Application) : AndroidViewModel(applicatio
             }
         }
         notify(res.message)
+    }
+
+    fun toggleSculptMode(enabled: Boolean) {
+        if (enabled && selectedNode()?.mesh == null) {
+            notify("Select a 3D mesh first to enter Sculpt Mode")
+            return
+        }
+        if (!enabled && sculptPreStrokeSnapshot != null) {
+            endSculptStroke()
+        }
+        _uiState.update { state ->
+            state.copy(
+                isSculptMode = enabled,
+                sculptBrushRingScreenPos = if (enabled) state.sculptBrushRingScreenPos else null,
+                weightPaintConfig = if (enabled) state.weightPaintConfig.copy(enabled = false) else state.weightPaintConfig,
+                texturePaintConfig = if (enabled) state.texturePaintConfig.copy(enabled = false) else state.texturePaintConfig
+            )
+        }
+    }
+
+    fun setSculptBrush(brush: SculptBrush) {
+        _uiState.update { it.copy(activeSculptBrush = brush) }
+    }
+
+    fun setSculptRadius(radius: Float) {
+        _uiState.update { it.copy(sculptRadius = radius.coerceIn(0.05f, 2.0f)) }
+    }
+
+    fun setSculptStrength(strength: Float) {
+        _uiState.update { it.copy(sculptStrength = strength.coerceIn(0.05f, 1.0f)) }
+    }
+
+    fun setSculptSubtract(subtract: Boolean) {
+        _uiState.update { it.copy(sculptSubtract = subtract) }
+    }
+
+    fun setSculptSymmetry(x: Boolean, y: Boolean, z: Boolean) {
+        _uiState.update { it.copy(sculptMirrorX = x, sculptMirrorY = y, sculptMirrorZ = z) }
+    }
+
+    fun updateSculptBrushRingScreenPos(pos: androidx.compose.ui.geometry.Offset?) {
+        _uiState.update { it.copy(sculptBrushRingScreenPos = pos) }
+    }
+
+    fun beginSculptStroke() {
+        val sel = selectedNode() ?: return
+        if (sel.mesh == null) return
+        timelineController.commitPlaybackFrameToScene()
+        sculptPreStrokeSnapshot = _uiState.value.scene
+        sculptStrokeAffectedAny = false
+    }
+
+    fun applyViewportSculptDrag(hitLocalPos: Vec3, deltaLocal: Vec3) {
+        val stateNow = _uiState.value
+        val selId = stateNow.selectedNodeId ?: return
+        val sel = stateNow.scene.nodes.firstOrNull { it.id == selId } ?: return
+        val mesh = sel.mesh ?: return
+        val res = com.example.engine.model.NativeSculptBridge.applyStroke(
+            mesh = mesh,
+            brush = stateNow.activeSculptBrush,
+            centerLocal = hitLocalPos,
+            deltaLocal = deltaLocal,
+            radius = stateNow.sculptRadius,
+            strength = stateNow.sculptStrength,
+            subtract = stateNow.sculptSubtract,
+            mirrorX = stateNow.sculptMirrorX,
+            mirrorY = stateNow.sculptMirrorY,
+            mirrorZ = stateNow.sculptMirrorZ
+        )
+        if (!res.ok) {
+            notify(res.message)
+            return
+        }
+        if (res.affectedVertices > 0) {
+            sculptStrokeAffectedAny = true
+            mutateScene(recordUndo = false) { doc ->
+                doc.copy(nodes = doc.nodes.map { if (it.id == selId) it.copy(mesh = res.mesh) else it })
+            }
+        }
+    }
+
+    fun endSculptStroke() {
+        val snap = sculptPreStrokeSnapshot
+        val changed = sculptStrokeAffectedAny
+        sculptPreStrokeSnapshot = null
+        sculptStrokeAffectedAny = false
+        if (snap != null && changed) {
+            historyController.pushUndo(snap)
+            _uiState.update { state ->
+                state.copy(
+                    canUndo = historyController.canUndo,
+                    canRedo = false,
+                    isDirty = true,
+                    sculptBrushRingScreenPos = null
+                )
+            }
+            scheduleRecoveryAutosave()
+        } else {
+            _uiState.update { it.copy(sculptBrushRingScreenPos = null) }
+        }
+    }
+
+    fun subdivideSelectedForSculpt() {
+        val sel = selectedNode() ?: return
+        val mesh = sel.mesh ?: return
+        val projectedVerts = mesh.vertexCount * 4
+        if (projectedVerts > com.example.engine.model.NativeSculptBridge.MAX_SCULPT_VERTICES) {
+            notify("Cannot subdivide further (sculpt cap is ${com.example.engine.model.NativeSculptBridge.MAX_SCULPT_VERTICES} vertices)")
+            return
+        }
+        val nextMesh = NativeModelingBridge.subdivideSmooth(mesh, 1)
+        if (nextMesh.vertexCount > com.example.engine.model.NativeSculptBridge.MAX_SCULPT_VERTICES) {
+            notify("Subdivided mesh exceeds sculpt cap (${nextMesh.vertexCount}v)")
+            return
+        }
+        mutateScene(recordUndo = true) { doc ->
+            doc.copy(nodes = doc.nodes.map { if (it.id == sel.id) it.copy(mesh = nextMesh) else it })
+        }
+        notify("Subdivided ${sel.name} to ${nextMesh.vertexCount} vertices")
     }
 
     fun updateColorGrading(config: ColorGradingConfig) {

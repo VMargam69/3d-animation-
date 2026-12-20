@@ -3371,6 +3371,34 @@ object NativePythonBridge {
                     .put("fov", numArg(5, "fov", 44.0))
                 retVal = shots
             }
+            "sculpt_stroke" -> {
+                val targetName = strArg(0, "name", "")
+                val (px, py, pz) = vec3Arg(2, "pos", 0.0, 0.0, 0.0)
+                val (dx, dy, dz) = vec3Arg(3, "delta", 0.0, 0.0, 0.0)
+                cmd.put("name", targetName)
+                    .put("brush", strArg(1, "brush", "CLAY"))
+                    .put("px", px).put("py", py).put("pz", pz)
+                    .put("dx", dx).put("dy", dy).put("dz", dz)
+                    .put("radius", numArg(4, "radius", 0.4))
+                    .put("strength", numArg(5, "strength", 0.35))
+                    .put("subtract", boolArg(6, "subtract", false))
+                    .put("mirror_x", boolArg(7, "mirror_x", true))
+                    .put("mirror_y", boolArg(8, "mirror_y", false))
+                    .put("mirror_z", boolArg(9, "mirror_z", false))
+                retVal = targetName
+            }
+            "sculpt_path" -> {
+                val targetName = strArg(0, "name", "")
+                cmd.put("name", targetName)
+                    .put("brush", strArg(1, "brush", "CREASE"))
+                    .put("points", strArg(2, "points", ""))
+                    .put("radius", numArg(3, "radius", 0.3))
+                    .put("strength", numArg(4, "strength", 0.4))
+                    .put("subtract", boolArg(5, "subtract", false))
+                    .put("mirror_x", boolArg(6, "mirror_x", true))
+                    .put("steps", intArg(7, "steps", 12L))
+                retVal = targetName
+            }
             else -> {
                 val closest = DraftRigScriptEngine.suggestClosestDpyCommand(op) ?: findClosestDpyOp(op)
                 val hint = if (closest != null) " Did you mean dpy.$closest()?" else ""

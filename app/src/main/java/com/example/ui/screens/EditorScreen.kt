@@ -118,6 +118,7 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import com.example.ui.components.FloatingSculptDock
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.RectangleShape
@@ -408,6 +409,7 @@ fun EditorScreen(
         state.rigWizardStep,
         state.weightPaintConfig.enabled,
         state.texturePaintConfig.enabled,
+        state.isSculptMode,
         state.scene.proportionalEdit
     ) {
         val colorCodedPinsActive = state.inspectorOpen &&
@@ -426,7 +428,7 @@ fun EditorScreen(
             transformAxis = state.transformAxis,
             showGrid = state.showGrid,
             showSkeleton = state.showSkeleton,
-            showGizmo = !state.weightPaintConfig.enabled && !state.texturePaintConfig.enabled,
+            showGizmo = !state.weightPaintConfig.enabled && !state.texturePaintConfig.enabled && !state.isSculptMode,
             ikEnabled = state.ikEnabled,
             selectedIkLimb = state.selectedIkLimb,
             showOnionSkin = state.showOnionSkin,
@@ -434,6 +436,7 @@ fun EditorScreen(
             colorCodedPins = colorCodedPinsActive,
             weightPaintEnabled = state.weightPaintConfig.enabled,
             texturePaintEnabled = state.texturePaintConfig.enabled,
+            sculptModeEnabled = state.isSculptMode,
             proportionalEdit = state.scene.proportionalEdit,
             onFpsSample = { fps ->
                 mainHandler.post {
@@ -459,6 +462,7 @@ fun EditorScreen(
     }
     val hasBottomDrawer = (state.materialStripOpen && selectedNode != null) ||
         (smoothnessBarOpen && selectedNode != null) ||
+        (state.isSculptMode && selectedNode?.mesh != null) ||
         skyBarOpen ||
         state.editorMode == EditorMode.EDIT
 
@@ -522,10 +526,46 @@ fun EditorScreen(
                         isStrokeStart = isStart
                     )
                 },
+                onBeginSculptStroke = viewModel::beginSculptStroke,
+                onSculptDrag = viewModel::applyViewportSculptDrag,
+                onEndSculptStroke = viewModel::endSculptStroke,
+                onSculptRingScreenPos = { sx, sy, visible ->
+                    viewModel.updateSculptBrushRingScreenPos(if (visible) Offset(sx, sy) else null)
+                },
                 onDoubleTapFocus = viewModel::focusSelectedObject,
                 onGestureHintChanged = { hint -> gestureHintState.value = hint },
                 playbackFrameFlow = viewModel.playbackFrameFlow
             )
+
+            // Live Touch Sculpt Brush Ring (cyan = Add, coral = Subtract; zero blur, touch pass-through)
+            val sculptRingPos = state.sculptBrushRingScreenPos
+            if (state.isSculptMode && sculptRingPos != null) {
+                val ringColor = if (state.sculptSubtract) Color(0xFFFB7185) else StudioCyan
+                val ringRadiusDp = (state.sculptRadius * 96f).coerceIn(22f, 96f).dp
+                Canvas(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .testTag("sculpt_brush_ring_overlay")
+                ) {
+                    val rPx = ringRadiusDp.toPx()
+                    drawCircle(
+                        color = ringColor.copy(alpha = 0.12f),
+                        radius = rPx,
+                        center = sculptRingPos
+                    )
+                    drawCircle(
+                        color = ringColor.copy(alpha = 0.92f),
+                        radius = rPx,
+                        center = sculptRingPos,
+                        style = Stroke(width = 2.dp.toPx())
+                    )
+                    drawCircle(
+                        color = ringColor,
+                        radius = 3.dp.toPx(),
+                        center = sculptRingPos
+                    )
+                }
+            }
 
             // Crisp 3D-Projected Floating X / Y / Z Gizmo Axis Badges
             if (selectedNode != null &&
@@ -1012,6 +1052,18 @@ fun EditorScreen(
                         testTag = "editor_inspector_toggle"
                     )
 
+                    if (selectedNode?.mesh != null) {
+                        FloatingTopIconPill(
+                            icon = Icons.Rounded.AutoFixHigh,
+                            contentDescription = if (state.isSculptMode) "Exit Sculpt Mode" else "Enter Sculpt Mode",
+                            active = state.isSculptMode,
+                            activeColor = if (state.sculptSubtract) Color(0xFFFB7185) else StudioCyan,
+                            panelStyle = panelStyle,
+                            onClick = { viewModel.toggleSculptMode(!state.isSculptMode) },
+                            testTag = "editor_sculpt_mode_toggle"
+                        )
+                    }
+
                     // Quick Add & Studio Tools Menu (+)
                     Box {
                         FloatingTopIconPill(
@@ -1470,8 +1522,32 @@ fun EditorScreen(
                     .padding(bottom = if (!isWideBottomHud && showCoordPill) 96.dp else 52.dp)
             )
 
+            // Floating Sculpt Dock (zero blur, StudioProSlider, 8 brushes, XYZ symmetry, Subdivide)
+            if (state.isSculptMode && selectedNode?.mesh != null && !zenMode) {
+                FloatingSculptDock(
+                    activeBrush = state.activeSculptBrush,
+                    radius = state.sculptRadius,
+                    strength = state.sculptStrength,
+                    subtract = state.sculptSubtract,
+                    mirrorX = state.sculptMirrorX,
+                    mirrorY = state.sculptMirrorY,
+                    mirrorZ = state.sculptMirrorZ,
+                    vertexCount = selectedNode.mesh.vertexCount,
+                    onSelectBrush = viewModel::setSculptBrush,
+                    onRadiusChange = viewModel::setSculptRadius,
+                    onStrengthChange = viewModel::setSculptStrength,
+                    onToggleSubtract = viewModel::setSculptSubtract,
+                    onToggleSymmetry = viewModel::setSculptSymmetry,
+                    onSubdivide = viewModel::subdivideSelectedForSculpt,
+                    onClose = { viewModel.toggleSculptMode(false) },
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .padding(horizontal = 8.dp, vertical = 8.dp)
+                )
+            }
+
             // Non-Blocking Bottom Modeling Strip with inline rename pill + contextual Object/Face/Edge/Vertex actions
-            if (state.editorMode == EditorMode.EDIT && !state.materialStripOpen && !smoothnessBarOpen && !skyBarOpen) {
+            if (state.editorMode == EditorMode.EDIT && !state.materialStripOpen && !smoothnessBarOpen && !skyBarOpen && !state.isSculptMode) {
                 ModelingBottomActionStrip(
                     activeTool = state.transformTool,
                     selectionMode = activeSelectionMode,

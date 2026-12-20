@@ -5275,6 +5275,65 @@ static bool dpy_add_storyboard_shots(int /*argc*/, py_StackRef argv) {
     return true;
 }
 
+static bool dpy_sculpt_stroke(int /*argc*/, py_StackRef argv) {
+    std::string name, brush = "CLAY";
+    double px = 0.0, py = 0.0, pz = 0.0;
+    double dx = 0.0, dy = 0.0, dz = 0.0;
+    double radius = 0.4, strength = 0.35;
+    bool subtract = false, mirrorX = true, mirrorY = false, mirrorZ = false;
+    if (!readStringArg(py_arg(0), &name)) return false;
+    if (!readStringArg(py_arg(1), &brush)) return false;
+    if (!readVec3Arg(py_arg(2), &px, &py, &pz)) return false;
+    if (!readVec3Arg(py_arg(3), &dx, &dy, &dz)) return false;
+    if (!readFloatArg(py_arg(4), &radius)) return false;
+    if (!readFloatArg(py_arg(5), &strength)) return false;
+    if (!readBoolArg(py_arg(6), &subtract)) return false;
+    if (!readBoolArg(py_arg(7), &mirrorX)) return false;
+    if (!readBoolArg(py_arg(8), &mirrorY)) return false;
+    if (!readBoolArg(py_arg(9), &mirrorZ)) return false;
+
+    std::ostringstream oss;
+    oss << "{\"op\":\"sculpt_stroke\",\"name\":" << jsonQuoted(name)
+        << ",\"brush\":" << jsonQuoted(brush)
+        << ",\"px\":" << jsonNum(px) << ",\"py\":" << jsonNum(py) << ",\"pz\":" << jsonNum(pz)
+        << ",\"dx\":" << jsonNum(dx) << ",\"dy\":" << jsonNum(dy) << ",\"dz\":" << jsonNum(dz)
+        << ",\"radius\":" << jsonNum(radius) << ",\"strength\":" << jsonNum(strength)
+        << ",\"subtract\":" << (subtract ? "true" : "false")
+        << ",\"mirror_x\":" << (mirrorX ? "true" : "false")
+        << ",\"mirror_y\":" << (mirrorY ? "true" : "false")
+        << ",\"mirror_z\":" << (mirrorZ ? "true" : "false") << "}";
+    if (!checkGuardsAndPush(activeCtx(), oss.str())) return false;
+    py_newstr(py_retval(), name.c_str());
+    return true;
+}
+
+static bool dpy_sculpt_path(int /*argc*/, py_StackRef argv) {
+    std::string name, brush = "CREASE", points;
+    double radius = 0.3, strength = 0.4;
+    bool subtract = false, mirrorX = true;
+    int64_t steps = 12;
+    if (!readStringArg(py_arg(0), &name)) return false;
+    if (!readStringArg(py_arg(1), &brush)) return false;
+    if (!readStringArg(py_arg(2), &points)) return false;
+    if (!readFloatArg(py_arg(3), &radius)) return false;
+    if (!readFloatArg(py_arg(4), &strength)) return false;
+    if (!readBoolArg(py_arg(5), &subtract)) return false;
+    if (!readBoolArg(py_arg(6), &mirrorX)) return false;
+    if (!readIntArg(py_arg(7), &steps)) return false;
+
+    std::ostringstream oss;
+    oss << "{\"op\":\"sculpt_path\",\"name\":" << jsonQuoted(name)
+        << ",\"brush\":" << jsonQuoted(brush)
+        << ",\"points\":" << jsonQuoted(points)
+        << ",\"radius\":" << jsonNum(radius) << ",\"strength\":" << jsonNum(strength)
+        << ",\"subtract\":" << (subtract ? "true" : "false")
+        << ",\"mirror_x\":" << (mirrorX ? "true" : "false")
+        << ",\"steps\":" << steps << "}";
+    if (!checkGuardsAndPush(activeCtx(), oss.str())) return false;
+    py_newstr(py_retval(), name.c_str());
+    return true;
+}
+
 static int levenshteinDist(const std::string& a, const std::string& b) {
     const size_t n = a.size();
     const size_t m = b.size();
@@ -5696,6 +5755,10 @@ void hardenSandboxAndRegisterDpy() {
     py_bind(dpy, "add_building_block(prefix='Bldg', pos=(0,0,0), width=6.0, depth=6.0, floors=4, floor_height=3.0, wall_color='#64748B', window_color='#FDE68A', lit_ratio=0.5, seed=42)", dpy_add_building_block);
     py_bind(dpy, "add_street_segment(prefix='Street', pos=(0,0,0), length=24.0, road_width=6.0, sidewalk_width=2.0, lamp_count=4, rot_y=0.0, wet_roughness=0.25)", dpy_add_street_segment);
     py_bind(dpy, "add_storyboard_shots(target='', shots='wide,closeup,orbit', seconds_per_shot=2.5, radius=6.0, height=2.2, fov=44.0)", dpy_add_storyboard_shots);
+
+    // Pro C++17 Real-Time Sculpting APIs (2 new; 244 -> 246)
+    py_bind(dpy, "sculpt_stroke(name='', brush='CLAY', pos=(0,0,0), delta=(0,0,0), radius=0.4, strength=0.35, subtract=False, mirror_x=True, mirror_y=False, mirror_z=False)", dpy_sculpt_stroke);
+    py_bind(dpy, "sculpt_path(name='', brush='CREASE', points='', radius=0.3, strength=0.4, subtract=False, mirror_x=True, steps=12)", dpy_sculpt_path);
 
     // Attach Pythonic _DpyHandle, dpy.get(name), and dpy.active() helpers inside `dpy`
     if (!py_exec(kDpyPythonHelpers, "<dpy_helpers>", EXEC_MODE, dpy)) {
@@ -6257,6 +6320,7 @@ std::string executeDraftRigPythonUtf8(
                             "place_relative", "frame_camera", "add_radial_ring", "add_lighting_rig",
                             "add_arch_or_frame", "add_scatter_zone", "add_building_block",
                             "add_street_segment", "add_storyboard_shots",
+                            "sculpt_stroke", "sculpt_path",
                             "add_water_lake", "add_landscape", "set_weather_preset", "clear_scene"
                         };
                         std::string best = "add_primitive";

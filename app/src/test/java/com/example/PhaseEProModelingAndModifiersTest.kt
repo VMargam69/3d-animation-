@@ -381,10 +381,10 @@ class PhaseEProModelingAndModifiersTest {
 
     @Test
     fun test8_dpy222FourWaySyncModeRailRenameExportOutlinePurityAndHygiene() {
-        // 1. Exact 244 commands across DpyApiRegistry, DraftRigScriptEngine, and C++ pocketpy_jni.cpp
-        assertEquals(244, DpyApiRegistry.allCommands.size)
-        assertEquals(244, DpyApiRegistry.allOps.size)
-        assertEquals(244, DraftRigScriptEngine.SUPPORTED_OPS.size)
+        // 1. Exact 246 commands across DpyApiRegistry, DraftRigScriptEngine, and C++ pocketpy_jni.cpp
+        assertEquals(246, DpyApiRegistry.allCommands.size)
+        assertEquals(246, DpyApiRegistry.allOps.size)
+        assertEquals(246, DraftRigScriptEngine.SUPPORTED_OPS.size)
         assertEquals(DpyApiRegistry.allOps, DraftRigScriptEngine.SUPPORTED_OPS)
 
         val phaseEOps = listOf(
@@ -410,7 +410,7 @@ class PhaseEProModelingAndModifiersTest {
         val cppText = cppFile!!.readText()
         val bindRegex = Regex("""py_bind\(dpy,\s*"([^"]+)",\s*dpy_([a-z0-9_]+)\)""")
         val matches = bindRegex.findAll(cppText).toList()
-        assertEquals("C++ pocketpy_jni.cpp must bind exactly 244 ops", 244, matches.size)
+        assertEquals("C++ pocketpy_jni.cpp must bind exactly 246 ops", 246, matches.size)
         val cppOps = matches.map { it.groupValues[1].substringBefore('(') }.toSet()
         assertEquals("C++ bound ops must match DpyApiRegistry 1:1", DpyApiRegistry.allOps, cppOps)
         for (m in matches) {

@@ -470,7 +470,9 @@ object DraftRigScriptEngine {
         // Phase 3 Ultimate 1-Line Recipes (9 new; 235 -> 244)
         "place_relative", "frame_camera", "add_radial_ring", "add_lighting_rig",
         "add_arch_or_frame", "add_scatter_zone", "add_building_block",
-        "add_street_segment", "add_storyboard_shots"
+        "add_street_segment", "add_storyboard_shots",
+        // Pro C++17 Real-Time Sculpting APIs (2 new; 244 -> 246)
+        "sculpt_stroke", "sculpt_path"
     )
 
     private val DPY_ALIAS_MAP: Map<String, String> = mapOf(
@@ -4683,6 +4685,12 @@ object DraftRigScriptEngine {
                             findNodeIndex = ::findNodeIndex,
                             upsertVec3Keyframe = ::upsertVec3Keyframe,
                             commandLogs = commandLogs
+                        ) || handleSculptRecipeCommand(
+                            op = cmd.op,
+                            j = j,
+                            nodes = nodes,
+                            findNodeIndex = ::findNodeIndex,
+                            commandLogs = commandLogs
                         )
                         if (!handled) {
                             throw IllegalArgumentException(formatUnsupportedDpyError(cmd.op))
@@ -6450,6 +6458,99 @@ object DraftRigScriptEngine {
                     onUpdateTotalFrames(shotList.size * framesPerShot)
                 }
                 commandLogs.add("ADD_STORYBOARD_SHOTS: shots=${shotList.size} framesPerShot=$framesPerShot")
+            }
+
+            else -> return false
+        }
+        return true
+    }
+
+    private fun handleSculptRecipeCommand(
+        op: String,
+        j: JSONObject,
+        nodes: MutableList<SceneNode>,
+        findNodeIndex: (String) -> Int,
+        commandLogs: MutableList<String>
+    ): Boolean {
+        when (op) {
+            "sculpt_stroke" -> {
+                val targetName = j.optString("name", "").trim()
+                val idx = if (targetName.isNotBlank()) findNodeIndex(targetName) else nodes.indexOfFirst { it.mesh != null }
+                if (idx < 0 || nodes[idx].mesh == null) {
+                    throw IllegalArgumentException("sculpt_stroke: mesh node '$targetName' not found.")
+                }
+                val brush = com.example.engine.model.SculptBrush.fromString(j.optString("brush", "CLAY"))
+                val pos = Vec3(
+                    j.optDouble("px", 0.0).toFloat(),
+                    j.optDouble("py", 0.0).toFloat(),
+                    j.optDouble("pz", 0.0).toFloat()
+                )
+                val delta = Vec3(
+                    j.optDouble("dx", 0.0).toFloat(),
+                    j.optDouble("dy", 0.0).toFloat(),
+                    j.optDouble("dz", 0.0).toFloat()
+                )
+                val radius = j.optDouble("radius", 0.4).toFloat().coerceIn(0.02f, 8.0f)
+                val strength = j.optDouble("strength", 0.35).toFloat().coerceIn(0.01f, 1.0f)
+                val subtract = j.optBoolean("subtract", false)
+                val mirrorX = j.optBoolean("mirror_x", true)
+                val mirrorY = j.optBoolean("mirror_y", false)
+                val mirrorZ = j.optBoolean("mirror_z", false)
+
+                val node = nodes[idx]
+                val res = com.example.engine.model.NativeSculptBridge.applyStroke(
+                    mesh = node.mesh!!,
+                    brush = brush,
+                    centerLocal = pos,
+                    deltaLocal = delta,
+                    radius = radius,
+                    strength = strength,
+                    subtract = subtract,
+                    mirrorX = mirrorX,
+                    mirrorY = mirrorY,
+                    mirrorZ = mirrorZ
+                )
+                if (!res.ok) throw IllegalArgumentException("sculpt_stroke failed: ${res.message}")
+                if (res.affectedVertices > 0) {
+                    nodes[idx] = node.copy(mesh = res.mesh)
+                }
+                commandLogs.add("SCULPT_STROKE[${node.name}]: brush=${brush.name} affected=${res.affectedVertices} sub=$subtract")
+            }
+
+            "sculpt_path" -> {
+                val targetName = j.optString("name", "").trim()
+                val idx = if (targetName.isNotBlank()) findNodeIndex(targetName) else nodes.indexOfFirst { it.mesh != null }
+                if (idx < 0 || nodes[idx].mesh == null) {
+                    throw IllegalArgumentException("sculpt_path: mesh node '$targetName' not found.")
+                }
+                val brush = com.example.engine.model.SculptBrush.fromString(j.optString("brush", "CREASE"))
+                val pointsCsv = j.optString("points", "")
+                val waypoints = com.example.engine.model.NativeSculptBridge.parsePathPointsCsv(pointsCsv)
+                if (waypoints.isEmpty()) {
+                    throw IllegalArgumentException("sculpt_path: 'points' must contain 'x1,y1,z1;x2,y2,z2;...' local coordinates.")
+                }
+                val radius = j.optDouble("radius", 0.3).toFloat().coerceIn(0.02f, 8.0f)
+                val strength = j.optDouble("strength", 0.4).toFloat().coerceIn(0.01f, 1.0f)
+                val subtract = j.optBoolean("subtract", false)
+                val mirrorX = j.optBoolean("mirror_x", true)
+                val steps = j.optInt("steps", 12).coerceIn(2, 128)
+
+                val node = nodes[idx]
+                val res = com.example.engine.model.NativeSculptBridge.applyPath(
+                    mesh = node.mesh!!,
+                    brush = brush,
+                    points = waypoints,
+                    radius = radius,
+                    strength = strength,
+                    subtract = subtract,
+                    mirrorX = mirrorX,
+                    steps = steps
+                )
+                if (!res.ok) throw IllegalArgumentException("sculpt_path failed: ${res.message}")
+                if (res.affectedVertices > 0) {
+                    nodes[idx] = node.copy(mesh = res.mesh)
+                }
+                commandLogs.add("SCULPT_PATH[${node.name}]: brush=${brush.name} waypoints=${waypoints.size} steps=$steps affected=${res.affectedVertices}")
             }
 
             else -> return false

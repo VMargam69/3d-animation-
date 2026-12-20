@@ -147,6 +147,7 @@ add_library(
     pbr_uv_kit_jni.cpp
     lipsync_analyzer.cpp
     vfx_particles.cpp
+    sculpt_engine.cpp
 )
 
 set_source_files_properties(
@@ -171,6 +172,7 @@ set_source_files_properties(
     pbr_uv_kit_jni.cpp
     lipsync_analyzer.cpp
     vfx_particles.cpp
+    sculpt_engine.cpp
     PROPERTIES
     COMPILE_OPTIONS "-O3;-Wall;-Wextra;-Werror;-fno-fast-math;-ffunction-sections;-fdata-sections"
 )

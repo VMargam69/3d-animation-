@@ -18,7 +18,9 @@ import com.example.engine.model.PoseOffsetBodyPart
 import com.example.engine.model.RenderAlgorithmMode
 import com.example.engine.model.RenderQuality
 import com.example.engine.model.RigWizardStep
+import androidx.compose.ui.geometry.Offset
 import com.example.engine.model.SceneDocument
+import com.example.engine.model.SculptBrush
 import com.example.engine.model.ShadingMode
 import com.example.engine.model.TexturePaintConfig
 import com.example.engine.model.TransformAxis
@@ -311,5 +313,14 @@ data class StudioUiState(
     val lastBakeSummary: String? = null,
     val lastUvPackStats: UvPackStats? = null,
     val customCollections: List<String> = listOf("Character", "Armor", "Weapons", "Props", "Environment"),
+    val isSculptMode: Boolean = false,
+    val activeSculptBrush: SculptBrush = SculptBrush.CLAY,
+    val sculptRadius: Float = 0.35f,
+    val sculptStrength: Float = 0.40f,
+    val sculptSubtract: Boolean = false,
+    val sculptMirrorX: Boolean = true,
+    val sculptMirrorY: Boolean = false,
+    val sculptMirrorZ: Boolean = false,
+    val sculptBrushRingScreenPos: Offset? = null,
     val toastMessage: String? = null
 )

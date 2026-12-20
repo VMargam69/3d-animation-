@@ -64,6 +64,10 @@ fun ViewportSurface(
     onBeginGestureUndo: () -> Unit = {},
     onPaintWeightStroke: (localHit: Vec3, dragDir: Vec3, strokeStart: Vec3) -> Unit = { _, _, _ -> },
     onPaintTextureStroke: (localHit: Vec3, triIndex: Int, u: Float, v: Float, isStrokeStart: Boolean) -> Unit = { _, _, _, _, _ -> },
+    onBeginSculptStroke: () -> Unit = {},
+    onSculptDrag: (hitLocalPos: Vec3, deltaLocal: Vec3) -> Unit = { _, _ -> },
+    onEndSculptStroke: () -> Unit = {},
+    onSculptRingScreenPos: (screenX: Float, screenY: Float, visible: Boolean) -> Unit = { _, _, _ -> },
     onDoubleTapFocus: () -> Unit,
     onGestureHintChanged: (String?) -> Unit = {},
     playbackFrameFlow: StateFlow<Float>? = null,
@@ -81,6 +85,10 @@ fun ViewportSurface(
     val latestBeginUndo by rememberUpdatedState(onBeginGestureUndo)
     val latestPaintWeight by rememberUpdatedState(onPaintWeightStroke)
     val latestPaintTexture by rememberUpdatedState(onPaintTextureStroke)
+    val latestBeginSculpt by rememberUpdatedState(onBeginSculptStroke)
+    val latestSculptDrag by rememberUpdatedState(onSculptDrag)
+    val latestEndSculpt by rememberUpdatedState(onEndSculptStroke)
+    val latestSculptRing by rememberUpdatedState(onSculptRingScreenPos)
     val latestDoubleTap by rememberUpdatedState(onDoubleTapFocus)
     val latestGestureHint by rememberUpdatedState(onGestureHintChanged)
     val latestConfig by rememberUpdatedState(renderConfig)
@@ -184,6 +192,10 @@ fun ViewportSurface(
                     raycastSelectedMeshSurface = { x, y -> glRenderer.raycastSelectedMeshSurfaceHit(x, y) },
                     onPaintWeight = { hit, dir, start -> latestPaintWeight(hit, dir, start) },
                     onPaintTexture = { hit, tri, u, v, isStart -> latestPaintTexture(hit, tri, u, v, isStart) },
+                    onBeginSculpt = { latestBeginSculpt() },
+                    onSculptDrag = { hit, delta -> latestSculptDrag(hit, delta) },
+                    onEndSculpt = { latestEndSculpt() },
+                    onSculptRing = { sx, sy, vis -> latestSculptRing(sx, sy, vis) },
                     onDoubleTap = { latestDoubleTap() },
                     onHint = { latestGestureHint(it) },
                     requestRender = { requestRender() }
@@ -295,6 +307,10 @@ private fun attachTouchController(
     raycastSelectedMeshSurface: (Float, Float) -> SceneViewportPicker.MeshSurfaceHit?,
     onPaintWeight: (Vec3, Vec3, Vec3) -> Unit,
     onPaintTexture: (Vec3, Int, Float, Float, Boolean) -> Unit,
+    onBeginSculpt: () -> Unit,
+    onSculptDrag: (Vec3, Vec3) -> Unit,
+    onEndSculpt: () -> Unit,
+    onSculptRing: (Float, Float, Boolean) -> Unit,
     onDoubleTap: () -> Unit,
     onHint: (String?) -> Unit,
     requestRender: () -> Unit
@@ -403,6 +419,8 @@ private fun attachTouchController(
     var activeGizmoAnchorWorld: Vec3? = null
     var activeWeightPaintStroke = false
     var activeTexturePaintStroke = false
+    var activeSculptStroke = false
+    var sculptLastLocal: Vec3? = null
     var weightPaintStartLocal: Vec3? = null
     var weightPaintLastLocal: Vec3? = null
 
@@ -429,11 +447,31 @@ private fun attachTouchController(
                 setCameraGestureActive(false)
                 activeWeightPaintStroke = false
                 activeTexturePaintStroke = false
+                activeSculptStroke = false
+                sculptLastLocal = null
                 weightPaintStartLocal = null
                 weightPaintLastLocal = null
 
                 val cfgNow = getConfig()
-                if (cfgNow.texturePaintEnabled && cfgNow.selectedNodeId != null) {
+                if (cfgNow.sculptModeEnabled && cfgNow.selectedNodeId != null) {
+                    val surfHit = raycastSelectedMeshSurface(ev.x, ev.y)
+                    if (surfHit != null) {
+                        activeSculptStroke = true
+                        sculptLastLocal = surfHit.localPos
+                        activeIkDragNodeId = null
+                        activeIkDragLimb = null
+                        activeIkAnchorWorld = null
+                        activeGizmoAxis = GizmoAxisHit.NONE
+                        activeGizmoBasis = null
+                        activeGizmoAnchorWorld = null
+                        onActiveAxisChanged(GizmoAxisHit.NONE)
+                        onBeginSculpt()
+                        onSculptRing(ev.x, ev.y, true)
+                        onSculptDrag(surfHit.localPos, Vec3.ZERO)
+                        emitHint("Sculpt Mode • 1-Finger Sculpt, 2-Finger Orbit")
+                        requestRender()
+                    }
+                } else if (cfgNow.texturePaintEnabled && cfgNow.selectedNodeId != null) {
                     val surfHit = raycastSelectedMeshSurface(ev.x, ev.y)
                     if (surfHit != null) {
                         activeTexturePaintStroke = true
@@ -469,7 +507,7 @@ private fun attachTouchController(
                     }
                 }
 
-                if (!activeWeightPaintStroke && !activeTexturePaintStroke) {
+                if (!activeSculptStroke && !activeWeightPaintStroke && !activeTexturePaintStroke) {
                     val ikHit = pickIk(ev.x, ev.y)
                     if (ikHit != null) {
                         activeIkDragNodeId = ikHit.first
@@ -512,6 +550,12 @@ private fun attachTouchController(
             MotionEvent.ACTION_POINTER_DOWN -> {
                 view.parent?.requestDisallowInterceptTouchEvent(true)
                 maxPointersInGesture = maxOf(maxPointersInGesture, pointerCount)
+                if (activeSculptStroke) {
+                    activeSculptStroke = false
+                    sculptLastLocal = null
+                    onSculptRing(0f, 0f, false)
+                    onEndSculpt()
+                }
                 activeWeightPaintStroke = false
                 activeTexturePaintStroke = false
                 weightPaintStartLocal = null
@@ -630,6 +674,19 @@ private fun attachTouchController(
                     val gAnchor = activeGizmoAnchorWorld
 
                     when {
+                        activeSculptStroke -> {
+                            onSculptRing(ev.x, ev.y, true)
+                            val surfHit = raycastSelectedMeshSurface(ev.x, ev.y)
+                            if (surfHit != null) {
+                                val prev = sculptLastLocal ?: surfHit.localPos
+                                val deltaLocal = surfHit.localPos - prev
+                                sculptLastLocal = surfHit.localPos
+                                onSculptDrag(surfHit.localPos, deltaLocal)
+                                emitHint("Sculpting • 2-Finger Orbit")
+                                requestRender()
+                            }
+                            moved = true
+                        }
                         activeTexturePaintStroke -> {
                             val surfHit = raycastSelectedMeshSurface(ev.x, ev.y)
                             if (surfHit != null) {
@@ -746,7 +803,14 @@ private fun attachTouchController(
 
             MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
                 view.parent?.requestDisallowInterceptTouchEvent(false)
-                val wasPainting = activeWeightPaintStroke || activeTexturePaintStroke
+                val wasSculpting = activeSculptStroke
+                if (activeSculptStroke) {
+                    activeSculptStroke = false
+                    sculptLastLocal = null
+                    onSculptRing(0f, 0f, false)
+                    onEndSculpt()
+                }
+                val wasPainting = wasSculpting || activeWeightPaintStroke || activeTexturePaintStroke
                 activeWeightPaintStroke = false
                 activeTexturePaintStroke = false
                 weightPaintStartLocal = null

@@ -104,6 +104,7 @@ object ModularSubSkillsBuilder {
                 "add_part", "add_batch_parts", "add_styled_row", "place_relative",
                 "add_radial_ring", "add_scatter_zone", "add_arch_or_frame",
                 "add_building_block", "add_street_segment", "add_primitive",
+                "sculpt_stroke", "sculpt_path",
                 "add_loft_limb", "add_limb_between", "mirror_part", "verify_assembly"
             ),
             mistakesTable = listOf(
@@ -128,13 +129,14 @@ object ModularSubSkillsBuilder {
             ops = listOf(
                 "add_character", "auto_rig_mesh", "place_rig_landmarks", "add_rig_limb",
                 "match_rebuild_rig", "smart_bind_rig", "rig_hand_fingers", "paint_bone_weight",
+                "sculpt_stroke", "sculpt_path",
                 "solve_3bone_ik", "toggle_facial_rig", "set_facial_expression", "verify_rig"
             ),
             mistakesTable = listOf(
                 "Running walk clips without world translation" to "Pair walks with `dpy.walk_to_target(...)` or position keyframes so feet never slide",
                 "Exceeding the 128-bone GPU budget" to "Audit bone counts with `dpy.verify_rig(node_name=...)` after adding limbs or fingers",
                 "Confusing persistent expressions with mood clips" to "Use `set_facial_expression` for ongoing look/blink; keep `set_expression` for timed acting clips",
-                "Hallucinating sculpt brush `dpy.sculpt_*` calls" to "Sculpt brushes are interactive viewport-only UI tools"
+                "Passing world coords to `dpy.sculpt_stroke`/`dpy.sculpt_path`" to "Pass local mesh-space coordinates relative to the object center (subdivide first for smooth details)"
             )
         ),
         buildSubSkill(

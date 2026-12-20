@@ -82,6 +82,7 @@ data class RenderConfig(
     val colorCodedPins: Boolean = false,
     val weightPaintEnabled: Boolean = false,
     val texturePaintEnabled: Boolean = false,
+    val sculptModeEnabled: Boolean = false,
     val proportionalEdit: com.example.engine.model.ProportionalEditConfig = com.example.engine.model.ProportionalEditConfig(),
     val onFpsSample: ((Int) -> Unit)? = null,
     val onGizmoLabelsUpdated: ((GizmoScreenLabels) -> Unit)? = null,

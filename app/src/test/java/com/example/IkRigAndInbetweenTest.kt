@@ -325,10 +325,10 @@ dpy.inbetween_pose(node_name='Hero', start_frame=0, end_frame=30, style='SQUAT_R
 
     @Test
     fun test6_dpy174FourWaySyncSignatureSafetyAiPlaybookAndTrademarkHygiene() {
-        // 1. Exact 244 commands in DpyApiRegistry & DraftRigScriptEngine
-        assertEquals(244, DpyApiRegistry.allCommands.size)
-        assertEquals(244, DpyApiRegistry.allOps.size)
-        assertEquals(244, DraftRigScriptEngine.SUPPORTED_OPS.size)
+        // 1. Exact 246 commands in DpyApiRegistry & DraftRigScriptEngine
+        assertEquals(246, DpyApiRegistry.allCommands.size)
+        assertEquals(246, DpyApiRegistry.allOps.size)
+        assertEquals(246, DraftRigScriptEngine.SUPPORTED_OPS.size)
         assertEquals(DpyApiRegistry.allOps, DraftRigScriptEngine.SUPPORTED_OPS)
 
         // 2. Verify C++ pocketpy_jni.cpp 1:1 sync, max signature < 244, ZERO [] / {} defaults
@@ -338,7 +338,7 @@ dpy.inbetween_pose(node_name='Hero', start_frame=0, end_frame=30, style='SQUAT_R
         val cppText = cppFile.readText()
         val bindRegex = Regex("""py_bind\(\s*dpy\s*,\s*"([^"]+)"\s*,""")
         val boundSigs = bindRegex.findAll(cppText).map { it.groupValues[1] }.toList()
-        assertEquals("C++ py_bind count must be exactly 244", 244, boundSigs.size)
+        assertEquals("C++ py_bind count must be exactly 246", 246, boundSigs.size)
         val boundOps = boundSigs.map { it.substringBefore("(") }.toSet()
         assertEquals("C++ pocketpy_jni.cpp ops must match DpyApiRegistry 1:1", DpyApiRegistry.allOps, boundOps)
         val maxSigLen = boundSigs.maxOf { it.length }
