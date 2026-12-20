@@ -145,6 +145,8 @@ add_library(
     draftrig_py_transpiler.cpp
     pbr_uv_kit.cpp
     pbr_uv_kit_jni.cpp
+    lipsync_analyzer.cpp
+    vfx_particles.cpp
 )
 
 set_source_files_properties(
@@ -167,6 +169,8 @@ set_source_files_properties(
     draftrig_py_transpiler.cpp
     pbr_uv_kit.cpp
     pbr_uv_kit_jni.cpp
+    lipsync_analyzer.cpp
+    vfx_particles.cpp
     PROPERTIES
     COMPILE_OPTIONS "-O3;-Wall;-Wextra;-Werror;-fno-fast-math;-ffunction-sections;-fdata-sections"
 )

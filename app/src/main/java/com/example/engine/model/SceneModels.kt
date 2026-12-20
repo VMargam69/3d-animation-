@@ -1641,6 +1641,100 @@ data class SceneNode(
     val proxyMesh: MeshData? = null
 )
 
+enum class KeyframeEasingPreset(
+    val label: String,
+    val outX: Float,
+    val outY: Float,
+    val inX: Float,
+    val inY: Float
+) {
+    LINEAR("Linear", 0.0f, 0.0f, 1.0f, 1.0f),
+    EASE_IN("Ease In", 0.42f, 0.0f, 1.0f, 1.0f),
+    EASE_OUT("Ease Out", 0.0f, 0.0f, 0.58f, 1.0f),
+    EASE_IN_OUT("Ease In/Out", 0.42f, 0.0f, 0.58f, 1.0f),
+    OVERSHOOT("Overshoot", 0.34f, 1.56f, 0.64f, 1.0f),
+    BOUNCE("Bounce", 0.25f, 0.0f, 0.75f, 1.0f),
+    STEP("Step", 0.0f, 0.0f, 1.0f, 1.0f),
+    CUSTOM("Custom", 0.42f, 0.0f, 0.58f, 1.0f);
+
+    companion object {
+        fun fromString(raw: String): KeyframeEasingPreset = when (
+            raw.trim().uppercase().replace('-', '_').replace(' ', '_').replace('/', '_')
+        ) {
+            "LINEAR" -> LINEAR
+            "EASE_IN", "EASEIN", "IN" -> EASE_IN
+            "EASE_OUT", "EASEOUT", "OUT" -> EASE_OUT
+            "EASE_IN_OUT", "EASEINOUT", "SMOOTH", "EASE" -> EASE_IN_OUT
+            "OVERSHOOT", "BACK" -> OVERSHOOT
+            "BOUNCE" -> BOUNCE
+            "STEP", "CONSTANT", "HOLD" -> STEP
+            "CUSTOM", "BEZIER" -> CUSTOM
+            else -> EASE_IN_OUT
+        }
+    }
+}
+
+@Immutable
+data class OnionSkinConfig(
+    val enabled: Boolean = false,
+    val prevFrames: Int = 2,
+    val nextFrames: Int = 2,
+    val opacity: Float = 0.30f,
+    val frameStep: Int = 1
+) {
+    fun clamped(): OnionSkinConfig = copy(
+        prevFrames = prevFrames.coerceIn(0, 6),
+        nextFrames = nextFrames.coerceIn(0, 6),
+        opacity = opacity.coerceIn(0.05f, 0.85f),
+        frameStep = frameStep.coerceIn(1, 12)
+    )
+}
+
+enum class VfxParticlePreset(val label: String, val presetId: Int) {
+    FIRE("Fire", 0),
+    SMOKE("Smoke", 1),
+    SPARKS("Sparks", 2),
+    RAIN("Rain", 3),
+    SNOW("Snow", 4),
+    MAGIC("Magic", 5);
+
+    companion object {
+        fun fromString(raw: String): VfxParticlePreset = when (
+            raw.trim().uppercase().replace('-', '_').replace(' ', '_')
+        ) {
+            "SMOKE", "STEAM", "FOG" -> SMOKE
+            "SPARKS", "SPARK", "EMBERS" -> SPARKS
+            "RAIN", "STORM" -> RAIN
+            "SNOW", "BLIZZARD" -> SNOW
+            "MAGIC", "PORTAL", "AURA", "STARDUST" -> MAGIC
+            else -> FIRE
+        }
+    }
+}
+
+@Immutable
+data class VfxEmitterConfig(
+    val id: String = UUID.randomUUID().toString(),
+    val name: String = "VFX Emitter",
+    val preset: VfxParticlePreset = VfxParticlePreset.FIRE,
+    val position: Vec3 = Vec3.ZERO,
+    val radius: Float = 0.45f,
+    val count: Int = 400,
+    val scale: Float = 1.0f,
+    val seed: Int = 42,
+    val enabled: Boolean = true
+) {
+    fun clamped(): VfxEmitterConfig = copy(
+        radius = radius.coerceIn(0.05f, 20f),
+        count = count.coerceIn(1, MAX_PARTICLES),
+        scale = scale.coerceIn(0.1f, 5f)
+    )
+
+    companion object {
+        const val MAX_PARTICLES = 2_000
+    }
+}
+
 @Immutable
 data class Keyframe(
     val id: String = UUID.randomUUID().toString(),
@@ -1652,13 +1746,31 @@ data class Keyframe(
     val floatValue: Float = 45f,
     val boolValue: Boolean = true,
     val interpolation: InterpolationType = InterpolationType.EASE_IN_OUT,
-    val easing: EasingCurve? = null
+    val easing: EasingCurve? = null,
+    val easingPreset: KeyframeEasingPreset? = null,
+    val outX: Float = 0.42f,
+    val outY: Float = 0.0f,
+    val inX: Float = 0.58f,
+    val inY: Float = 1.0f
 ) {
     fun resolvedEasingCurve(): EasingCurve = easing ?: when (interpolation) {
         InterpolationType.LINEAR -> EasingCurve.LINEAR
         InterpolationType.BOUNCE -> EasingCurve.BOUNCE
         InterpolationType.ELASTIC -> EasingCurve.ELASTIC
         else -> EasingCurve.EASE_IN_OUT
+    }
+
+    fun resolvedEasingPreset(): KeyframeEasingPreset = easingPreset ?: when {
+        easing == EasingCurve.LINEAR -> KeyframeEasingPreset.LINEAR
+        easing == EasingCurve.BOUNCE -> KeyframeEasingPreset.BOUNCE
+        easing == EasingCurve.OVERSHOOT -> KeyframeEasingPreset.OVERSHOOT
+        easing == EasingCurve.EASE_IN_OUT -> KeyframeEasingPreset.EASE_IN_OUT
+        interpolation == InterpolationType.LINEAR -> KeyframeEasingPreset.LINEAR
+        interpolation == InterpolationType.EASE_IN -> KeyframeEasingPreset.EASE_IN
+        interpolation == InterpolationType.EASE_OUT -> KeyframeEasingPreset.EASE_OUT
+        interpolation == InterpolationType.BOUNCE -> KeyframeEasingPreset.BOUNCE
+        interpolation == InterpolationType.STEP -> KeyframeEasingPreset.STEP
+        else -> KeyframeEasingPreset.EASE_IN_OUT
     }
 }
 
@@ -1730,7 +1842,9 @@ data class SceneDocument(
     val proportionalEdit: ProportionalEditConfig = ProportionalEditConfig(),
     val sceneLodDistance: Float = 80f,
     val sceneFarCullDistance: Float = 400f,
-    val turnaroundPlanes: List<TurnaroundPlaneConfig> = emptyList()
+    val turnaroundPlanes: List<TurnaroundPlaneConfig> = emptyList(),
+    val onionSkin: OnionSkinConfig = OnionSkinConfig(),
+    val vfxEmitters: List<VfxEmitterConfig> = emptyList()
 )
 
 @Immutable

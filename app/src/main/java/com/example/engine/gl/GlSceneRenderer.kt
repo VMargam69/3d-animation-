@@ -43,6 +43,7 @@ import com.example.engine.model.TurnaroundPlaneSlot
 import com.example.engine.model.Vec3
 import com.example.engine.model.ViewportCameraState
 import com.example.engine.physics.CharacterBodyColliderBuilder
+import com.example.engine.vfx.NativeVfxBridge
 import com.example.engine.physics.CharacterClothVbdEngine
 import com.example.engine.physics.ClothPhysicsSolver
 import com.example.engine.physics.ClothSimConfig
@@ -389,6 +390,7 @@ class GlSceneRenderer : GLSurfaceView.Renderer {
     private var lineProgram = 0
     private var lightBeamProgram = 0
     private var waterLakeProgram = 0
+    private var vfxParticleProgram = 0
     private var vignetteOverlayProgram = 0
     private var postClarityProgram = 0
     private var viewportW = 1
@@ -711,6 +713,16 @@ class GlSceneRenderer : GLSurfaceView.Renderer {
     private var uWaterFogOpacity = -1
     private var uWaterSelected = -1
 
+    // Phase F: Instanced GPU VFX particle pipeline (<= 2,000 deterministic particles)
+    private var uVfxViewProj = -1
+    private var uVfxCamRight = -1
+    private var uVfxCamUp = -1
+    private var vfxVao = 0
+    private var vfxQuadVbo = 0
+    private var vfxInstanceVbo = 0
+    private val vfxDirectBuffer = NativeVfxBridge.createInstanceDirectBuffer()
+    private val onionSkinTargets = ArrayList<SceneNode>(8)
+
     // Shared pure-Kotlin 3D viewport picker (gizmo axes, IK handles, bones, objects)
     private val picker = SceneViewportPicker()
     private val horizonHillsCache = HashMap<SkyEnvironmentPreset, MeshData>()
@@ -859,6 +871,10 @@ class GlSceneRenderer : GLSurfaceView.Renderer {
         waterLakeProgram = ShaderLibrary.compileProgram(
             ShaderLibrary.WATER_LAKE_VERTEX_SHADER,
             ShaderLibrary.WATER_LAKE_FRAGMENT_SHADER
+        )
+        vfxParticleProgram = ShaderLibrary.compileProgram(
+            ShaderLibrary.VFX_PARTICLE_VERTEX_SHADER,
+            ShaderLibrary.VFX_PARTICLE_FRAGMENT_SHADER
         )
         vignetteOverlayProgram = ShaderLibrary.compileProgram(
             ShaderLibrary.POST_CLARITY_VERTEX_SHADER,
@@ -1083,6 +1099,11 @@ class GlSceneRenderer : GLSurfaceView.Renderer {
             uWaterFogOpacity = GLES30.glGetUniformLocation(waterLakeProgram, "uFogOpacity")
             uWaterSelected = GLES30.glGetUniformLocation(waterLakeProgram, "uSelected")
         }
+        if (vfxParticleProgram != 0) {
+            uVfxViewProj = GLES30.glGetUniformLocation(vfxParticleProgram, "uViewProj")
+            uVfxCamRight = GLES30.glGetUniformLocation(vfxParticleProgram, "uCameraRight")
+            uVfxCamUp = GLES30.glGetUniformLocation(vfxParticleProgram, "uCameraUp")
+        }
 
         // Bind every PBR & shadow sampler uniform upfront to its own dedicated texture unit (0..5)
         if (meshProgram != 0) {
@@ -1112,6 +1133,7 @@ class GlSceneRenderer : GLSurfaceView.Renderer {
         textureManager.initGl()
         initSkyVao()
         initStaticGridVao()
+        initVfxParticleBuffers()
         shadowPass.initShadowMapFbo(exportHighQuality, exportShadowMapTarget, isLowRamDevice)
 
         val dynBuf = IntArray(3)
@@ -1167,6 +1189,49 @@ class GlSceneRenderer : GLSurfaceView.Renderer {
         GLES30.glBufferData(GLES30.GL_ARRAY_BUFFER, skyTri.size * 4, buf, GLES30.GL_STATIC_DRAW)
         GLES30.glEnableVertexAttribArray(0)
         GLES30.glVertexAttribPointer(0, 2, GLES30.GL_FLOAT, false, 0, 0)
+        GLES30.glBindVertexArray(0)
+        GLES30.glBindBuffer(GLES30.GL_ARRAY_BUFFER, 0)
+    }
+
+    private fun initVfxParticleBuffers() {
+        val quad = floatArrayOf(
+            -1f, -1f,  1f, -1f,  1f,  1f,
+            -1f, -1f,  1f,  1f, -1f,  1f
+        )
+        val quadBuf = allocateDirectFloatBuffer(quad.size).apply { put(quad); position(0) }
+        val vaoArr = IntArray(1)
+        val vboArr = IntArray(2)
+        GLES30.glGenVertexArrays(1, vaoArr, 0)
+        GLES30.glGenBuffers(2, vboArr, 0)
+        vfxVao = vaoArr[0]
+        vfxQuadVbo = vboArr[0]
+        vfxInstanceVbo = vboArr[1]
+
+        GLES30.glBindVertexArray(vfxVao)
+        // Location 0: billboard corner vec2
+        GLES30.glBindBuffer(GLES30.GL_ARRAY_BUFFER, vfxQuadVbo)
+        GLES30.glBufferData(GLES30.GL_ARRAY_BUFFER, quad.size * 4, quadBuf, GLES30.GL_STATIC_DRAW)
+        GLES30.glEnableVertexAttribArray(0)
+        GLES30.glVertexAttribPointer(0, 2, GLES30.GL_FLOAT, false, 0, 0)
+
+        // Pre-allocate dynamic instance VBO for max 2,000 particles * 32 bytes = 64 KB
+        GLES30.glBindBuffer(GLES30.GL_ARRAY_BUFFER, vfxInstanceVbo)
+        GLES30.glBufferData(
+            GLES30.GL_ARRAY_BUFFER,
+            NativeVfxBridge.MAX_TOTAL_PARTICLES * NativeVfxBridge.BYTES_PER_PARTICLE,
+            null,
+            GLES30.GL_DYNAMIC_DRAW
+        )
+        val stride = NativeVfxBridge.BYTES_PER_PARTICLE
+        // Location 1: vec4 (px, py, pz, size)
+        GLES30.glEnableVertexAttribArray(1)
+        GLES30.glVertexAttribPointer(1, 4, GLES30.GL_FLOAT, false, stride, 0)
+        GLES30.glVertexAttribDivisor(1, 1)
+        // Location 2: vec4 (r, g, b, a)
+        GLES30.glEnableVertexAttribArray(2)
+        GLES30.glVertexAttribPointer(2, 4, GLES30.GL_FLOAT, false, stride, 16)
+        GLES30.glVertexAttribDivisor(2, 1)
+
         GLES30.glBindVertexArray(0)
         GLES30.glBindBuffer(GLES30.GL_ARRAY_BUFFER, 0)
     }
@@ -1396,6 +1461,9 @@ class GlSceneRenderer : GLSurfaceView.Renderer {
         if (skyVao != 0) GLES30.glDeleteVertexArrays(1, intArrayOf(skyVao), 0)
         if (gridVbo != 0) GLES30.glDeleteBuffers(1, intArrayOf(gridVbo), 0)
         if (gridVao != 0) GLES30.glDeleteVertexArrays(1, intArrayOf(gridVao), 0)
+        if (vfxQuadVbo != 0) GLES30.glDeleteBuffers(1, intArrayOf(vfxQuadVbo), 0)
+        if (vfxInstanceVbo != 0) GLES30.glDeleteBuffers(1, intArrayOf(vfxInstanceVbo), 0)
+        if (vfxVao != 0) GLES30.glDeleteVertexArrays(1, intArrayOf(vfxVao), 0)
         if (dynamicLineVbo != 0) GLES30.glDeleteBuffers(1, intArrayOf(dynamicLineVbo), 0)
         if (instanceMatrixVbo != 0) GLES30.glDeleteBuffers(1, intArrayOf(instanceMatrixVbo), 0)
         if (bonePaletteUbo != 0) GLES30.glDeleteBuffers(1, intArrayOf(bonePaletteUbo), 0)
@@ -1411,12 +1479,16 @@ class GlSceneRenderer : GLSurfaceView.Renderer {
         if (lineProgram != 0) GLES30.glDeleteProgram(lineProgram)
         if (lightBeamProgram != 0) GLES30.glDeleteProgram(lightBeamProgram)
         if (waterLakeProgram != 0) GLES30.glDeleteProgram(waterLakeProgram)
+        if (vfxParticleProgram != 0) GLES30.glDeleteProgram(vfxParticleProgram)
         if (vignetteOverlayProgram != 0) GLES30.glDeleteProgram(vignetteOverlayProgram)
         if (postClarityProgram != 0) GLES30.glDeleteProgram(postClarityProgram)
         skyVao = 0
         skyVbo = 0
         gridVao = 0
         gridVbo = 0
+        vfxVao = 0
+        vfxQuadVbo = 0
+        vfxInstanceVbo = 0
         dynamicLineVbo = 0
         dynamicLineVboCapacityBytes = 0
         instanceMatrixVbo = 0
@@ -1428,6 +1500,7 @@ class GlSceneRenderer : GLSurfaceView.Renderer {
         frameSkinPaletteCache.clear()
         skinPalettePoolCursor = 0
         lastEmittedGizmoLabels = null
+        onionSkinTargets.clear()
         resetCpuRenderPools()
         skyProgram = 0
         infiniteGridProgram = 0
@@ -1441,6 +1514,7 @@ class GlSceneRenderer : GLSurfaceView.Renderer {
         lineProgram = 0
         lightBeamProgram = 0
         waterLakeProgram = 0
+        vfxParticleProgram = 0
         vignetteOverlayProgram = 0
         postClarityProgram = 0
         initialized = false
@@ -2732,9 +2806,18 @@ class GlSceneRenderer : GLSurfaceView.Renderer {
             }
         }
 
-        // 3d. Pro Onion Skinning Ghost Pass (-6f Cyan, +6f Amber) for rigged characters
-        if (!forExport && cfg.showOnionSkin && shadingInt != 2) {
-            drawOnionSkinGhosts(cfg)
+        // 3c-vfx. Deterministic Instanced GPU VFX Particles (<= 2,000, viewport + MP4 export)
+        if (cfg.scene.vfxEmitters.isNotEmpty() && shadingInt != 2 && vfxParticleProgram != 0 && vfxVao != 0) {
+            drawVfxParticlesPass(cfg, currentTimelineTimeSec)
+            GLES30.glUseProgram(meshProgram)
+        }
+
+        // 3d. Pro Multi-Frame Onion Skinning Ghost Pass (Cool Cyan prev / Warm Orange next)
+        // Strictly hidden in MP4/PNG export and pure #00FF00 Green Screen mode.
+        if (!forExport && !effectiveSky.greenScreenEnabled &&
+            (cfg.showOnionSkin || cfg.scene.onionSkin.enabled) && shadingInt != 2
+        ) {
+            drawOnionSkinGhosts(cfg, effectiveFrame)
         }
 
         // Periodically prune GPU VAOs for deleted nodes (every 120 frames)
@@ -3193,22 +3276,76 @@ class GlSceneRenderer : GLSurfaceView.Renderer {
         GLES30.glDepthMask(true)
     }
 
-    private fun drawOnionSkinGhosts(cfg: RenderConfig) {
-        val curFrame = cfg.scene.timeline.currentFrame
+    private fun drawVfxParticlesPass(cfg: RenderConfig, timeSec: Float) {
+        val count = NativeVfxBridge.simulateIntoBuffer(cfg.scene.vfxEmitters, timeSec, vfxDirectBuffer)
+        if (count <= 0) return
+
+        // Extract camera right & up vectors directly from column-major view matrix
+        val rx = tempViewMat[0]
+        val ry = tempViewMat[4]
+        val rz = tempViewMat[8]
+        val ux = tempViewMat[1]
+        val uy = tempViewMat[5]
+        val uz = tempViewMat[9]
+
+        GLES30.glEnable(GLES30.GL_BLEND)
+        GLES30.glBlendFunc(GLES30.GL_SRC_ALPHA, GLES30.GL_ONE_MINUS_SRC_ALPHA)
+        GLES30.glDepthMask(false)
+        GLES30.glDisable(GLES30.GL_CULL_FACE)
+
+        GLES30.glUseProgram(vfxParticleProgram)
+        GLES30.glUniformMatrix4fv(uVfxViewProj, 1, false, tempViewProj, 0)
+        GLES30.glUniform3f(uVfxCamRight, rx, ry, rz)
+        GLES30.glUniform3f(uVfxCamUp, ux, uy, uz)
+
+        GLES30.glBindBuffer(GLES30.GL_ARRAY_BUFFER, vfxInstanceVbo)
+        GLES30.glBufferSubData(
+            GLES30.GL_ARRAY_BUFFER,
+            0,
+            count * NativeVfxBridge.BYTES_PER_PARTICLE,
+            vfxDirectBuffer
+        )
+
+        GLES30.glBindVertexArray(vfxVao)
+        GLES30.glDrawArraysInstanced(GLES30.GL_TRIANGLES, 0, 6, count)
+        GLES30.glBindVertexArray(0)
+        GLES30.glBindBuffer(GLES30.GL_ARRAY_BUFFER, 0)
+        GLES30.glDepthMask(true)
+    }
+
+    private fun drawOnionSkinGhosts(cfg: RenderConfig, curFrame: Float) {
+        val osCfg = cfg.scene.onionSkin.clamped()
         val total = cfg.scene.timeline.totalFrames.toFloat().coerceAtLeast(1f)
-        val prevFrame = (curFrame - 6f).coerceIn(0f, total)
-        val nextFrame = (curFrame + 6f).coerceIn(0f, total)
+        val prevSteps = if (osCfg.enabled) osCfg.prevFrames else 1
+        val nextSteps = if (osCfg.enabled) osCfg.nextFrames else 1
+        val stepFrames = if (osCfg.enabled) osCfg.frameStep.toFloat() else 6f
+        val baseOpacity = if (osCfg.enabled) osCfg.opacity else 0.28f
+
+        // Reusable target list (zero per-frame heap allocation): prefer selected rigged/animated node
+        onionSkinTargets.clear()
+        val selNode = cfg.selectedNodeId?.let { id -> cfg.scene.nodes.firstOrNull { it.id == id } }
+        if (selNode != null && selNode.mesh != null &&
+            (selNode.skeleton != null || cfg.scene.timeline.keyframes.any { it.targetNodeId == selNode.id })
+        ) {
+            onionSkinTargets.add(selNode)
+        } else {
+            for (node in cfg.scene.nodes) {
+                if (node.skeleton != null && node.mesh != null) {
+                    onionSkinTargets.add(node)
+                }
+            }
+        }
+        if (onionSkinTargets.isEmpty()) return
 
         GLES30.glDepthMask(false)
         GLES30.glUseProgram(meshProgram)
         GLES30.glUniformMatrix4fv(uView, 1, false, tempViewMat, 0)
         GLES30.glUniformMatrix4fv(uProjection, 1, false, tempProjMat, 0)
 
-        fun renderGhostAt(frame: Float, r: Float, g: Float, b: Float) {
-            if (abs(frame - curFrame) < 0.4f) return
+        fun renderGhostAt(frame: Float, alpha: Float, r: Float, g: Float, b: Float) {
+            if (abs(frame - curFrame) < 0.4f || alpha < 0.02f) return
             val eval = AnimationEvaluator.evaluate(cfg.scene, frame)
-            for (node in cfg.scene.nodes) {
-                if (node.skeleton == null) continue
+            for (node in onionSkinTargets) {
                 val mesh = node.mesh ?: continue
                 val st = eval.nodeStates[node.id] ?: continue
                 if (!st.visible) continue
@@ -3220,15 +3357,27 @@ class GlSceneRenderer : GLSurfaceView.Renderer {
                     skeleton = node.skeleton,
                     bonePose = st.boneRotations,
                     selectionLevel = 0,
-                    ghostAlpha = 0.28f,
+                    ghostAlpha = alpha,
                     ghostR = r,
                     ghostG = g,
                     ghostB = b
                 )
             }
         }
-        renderGhostAt(prevFrame, 0.13f, 0.83f, 0.93f) // Previous frame = Cyan
-        renderGhostAt(nextFrame, 0.96f, 0.62f, 0.04f) // Next frame = Amber
+
+        // Past ghosts (-prevSteps..-1) = Cool Cyan with distance fade
+        for (i in prevSteps downTo 1) {
+            val falloff = 1f - (i - 1f) / (prevSteps + 0.5f)
+            val f = (curFrame - i * stepFrames).coerceIn(0f, total)
+            renderGhostAt(f, baseOpacity * falloff, 0.13f, 0.83f, 0.93f)
+        }
+        // Future ghosts (+1..+nextSteps) = Warm Orange with distance fade
+        for (i in 1..nextSteps) {
+            val falloff = 1f - (i - 1f) / (nextSteps + 0.5f)
+            val f = (curFrame + i * stepFrames).coerceIn(0f, total)
+            renderGhostAt(f, baseOpacity * falloff, 0.96f, 0.55f, 0.08f)
+        }
+
         GLES30.glUniform1f(uGhostAlpha, 0f)
         GLES30.glDepthMask(true)
     }

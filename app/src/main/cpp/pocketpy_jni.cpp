@@ -4542,6 +4542,104 @@ static bool dpy_set_material_flipbook_and_cutout(int /*argc*/, py_StackRef argv)
     return true;
 }
 
+static bool dpy_import_audio_and_lipsync(int /*argc*/, py_StackRef argv) {
+    std::string characterName;
+    std::string audioUri;
+    int64_t startFrame = 0;
+    double sensitivity = 1.0;
+    if (!readStringArg(py_arg(0), &characterName)) return false;
+    if (!readStringArg(py_arg(1), &audioUri)) return false;
+    if (!readIntArg(py_arg(2), &startFrame)) return false;
+    if (!readFloatArg(py_arg(3), &sensitivity)) return false;
+
+    std::ostringstream oss;
+    oss << "{\"op\":\"import_audio_and_lipsync\",\"character_name\":" << jsonQuoted(characterName)
+        << ",\"audio_uri\":" << jsonQuoted(audioUri)
+        << ",\"start_frame\":" << startFrame
+        << ",\"sensitivity\":" << jsonNum(sensitivity) << "}";
+    if (!checkGuardsAndPush(activeCtx(), oss.str())) return false;
+    py_newnone(py_retval());
+    return true;
+}
+
+static bool dpy_set_keyframe_curve(int /*argc*/, py_StackRef argv) {
+    std::string objectName;
+    int64_t frame = 0;
+    std::string easing = "ease_in_out";
+    double outX = 0.42;
+    double outY = 0.0;
+    double inX = 0.58;
+    double inY = 1.0;
+    if (!readStringArg(py_arg(0), &objectName)) return false;
+    if (!readIntArg(py_arg(1), &frame)) return false;
+    if (!readStringArg(py_arg(2), &easing)) return false;
+    if (!readFloatArg(py_arg(3), &outX)) return false;
+    if (!readFloatArg(py_arg(4), &outY)) return false;
+    if (!readFloatArg(py_arg(5), &inX)) return false;
+    if (!readFloatArg(py_arg(6), &inY)) return false;
+
+    std::ostringstream oss;
+    oss << "{\"op\":\"set_keyframe_curve\",\"object_name\":" << jsonQuoted(objectName)
+        << ",\"frame\":" << frame
+        << ",\"easing\":" << jsonQuoted(easing)
+        << ",\"out_x\":" << jsonNum(outX)
+        << ",\"out_y\":" << jsonNum(outY)
+        << ",\"in_x\":" << jsonNum(inX)
+        << ",\"in_y\":" << jsonNum(inY) << "}";
+    if (!checkGuardsAndPush(activeCtx(), oss.str())) return false;
+    py_newnone(py_retval());
+    return true;
+}
+
+static bool dpy_set_onion_skinning(int /*argc*/, py_StackRef argv) {
+    bool enabled = true;
+    int64_t prevFrames = 2;
+    int64_t nextFrames = 2;
+    double opacity = 0.3;
+    if (!readBoolArg(py_arg(0), &enabled)) return false;
+    if (!readIntArg(py_arg(1), &prevFrames)) return false;
+    if (!readIntArg(py_arg(2), &nextFrames)) return false;
+    if (!readFloatArg(py_arg(3), &opacity)) return false;
+
+    std::ostringstream oss;
+    oss << "{\"op\":\"set_onion_skinning\",\"enabled\":" << (enabled ? "true" : "false")
+        << ",\"prev_frames\":" << prevFrames
+        << ",\"next_frames\":" << nextFrames
+        << ",\"opacity\":" << jsonNum(opacity) << "}";
+    if (!checkGuardsAndPush(activeCtx(), oss.str())) return false;
+    py_newnone(py_retval());
+    return true;
+}
+
+static bool dpy_add_vfx_particle_emitter(int /*argc*/, py_StackRef argv) {
+    std::string name;
+    std::string preset = "fire";
+    double x = 0.0;
+    double y = 0.0;
+    double z = 0.0;
+    int64_t count = 400;
+    double scale = 1.0;
+    if (!readStringArg(py_arg(0), &name)) return false;
+    if (!readStringArg(py_arg(1), &preset)) return false;
+    if (!readFloatArg(py_arg(2), &x)) return false;
+    if (!readFloatArg(py_arg(3), &y)) return false;
+    if (!readFloatArg(py_arg(4), &z)) return false;
+    if (!readIntArg(py_arg(5), &count)) return false;
+    if (!readFloatArg(py_arg(6), &scale)) return false;
+
+    std::ostringstream oss;
+    oss << "{\"op\":\"add_vfx_particle_emitter\",\"name\":" << jsonQuoted(name)
+        << ",\"preset\":" << jsonQuoted(preset)
+        << ",\"x\":" << jsonNum(x)
+        << ",\"y\":" << jsonNum(y)
+        << ",\"z\":" << jsonNum(z)
+        << ",\"count\":" << count
+        << ",\"scale\":" << jsonNum(scale) << "}";
+    if (!checkGuardsAndPush(activeCtx(), oss.str())) return false;
+    py_newnone(py_retval());
+    return true;
+}
+
 static int levenshteinDist(const std::string& a, const std::string& b) {
     const size_t n = a.size();
     const size_t m = b.size();
@@ -4933,6 +5031,12 @@ void hardenSandboxAndRegisterDpy() {
     py_bind(dpy, "export_uv_paint_kit(object_name='', resolution=1024, gutter_px=4)", dpy_export_uv_paint_kit);
     py_bind(dpy, "generate_pbr_from_albedo(object_name='', bump_strength=1.2, roughness_bias=0.5)", dpy_generate_pbr_from_albedo);
     py_bind(dpy, "set_material_flipbook_and_cutout(object_name='', rows=1, cols=1, fps=12.0, loop_mode='LOOP', alpha_cutout=False, alpha_cutoff=0.5, double_sided=False, emissive_intensity=0.0)", dpy_set_material_flipbook_and_cutout);
+
+    // Phase F: Audio Lip-Sync, Graph Editor Curves, Onion Skinning & GPU VFX Particles (4 new; 222 -> 226)
+    py_bind(dpy, "import_audio_and_lipsync(character_name='', audio_uri='', start_frame=0, sensitivity=1.0)", dpy_import_audio_and_lipsync);
+    py_bind(dpy, "set_keyframe_curve(object_name='', frame=0, easing='ease_in_out', out_x=0.42, out_y=0.0, in_x=0.58, in_y=1.0)", dpy_set_keyframe_curve);
+    py_bind(dpy, "set_onion_skinning(enabled=True, prev_frames=2, next_frames=2, opacity=0.3)", dpy_set_onion_skinning);
+    py_bind(dpy, "add_vfx_particle_emitter(name='', preset='fire', x=0.0, y=0.0, z=0.0, count=400, scale=1.0)", dpy_add_vfx_particle_emitter);
 
     // Attach Pythonic _DpyHandle, dpy.get(name), and dpy.active() helpers inside `dpy`
     if (!py_exec(kDpyPythonHelpers, "<dpy_helpers>", EXEC_MODE, dpy)) {
@@ -5488,6 +5592,7 @@ std::string executeDraftRigPythonUtf8(
                             "import_large_scene", "set_scene_lod",
                             "set_cloth_v2_solver", "add_cloth_seam_or_softbody",
                             "export_uv_paint_kit", "generate_pbr_from_albedo", "set_material_flipbook_and_cutout",
+                            "import_audio_and_lipsync", "set_keyframe_curve", "set_onion_skinning", "add_vfx_particle_emitter",
                             "add_water_lake", "add_landscape", "set_weather_preset", "clear_scene"
                         };
                         std::string best = "add_primitive";

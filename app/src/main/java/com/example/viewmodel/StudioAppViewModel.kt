@@ -47,6 +47,10 @@ import com.example.engine.io.MediaPlaneManager
 import com.example.engine.io.ModelImporter
 import com.example.engine.model.AnimationClipTrack
 import com.example.engine.model.AspectRatioPreset
+import com.example.engine.model.KeyframeEasingPreset
+import com.example.engine.model.OnionSkinConfig
+import com.example.engine.model.VfxEmitterConfig
+import com.example.engine.model.VfxParticlePreset
 import com.example.engine.model.AssetCategory
 import com.example.engine.model.AutoFitCategory
 import com.example.engine.model.AutoFitEngine
@@ -4552,6 +4556,86 @@ class StudioAppViewModel(application: Application) : AndroidViewModel(applicatio
             notify("Applied ${curve.label} easing to $updatedCount keyframe(s)")
         } else {
             notify("Insert a keyframe first to set ${curve.label} easing")
+        }
+    }
+
+    fun setSelectedKeyframeBezier(
+        preset: KeyframeEasingPreset,
+        outX: Float = preset.outX,
+        outY: Float = preset.outY,
+        inX: Float = preset.inX,
+        inY: Float = preset.inY
+    ) {
+        val targetId = _uiState.value.selectedNodeId
+        val selectedKfId = _uiState.value.selectedKeyframeId
+        val curFrame = _uiState.value.scene.timeline.currentFrame.roundToInt()
+        val ox = outX.coerceIn(0f, 1f)
+        val oy = outY.coerceIn(-0.6f, 1.6f)
+        val ix = inX.coerceIn(0f, 1f)
+        val iy = inY.coerceIn(-0.6f, 1.6f)
+        val legacyInterp = when (preset) {
+            KeyframeEasingPreset.LINEAR -> InterpolationType.LINEAR
+            KeyframeEasingPreset.STEP -> InterpolationType.STEP
+            KeyframeEasingPreset.BOUNCE -> InterpolationType.BOUNCE
+            else -> InterpolationType.EASE_IN_OUT
+        }
+        var updatedCount = 0
+        mutateScene(recordUndo = true) { doc ->
+            val nextKeyframes = doc.timeline.keyframes.map { kf ->
+                val matchesSelected = selectedKfId != null && kf.id == selectedKfId
+                val matchesFrame = selectedKfId == null && targetId != null &&
+                    kf.targetNodeId == targetId && kf.frame == curFrame
+                if (matchesSelected || matchesFrame) {
+                    updatedCount++
+                    kf.copy(
+                        easingPreset = preset,
+                        outX = ox,
+                        outY = oy,
+                        inX = ix,
+                        inY = iy,
+                        interpolation = legacyInterp
+                    )
+                } else kf
+            }
+            doc.copy(timeline = doc.timeline.copy(keyframes = nextKeyframes))
+        }
+        if (updatedCount > 0) {
+            notify("Applied ${preset.label} F-Curve to $updatedCount keyframe(s)")
+        }
+    }
+
+    fun updateOnionSkin(config: OnionSkinConfig) {
+        val clamped = config.clamped()
+        mutateScene(recordUndo = false) { doc -> doc.copy(onionSkin = clamped) }
+        _uiState.update { it.copy(showOnionSkin = clamped.enabled) }
+    }
+
+    fun addVfxEmitter(
+        name: String,
+        preset: VfxParticlePreset = VfxParticlePreset.FIRE,
+        position: Vec3 = Vec3.ZERO,
+        maxParticles: Int = 400,
+        scale: Float = 1.0f
+    ): VfxEmitterConfig {
+        val clamped = VfxEmitterConfig(
+            id = "vfx_${System.nanoTime().toString(16)}",
+            name = name.ifBlank { "${preset.label} Emitter" },
+            preset = preset,
+            position = position,
+            count = maxParticles,
+            scale = scale
+        ).clamped()
+        mutateScene(recordUndo = true) { doc ->
+            val replaced = doc.vfxEmitters.filterNot { it.name.equals(clamped.name, ignoreCase = true) }
+            doc.copy(vfxEmitters = replaced + clamped)
+        }
+        notify("Added ${clamped.preset.label} VFX emitter (${clamped.count} particles)")
+        return clamped
+    }
+
+    fun removeVfxEmitter(emitterId: String) {
+        mutateScene(recordUndo = true) { doc ->
+            doc.copy(vfxEmitters = doc.vfxEmitters.filterNot { it.id == emitterId })
         }
     }
 

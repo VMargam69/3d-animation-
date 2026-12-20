@@ -29,7 +29,7 @@ import kotlin.math.abs
  * 47th Verification Suite: C++ Turbo V2 (ARM NEON SIMD, Multi-Threaded C++17 Bake Pool,
  * Zero-Copy DirectByteBuffer, -ljnigraphics AndroidBitmap_lockPixels, POSIX mmap())
  * + 200-500 MB 3D City Streaming, FNV-1a64 Texture Dedup, 80m Distance-LOD / 400m Far-Cull,
- * Smart City Pre-Import Guard Sheet & 222 / 222 dpy 4-Way Sync (preserving C++17 Python Transpiler).
+ * Smart City Pre-Import Guard Sheet & 226 / 226 dpy 4-Way Sync (preserving C++17 Python Transpiler).
  */
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [36])
@@ -298,10 +298,10 @@ class TurboV2AndCityStreamingTest {
 
     @Test
     fun test7_dpyImportLargeSceneAndSetSceneLodEndToEndAnd222FourWaySync() {
-        // 1. Strict 4-Way Sync at 222 commands
-        assertEquals(222, DpyApiRegistry.allCommands.size)
-        assertEquals(222, DpyApiRegistry.allOps.size)
-        assertEquals(222, DraftRigScriptEngine.SUPPORTED_OPS.size)
+        // 1. Strict 4-Way Sync at 226 commands
+        assertEquals(226, DpyApiRegistry.allCommands.size)
+        assertEquals(226, DpyApiRegistry.allOps.size)
+        assertEquals(226, DraftRigScriptEngine.SUPPORTED_OPS.size)
         assertEquals(DpyApiRegistry.allOps, DraftRigScriptEngine.SUPPORTED_OPS)
         assertTrue("DpyApiRegistry missing import_large_scene", "import_large_scene" in DpyApiRegistry.allOps)
         assertTrue("DpyApiRegistry missing set_scene_lod", "set_scene_lod" in DpyApiRegistry.allOps)
@@ -309,7 +309,7 @@ class TurboV2AndCityStreamingTest {
         val cppText = File(projectRoot(), "app/src/main/cpp/pocketpy_jni.cpp").readText()
         val bindRegex = Regex("""py_bind\(\s*dpy\s*,\s*"([^"]+)"\s*,""")
         val matches = bindRegex.findAll(cppText).toList()
-        assertEquals("C++ pocketpy_jni.cpp must bind exactly 222 ops", 222, matches.size)
+        assertEquals("C++ pocketpy_jni.cpp must bind exactly 226 ops", 226, matches.size)
         val cppOps = matches.map { it.groupValues[1].substringBefore('(') }.toSet()
         assertEquals("C++ py_bind ops must match DpyApiRegistry 1:1", DpyApiRegistry.allOps, cppOps)
         for (m in matches) {

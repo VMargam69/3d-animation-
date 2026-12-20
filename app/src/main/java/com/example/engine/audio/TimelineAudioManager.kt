@@ -123,11 +123,11 @@ class TimelineAudioManager {
             val lipSyncFrames: List<LipSyncFrame>
             if (decoded != null && decoded.samples.isNotEmpty()) {
                 peaks = computePcm16WaveformPeaks(decoded.samples, bucketCount = 96)
-                lipSyncFrames = ProLipSyncAnalyzer.analyzePcm16(
+                lipSyncFrames = NativeLipSyncBridge.analyzePcm16(
                     samples = decoded.samples,
                     sampleRateHz = decoded.sampleRateHz,
-                    targetFps = ProLipSyncAnalyzer.DEFAULT_FPS
-                )
+                    fps = ProLipSyncAnalyzer.DEFAULT_FPS
+                ).map { it.toLegacyFrame() }
             } else {
                 peaks = extractWaveformPeaks(outFile, bucketCount = 96)
                 lipSyncFrames = emptyList()
@@ -563,17 +563,37 @@ class TimelineAudioManager {
             maxDurationUs: Long
         ): Boolean {
             if (audioTrack == null || audioTrack.muted || audioTrack.localCachePath.isNullOrBlank()) return false
-            val audioFile = File(audioTrack.localCachePath)
-            if (!audioFile.exists()) return false
+            val originalAudioFile = File(audioTrack.localCachePath)
+            if (!originalAudioFile.exists()) return false
 
             var vExt: MediaExtractor? = null
             var aExt: MediaExtractor? = null
             var muxer: MediaMuxer? = null
+            var tempAacFile: File? = null
             var muxerStarted = false
             var muxerStopped = false
             return try {
                 vExt = MediaExtractor().apply { setDataSource(videoOnlyMp4.absolutePath) }
-                aExt = MediaExtractor().apply { setDataSource(audioFile.absolutePath) }
+                var audioSourceFile = originalAudioFile
+                var aTrackIdx = findAacTrackIndex(audioSourceFile)
+                if (aTrackIdx < 0) {
+                    // Offline PCM -> AAC encoding fallback so WAV/MP3/OGG/FLAC tracks mux cleanly into MP4
+                    val decoded = decodePcm16Mono(originalAudioFile) ?: return false
+                    val tmpFile = File.createTempFile("draftrig_aac_", ".m4a", outputMp4.parentFile ?: originalAudioFile.parentFile)
+                    tempAacFile = tmpFile
+                    val encodedOk = encodePcm16ToAacM4a(
+                        pcm = decoded,
+                        outputM4a = tmpFile,
+                        maxDurationUs = maxDurationUs,
+                        volume = audioTrack.volume.coerceIn(0f, 1f)
+                    )
+                    if (!encodedOk) return false
+                    audioSourceFile = tmpFile
+                    aTrackIdx = findAacTrackIndex(audioSourceFile)
+                }
+                if (aTrackIdx < 0) return false
+
+                aExt = MediaExtractor().apply { setDataSource(audioSourceFile.absolutePath) }
 
                 var vTrackIdx = -1
                 for (i in 0 until vExt.trackCount) {
@@ -582,14 +602,7 @@ class TimelineAudioManager {
                         vTrackIdx = i; break
                     }
                 }
-                var aTrackIdx = -1
-                for (i in 0 until aExt.trackCount) {
-                    val mime = aExt.getTrackFormat(i).getString(MediaFormat.KEY_MIME).orEmpty()
-                    if (mime.startsWith("audio/mp4a") || mime.equals("audio/aac", ignoreCase = true)) {
-                        aTrackIdx = i; break
-                    }
-                }
-                if (vTrackIdx < 0 || aTrackIdx < 0) return false
+                if (vTrackIdx < 0) return false
 
                 vExt.selectTrack(vTrackIdx)
                 aExt.selectTrack(aTrackIdx)
@@ -652,6 +665,131 @@ class TimelineAudioManager {
                 runCatching { muxer?.release() }
                 runCatching { vExt?.release() }
                 runCatching { aExt?.release() }
+                runCatching { tempAacFile?.delete() }
+            }
+        }
+
+        private fun findAacTrackIndex(file: File): Int {
+            var ext: MediaExtractor? = null
+            return try {
+                ext = MediaExtractor().apply { setDataSource(file.absolutePath) }
+                for (i in 0 until ext.trackCount) {
+                    val mime = ext.getTrackFormat(i).getString(MediaFormat.KEY_MIME).orEmpty()
+                    if (mime.startsWith("audio/mp4a") || mime.equals("audio/aac", ignoreCase = true)) {
+                        return i
+                    }
+                }
+                -1
+            } catch (_: Throwable) {
+                -1
+            } finally {
+                runCatching { ext?.release() }
+            }
+        }
+
+        /**
+         * Encodes a mono PCM-16 buffer offline into an AAC (`audio/mp4a-latm`) `.m4a` file bounded
+         * strictly by [maxDurationUs] (supporting up to 5-minute / 18,000-frame exports).
+         */
+        private fun encodePcm16ToAacM4a(
+            pcm: DecodedPcm,
+            outputM4a: File,
+            maxDurationUs: Long,
+            volume: Float
+        ): Boolean {
+            if (pcm.samples.isEmpty() || pcm.sampleRateHz <= 0) return false
+            val targetSr = pcm.sampleRateHz.coerceIn(16000, 48000)
+            val maxSamples = ((maxDurationUs.coerceAtLeast(100_000L) / 1_000_000.0) * targetSr)
+                .toLong().coerceIn(1L, pcm.samples.size.toLong()).toInt()
+            var encoder: MediaCodec? = null
+            var muxer: MediaMuxer? = null
+            var encoderStarted = false
+            var muxerStarted = false
+            var muxerStopped = false
+            return try {
+                val format = MediaFormat.createAudioFormat(MediaFormat.MIMETYPE_AUDIO_AAC, targetSr, 1).apply {
+                    setInteger(MediaFormat.KEY_BIT_RATE, 128_000)
+                    setInteger(MediaFormat.KEY_AAC_PROFILE, android.media.MediaCodecInfo.CodecProfileLevel.AACObjectLC)
+                    setInteger(MediaFormat.KEY_MAX_INPUT_SIZE, 16 * 1024)
+                }
+                encoder = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_AUDIO_AAC)
+                encoder.configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
+                encoder.start()
+                encoderStarted = true
+
+                muxer = MediaMuxer(outputM4a.absolutePath, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
+                var trackIdx = -1
+                val bufInfo = MediaCodec.BufferInfo()
+                var samplePos = 0
+                var inputDone = false
+                var outputDone = false
+                var iterations = 0
+
+                while (!outputDone && iterations < MAX_CODEC_ITERATIONS) {
+                    iterations++
+                    if (!inputDone) {
+                        val inIdx = encoder.dequeueInputBuffer(10_000L)
+                        if (inIdx >= 0) {
+                            val inBuf = encoder.getInputBuffer(inIdx)
+                            if (inBuf != null) {
+                                inBuf.clear()
+                                inBuf.order(ByteOrder.LITTLE_ENDIAN)
+                                val remaining = maxSamples - samplePos
+                                if (remaining <= 0) {
+                                    encoder.queueInputBuffer(inIdx, 0, 0, 0L, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
+                                    inputDone = true
+                                } else {
+                                    val chunkSamples = minOf(remaining, inBuf.capacity() / 2)
+                                    val ptsUs = (samplePos.toLong() * 1_000_000L) / targetSr.toLong()
+                                    for (i in 0 until chunkSamples) {
+                                        val scaled = (pcm.samples[samplePos + i] * volume)
+                                            .toInt().coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt()).toShort()
+                                        inBuf.putShort(scaled)
+                                    }
+                                    samplePos += chunkSamples
+                                    encoder.queueInputBuffer(inIdx, 0, chunkSamples * 2, ptsUs, 0)
+                                }
+                            }
+                        }
+                    }
+
+                    val outIdx = encoder.dequeueOutputBuffer(bufInfo, 10_000L)
+                    when {
+                        outIdx == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> {
+                            if (!muxerStarted) {
+                                trackIdx = muxer.addTrack(encoder.outputFormat)
+                                muxer.start()
+                                muxerStarted = true
+                            }
+                        }
+                        outIdx >= 0 -> {
+                            val outBuf = encoder.getOutputBuffer(outIdx)
+                            if (outBuf != null && bufInfo.size > 0 && muxerStarted &&
+                                (bufInfo.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG) == 0
+                            ) {
+                                outBuf.position(bufInfo.offset)
+                                outBuf.limit(bufInfo.offset + bufInfo.size)
+                                muxer.writeSampleData(trackIdx, outBuf, bufInfo)
+                            }
+                            encoder.releaseOutputBuffer(outIdx, false)
+                            if ((bufInfo.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0) {
+                                outputDone = true
+                            }
+                        }
+                    }
+                }
+                if (muxerStarted) {
+                    muxer.stop()
+                    muxerStopped = true
+                }
+                outputM4a.exists() && outputM4a.length() > 0L
+            } catch (_: Throwable) {
+                false
+            } finally {
+                if (encoderStarted) runCatching { encoder?.stop() }
+                runCatching { encoder?.release() }
+                if (muxerStarted && !muxerStopped) runCatching { muxer?.stop() }
+                runCatching { muxer?.release() }
             }
         }
     }

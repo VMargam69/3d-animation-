@@ -130,8 +130,7 @@ jobs:
           python3 - <<'PY'
           import struct, sys, zipfile
 
-          def verify_apk_native_libs(apk_path):
-              required_abis = {"arm64-v8a", "armeabi-v7a", "x86_64"}
+          def verify_apk_native_libs(apk_path, required_abis):
               seen_abis = set()
               with zipfile.ZipFile(apk_path, "r") as zf:
                   for info in zf.infolist():
@@ -181,8 +180,8 @@ jobs:
                   print(f"ERROR: {apk_path} missing ABIs: {sorted(missing)}")
                   sys.exit(1)
 
-          verify_apk_native_libs("app/build/outputs/apk/previewRelease/app-previewRelease.apk")
-          verify_apk_native_libs("app/build/outputs/apk/debug/app-debug.apk")
+          verify_apk_native_libs("app/build/outputs/apk/previewRelease/app-previewRelease.apk", {"arm64-v8a", "armeabi-v7a"})
+          verify_apk_native_libs("app/build/outputs/apk/debug/app-debug.apk", {"arm64-v8a", "armeabi-v7a", "x86_64"})
           PY
 
           PREVIEW_SIZE="$(wc -c < "$PREVIEW_APK")"

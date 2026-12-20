@@ -30,6 +30,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AccessibilityNew
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Animation
+import androidx.compose.material.icons.rounded.AutoGraph
 import androidx.compose.material.icons.rounded.ChevronLeft
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.ContentCopy
@@ -40,6 +41,7 @@ import androidx.compose.material.icons.rounded.FaceRetouchingNatural
 import androidx.compose.material.icons.rounded.FiberManualRecord
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.KeyboardArrowUp
+import androidx.compose.material.icons.rounded.Layers
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.LockOpen
 import androidx.compose.material.icons.rounded.Pause
@@ -69,9 +71,11 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
@@ -88,6 +92,8 @@ import com.example.engine.model.AnimationClipTrack
 import com.example.engine.model.EasingCurve
 import com.example.engine.model.InterpolationType
 import com.example.engine.model.Keyframe
+import com.example.engine.model.KeyframeEasingPreset
+import com.example.engine.model.OnionSkinConfig
 import com.example.engine.model.SceneDocument
 import com.example.ui.components.StudioGlassSurface
 import com.example.ui.components.StudioProSlider
@@ -227,6 +233,8 @@ fun BottomTimelinePanel(
     onMoveSelectedKeyframe: (Int) -> Unit,
     onUpdateKeyframeInterpolation: (InterpolationType) -> Unit,
     onSetKeyframeEasing: (EasingCurve) -> Unit = {},
+    onSetKeyframeBezier: (KeyframeEasingPreset, Float, Float, Float, Float) -> Unit = { _, _, _, _, _ -> },
+    onUpdateOnionSkin: (OnionSkinConfig) -> Unit = {},
     onOpenPoseLibrary: () -> Unit,
     onOpenControl: () -> Unit = {},
     onOpenAnimations: () -> Unit = {},
@@ -250,6 +258,8 @@ fun BottomTimelinePanel(
     var durationCustomOpen by remember { mutableStateOf(false) }
     var renameDialogOpen by remember { mutableStateOf(false) }
     var renameDraft by remember { mutableStateOf("") }
+    var graphEditorOpen by remember { mutableStateOf(false) }
+    var onionPanelOpen by remember { mutableStateOf(false) }
     val selectedNodeObj = remember(scene.nodes, selectedNodeId) {
         scene.nodes.firstOrNull { it.id == selectedNodeId }
     }
@@ -864,6 +874,56 @@ fun BottomTimelinePanel(
                             horizontalArrangement = Arrangement.spacedBy(4.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
+                            Surface(
+                                onClick = { graphEditorOpen = true },
+                                shape = RoundedCornerShape(6.dp),
+                                color = ElectricIndigo.copy(alpha = 0.25f),
+                                border = BorderStroke(1.dp, StudioCyan),
+                                modifier = Modifier.testTag("timeline_open_graph_editor_button")
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(3.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.AutoGraph,
+                                        contentDescription = "Open F-Curve Graph Editor",
+                                        tint = StudioCyan,
+                                        modifier = Modifier.size(13.dp)
+                                    )
+                                    Text(
+                                        text = "Graph",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = StudioCyan
+                                    )
+                                }
+                            }
+                            Surface(
+                                onClick = { onionPanelOpen = !onionPanelOpen },
+                                shape = RoundedCornerShape(6.dp),
+                                color = if (scene.onionSkin.enabled || onionPanelOpen) StudioCyan.copy(alpha = 0.2f) else SurfaceCard,
+                                border = BorderStroke(1.dp, if (scene.onionSkin.enabled) StudioCyan else HairlineBorder),
+                                modifier = Modifier.testTag("timeline_onion_skin_toggle")
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(3.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Layers,
+                                        contentDescription = "Toggle Onion Skinning",
+                                        tint = if (scene.onionSkin.enabled) StudioCyan else TextMuted,
+                                        modifier = Modifier.size(13.dp)
+                                    )
+                                    Text(
+                                        text = "Onion",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = if (scene.onionSkin.enabled) StudioCyan else TextSecondary
+                                    )
+                                }
+                            }
                             Text("Easing:", style = MaterialTheme.typography.labelSmall, color = TextMuted)
                             EasingCurve.entries.forEach { curve ->
                                 val active = activeEasing == curve
@@ -879,6 +939,72 @@ fun BottomTimelinePanel(
                                         style = MaterialTheme.typography.labelSmall,
                                         color = if (active) TextPrimary else TextSecondary,
                                         modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp)
+                                    )
+                                }
+                            }
+                        }
+                        if (onionPanelOpen) {
+                            val os = scene.onionSkin.clamped()
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .background(SurfaceElevated)
+                                    .padding(horizontal = 6.dp, vertical = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Surface(
+                                    onClick = { onUpdateOnionSkin(os.copy(enabled = !os.enabled)) },
+                                    shape = RoundedCornerShape(6.dp),
+                                    color = if (os.enabled) StudioCyan.copy(alpha = 0.25f) else SurfaceCard,
+                                    border = BorderStroke(1.dp, if (os.enabled) StudioCyan else HairlineBorder),
+                                    modifier = Modifier.testTag("onion_skin_enable_pill")
+                                ) {
+                                    Text(
+                                        text = if (os.enabled) "ON" else "OFF",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = if (os.enabled) StudioCyan else TextMuted,
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                                    )
+                                }
+                                Box(modifier = Modifier.weight(1f)) {
+                                    StudioProSlider(
+                                        label = "Prev",
+                                        value = os.prevFrames.toFloat(),
+                                        valueRange = 0f..5f,
+                                        steps = 4,
+                                        defaultValue = 2f,
+                                        accentColor = StudioCyan,
+                                        onValueChange = { onUpdateOnionSkin(os.copy(enabled = true, prevFrames = it.roundToInt())) },
+                                        valueText = "${os.prevFrames}f",
+                                        labelWidth = 34.dp,
+                                        badgeWidth = 34.dp
+                                    )
+                                }
+                                Box(modifier = Modifier.weight(1f)) {
+                                    StudioProSlider(
+                                        label = "Next",
+                                        value = os.nextFrames.toFloat(),
+                                        valueRange = 0f..5f,
+                                        steps = 4,
+                                        defaultValue = 2f,
+                                        accentColor = KeyframeAmber,
+                                        onValueChange = { onUpdateOnionSkin(os.copy(enabled = true, nextFrames = it.roundToInt())) },
+                                        valueText = "${os.nextFrames}f",
+                                        labelWidth = 34.dp,
+                                        badgeWidth = 34.dp
+                                    )
+                                }
+                                Box(modifier = Modifier.weight(1f)) {
+                                    StudioProSlider(
+                                        label = "Alpha",
+                                        value = os.opacity,
+                                        valueRange = 0.08f..0.75f,
+                                        defaultValue = 0.30f,
+                                        onValueChange = { onUpdateOnionSkin(os.copy(enabled = true, opacity = it)) },
+                                        valueText = "${(os.opacity * 100f).roundToInt()}%",
+                                        labelWidth = 38.dp,
+                                        badgeWidth = 40.dp
                                     )
                                 }
                             }
@@ -1148,31 +1274,45 @@ fun BottomTimelinePanel(
                     ) {
                         Column(modifier = Modifier.width(trackWidthDp)) {
                             if (audioTrack != null) {
-                                Canvas(
+                                val waveColor = if (audioTrack.muted) TextMuted else StudioCyan
+                                val peakList = audioTrack.waveformPeaks
+                                val audioDurMs = audioTrack.durationMs
+                                val laneFps = tl.fps
+                                Box(
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .height(30.dp)
                                         .background(StudioCyan.copy(alpha = 0.06f))
-                                ) {
-                                    val peaks = audioTrack.waveformPeaks
-                                    if (peaks.isNotEmpty()) {
-                                        val audioFrames = ((audioTrack.durationMs / 1000f) * tl.fps).coerceAtLeast(15f)
-                                        val audioPx = (audioFrames * pxPerFrame).coerceAtMost(size.width)
-                                        val step = audioPx / peaks.size.toFloat()
-                                        val midY = size.height * 0.5f
-                                        val waveColor = if (audioTrack.muted) TextMuted else StudioCyan
-                                        peaks.forEachIndexed { idx, amp ->
-                                            val x = idx * step + step * 0.5f
-                                            val h = (amp * size.height * 0.42f).coerceAtLeast(2f)
-                                            drawLine(
-                                                color = waveColor,
-                                                start = Offset(x, midY - h),
-                                                end = Offset(x, midY + h),
-                                                strokeWidth = (step * 0.6f).coerceAtLeast(1.5f)
-                                            )
+                                        .testTag("timeline_audio_waveform_lane")
+                                        .drawWithCache {
+                                            val count = peakList.size
+                                            val audioFrames = ((audioDurMs / 1000f) * laneFps).coerceAtLeast(15f)
+                                            val audioPx = (audioFrames * pxPerFrame).coerceAtMost(size.width)
+                                            val step = if (count > 0) audioPx / count.toFloat() else 1f
+                                            val strokeW = (step * 0.6f).coerceAtLeast(1.5f)
+                                            val midY = size.height * 0.5f
+                                            // Pre-compute waveform bar coords once per zoom/audio change (zero per-frame alloc)
+                                            val barXs = FloatArray(count)
+                                            val barHalfH = FloatArray(count)
+                                            for (idx in 0 until count) {
+                                                barXs[idx] = idx * step + step * 0.5f
+                                                barHalfH[idx] = (peakList[idx] * size.height * 0.42f).coerceAtLeast(2f)
+                                            }
+                                            onDrawBehind {
+                                                for (idx in 0 until count) {
+                                                    val x = barXs[idx]
+                                                    val h = barHalfH[idx]
+                                                    drawLine(
+                                                        color = waveColor,
+                                                        start = Offset(x, midY - h),
+                                                        end = Offset(x, midY + h),
+                                                        strokeWidth = strokeW,
+                                                        cap = StrokeCap.Round
+                                                    )
+                                                }
+                                            }
                                         }
-                                    }
-                                }
+                                )
                                 HorizontalDivider(color = HairlineBorder.copy(alpha = 0.6f))
                             }
                             scene.nodes.forEach { node ->
@@ -1241,6 +1381,19 @@ fun BottomTimelinePanel(
             },
             dismissButton = {
                 TextButton(onClick = { renameDialogOpen = false }) { Text("Cancel", color = TextSecondary) }
+            }
+        )
+    }
+
+    val activeGraphKf = if (graphEditorOpen && selectedKeyframeId != null) {
+        tl.keyframes.firstOrNull { it.id == selectedKeyframeId }
+    } else null
+    if (activeGraphKf != null) {
+        GraphEditorSheet(
+            keyframe = activeGraphKf,
+            onDismiss = { graphEditorOpen = false },
+            onApplyCurve = { preset, ox, oy, ix, iy ->
+                onSetKeyframeBezier(preset, ox, oy, ix, iy)
             }
         )
     }

@@ -1238,8 +1238,20 @@ object AnimationEvaluator {
         return a.floatValue + (b.floatValue - a.floatValue) * eased
     }
 
-    private fun easeKeyframe(t: Float, kf: Keyframe): Float =
-        kf.easing?.evaluate(t) ?: ease(t, kf.interpolation)
+    private fun easeKeyframe(t: Float, kf: Keyframe): Float {
+        val preset = kf.easingPreset
+        if (preset != null) {
+            return CubicBezierLutEvaluator.evaluate(
+                t = t,
+                preset = preset,
+                outX = kf.outX,
+                outY = kf.outY,
+                inX = kf.inX,
+                inY = kf.inY
+            )
+        }
+        return kf.easing?.evaluate(t) ?: ease(t, kf.interpolation)
+    }
 
     private fun interpolateBoolSorted(list: List<Keyframe>, frame: Float, defaultVal: Boolean): Boolean {
         if (list.isEmpty()) return defaultVal

@@ -655,7 +655,13 @@ object DpyApiRegistry {
         // UV Paint Kit, C++17+NEON Auto-PBR, Flipbook & Alpha-Cutout (3 new; 219 -> 222)
         DpyCommandSpec("export_uv_paint_kit", "dpy.export_uv_paint_kit(object_name='', resolution=1024, gutter_px=4)", CAT_STUDIO_PRO, "Rasterizes UV Target Color Map (with gutter dilation) and anti-aliased White-on-Black UV Edge Guide Map for external 2D painting apps"),
         DpyCommandSpec("generate_pbr_from_albedo", "dpy.generate_pbr_from_albedo(object_name='', bump_strength=1.2, roughness_bias=0.5)", CAT_STUDIO_PRO, "Runs C++17+NEON 1-Tap Color-to-PBR synthesis to derive Height, Scharr Normal, and Cavity Roughness maps from the object's albedo"),
-        DpyCommandSpec("set_material_flipbook_and_cutout", "dpy.set_material_flipbook_and_cutout(object_name='', rows=1, cols=1, fps=12.0, loop_mode='LOOP', alpha_cutout=False, alpha_cutoff=0.5, double_sided=False, emissive_intensity=0.0)", CAT_STUDIO_PRO, "Configures GPU Flipbook sprite-sheet UV animation, Emissive glow intensity, hard Alpha-Cutout foliage/cloud discard, and double-sided rendering")
+        DpyCommandSpec("set_material_flipbook_and_cutout", "dpy.set_material_flipbook_and_cutout(object_name='', rows=1, cols=1, fps=12.0, loop_mode='LOOP', alpha_cutout=False, alpha_cutoff=0.5, double_sided=False, emissive_intensity=0.0)", CAT_STUDIO_PRO, "Configures GPU Flipbook sprite-sheet UV animation, Emissive glow intensity, hard Alpha-Cutout foliage/cloud discard, and double-sided rendering"),
+
+        // Phase F: Audio Lip-Sync, Graph Editor Curves, Onion Skinning & GPU VFX Particles (4 new; 222 -> 226)
+        DpyCommandSpec("import_audio_and_lipsync", "dpy.import_audio_and_lipsync(character_name='', audio_uri='', start_frame=0, sensitivity=1.0)", CAT_TRANSFORMS, "Queues offline audio import and C++17 6-viseme Auto Lip-Sync jaw keyframes onto a rigged character's Facial Sub-Rig"),
+        DpyCommandSpec("set_keyframe_curve", "dpy.set_keyframe_curve(object_name='', frame=0, easing='ease_in_out', out_x=0.42, out_y=0.0, in_x=0.58, in_y=1.0)", CAT_TRANSFORMS, "Applies a cubic Bezier F-Curve preset or custom P1/P2 handles to keyframes at the specified frame"),
+        DpyCommandSpec("set_onion_skinning", "dpy.set_onion_skinning(enabled=True, prev_frames=2, next_frames=2, opacity=0.3)", CAT_TRANSFORMS, "Configures 3D Onion Skinning ghost frames (Cool Cyan prev / Warm Orange next), auto-hidden during MP4 export and Green Screen"),
+        DpyCommandSpec("add_vfx_particle_emitter", "dpy.add_vfx_particle_emitter(name='', preset='fire', x=0.0, y=0.0, z=0.0, count=400, scale=1.0)", CAT_STUDIO_PRO, "Adds a deterministic C++17 instanced GPU VFX particle emitter (fire/smoke/sparks/rain/snow/magic, hard-capped 2,000 particles)")
     )
 
     val allOps: Set<String> by lazy { allCommands.map { it.op }.toSet() }

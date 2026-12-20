@@ -460,7 +460,9 @@ object DraftRigScriptEngine {
         // Zero-Clip Cloth & Soft-Body Engine V2 (2 new; 217 -> 219)
         "set_cloth_v2_solver", "add_cloth_seam_or_softbody",
         // UV Paint Kit, C++17+NEON Auto-PBR, Flipbook & Alpha-Cutout (3 new; 219 -> 222)
-        "export_uv_paint_kit", "generate_pbr_from_albedo", "set_material_flipbook_and_cutout"
+        "export_uv_paint_kit", "generate_pbr_from_albedo", "set_material_flipbook_and_cutout",
+        // Phase F: Audio Lip-Sync, Graph Editor Curves, Onion Skinning & GPU VFX Particles (4 new; 222 -> 226)
+        "import_audio_and_lipsync", "set_keyframe_curve", "set_onion_skinning", "add_vfx_particle_emitter"
     )
 
     fun runScript(
@@ -606,6 +608,8 @@ object DraftRigScriptEngine {
         var aspectRatioPreset = scene.aspectRatioPreset
         var sceneLodDistance = scene.sceneLodDistance
         var sceneFarCullDistance = scene.sceneFarCullDistance
+        var onionSkin = scene.onionSkin
+        val vfxEmitters = scene.vfxEmitters.toMutableList()
         var activeLayer = "Default"
         var createdNodes = 0
 
@@ -4322,6 +4326,91 @@ object DraftRigScriptEngine {
                         }
                     }
 
+                    "import_audio_and_lipsync" -> {
+                        val charName = j.optString("character_name", "").trim()
+                        val audioUri = j.optString("audio_uri", "").trim()
+                        val startFrame = j.optInt("start_frame", 0).coerceIn(0, 18_000)
+                        val sensitivity = j.optDouble("sensitivity", 1.0).toFloat().coerceIn(0.4f, 1.8f)
+                        val charIdx = if (charName.isNotEmpty()) findNodeIndex(charName) else nodes.indexOfFirst { it.skeleton != null }
+                        val targetId = if (charIdx >= 0) nodes[charIdx].id else null
+                        val existing = audioTrack ?: com.example.engine.model.AudioTrackData(
+                            uri = audioUri,
+                            displayName = audioUri.substringAfterLast('/').ifBlank { "Dialogue Audio" },
+                            durationMs = 0L
+                        )
+                        audioTrack = existing.copy(
+                            uri = audioUri.ifBlank { existing.uri },
+                            driveAutoLipSync = true,
+                            lipSyncSensitivity = sensitivity,
+                            lipSyncTargetNodeId = targetId
+                        )
+                        commandLogs.add("IMPORT_AUDIO_AND_LIPSYNC[char=${if (charIdx >= 0) nodes[charIdx].name else "none"}]: startFrame=$startFrame sens=${"%.2f".format(sensitivity)} uri=${audioUri.take(48)}")
+                    }
+                    "set_keyframe_curve" -> {
+                        val objName = j.optString("object_name", "").trim()
+                        val frame = j.optInt("frame", 0)
+                        val preset = com.example.engine.model.KeyframeEasingPreset.fromString(
+                            j.optString("easing", "ease_in_out")
+                        )
+                        val outX = j.optDouble("out_x", preset.outX.toDouble()).toFloat().coerceIn(0f, 1f)
+                        val outY = j.optDouble("out_y", preset.outY.toDouble()).toFloat().coerceIn(-0.6f, 1.6f)
+                        val inX = j.optDouble("in_x", preset.inX.toDouble()).toFloat().coerceIn(0f, 1f)
+                        val inY = j.optDouble("in_y", preset.inY.toDouble()).toFloat().coerceIn(-0.6f, 1.6f)
+                        val objIdx = if (objName.isNotEmpty()) findNodeIndex(objName) else -1
+                        val targetId = if (objIdx >= 0) nodes[objIdx].id else null
+                        var updated = 0
+                        for (i in keyframes.indices) {
+                            val kf = keyframes[i]
+                            val matchObj = targetId == null || kf.targetNodeId == targetId
+                            if (matchObj && kf.frame == frame) {
+                                keyframes[i] = kf.copy(
+                                    easingPreset = preset,
+                                    outX = outX,
+                                    outY = outY,
+                                    inX = inX,
+                                    inY = inY
+                                )
+                                updated++
+                            }
+                        }
+                        commandLogs.add("SET_KEYFRAME_CURVE[${objName.ifBlank { "all" }}@${frame}f]: preset=${preset.name} updated=$updated")
+                    }
+                    "set_onion_skinning" -> {
+                        val enabled = j.optBoolean("enabled", true)
+                        val prevFrames = j.optInt("prev_frames", 2).coerceIn(0, 5)
+                        val nextFrames = j.optInt("next_frames", 2).coerceIn(0, 5)
+                        val opacity = j.optDouble("opacity", 0.3).toFloat().coerceIn(0.05f, 0.85f)
+                        onionSkin = com.example.engine.model.OnionSkinConfig(
+                            enabled = enabled,
+                            prevFrames = prevFrames,
+                            nextFrames = nextFrames,
+                            opacity = opacity
+                        ).clamped()
+                        commandLogs.add("SET_ONION_SKINNING: enabled=$enabled prev=$prevFrames next=$nextFrames opacity=${"%.2f".format(opacity)}")
+                    }
+                    "add_vfx_particle_emitter" -> {
+                        val emName = j.optString("name", "").trim().ifBlank { "VFX Emitter" }
+                        val preset = com.example.engine.model.VfxParticlePreset.fromString(
+                            j.optString("preset", "fire")
+                        )
+                        val px = j.optDouble("x", 0.0).toFloat()
+                        val py = j.optDouble("y", 0.0).toFloat()
+                        val pz = j.optDouble("z", 0.0).toFloat()
+                        val count = j.optInt("count", 400).coerceIn(1, com.example.engine.model.VfxEmitterConfig.MAX_PARTICLES)
+                        val scale = j.optDouble("scale", 1.0).toFloat().coerceIn(0.1f, 8.0f)
+                        val emitter = com.example.engine.model.VfxEmitterConfig(
+                            id = "vfx_${emName.lowercase().replace(' ', '_')}_${vfxEmitters.size}",
+                            name = emName,
+                            preset = preset,
+                            position = Vec3(px, py, pz),
+                            count = count,
+                            scale = scale
+                        ).clamped()
+                        val existingIdx = vfxEmitters.indexOfFirst { it.name.equals(emName, ignoreCase = true) }
+                        if (existingIdx >= 0) vfxEmitters[existingIdx] = emitter else vfxEmitters.add(emitter)
+                        commandLogs.add("ADD_VFX_PARTICLE_EMITTER[$emName]: preset=${preset.name} count=$count scale=${"%.2f".format(scale)}")
+                    }
+
                     else -> {
                         val handled = handlePhaseBcdCommand(
                             op = cmd.op,
@@ -4391,6 +4480,8 @@ object DraftRigScriptEngine {
                 aspectRatioPreset = aspectRatioPreset,
                 sceneLodDistance = sceneLodDistance,
                 sceneFarCullDistance = sceneFarCullDistance,
+                onionSkin = onionSkin,
+                vfxEmitters = vfxEmitters.toList(),
                 updatedAt = System.currentTimeMillis()
             )
             ScriptApplyResult(

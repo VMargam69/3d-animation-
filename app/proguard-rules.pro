@@ -10,7 +10,8 @@
     native <methods>;
 }
 
-# Explicit keep rules for all 11 JNI bridge classes (called across C++ <-> Kotlin boundary)
+# Explicit keep rules for all 13 JNI bridge classes (called across C++ <-> Kotlin boundary)
+-keep class com.example.engine.audio.NativeLipSyncBridge { *; }
 -keep class com.example.engine.gl.NativePbrBakerBridge { *; }
 -keep class com.example.engine.gl.NativePbrUvKitBridge { *; }
 -keep class com.example.engine.io.NativeDracoBridge { *; }
@@ -22,6 +23,7 @@
 -keep class com.example.engine.physics.CharacterClothNativeBridge { *; }
 -keep class com.example.engine.physics.NativePhysicsBridge { *; }
 -keep class com.example.engine.scripting.NativePythonBridge { *; }
+-keep class com.example.engine.vfx.NativeVfxBridge { *; }
 
 # 2. Preserve Room Database v3, generated _Impl classes, DAOs, Entities, and MIGRATION_2_3
 -keep class * extends androidx.room.RoomDatabase
@@ -39,6 +41,10 @@
 # 3. Preserve Scene JSON serialization, enums, org.json, FileProvider, and Parcelables
 -keep class com.example.data.SceneSerializer { *; }
 -keep class com.example.engine.model.** { *; }
+-keep class com.example.engine.model.OnionSkinConfig { *; }
+-keep class com.example.engine.model.VfxEmitterConfig { *; }
+-keep class com.example.engine.model.VfxParticlePreset { *; }
+-keep class com.example.engine.model.KeyframeEasingPreset { *; }
 -keep class com.example.engine.physics.** { *; }
 -keepclassmembers enum * {
     public static **[] values();

@@ -79,9 +79,6 @@ android {
       proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
       signingConfig = signingConfigs.getByName("debugConfig")
       matchingFallbacks += listOf("release")
-      ndk {
-        abiFilters += listOf("x86_64")
-      }
     }
   }
   compileOptions {

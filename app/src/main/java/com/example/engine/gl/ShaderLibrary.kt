@@ -2377,6 +2377,52 @@ void main() {
 }
 """
 
+    // Phase F: Instanced Camera-Facing Billboard GPU VFX Particle Shader (<= 2,000 particles)
+    val VFX_PARTICLE_VERTEX_SHADER = """#version 300 es
+precision highp float;
+
+layout(location = 0) in vec2 aCorner;
+layout(location = 1) in vec4 aInstPosSize;
+layout(location = 2) in vec4 aInstColor;
+
+uniform mat4 uViewProj;
+uniform vec3 uCameraRight;
+uniform vec3 uCameraUp;
+
+out vec2 vUv;
+out vec4 vColor;
+
+void main() {
+    float sz = max(aInstPosSize.w, 0.005);
+    vec3 worldPos = aInstPosSize.xyz
+        + uCameraRight * (aCorner.x * sz)
+        + uCameraUp * (aCorner.y * sz);
+    vUv = aCorner * 0.5 + 0.5;
+    vColor = aInstColor;
+    gl_Position = uViewProj * vec4(worldPos, 1.0);
+}
+"""
+
+    val VFX_PARTICLE_FRAGMENT_SHADER = """#version 300 es
+precision mediump float;
+
+in vec2 vUv;
+in vec4 vColor;
+
+out vec4 fragColor;
+
+void main() {
+    vec2 d = vUv - vec2(0.5);
+    float dist2 = dot(d, d) * 4.0;
+    if (dist2 >= 1.0) discard;
+    float soft = (1.0 - dist2);
+    float radial = soft * soft;
+    float alpha = vColor.a * radial;
+    if (alpha < 0.008) discard;
+    fragColor = vec4(vColor.rgb, alpha);
+}
+"""
+
     fun compileProgram(vertexSrc: String, fragmentSrc: String): Int {
         val vs = compileShader(GLES30.GL_VERTEX_SHADER, vertexSrc)
         val fs = compileShader(GLES30.GL_FRAGMENT_SHADER, fragmentSrc)

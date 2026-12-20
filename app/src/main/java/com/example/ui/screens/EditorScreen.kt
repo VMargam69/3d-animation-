@@ -1844,6 +1844,8 @@ fun EditorScreen(
             onMoveSelectedKeyframe = viewModel::moveSelectedKeyframe,
             onUpdateKeyframeInterpolation = viewModel::updateSelectedKeyframeInterpolation,
             onSetKeyframeEasing = viewModel::setSelectedKeyframeEasing,
+            onSetKeyframeBezier = viewModel::setSelectedKeyframeBezier,
+            onUpdateOnionSkin = viewModel::updateOnionSkin,
             onOpenPoseLibrary = { viewModel.openModal(EditorModalSheet.POSE_LIBRARY) },
             onOpenControl = { viewModel.openModal(EditorModalSheet.ACTION_CONTROL) },
             onOpenAnimations = { viewModel.openModal(EditorModalSheet.ANIMATION_LIBRARY) },

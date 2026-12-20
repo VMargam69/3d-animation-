@@ -3051,6 +3051,36 @@ object NativePythonBridge {
                     .put("double_sided", boolArg(7, "double_sided", false))
                     .put("emissive_intensity", numArg(8, "emissive_intensity", 0.0))
             }
+            "import_audio_and_lipsync" -> {
+                cmd.put("character_name", strArg(0, "character_name", ""))
+                    .put("audio_uri", strArg(1, "audio_uri", ""))
+                    .put("start_frame", intArg(2, "start_frame", 0L))
+                    .put("sensitivity", numArg(3, "sensitivity", 1.0))
+            }
+            "set_keyframe_curve" -> {
+                cmd.put("object_name", strArg(0, "object_name", ""))
+                    .put("frame", intArg(1, "frame", 0L))
+                    .put("easing", strArg(2, "easing", "ease_in_out"))
+                    .put("out_x", numArg(3, "out_x", 0.42))
+                    .put("out_y", numArg(4, "out_y", 0.0))
+                    .put("in_x", numArg(5, "in_x", 0.58))
+                    .put("in_y", numArg(6, "in_y", 1.0))
+            }
+            "set_onion_skinning" -> {
+                cmd.put("enabled", boolArg(0, "enabled", true))
+                    .put("prev_frames", intArg(1, "prev_frames", 2L))
+                    .put("next_frames", intArg(2, "next_frames", 2L))
+                    .put("opacity", numArg(3, "opacity", 0.3))
+            }
+            "add_vfx_particle_emitter" -> {
+                cmd.put("name", strArg(0, "name", ""))
+                    .put("preset", strArg(1, "preset", "fire"))
+                    .put("x", numArg(2, "x", 0.0))
+                    .put("y", numArg(3, "y", 0.0))
+                    .put("z", numArg(4, "z", 0.0))
+                    .put("count", intArg(5, "count", 400L))
+                    .put("scale", numArg(6, "scale", 1.0))
+            }
             else -> {
                 val closest = findClosestDpyOp(op)
                 val hint = if (closest != null) " Did you mean dpy.$closest()?" else ""

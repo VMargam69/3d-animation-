@@ -28,7 +28,11 @@ import com.example.engine.model.TurnaroundPlaneConfig
 import com.example.engine.model.TurnaroundPlaneSlot
 import com.example.engine.model.InterpolationType
 import com.example.engine.model.Keyframe
+import com.example.engine.model.KeyframeEasingPreset
 import com.example.engine.model.KeyframeProperty
+import com.example.engine.model.OnionSkinConfig
+import com.example.engine.model.VfxEmitterConfig
+import com.example.engine.model.VfxParticlePreset
 import com.example.engine.model.LandscapeConfig
 import com.example.engine.model.LandscapeNoiseType
 import com.example.engine.model.LandscapePreset
@@ -210,6 +214,13 @@ object SceneSerializer {
                             put("boolValue", kf.boolValue)
                             put("interpolation", kf.interpolation.name)
                             if (kf.easing != null) put("easing", kf.easing.name)
+                            if (kf.easingPreset != null) {
+                                put("easingPreset", kf.easingPreset.name)
+                                put("outX", safeDouble(kf.outX, 0.42))
+                                put("outY", safeDouble(kf.outY, 0.0))
+                                put("inX", safeDouble(kf.inX, 0.58))
+                                put("inY", safeDouble(kf.inY, 1.0))
+                            }
                         })
                     }
                 })
@@ -250,6 +261,32 @@ object SceneSerializer {
                             put("opacity", safeDouble(tp.opacity, 0.55))
                             put("scale", safeDouble(tp.scale, 2.4))
                             put("visible", tp.visible)
+                        })
+                    }
+                })
+            }
+            if (doc.onionSkin.enabled || doc.onionSkin != OnionSkinConfig()) {
+                put("onionSkin", JSONObject().apply {
+                    put("enabled", doc.onionSkin.enabled)
+                    put("prevFrames", doc.onionSkin.prevFrames.coerceIn(0, 6))
+                    put("nextFrames", doc.onionSkin.nextFrames.coerceIn(0, 6))
+                    put("opacity", safeDouble(doc.onionSkin.opacity.coerceIn(0.05f, 0.85f), 0.30))
+                    put("frameStep", doc.onionSkin.frameStep.coerceIn(1, 12))
+                })
+            }
+            if (doc.vfxEmitters.isNotEmpty()) {
+                put("vfxEmitters", JSONArray().apply {
+                    doc.vfxEmitters.forEach { em ->
+                        put(JSONObject().apply {
+                            put("id", em.id)
+                            put("name", em.name)
+                            put("preset", em.preset.name)
+                            put("position", vec3ToJson(em.position))
+                            put("radius", safeDouble(em.radius, 0.45))
+                            put("count", em.count.coerceIn(1, VfxEmitterConfig.MAX_PARTICLES))
+                            put("scale", safeDouble(em.scale, 1.0))
+                            put("seed", em.seed)
+                            put("enabled", em.enabled)
                         })
                     }
                 })
@@ -319,7 +356,14 @@ object SceneSerializer {
                         interpolation = runCatching { InterpolationType.valueOf(o.optString("interpolation")) }.getOrDefault(InterpolationType.EASE_IN_OUT),
                         easing = optNullableString(o, "easing")?.let { raw ->
                             runCatching { EasingCurve.valueOf(raw) }.getOrNull()
-                        }
+                        },
+                        easingPreset = optNullableString(o, "easingPreset")?.let { raw ->
+                            KeyframeEasingPreset.fromString(raw)
+                        },
+                        outX = o.optDouble("outX", 0.42).toFloat().coerceIn(0f, 1f),
+                        outY = o.optDouble("outY", 0.0).toFloat().coerceIn(-0.6f, 1.6f),
+                        inX = o.optDouble("inX", 0.58).toFloat().coerceIn(0f, 1f),
+                        inY = o.optDouble("inY", 1.0).toFloat().coerceIn(-0.6f, 1.6f)
                     )
                 }
             }
@@ -516,6 +560,34 @@ object SceneSerializer {
             }
         }
 
+        val onionSkin = root.optJSONObject("onionSkin")?.let { osObj ->
+            OnionSkinConfig(
+                enabled = osObj.optBoolean("enabled", false),
+                prevFrames = osObj.optInt("prevFrames", 2).coerceIn(0, 6),
+                nextFrames = osObj.optInt("nextFrames", 2).coerceIn(0, 6),
+                opacity = osObj.optDouble("opacity", 0.30).toFloat().coerceIn(0.05f, 0.85f),
+                frameStep = osObj.optInt("frameStep", 1).coerceIn(1, 12)
+            )
+        } ?: OnionSkinConfig()
+
+        val vfxEmitters = mutableListOf<VfxEmitterConfig>()
+        root.optJSONArray("vfxEmitters")?.let { emArr ->
+            for (i in 0 until emArr.length()) {
+                val emObj = emArr.optJSONObject(i) ?: continue
+                vfxEmitters += VfxEmitterConfig(
+                    id = emObj.optString("id").takeIf { it.isNotEmpty() } ?: java.util.UUID.randomUUID().toString(),
+                    name = emObj.optString("name", "VFX Emitter"),
+                    preset = VfxParticlePreset.fromString(emObj.optString("preset", "FIRE")),
+                    position = jsonToVec3(emObj.optJSONArray("position"), Vec3.ZERO),
+                    radius = emObj.optDouble("radius", 0.45).toFloat().coerceIn(0.05f, 20f),
+                    count = emObj.optInt("count", 400).coerceIn(1, VfxEmitterConfig.MAX_PARTICLES),
+                    scale = emObj.optDouble("scale", 1.0).toFloat().coerceIn(0.1f, 5f),
+                    seed = emObj.optInt("seed", 42),
+                    enabled = emObj.optBoolean("enabled", true)
+                )
+            }
+        }
+
         return SceneDocument(
             projectId = root.optString("projectId"),
             projectName = root.optString("projectName", "Untitled Scene"),
@@ -532,7 +604,9 @@ object SceneSerializer {
             aspectRatioPreset = aspectRatioPreset,
             renderDisabledLayers = renderDisabledLayers,
             proportionalEdit = proportionalEdit,
-            turnaroundPlanes = turnaroundPlanes
+            turnaroundPlanes = turnaroundPlanes,
+            onionSkin = onionSkin,
+            vfxEmitters = vfxEmitters
         )
     }
 
