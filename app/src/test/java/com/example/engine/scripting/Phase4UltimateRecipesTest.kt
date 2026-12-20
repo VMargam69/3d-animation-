@@ -57,16 +57,16 @@ class Phase4UltimateRecipesTest {
 
     @Test
     fun test1_fourWaySync261AndPocketPyLimits() {
-        assertEquals(261, DpyApiRegistry.allCommands.size)
-        assertEquals(261, DpyApiRegistry.allOps.size)
-        assertEquals(261, DraftRigScriptEngine.SUPPORTED_OPS.size)
+        assertEquals(270, DpyApiRegistry.allCommands.size)
+        assertEquals(270, DpyApiRegistry.allOps.size)
+        assertEquals(270, DraftRigScriptEngine.SUPPORTED_OPS.size)
         assertEquals(DpyApiRegistry.allOps, DraftRigScriptEngine.SUPPORTED_OPS)
         assertTrue(DpyApiRegistry.allOps.containsAll(phase4NewOps))
 
         val cppText = resolveProjectFile("app/src/main/cpp/pocketpy_jni.cpp").readText()
         val bindRegex = Regex("""py_bind\(\s*dpy\s*,\s*"([^"]+)"\s*,""")
         val matches = bindRegex.findAll(cppText).toList()
-        assertEquals("C++ pocketpy_jni.cpp must bind exactly 261 ops", 261, matches.size)
+        assertEquals("C++ pocketpy_jni.cpp must bind exactly 270 ops", 270, matches.size)
 
         val boundOps = mutableSetOf<String>()
         var maxSigLen = 0
@@ -241,7 +241,7 @@ class Phase4UltimateRecipesTest {
             SkillPackageExporter.buildSkillZipToFile(outFile = zipFile, scene = scene, mode = AiPromptMode.NEW_PROJECT, includeScreenshots = false)
             ZipFile(zipFile).use { zf ->
                 val skillEntries = zf.entries().toList().map { it.name }.filter { it.startsWith("skills/draftrig-") && it.endsWith("/SKILL.md") }
-                assertEquals("Must contain exactly 8 modular sub-skills", 8, skillEntries.size)
+                assertEquals("Must contain exactly 10 modular sub-skills", 10, skillEntries.size)
                 val modelingMd = zf.getInputStream(zf.getEntry("skills/draftrig-modeling-recipes/SKILL.md")).bufferedReader().readText()
                 assertTrue("Modeling sub-skill must include add_room_shell", modelingMd.contains("add_room_shell"))
                 assertTrue("Modeling sub-skill must include add_loft_profile", modelingMd.contains("add_loft_profile"))
@@ -258,6 +258,6 @@ class Phase4UltimateRecipesTest {
         assertFalse(pEdit.contains("[Truncated safely"))
         assertFalse(pChar.contains("[Truncated safely"))
         assertTrue(pNew.contains("add_room_shell") && pNew.contains("add_stairs_or_bridge"))
-        assertTrue(pNew.contains("count=\"261\""))
+        assertTrue(pNew.contains("count=\"270\""))
     }
 }

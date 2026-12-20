@@ -78,6 +78,10 @@ object DraftRigAiKnowledgeCore {
         sb.appendLine()
         sb.appendLine(buildHardRulesBlock())
         sb.appendLine()
+        sb.appendLine(buildRecipeFirstCheatsheetBlock())
+        sb.appendLine()
+        sb.appendLine(buildGoldStandardBlueprintsBlock())
+        sb.appendLine()
         sb.appendLine(buildFewShotExamplesBlock())
         sb.appendLine()
         sb.appendLine(buildWorkflowRecipesBlock())
@@ -127,12 +131,124 @@ object DraftRigAiKnowledgeCore {
 10. UI-Only vs Scriptable Boundary (ZERO Hallucinated Commands):
    - ONLY call verified commands listed in `<COMPLETE_DPY_API>` (${DpyApiRegistry.allCommands.size} commands).
    - Interactive viewport-only tools (`Reference Image Pin` overlay, 2D silhouette bone picker, interactive gizmo drags, manual export screen) have NO `dpy.*` commands — NEVER invent `dpy.pin_reference*` or `dpy.export_mp4*`. (`dpy.sculpt_stroke` and `dpy.sculpt_path` ARE scriptable!)
-11. Recipe-First Compact Authoring & Auto-Parent Root Grouping (45–80 lines, NOT 300+):
-   - Prefer `setup_stage`, `add_part(..., ground=True, mirror_x=True)`, `add_batch_parts`, `add_styled_row`, `place_relative`, `add_radial_ring`, `add_scatter_zone`, `add_arch_or_frame`, `add_building_block(style=, roof=, grouped=True)`, `add_street_segment(grouped=True)`, `add_lighting_rig`, `frame_camera`, `add_storyboard_shots(tracking_mode='STATIC'|'FOLLOW')`, `add_room_shell`, `add_furniture_prop`, `add_vehicle`, `choreograph_character`, `apply_palette_theme`, `add_nature_cluster`, `add_loft_profile`, `connect_points_beam`, `add_grid_surface`, `apply_surface_recipe`, `add_secondary_overlap`, `add_product_studio`, `add_title_card_3d`, `add_vfx_setpiece`, `add_stairs_or_bridge`, `animate_prop_loop`, `setup_turntable`, `prepare_game_ready`, and `audit_scene(auto_fix_floating=True)`.
+11. Recipe-First Compact Authoring & Auto-Parent Root Grouping (30–45 lines, NOT 300+):
+   - Prefer `spawn_preset_scene`, `setup_stage`, `add_part(..., ground=True, mirror_x=True)`, `add_batch_parts`, `add_styled_row`, `place_relative`, `add_radial_ring`, `add_scatter_zone`, `add_arch_or_frame`, `add_building_block(style=, roof=, grouped=True)`, `add_street_segment(grouped=True)`, `add_lighting_rig`, `frame_camera`, `add_storyboard_shots(tracking_mode='STATIC'|'FOLLOW')`, `add_camera_shake_rig`, `add_dialogue_cameras`, `add_room_shell`, `add_furniture_prop`, `add_vehicle`, `choreograph_character`, `apply_palette_theme`, `add_nature_cluster`, `add_loft_profile`, `connect_points_beam`, `add_grid_surface`, `apply_surface_recipe`, `add_secondary_overlap`, `add_product_studio`, `add_title_card_3d`, `add_vfx_setpiece`, `add_stairs_or_bridge`, `animate_exploded_view`, `add_data_chart_3d`, `animate_beat_sync`, `add_flock_formation`, `add_gear_mechanism`, `add_neon_sign`, `animate_prop_loop`, `setup_turntable`, `prepare_game_ready`, and `audit_scene(auto_fix_floating=True, fix_flat_roughness=True)`.
    - Multi-part builders automatically create one `GROUP` root node at `pos` with `rot_y` and attach all children in local coordinates (`parentId = root.id`) so moving/rotating/keyframing the root transforms the entire assembly together.
 12. 5-Step Agent Pipeline (`1. Stage -> 2. Block -> 3. Detail -> 4. Animate -> 5. Audit`):
-   - Always finish multi-object scenes with `dpy.audit_scene(ground_tol=0.05, max_lights=8, auto_fix_floating=True)` to verify grounded contact, zero overlaps, triangle budget, and light count.
+   - Always finish multi-object scenes with `dpy.audit_scene(ground_tol=0.05, max_lights=8, auto_fix_floating=True, fix_flat_roughness=True)` to verify grounded contact, zero overlaps/z-fighting, varied roughness, triangle budget, and light count.
 </HARD_RULES>
+    """.trimIndent()
+
+    val BLUEPRINT_CYBERPUNK_CHASE_PY: String = """
+        import dpy
+        # Gold-Standard Blueprint 1 — Cyberpunk Street Car Chase (32 lines)
+        dpy.setup_stage(sky='NIGHT_MOON', seconds=6.0, fps=30, aspect='16:9', fog_density=0.015, fog_height=7.0, fog_color='#0A1024', bloom=0.0, vignette=0.22, clear=True)
+        dpy.add_street_segment(prefix='CyberAve', pos=(0.0, 0.0, 0.0), length=36.0, road_width=6.6, sidewalk_width=2.0, lamp_count=4, wet_roughness=0.18, grouped=True)
+        dpy.add_building_block(prefix='Tower_L1', pos=(-8.8, 0.0, -7.0), width=6.5, depth=6.0, floors=5, style='cyber', roof='spire', seed=7, grouped=True)
+        dpy.add_building_block(prefix='Tower_R1', pos=(8.8, 0.0, -5.0), width=6.5, depth=6.0, floors=4, style='cyber', roof='flat', seed=11, grouped=True)
+        dpy.add_building_block(prefix='Tower_L2', pos=(-8.8, 0.0, 7.0), width=6.0, depth=6.0, floors=3, style='industrial', roof='flat', seed=19, grouped=True)
+        dpy.add_neon_sign(prefix='Neon_L', style='frame_bar', pos=(-4.6, 4.4, -3.5), rot_y=28.0, width=3.4, height=1.2, color='#F43F5E', accent_color='#38BDF8', flicker=True, start_frame=0, end_frame=180)
+        dpy.add_neon_sign(prefix='Neon_R', style='arrow', pos=(4.6, 3.8, -2.5), rot_y=-25.0, width=3.0, height=1.1, color='#38BDF8', accent_color='#A855F7', flicker=True, start_frame=0, end_frame=180)
+        dpy.add_vehicle(name='HeroCar', kind='sedan', pos=(-1.2, 0.0, 10.0), rot_y=180.0, color='#E11D48', wheel_spin_fps=4.0)
+        dpy.add_vehicle(name='Chaser', kind='suv', pos=(1.3, 0.0, 14.5), rot_y=180.0, color='#0EA5E9', wheel_spin_fps=4.0)
+        dpy.keyframe(name='HeroCar', frame=0, x=-1.2, y=0.0, z=10.0)
+        dpy.keyframe(name='HeroCar', frame=180, x=-1.2, y=0.0, z=-10.0)
+        dpy.keyframe(name='Chaser', frame=0, x=1.3, y=0.0, z=14.5)
+        dpy.keyframe(name='Chaser', frame=180, x=1.1, y=0.0, z=-5.5)
+        dpy.add_vfx_setpiece(prefix='Rain', kind='rain_curtain', pos=(0.0, 0.0, 0.0), scale=1.4, color='#7DD3FC', start_frame=0, end_frame=180)
+        dpy.add_flock_formation(prefix='Drones', kind='drones', formation='v_wedge', count=5, points='-5,7,8;0,6,-2;4,7.5,-10', start_frame=0, end_frame=180, color='#38BDF8')
+        dpy.add_lighting_rig(preset='NEON_CYBER', target='HeroCar', radius=7.0, height=4.5)
+        dpy.add_storyboard_shots(target='HeroCar', shots='wide,hero_push,low_angle', seconds_per_shot=2.0, radius=7.2, height=2.0, tracking_mode='FOLLOW')
+        dpy.add_camera_shake_rig(camera='Story_2_hero_push', preset='vehicle', intensity=0.45, speed=1.2, start_frame=60, end_frame=120, blend_in=6, blend_out=6)
+        dpy.audit_scene(ground_tol=0.05, max_lights=8, auto_fix_floating=True, fix_flat_roughness=True)
+    """.trimIndent()
+
+    val BLUEPRINT_COZY_ROOM_PY: String = """
+        import dpy
+        # Gold-Standard Blueprint 2 — Cozy Interior Room Reveal (31 lines)
+        dpy.setup_stage(sky='GOLDEN_HOUR', seconds=6.0, fps=30, aspect='16:9', bloom=0.0, vignette=0.16, clear=True)
+        dpy.add_room_shell(prefix='LivingRoom', width=7.0, depth=6.0, height=3.2, pos=(0.0, 0.0, 0.0), door_wall='front', window_wall='right', wall_color='#EAE0D5', floor_color='#7F5539')
+        dpy.add_furniture_prop(name='HeroSofa', kind='sofa', pos=(-1.2, 0.0, -1.0), rot_y=0.0, color='#4A5568', accent_color='#D97706')
+        dpy.add_furniture_prop(name='CoffeeTable', kind='table', pos=(-1.2, 0.0, 0.85), scale=0.72, color='#9C6644', accent_color='#6C584C')
+        dpy.add_furniture_prop(name='FloorLamp', kind='lamp', pos=(1.4, 0.0, -1.6), color='#B45309', accent_color='#FDE68A')
+        dpy.add_furniture_prop(name='Bookshelf', kind='bookshelf', pos=(2.4, 0.0, -2.1), rot_y=-90.0, color='#6C584C')
+        dpy.add_furniture_prop(name='SideChair', kind='chair', pos=(1.1, 0.0, 0.5), rot_y=-125.0, color='#7F5539')
+        dpy.add_loft_profile(name='CeramicVase', profile='0.14,0;0.20,0.18;0.11,0.38;0.14,0.46', pos=(-1.2, 0.0, 0.85), segments=18, color='#F8FAFC', roughness=0.22)
+        dpy.place_relative(child='CeramicVase', target='CoffeeTable', relation='on_top', gap=0.0)
+        dpy.apply_surface_recipe(name='CeramicVase', recipe='marble_polished', wear=0.12)
+        dpy.add_nature_cluster(prefix='WindowBushes', kind='bush_clump', count=3, center=(4.8, 0.0, -0.5), radius=1.8, seed=12)
+        dpy.add_part(name='Host', kind='capsule', pos=(-1.2, 0.0, 1.8), size=(0.55, 1.68, 0.45), color='#D97706', ground=True)
+        dpy.choreograph_character(name='Host', action='wave', points='-1.2,0,1.8;0.0,0,1.4', start_frame=0, end_frame=120, loop=False)
+        dpy.add_lighting_rig(preset='SUNSET_WARM', target='HeroSofa', radius=5.0, height=2.6)
+        dpy.apply_palette_theme(theme='ghibli_warm', prefix_filter='LivingRoom', strength=0.45)
+        dpy.add_camera_move(name='Room_Reveal', start_pos=(2.8, 1.7, 4.8), end_pos=(-0.7, 1.45, 2.8), target='HeroSofa', start_frame=0, end_frame=180, fov=46.0, easing='EASE_IN_OUT', make_active=True)
+        dpy.add_camera_shake_rig(camera='Room_Reveal', preset='idle_breathing', intensity=0.3, speed=0.8, start_frame=0, end_frame=180, blend_in=12, blend_out=12)
+        dpy.audit_scene(ground_tol=0.05, max_lights=8, auto_fix_floating=True, fix_flat_roughness=True)
+    """.trimIndent()
+
+    val BLUEPRINT_PRODUCT_EXPLODED_AD_PY: String = """
+        import dpy
+        # Gold-Standard Blueprint 3 — Luxury Exploded Product Ad (32 lines)
+        dpy.setup_stage(sky='STUDIO_DARK_GRID', seconds=6.0, fps=30, aspect='16:9', bloom=0.0, vignette=0.20, clear=True)
+        dpy.add_loft_profile(name='Bottle_Base', profile='0.52,0;0.55,0.55;0.52,1.15;0.24,1.55;0.26,1.85', pos=(0.0, 0.35, 0.0), segments=24, color='#38BDF8', roughness=0.14)
+        dpy.add_gear_mechanism(prefix='WatchGears', teeth_a=12, teeth_b=18, module=0.06, thickness=0.12, pos=(0.0, 1.25, 0.65), rpm=24.0, start_frame=0, end_frame=180, color='#D4AF37')
+        dpy.add_product_studio(prefix='LuxuryStudio', target='Bottle_Base', backdrop_color='#0B1120', pedestal_color='#1E293B', width=12.0, height=6.0, preset='PRODUCT_SOFT', frame_hero=True)
+        dpy.animate_exploded_view(root_name='WatchGears', mode='axial', distance=0.85, spin_deg=45.0, start_frame=20, hold_frame=80, end_frame=145, reverse=False)
+        dpy.add_data_chart_3d(prefix='SpecsChart', kind='radial_equalizer', values='75,92,84,96,88,79', pos=(-3.6, 0.0, -1.6), width=2.8, max_height=1.5, color='#38BDF8', animate_grow=True, start_frame=15, end_frame=75)
+        dpy.animate_beat_sync(prefix_filter='SpecsChart_EqBar', bpm=120.0, mode='pulse_scale', amplitude=0.16, start_frame=60, end_frame=180, stagger_frames=2)
+        dpy.add_title_card_3d(prefix='AdTitle', text='CHRONO', pos=(0.0, 3.2, -2.0), width=4.6, height=1.25, plate_color='#0F172A', accent_color='#D4AF37', animate_in=True, start_frame=0, end_frame=45)
+        dpy.apply_surface_recipe(name='Bottle_Base', recipe='frosted_glass', wear=0.08)
+        dpy.setup_turntable(name='Ad_Orbit', target='Bottle_Base', radius=5.4, height=2.0, start_frame=0, end_frame=180, start_angle_deg=-35.0, sweep_deg=110.0, fov=40.0, make_active=True)
+        dpy.add_camera_shake_rig(camera='Ad_Orbit', preset='idle_breathing', intensity=0.2, speed=0.7, start_frame=0, end_frame=180, blend_in=10, blend_out=10)
+        dpy.audit_scene(ground_tol=0.05, max_lights=8, auto_fix_floating=True, fix_flat_roughness=True)
+    """.trimIndent()
+
+    fun buildRecipeFirstCheatsheetBlock(): String = """
+<RECIPE_FIRST_CHEATSHEET>
+RULE: Always prefer 1-line high-level recipes and Auto-Parent Root Groups over writing 100+ raw `add_primitive`/`add_cube` calls — target 30–45 clean lines for complete animated scenes.
+Top-25 1-Line Recipes:
+1. `dpy.spawn_preset_scene(preset, seed, seconds, fps)` — complete 1-line world (`cyberpunk_street`, `cozy_room`, `product_ad`, `sunset_island`, `sci_fi_hangar`)
+2. `dpy.setup_stage(sky, seconds, fps, aspect, fog_density, bloom=0.0, clear=True)` — stage + sky + timeline + grading
+3. `dpy.add_lighting_rig(preset, target, radius, height)` — curated 3-pt rig (`<= 8` lights)
+4. `dpy.apply_palette_theme(theme, prefix_filter, strength)` — 7 color harmony themes
+5. `dpy.add_room_shell(prefix, width, depth, height, door_wall, window_wall)` — auto-parented room + openings
+6. `dpy.add_furniture_prop(name, kind, pos, rot_y, scale)` — 7 props (`lamp` has 0 extra lights)
+7. `dpy.add_building_block(prefix, pos, floors, style, roof, grouped=True)` — styled architecture
+8. `dpy.add_street_segment(prefix, pos, length, lamp_count, grouped=True)` — wet asphalt + lamps (0 lights)
+9. `dpy.add_vehicle(name, kind, pos, rot_y, wheel_spin_fps)` — 5 vehicles + spinning wheels
+10. `dpy.add_nature_cluster(prefix, kind, count, center, radius, seed)` — pine/oak/palm/boulder/bush
+11. `dpy.add_stairs_or_bridge(prefix, kind, length, width, height, steps)` — 4 architectural structures
+12. `dpy.add_loft_profile(name, profile, segments, twist_deg, taper_x, taper_z)` — universal lathe/loft mesh
+13. `dpy.connect_points_beam(name, p1, p2, thickness, shape, sag, segments)` — struts & sagging cables
+14. `dpy.add_grid_surface(name, kind, width, depth, amplitude, nx, nz)` — 7 parametric surfaces
+15. `dpy.apply_surface_recipe(name, recipe, tint, wear)` — 10 PBR material recipes
+16. `dpy.add_product_studio(prefix, target, preset, frame_hero=True)` — curved cyclorama + pedestal + rig
+17. `dpy.add_title_card_3d(prefix, text, pos, animate_in=True)` — 3D motion-graphics title card
+18. `dpy.add_neon_sign(prefix, style, pos, color, accent_color, flicker=True)` — emissive sign (0 lights)
+19. `dpy.add_data_chart_3d(prefix, kind, values, pos, animate_grow=True)` — 4 animated 3D charts
+20. `dpy.add_gear_mechanism(prefix, teeth_a, teeth_b, module, rpm)` — meshed counter-rotating gear pair
+21. `dpy.add_flock_formation(prefix, kind, formation, count, points)` — animated birds/drones/fish/fireflies
+22. `dpy.add_vfx_setpiece(prefix, kind, pos, scale)` — 6 procedural VFX setpieces (0 extra lights)
+23. `dpy.animate_exploded_view(root_name, mode, distance, reverse)` — non-destructive assembly explode
+24. `dpy.animate_beat_sync(prefix_filter, bpm, mode, amplitude, stagger_frames)` — BPM-locked pulse/bounce
+25. `dpy.add_storyboard_shots` / `add_dialogue_cameras` / `add_camera_shake_rig` / `audit_scene(auto_fix_floating=True, fix_flat_roughness=True)`
+</RECIPE_FIRST_CHEATSHEET>
+    """.trimIndent()
+
+    fun buildGoldStandardBlueprintsBlock(): String = """
+<GOLD_STANDARD_BLUEPRINTS>
+```python
+$BLUEPRINT_CYBERPUNK_CHASE_PY
+```
+
+```python
+$BLUEPRINT_COZY_ROOM_PY
+```
+
+```python
+$BLUEPRINT_PRODUCT_EXPLODED_AD_PY
+```
+</GOLD_STANDARD_BLUEPRINTS>
     """.trimIndent()
 
     fun buildFewShotExamplesBlock(): String = """
@@ -218,11 +334,12 @@ dpy.audit_scene(ground_tol=0.05, max_lights=8, auto_fix_floating=True)
 <A_TO_Z_WORKFLOW_RECIPES>
 - 5-STEP AGENT PIPELINE (`1. Stage -> 2. Block -> 3. Detail -> 4. Animate -> 5. Audit`):
   (1) `setup_stage` + `add_lighting_rig` (sky/timeline/fog/3-pt rig) -> (2) `add_part(..., ground=True)` / `add_batch_parts` / `add_styled_row` / `add_radial_ring` / `add_street_segment` / `add_building_block` / `add_arch_or_frame` / `add_scatter_zone` -> (3) `place_relative` + PBR/Vault materials + `mirror_x=True` + `prepare_game_ready` -> (4) `animate_prop_loop` + `frame_camera` / `add_camera_move` / `setup_turntable` / `add_storyboard_shots` -> (5) `audit_scene(ground_tol=0.05, max_lights=8, auto_fix_floating=True)`.
-- Compact High-Level Recipes (33 total, 261 APIs): `setup_stage`, `add_part(..., ground=True)`, `add_batch_parts`, `add_styled_row(..., jitter=..., scale_var=..., rot_var=...)`, `place_relative`, `add_radial_ring`, `add_scatter_zone`, `add_arch_or_frame`, `add_building_block(style=, roof=, grouped=True)`, `add_street_segment(grouped=True)`, `add_lighting_rig`, `frame_camera`, `add_camera_move`, `setup_turntable`, `add_storyboard_shots(tracking_mode='STATIC'|'FOLLOW')`, `animate_prop_loop`, `prepare_game_ready`, `audit_scene(auto_fix_floating=True)`, plus Phase 4A+4B Auto-Parented builders: `add_room_shell`, `add_furniture_prop`, `add_vehicle`, `choreograph_character`, `apply_palette_theme`, `add_nature_cluster`, `add_loft_profile`, `connect_points_beam`, `add_grid_surface`, `apply_surface_recipe`, `add_secondary_overlap`, `add_product_studio`, `add_title_card_3d`, `add_vfx_setpiece`, `add_stairs_or_bridge`.
-- Phase 4A+4B World, Universal Shape & Cinema Workflows:
-  * Interiors & Props: `dpy.add_room_shell(...)` + `dpy.add_furniture_prop(kind='sofa'|'table'|'chair'|'bed'|'desk'|'bookshelf'|'lamp')` (0 extra point lights).
-  * Vehicles & Choreography: `dpy.add_vehicle(kind='sedan'|'suv'|'truck'|'van'|'sci_fi_rover', wheel_spin_fps=2.0)` + `dpy.choreograph_character(name='Hero', action='walk'|'run'|'idle'|'wave'|'sit'|'jump', points='x,y,z;...')` + `dpy.add_storyboard_shots(target='Hero', tracking_mode='FOLLOW')`.
-  * Universal Shapes, Surfaces & VFX: `dpy.add_loft_profile(...)`, `dpy.connect_points_beam(..., sag=0.6)`, `dpy.add_grid_surface(kind='wave'|'dome'|'valley'|'saddle'|'cloth_canopy'|'terrace'|'ripple')`, `dpy.apply_surface_recipe(recipe='brick_weathered'|'wood_planks'|'wet_asphalt'|'brushed_metal'|'frosted_glass'|'mossy_stone'|'car_paint'|'rusted_iron'|'marble_polished'|'fabric_matte')`, `dpy.apply_palette_theme(theme='cyberpunk'|'ghibli_warm'|'noir'|'desert_dusk'|'arctic'|'pastel_studio'|'forest_moss')`, `dpy.add_nature_cluster(kind='pine'|'oak'|'palm'|'boulder_pile'|'bush_clump')`, `dpy.add_stairs_or_bridge(kind='straight_stairs'|'spiral_stairs'|'arch_bridge'|'truss_bridge')`, `dpy.add_product_studio(...)`, `dpy.add_title_card_3d(...)`, `dpy.add_vfx_setpiece(kind='portal_ring'|'tornado'|'lightning_bolt'|'campfire'|'rain_curtain'|'energy_beam')` (0 extra point lights), `dpy.add_secondary_overlap(...)`.
+- Compact High-Level Recipes (42 total, 270 APIs): `spawn_preset_scene`, `setup_stage`, `add_part(..., ground=True)`, `add_batch_parts`, `add_styled_row`, `place_relative`, `add_radial_ring`, `add_scatter_zone`, `add_arch_or_frame`, `add_building_block(style=, roof=, grouped=True)`, `add_street_segment(grouped=True)`, `add_lighting_rig`, `frame_camera`, `add_camera_move`, `setup_turntable`, `add_storyboard_shots(tracking_mode='STATIC'|'FOLLOW')`, `add_camera_shake_rig`, `add_dialogue_cameras`, `animate_prop_loop`, `prepare_game_ready`, `audit_scene(auto_fix_floating=True, fix_flat_roughness=True)`, Phase 4A+4B: `add_room_shell`, `add_furniture_prop`, `add_vehicle`, `choreograph_character`, `apply_palette_theme`, `add_nature_cluster`, `add_loft_profile`, `connect_points_beam`, `add_grid_surface`, `apply_surface_recipe`, `add_secondary_overlap`, `add_product_studio`, `add_title_card_3d`, `add_vfx_setpiece`, `add_stairs_or_bridge`, plus Phase 5: `animate_exploded_view`, `add_data_chart_3d`, `animate_beat_sync`, `add_flock_formation`, `add_gear_mechanism`, `add_neon_sign`.
+- Phase 4A+4B+5 World, Motion Graphics & Pro Cinema Workflows:
+  * 1-Line Worlds & Interiors: `dpy.spawn_preset_scene(preset='cyberpunk_street'|'cozy_room'|'product_ad'|'sunset_island'|'sci_fi_hangar')` or `dpy.add_room_shell(...)` + `dpy.add_furniture_prop(...)` (0 extra point lights).
+  * Vehicles, Choreography & Dialogue: `dpy.add_vehicle(..., wheel_spin_fps=2.0)` + `dpy.choreograph_character(...)` + `dpy.add_storyboard_shots(tracking_mode='FOLLOW')` + `dpy.add_dialogue_cameras(speaker_a, speaker_b)` (180-deg rule) + `dpy.add_camera_shake_rig(preset='handheld'|'vehicle'|'impact'|'earthquake'|'idle_breathing')`.
+  * Motion Graphics, Clockwork, Charts & VFX: `dpy.add_data_chart_3d(kind='bar'|'line_ribbon'|'pie_ring'|'radial_equalizer')`, `dpy.animate_exploded_view(root_name, mode='spherical'|'y_axis'|'axial', reverse=False)`, `dpy.animate_beat_sync(bpm=120, mode='pulse_scale'|'bounce'|'emissive_flash')`, `dpy.add_flock_formation(kind='birds'|'drones'|'fish'|'fireflies', formation='v_wedge'|'cloud'|'column')`, `dpy.add_gear_mechanism(teeth_a=12, teeth_b=18, rpm=20.0)`, `dpy.add_neon_sign(style='frame_bar'|'arrow'|'open_box'|'cyber_arch', flicker=True)` (0 extra point lights), `dpy.add_vfx_setpiece(...)` (0 extra point lights).
+  * Universal Shapes & Surfaces: `dpy.add_loft_profile(...)`, `dpy.connect_points_beam(..., sag=0.6)`, `dpy.add_grid_surface(...)`, `dpy.apply_surface_recipe(...)`, `dpy.apply_palette_theme(...)`, `dpy.add_nature_cluster(...)`, `dpy.add_stairs_or_bridge(...)`, `dpy.add_product_studio(...)`, `dpy.add_title_card_3d(...)`, `dpy.add_secondary_overlap(...)`.
 - Timeline & Easing (up to 5 min / 300s): `set_timeline_duration(seconds=30.0, fps=30)` or `set_timeline` -> `keyframe` / `keyframe_transform` / `animate_along_path` / `animate_orbit` -> `set_keyframe_easing(..., easing='EASE_IN_OUT')`.
 - Physics, Ragdoll & Cloth: `set_physics(dynamic=False)` on ground + `set_physics(dynamic=True)` on props -> `bake_physics`; characters use `bake_ragdoll`; wind fabrics use `add_cloth(preset='CAPE'|'FLAG'|'CURTAIN'|'DUPATTA')`.
 - Auto-Rig, DQS & Bone Sockets: `auto_rig_mesh(template='HUMAN'|'QUADRUPED'|'BIRD'|'SNAKE'|'DRAGON'|'OCTOPUS')` -> `list_bones` -> `pose_bone` / `animate_bone_wave` / `animate_wing_flap` / `animate_quadruped_walk` + `attach_to_bone(prop_name, char_name, bone_name='RightHand')`.
@@ -268,8 +385,8 @@ Common Mistakes -> Exact `dpy` Fix:
 | 40-line manual loop / orbit keyframe boilerplate | Use `dpy.animate_prop_loop(...)` and `dpy.setup_turntable(...)` |
 | Mutable defaults (`def f(items=[]):`) or positional x/y/z | Use `None` defaults and explicit keyword args (`x=`, `y=`, `z=`) |
 | Moving individual children of a grouped assembly | Move/rotate/keyframe the parent root node (`Room`, `Car`, `Bldg`, `Studio`, `Struct`) — children transform together |
-| Writing manual loops for rooms, cars, stairs, or cables | Use 1-line `add_room_shell`, `add_vehicle`, `add_stairs_or_bridge`, `connect_points_beam(..., sag=...)`, `add_loft_profile` |
-| Skipping scene quality verification | Always finish with `dpy.audit_scene(ground_tol=0.05, max_lights=8)` |
+| Writing manual loops for rooms, cars, stairs, or cables | Use 1-line `add_room_shell`, `add_vehicle`, `add_stairs_or_bridge`, `connect_points_beam(..., sag=...)`, `add_loft_profile`, or `spawn_preset_scene` |
+| Skipping scene quality verification or flat plastic roughness | Always finish with `dpy.audit_scene(ground_tol=0.05, max_lights=8, auto_fix_floating=True, fix_flat_roughness=True)` |
 </COMMON_MISTAKES_FIXES>
     """.trimIndent()
 

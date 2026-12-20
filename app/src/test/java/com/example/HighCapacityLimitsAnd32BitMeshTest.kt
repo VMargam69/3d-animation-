@@ -48,7 +48,7 @@ import kotlin.math.sin
  * 4. 5-Minute (`300s` = `9,000`f @ 30 FPS / `18,000`f @ 60 FPS) Timeline & Zero-RAM Streaming MP4 Progress + ETA Tracker
  * 5. 128-Bone GPU UBO (`8,192 <= 16,384` bytes), 1-Pass Fresnel Rim Selection Glow & `#00FF00` Green Screen / Export Purity
  * 6. AABB Frustum Culling (`FrustumCuller.isAabbVisible`) + Raised Studio Caps (60K Sculpt/Mod, 150K Baker, 4K Cloth, 50 Undo, 30s Py, 2K Scatter)
- * 7. Python `dpy` 261 / 261 4-Way Sync, `set_timeline_duration` & `optimize_mesh_lod` Execution, Quick Prompt <= 48 KB & UI Hygiene
+ * 7. Python `dpy` 270 / 270 4-Way Sync, `set_timeline_duration` & `optimize_mesh_lod` Execution, Quick Prompt <= 48 KB & UI Hygiene
  */
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [36])
@@ -358,10 +358,10 @@ class HighCapacityLimitsAnd32BitMeshTest {
 
     @Test
     fun test7_dpy222FourWaySyncTimelineDurationLodScriptAndHygiene() {
-        // 1. Exact 261 commands across DpyApiRegistry, DraftRigScriptEngine, and C++ pocketpy_jni.cpp
-        assertEquals(261, DpyApiRegistry.allCommands.size)
-        assertEquals(261, DpyApiRegistry.allOps.size)
-        assertEquals(261, DraftRigScriptEngine.SUPPORTED_OPS.size)
+        // 1. Exact 270 commands across DpyApiRegistry, DraftRigScriptEngine, and C++ pocketpy_jni.cpp
+        assertEquals(270, DpyApiRegistry.allCommands.size)
+        assertEquals(270, DpyApiRegistry.allOps.size)
+        assertEquals(270, DraftRigScriptEngine.SUPPORTED_OPS.size)
         assertEquals(DpyApiRegistry.allOps, DraftRigScriptEngine.SUPPORTED_OPS)
 
         val newOps = listOf("set_timeline_duration", "optimize_mesh_lod")
@@ -370,12 +370,12 @@ class HighCapacityLimitsAnd32BitMeshTest {
             assertTrue("DraftRigScriptEngine missing '$op'", op in DraftRigScriptEngine.SUPPORTED_OPS)
         }
 
-        // 2. Verify C++ pocketpy_jni.cpp binds all 261 ops, max sig <= 261, 0 bad defaults, 30s timeout clamp
+        // 2. Verify C++ pocketpy_jni.cpp binds all 270 ops, max sig <= 270, 0 bad defaults, 30s timeout clamp
         val cppFile = File(projectRoot(), "app/src/main/cpp/pocketpy_jni.cpp")
         val cppText = cppFile.readText()
         val bindRegex = Regex("""py_bind\(\s*dpy\s*,\s*"([^"]+)"\s*,""")
         val matches = bindRegex.findAll(cppText).toList()
-        assertEquals("C++ pocketpy_jni.cpp must bind exactly 261 ops", 261, matches.size)
+        assertEquals("C++ pocketpy_jni.cpp must bind exactly 270 ops", 270, matches.size)
         val cppOps = matches.map { it.groupValues[1].substringBefore('(') }.toSet()
         assertEquals("C++ py_bind ops must match DpyApiRegistry 1:1", DpyApiRegistry.allOps, cppOps)
         for (m in matches) {

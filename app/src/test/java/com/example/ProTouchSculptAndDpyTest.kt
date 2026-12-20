@@ -32,8 +32,8 @@ import kotlin.math.abs
 import kotlin.math.sqrt
 
 /**
- * Pro C++17 Real-Time Touch Sculpting + 2 New `dpy` Sculpt APIs (244 -> 261):
- * - 4-Way Sync (261 / 261, py_bind <= 244 chars, 0 mutable defaults, kCommonOps hints)
+ * Pro C++17 Real-Time Touch Sculpting + 2 New `dpy` Sculpt APIs (244 -> 270):
+ * - 4-Way Sync (270 / 270, py_bind <= 244 chars, 0 mutable defaults, kCommonOps hints)
  * - All 8 Sculpt Brushes (DRAW, CLAY, GRAB, INFLATE, SMOOTH, PINCH, CREASE, FLATTEN) + Subtract polarity + X-Mirror
  * - dpy.sculpt_stroke & dpy.sculpt_path via DraftRigScriptEngine
  * - Atomic 1-step Undo across multi-dab touch sculpt strokes in StudioAppViewModel
@@ -81,9 +81,9 @@ class ProTouchSculptAndDpyTest {
 
     @Test
     fun test1_fourWaySync246AndPocketPyLimits() {
-        assertEquals(261, DpyApiRegistry.allCommands.size)
-        assertEquals(261, DpyApiRegistry.allOps.size)
-        assertEquals(261, DraftRigScriptEngine.SUPPORTED_OPS.size)
+        assertEquals(270, DpyApiRegistry.allCommands.size)
+        assertEquals(270, DpyApiRegistry.allOps.size)
+        assertEquals(270, DraftRigScriptEngine.SUPPORTED_OPS.size)
         assertEquals(DpyApiRegistry.allOps, DraftRigScriptEngine.SUPPORTED_OPS)
         assertTrue(DpyApiRegistry.allOps.containsAll(sculptOps))
         assertEquals(8, SculptBrush.entries.size)
@@ -92,7 +92,7 @@ class ProTouchSculptAndDpyTest {
         val cppText = resolveProjectFile("app/src/main/cpp/pocketpy_jni.cpp").readText()
         val bindRegex = Regex("""py_bind\(\s*dpy\s*,\s*"([^"]+)"\s*,""")
         val matches = bindRegex.findAll(cppText).toList()
-        assertEquals("C++ pocketpy_jni.cpp must bind exactly 261 ops", 261, matches.size)
+        assertEquals("C++ pocketpy_jni.cpp must bind exactly 270 ops", 270, matches.size)
 
         val boundOps = mutableSetOf<String>()
         var maxSigLen = 0

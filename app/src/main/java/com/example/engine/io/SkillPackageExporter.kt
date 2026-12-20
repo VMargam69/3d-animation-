@@ -144,9 +144,12 @@ object SkillPackageExporter {
 
             writeTextEntry(zos, "scripts/pro_examples.py", buildProExamplesPy(mode))
 
-            // 4b. 8 Modular Specialist Sub-Skills under skills/<slug>/SKILL.md
+            // 4b. 10 Modular Specialist Sub-Skills + 3 Tier-3 Reference Blueprints (3-Tier Progressive Disclosure)
             for (subSkill in ModularSubSkillsBuilder.buildAll()) {
                 writeTextEntry(zos, subSkill.zipPath, subSkill.markdown)
+            }
+            for (refEntry in ModularSubSkillsBuilder.buildAllReferences()) {
+                writeTextEntry(zos, refEntry.zipPath, refEntry.markdown)
             }
 
             // 5. Sequential multi-angle callout-annotated screenshots (ONLY for EXISTING_PROJECT & CHARACTER_BUILDER)

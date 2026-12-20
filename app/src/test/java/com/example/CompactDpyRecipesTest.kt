@@ -26,7 +26,7 @@ import org.robolectric.RobolectricTestRunner
 import java.io.File
 
 /**
- * Unit test suite verifying the 5 Compact High-Level `dpy` Recipe Helpers (`226 -> 261`),
+ * Unit test suite verifying the 5 Compact High-Level `dpy` Recipe Helpers (`226 -> 270`),
  * strict 4-Way Sync (`DpyApiRegistry`, `DraftRigScriptEngine`, `NativePythonBridge`, `pocketpy_jni.cpp`),
  * runtime execution, and all 3 Quick Copy Prompt byte sizes (<= 48 KB / 49,152 bytes, untruncated).
  */
@@ -53,16 +53,16 @@ class CompactDpyRecipesTest {
 
     @Test
     fun test1_exact231FourWaySyncAndPocketPyLimits() {
-        assertEquals(261, DpyApiRegistry.allCommands.size)
-        assertEquals(261, DpyApiRegistry.allOps.size)
-        assertEquals(261, DraftRigScriptEngine.SUPPORTED_OPS.size)
+        assertEquals(270, DpyApiRegistry.allCommands.size)
+        assertEquals(270, DpyApiRegistry.allOps.size)
+        assertEquals(270, DraftRigScriptEngine.SUPPORTED_OPS.size)
         assertEquals(DpyApiRegistry.allOps, DraftRigScriptEngine.SUPPORTED_OPS)
         assertTrue("Registry must contain all 5 recipe ops", DpyApiRegistry.allOps.containsAll(newRecipeOps))
 
         val cppText = resolveProjectFile("app/src/main/cpp/pocketpy_jni.cpp").readText()
         val bindRegex = Regex("""py_bind\(\s*dpy\s*,\s*"([^"]+)"\s*,""")
         val matches = bindRegex.findAll(cppText).toList()
-        assertEquals("C++ pocketpy_jni.cpp must bind exactly 261 ops", 261, matches.size)
+        assertEquals("C++ pocketpy_jni.cpp must bind exactly 270 ops", 270, matches.size)
 
         val boundOps = mutableSetOf<String>()
         for (m in matches) {

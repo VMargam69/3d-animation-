@@ -2,9 +2,16 @@ package com.example.engine.io
 
 import com.example.engine.scripting.DpyApiRegistry
 
+import com.example.engine.scripting.DraftRigAiKnowledgeCore
+
 /**
- * Generates the 8 Modular Specialist Sub-Skills bundled under `skills/` inside
- * every exported DraftRig 3D Agent Skill `.zip` package.
+ * Generates the 10 Modular Specialist Sub-Skills and 3 Tier-3 Reference Blueprints
+ * bundled under `skills/` inside every exported DraftRig 3D Agent Skill `.zip` package.
+ *
+ * Implements True 3-Tier Progressive Disclosure:
+ * - Tier 1: Root `SKILL.md` & `PROMPT.txt`
+ * - Tier 2: 10 specialist `skills/draftrig-[slug]/SKILL.md`
+ * - Tier 3: 1-level-deep `skills/[slug]/references/[blueprint].py` 30-35 line runnable templates
  *
  * Every signature is looked up dynamically from [DpyApiRegistry.allCommands] so the
  * sub-skills can never drift or invent hallucinated commands. 100% offline & trademark-free.
@@ -32,7 +39,8 @@ object ModularSubSkillsBuilder {
         useWhen: String,
         quickStartPy: String,
         ops: List<String>,
-        mistakesTable: List<Pair<String, String>>
+        mistakesTable: List<Pair<String, String>>,
+        referenceLinks: List<Pair<String, String>> = emptyList()
     ): SubSkillEntry {
         val md = buildString {
             appendLine("---")
@@ -46,6 +54,13 @@ object ModularSubSkillsBuilder {
             appendLine("```python")
             appendLine(quickStartPy.trimIndent())
             appendLine("```")
+            if (referenceLinks.isNotEmpty()) {
+                appendLine()
+                appendLine("## Tier-3 Reference Blueprints")
+                for ((label, relPath) in referenceLinks) {
+                    appendLine("- [$label]($relPath)")
+                }
+            }
             appendLine()
             appendLine("## Key `dpy` Commands")
             appendLine(sigList(ops))
@@ -59,6 +74,21 @@ object ModularSubSkillsBuilder {
         }
         return SubSkillEntry(zipPath = "skills/$slug/SKILL.md", markdown = md)
     }
+
+    fun buildAllReferences(): List<SubSkillEntry> = listOf(
+        SubSkillEntry(
+            zipPath = "skills/draftrig-modeling-recipes/references/cozy_room_35lines.py",
+            markdown = DraftRigAiKnowledgeCore.BLUEPRINT_COZY_ROOM_PY + "\n"
+        ),
+        SubSkillEntry(
+            zipPath = "skills/draftrig-animation-camera/references/cyberpunk_chase_35lines.py",
+            markdown = DraftRigAiKnowledgeCore.BLUEPRINT_CYBERPUNK_CHASE_PY + "\n"
+        ),
+        SubSkillEntry(
+            zipPath = "skills/draftrig-motion-graphics-vfx/references/product_exploded_ad_35lines.py",
+            markdown = DraftRigAiKnowledgeCore.BLUEPRINT_PRODUCT_EXPLODED_AD_PY + "\n"
+        )
+    )
 
     fun buildAll(): List<SubSkillEntry> = listOf(
         buildSubSkill(
@@ -77,7 +107,7 @@ object ModularSubSkillsBuilder {
                 dpy.audit_scene(ground_tol=0.05, max_lights=8)
             """,
             ops = listOf(
-                "setup_stage", "add_lighting_rig", "add_product_studio", "apply_palette_theme",
+                "spawn_preset_scene", "setup_stage", "add_lighting_rig", "add_product_studio", "apply_palette_theme",
                 "set_sky", "add_light", "set_light_mask",
                 "animate_flicker", "apply_studio_lookdev", "set_procedural_hdri",
                 "set_bloom", "set_color_grading", "set_aspect_ratio", "set_green_screen"
@@ -116,7 +146,8 @@ object ModularSubSkillsBuilder {
                 "Passing positional numbers for `x/y/z`" to "Always pass explicit keyword args (`pos=(x, y, z)` or `x=`, `y=`, `z=`)",
                 "Setting `y=0.0` on a box of height `sy`" to "Place center at `y = sy * 0.5` so `minY` sits flush at `Y = 0`",
                 "Manually building rooms, cars, stairs, or cables with dozens of boxes" to "Use Auto-Parented 1-line recipes (`add_room_shell`, `add_vehicle`, `add_stairs_or_bridge`, `connect_points_beam`, `add_loft_profile`)"
-            )
+            ),
+            referenceLinks = listOf("Cozy Interior Room Reveal (31 lines)" to "references/cozy_room_35lines.py")
         ),
         buildSubSkill(
             slug = "draftrig-character-rigging",
@@ -156,7 +187,7 @@ object ModularSubSkillsBuilder {
             """,
             ops = listOf(
                 "animate_prop_loop", "add_secondary_overlap", "frame_camera", "add_storyboard_shots",
-                "setup_turntable", "add_title_card_3d",
+                "add_camera_shake_rig", "add_dialogue_cameras", "setup_turntable", "add_title_card_3d",
                 "add_camera_move", "add_camera_shot", "animate_orbit", "keyframe",
                 "set_keyframe_easing", "set_keyframe_curve", "set_onion_skinning", "set_timeline"
             ),
@@ -165,7 +196,8 @@ object ModularSubSkillsBuilder {
                 "Deleting existing cameras to make an orbit" to "Use non-destructive `dpy.setup_turntable(...)` which preserves existing cameras",
                 "Blocking camera sightlines with props or trees" to "Keep the corridor between camera and target completely clear",
                 "Forgetting `EASE_IN_OUT` on dramatic shots" to "Pass `easing='EASE_IN_OUT'` to `add_camera_move` or use `set_keyframe_curve`"
-            )
+            ),
+            referenceLinks = listOf("Cyberpunk Street Car Chase (32 lines)" to "references/cyberpunk_chase_35lines.py")
         ),
         buildSubSkill(
             slug = "draftrig-materials-uv",
@@ -224,7 +256,7 @@ object ModularSubSkillsBuilder {
             quickStartPy = """
                 import dpy
                 dpy.prepare_game_ready(name='Hero_Statue', target_tris=12000, uv_res=1024, target_height=2.2)
-                dpy.audit_scene(ground_tol=0.05, max_lights=8)
+                dpy.audit_scene(ground_tol=0.05, max_lights=8, auto_fix_floating=True, fix_flat_roughness=True)
                 dpy.get_scene_summary()
             """,
             ops = listOf(
@@ -233,10 +265,10 @@ object ModularSubSkillsBuilder {
                 "get_bounds", "get_scene_summary"
             ),
             mistakesTable = listOf(
-                "Delivering a multi-object script without QA" to "Always end with `dpy.audit_scene(ground_tol=0.05, max_lights=8)`",
+                "Delivering a multi-object script without QA" to "Always end with `dpy.audit_scene(ground_tol=0.05, max_lights=8, auto_fix_floating=True, fix_flat_roughness=True)`",
                 "Misreading intentional aerial objects as bugs" to "Aerial/ceiling names (`Bird`, `Cloud`, `Lantern`, `Moon`, `Sign`) are listed under `elevated`, not `floating`",
                 "Shipping unoptimized 200K+ tri props on mobile" to "Call `dpy.prepare_game_ready(name=..., target_tris=40000, uv_res=1024)`",
-                "Skipping `verify_assembly` on modular builds" to "Run `dpy.verify_assembly(prefix='...')` after lofted/mirrored assemblies"
+                "Leaving identical flat roughness=0.5 on plastic parts" to "Pass `fix_flat_roughness=True` to `audit_scene` to add subtle deterministic variation"
             )
         ),
         buildSubSkill(
@@ -266,6 +298,55 @@ object ModularSubSkillsBuilder {
                 "Guessing object names instead of checking telemetry" to "Read `references/scene_manifest.json` or call `dpy.get_scene_summary()` first",
                 "Overwriting the user's main camera destructively" to "Create a named shot via `dpy.add_camera_move` or `dpy.setup_turntable`"
             )
+        ),
+        buildSubSkill(
+            slug = "draftrig-touch-sculpt-pro",
+            title = "DraftRig Pro C++17 Touch Sculpting & Symmetry",
+            useWhen = "sculpting organic characters, faces, terrain ridges, or stylized details using native C++17 brushes and 8-octant symmetry in DraftRig 3D.",
+            quickStartPy = """
+                import dpy
+                dpy.add_part(name='SculptHead', kind='sphere', pos=(0.0, 1.4, 0.0), size=(0.8, 1.0, 0.85), color='#E2B49A')
+                dpy.subdivide_smooth(name='SculptHead', levels=2)
+                dpy.sculpt_stroke(name='SculptHead', brush='CLAY', pos=(0.18, 0.12, 0.36), radius=0.22, strength=0.35, mirror_x=True)
+                dpy.sculpt_path(name='SculptHead', brush='CREASE', points='-0.22,0.16,0.36;0.0,0.20,0.40;0.22,0.16,0.36', radius=0.14, strength=0.35, steps=12)
+                dpy.audit_scene(ground_tol=0.05, max_lights=8, fix_flat_roughness=True)
+            """,
+            ops = listOf(
+                "sculpt_stroke", "sculpt_path", "subdivide_smooth",
+                "optimize_mesh_lod", "prepare_game_ready", "get_bounds"
+            ),
+            mistakesTable = listOf(
+                "Sculpting on low-poly 12-tri primitives" to "Call `dpy.subdivide_smooth(name=..., levels=2)` first for smooth organic contours",
+                "Passing world coords to `dpy.sculpt_stroke`" to "Always pass local mesh-space coordinates relative to the object's center",
+                "Claiming sculpting is UI-only" to "`dpy.sculpt_stroke` and `dpy.sculpt_path` are real C++17 scriptable APIs (8 brushes + XYZ mirror)",
+                "Forgetting mobile triangle budgets" to "Run `dpy.optimize_mesh_lod` or `dpy.prepare_game_ready` after heavy sculpting"
+            )
+        ),
+        buildSubSkill(
+            slug = "draftrig-motion-graphics-vfx",
+            title = "DraftRig Motion Graphics, Charts, Gears & Procedural VFX",
+            useWhen = "building 3D title cards, animated data charts, exploded product ads, BPM beat-sync reels, neon signs, meshed gears, flock formations, or zero-light VFX in DraftRig 3D.",
+            quickStartPy = """
+                import dpy
+                dpy.setup_stage(sky='STUDIO_DARK_GRID', seconds=5.0, fps=30, bloom=0.0, clear=True)
+                dpy.add_gear_mechanism(prefix='ClockGears', teeth_a=12, teeth_b=18, module=0.10, pos=(0.0, 1.4, 0.0), rpm=24.0, end_frame=150)
+                dpy.add_data_chart_3d(prefix='Sales', kind='bar', values='18,42,31,58,49', pos=(0.0, 0.0, -3.5), animate_grow=True)
+                dpy.animate_beat_sync(prefix_filter='Sales_Bar', bpm=120.0, mode='pulse_scale', amplitude=0.18, start_frame=45, end_frame=150)
+                dpy.add_neon_sign(prefix='LogoSign', style='cyber_arch', pos=(0.0, 3.6, -3.5), flicker=True, end_frame=150)
+                dpy.audit_scene(ground_tol=0.05, max_lights=8, auto_fix_floating=True, fix_flat_roughness=True)
+            """,
+            ops = listOf(
+                "add_title_card_3d", "add_data_chart_3d", "animate_exploded_view",
+                "animate_beat_sync", "add_vfx_setpiece", "add_neon_sign",
+                "add_camera_shake_rig", "add_flock_formation", "add_gear_mechanism"
+            ),
+            mistakesTable = listOf(
+                "Adding hardware point lights to every neon tube" to "`add_neon_sign` and `add_vfx_setpiece` are emissive-only (0 extra point lights)",
+                "Hardcoding gear rotation speeds by hand" to "Use `dpy.add_gear_mechanism` for exact pitch spacing and `-teeth_a / teeth_b` RPM ratio",
+                "Manually keyframing every child for exploded ads" to "Use `dpy.animate_exploded_view(root_name=..., mode='spherical'|'y_axis'|'axial')`",
+                "Hand-coding BPM frame math for reels" to "Use `dpy.animate_beat_sync(bpm=120, mode='pulse_scale'|'bounce'|'emissive_flash')`"
+            ),
+            referenceLinks = listOf("Luxury Exploded Product Ad (32 lines)" to "references/product_exploded_ad_35lines.py")
         )
     )
 }

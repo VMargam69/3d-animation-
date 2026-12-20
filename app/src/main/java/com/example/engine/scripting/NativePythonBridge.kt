@@ -3211,7 +3211,8 @@ object NativePythonBridge {
                 cmd.put("ground_tol", numArg(0, "ground_tol", 0.05))
                     .put("max_lights", intArg(1, "max_lights", 8L))
                     .put("auto_fix_floating", boolArg(2, "auto_fix_floating", false))
-                retVal = "{\"meshes\":0,\"tris\":0,\"lights\":0,\"light_overflow\":false,\"floating\":[],\"elevated\":[],\"overlaps\":[],\"auto_fixed\":0}"
+                    .put("fix_flat_roughness", boolArg(3, "fix_flat_roughness", false))
+                retVal = "{\"meshes\":0,\"tris\":0,\"lights\":0,\"light_overflow\":false,\"floating\":[],\"elevated\":[],\"overlaps\":[],\"z_fighting\":[],\"auto_fixed\":0,\"roughness_fixed\":0}"
             }
             "animate_prop_loop" -> {
                 val name = strArg(0, "name", "")
@@ -3604,6 +3605,118 @@ object NativePythonBridge {
                     .put("handrails", boolArg(8, "handrails", true))
                     .put("color", strArg(9, "color", "#94A3B8"))
                 retVal = prefix
+            }
+            "spawn_preset_scene" -> {
+                val preset = strArg(0, "preset", "cyberpunk_street")
+                cmd.put("preset", preset)
+                    .put("seed", intArg(1, "seed", 42L))
+                    .put("seconds", numArg(2, "seconds", 6.0))
+                    .put("fps", intArg(3, "fps", 30L))
+                retVal = preset
+            }
+            "add_camera_shake_rig" -> {
+                val camera = strArg(0, "camera", "")
+                cmd.put("camera", camera)
+                    .put("preset", strArg(1, "preset", "handheld"))
+                    .put("intensity", numArg(2, "intensity", 0.5))
+                    .put("speed", numArg(3, "speed", 1.0))
+                    .put("start_frame", intArg(4, "start_frame", 0L))
+                    .put("end_frame", intArg(5, "end_frame", 90L))
+                    .put("blend_in", intArg(6, "blend_in", 8L))
+                    .put("blend_out", intArg(7, "blend_out", 8L))
+                retVal = camera
+            }
+            "animate_exploded_view" -> {
+                val rootName = strArg(0, "root_name", "")
+                cmd.put("root_name", rootName)
+                    .put("mode", strArg(1, "mode", "spherical"))
+                    .put("distance", numArg(2, "distance", 1.5))
+                    .put("spin_deg", numArg(3, "spin_deg", 35.0))
+                    .put("start_frame", intArg(4, "start_frame", 0L))
+                    .put("hold_frame", intArg(5, "hold_frame", 30L))
+                    .put("end_frame", intArg(6, "end_frame", 60L))
+                    .put("reverse", boolArg(7, "reverse", false))
+                retVal = rootName
+            }
+            "add_data_chart_3d" -> {
+                val prefix = strArg(0, "prefix", "Chart")
+                val (px, py, pz) = vec3Arg(3, "pos", 0.0, 0.0, 0.0)
+                cmd.put("prefix", prefix)
+                    .put("kind", strArg(1, "kind", "bar"))
+                    .put("values", strArg(2, "values", "12,28,19,42,35"))
+                    .put("px", px).put("py", py).put("pz", pz)
+                    .put("width", numArg(4, "width", 6.0))
+                    .put("max_height", numArg(5, "max_height", 3.5))
+                    .put("color", strArg(6, "color", "#38BDF8"))
+                    .put("animate_grow", boolArg(7, "animate_grow", true))
+                    .put("start_frame", intArg(8, "start_frame", 0L))
+                    .put("end_frame", intArg(9, "end_frame", 45L))
+                retVal = prefix
+            }
+            "animate_beat_sync" -> {
+                val filter = strArg(0, "prefix_filter", "")
+                cmd.put("prefix_filter", filter)
+                    .put("bpm", numArg(1, "bpm", 120.0))
+                    .put("mode", strArg(2, "mode", "pulse_scale"))
+                    .put("amplitude", numArg(3, "amplitude", 0.25))
+                    .put("start_frame", intArg(4, "start_frame", 0L))
+                    .put("end_frame", intArg(5, "end_frame", 120L))
+                    .put("stagger_frames", intArg(6, "stagger_frames", 2L))
+                retVal = filter
+            }
+            "add_flock_formation" -> {
+                val prefix = strArg(0, "prefix", "Flock")
+                cmd.put("prefix", prefix)
+                    .put("kind", strArg(1, "kind", "birds"))
+                    .put("formation", strArg(2, "formation", "v_wedge"))
+                    .put("count", intArg(3, "count", 9L))
+                    .put("points", strArg(4, "points", "0,4,0;8,6,-4;16,5,2"))
+                    .put("start_frame", intArg(5, "start_frame", 0L))
+                    .put("end_frame", intArg(6, "end_frame", 120L))
+                    .put("color", strArg(7, "color", "#F8FAFC"))
+                retVal = prefix
+            }
+            "add_gear_mechanism" -> {
+                val prefix = strArg(0, "prefix", "Gears")
+                val (px, py, pz) = vec3Arg(5, "pos", 0.0, 1.0, 0.0)
+                cmd.put("prefix", prefix)
+                    .put("teeth_a", intArg(1, "teeth_a", 12L))
+                    .put("teeth_b", intArg(2, "teeth_b", 18L))
+                    .put("module", numArg(3, "module", 0.12))
+                    .put("thickness", numArg(4, "thickness", 0.25))
+                    .put("px", px).put("py", py).put("pz", pz)
+                    .put("rpm", numArg(6, "rpm", 20.0))
+                    .put("start_frame", intArg(7, "start_frame", 0L))
+                    .put("end_frame", intArg(8, "end_frame", 120L))
+                    .put("color", strArg(9, "color", "#94A3B8"))
+                retVal = prefix
+            }
+            "add_neon_sign" -> {
+                val prefix = strArg(0, "prefix", "Neon")
+                val (px, py, pz) = vec3Arg(2, "pos", 0.0, 3.0, 0.0)
+                cmd.put("prefix", prefix)
+                    .put("style", strArg(1, "style", "frame_bar"))
+                    .put("px", px).put("py", py).put("pz", pz)
+                    .put("rot_y", numArg(3, "rot_y", 0.0))
+                    .put("width", numArg(4, "width", 3.2))
+                    .put("height", numArg(5, "height", 1.2))
+                    .put("color", strArg(6, "color", "#F43F5E"))
+                    .put("accent_color", strArg(7, "accent_color", "#38BDF8"))
+                    .put("flicker", boolArg(8, "flicker", true))
+                    .put("start_frame", intArg(9, "start_frame", 0L))
+                    .put("end_frame", intArg(10, "end_frame", 120L))
+                retVal = prefix
+            }
+            "add_dialogue_cameras" -> {
+                val spA = strArg(0, "speaker_a", "")
+                val spB = strArg(1, "speaker_b", "")
+                cmd.put("speaker_a", spA)
+                    .put("speaker_b", spB)
+                    .put("start_frame", intArg(2, "start_frame", 0L))
+                    .put("seconds_per_cut", numArg(3, "seconds_per_cut", 2.5))
+                    .put("cuts", intArg(4, "cuts", 4L))
+                    .put("fov", numArg(5, "fov", 42.0))
+                retVal = "$spA<->$spB"
             }
             else -> {
                 val closest = DraftRigScriptEngine.suggestClosestDpyCommand(op) ?: findClosestDpyOp(op)

@@ -51,7 +51,7 @@ import kotlin.math.sqrt
  * 4. Batch Brush Kernels Parity (Weight Paint Top-4=1.0 + Symmetry, Texture Paint Mask/DirtyRect, Proportional Edit Falloffs)
  * 5. Batch Scene Transform Hierarchy & 6-Plane AABB Frustum Culling (`500` Objects Parity vs `FrustumCuller.isAabbVisible`)
  * 6. 3D Draped-Cloth & Analytical Lit-Sphere Material Thumbnail Rasterizer Quality & Hanging Silhouette Check
- * 7. Zero-Regression Baseline Guard (`261/261 dpy`, Quick Prompt `<= 48 KB`, ProGuard JNI `@Keep`, CMake `-O3 -Werror`)
+ * 7. Zero-Regression Baseline Guard (`270/270 dpy`, Quick Prompt `<= 48 KB`, ProGuard JNI `@Keep`, CMake `-O3 -Werror`)
  */
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [36])
@@ -552,8 +552,8 @@ class TurboBatchParityTest {
     fun test7_zeroRegressionBaselineAndProguardJniKeepRules() {
         val root = projectRoot()
 
-        // 1. dpy count stays intact at 261 & Quick Copy Prompt <= 48 KB
-        assertEquals("dpy API Registry must remain intact at 261 functions", 261, DpyApiRegistry.allCommands.size)
+        // 1. dpy count stays intact at 270 & Quick Copy Prompt <= 48 KB
+        assertEquals("dpy API Registry must remain intact at 270 functions", 270, DpyApiRegistry.allCommands.size)
         val quickPrompt = ProjectTelemetryBuilder.buildNewProjectPrompt()
         assertTrue(
             "Quick Copy AI Prompt must stay <= 48 KB (actual ${quickPrompt.toByteArray(Charsets.UTF_8).size} bytes)",

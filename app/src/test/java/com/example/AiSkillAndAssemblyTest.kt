@@ -413,7 +413,7 @@ class AiSkillAndAssemblyTest {
         // Verify logs contain BOUNDS, verify_assembly report, and compact scene summary
         assertTrue("Logs must include BOUNDS[Bot_Torso]", result.logs.any { it.contains("BOUNDS[Bot_Torso]") })
         assertTrue("Logs must include verify_assembly report", result.logs.any { it.contains("verify_assembly('Bot_')") })
-        assertTrue("Logs must include A-TO-Z PROJECT TELEMETRY", result.logs.any { it.contains("A-TO-Z PROJECT TELEMETRY") })
+        assertTrue("Logs must include compact SCENE_ROOT_TREE summary", result.logs.any { it.contains("SCENE_ROOT_TREE") })
         assertTrue("Camera cut marker must be created at frame 0", result.scene.timeline.cameraCuts.any { it.frame == 0 })
 
         // Verify "Did you mean dpy.<closest>()?" hint on typo
@@ -427,8 +427,8 @@ class AiSkillAndAssemblyTest {
 
     @Test
     fun test6_dpy174Commands4WaySyncAndUiHygieneAudit() {
-        assertEquals(261, DpyApiRegistry.allCommands.size)
-        assertEquals(261, DpyApiRegistry.allOps.size)
+        assertEquals(270, DpyApiRegistry.allCommands.size)
+        assertEquals(270, DpyApiRegistry.allOps.size)
         assertEquals(DpyApiRegistry.allOps, DraftRigScriptEngine.SUPPORTED_OPS)
 
         val phase5Ops = setOf(
@@ -461,8 +461,8 @@ class AiSkillAndAssemblyTest {
             assertFalse("Forbidden {} default: $sig", sig.contains("={}") || sig.contains("= {}"))
             boundOps.add(sig.substringBefore("(").trim())
         }
-        assertEquals("Zero duplicate C++ py_bind ops allowed", 261, bindCount)
-        assertEquals("C++ pocketpy_jni.cpp must match DpyApiRegistry 1:1 (261 ops)", DpyApiRegistry.allOps, boundOps)
+        assertEquals("Zero duplicate C++ py_bind ops allowed", 270, bindCount)
+        assertEquals("C++ pocketpy_jni.cpp must match DpyApiRegistry 1:1 (270 ops)", DpyApiRegistry.allOps, boundOps)
         assertTrue("Max signature length ($maxSigLen) must be < 244", maxSigLen < 244)
 
         // UI Hygiene Audit across all UI files

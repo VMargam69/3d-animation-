@@ -478,7 +478,11 @@ object DraftRigScriptEngine {
         "choreograph_character", "apply_palette_theme", "add_nature_cluster",
         "add_loft_profile", "connect_points_beam", "add_grid_surface",
         "apply_surface_recipe", "add_secondary_overlap", "add_product_studio",
-        "add_title_card_3d", "add_vfx_setpiece", "add_stairs_or_bridge"
+        "add_title_card_3d", "add_vfx_setpiece", "add_stairs_or_bridge",
+        // Phase 5 Token-Efficiency, Motion Graphics & Pro Cinema Recipes (9 new; 261 -> 270)
+        "spawn_preset_scene", "add_camera_shake_rig", "animate_exploded_view",
+        "add_data_chart_3d", "animate_beat_sync", "add_flock_formation",
+        "add_gear_mechanism", "add_neon_sign", "add_dialogue_cameras"
     )
 
     private val DPY_ALIAS_MAP: Map<String, String> = mapOf(
@@ -3871,26 +3875,24 @@ object DraftRigScriptEngine {
                     // ---------- Phase 5: Unified AI Telemetry, Vault Spawning & Modular 3D Modeling (9 new) ----------
 
                     "get_scene_summary" -> {
-                        val snapshotDoc = scene.copy(
-                            nodes = nodes.toList(),
-                            timeline = scene.timeline.copy(
-                                fps = fps,
-                                totalFrames = totalFrames,
-                                keyframes = keyframes.toList(),
-                                clips = clips.toList(),
-                                cameraCuts = cameraCuts.toList()
-                            ),
-                            backdropPreset = backdropPreset,
-                            skyConfig = skyConfig,
-                            hiddenLayers = hiddenLayers.toSet(),
-                            aspectRatioPreset = aspectRatioPreset
-                        )
-                        val summary = ProjectTelemetryBuilder.buildCompactTelemetryText(
-                            scene = snapshotDoc,
-                            selectedNodeId = selectedNodeId,
-                            vaultAssets = vaultAssets
-                        )
-                        commandLogs.add(summary)
+                        val childrenByParent = nodes.filter { it.parentId != null }.groupBy { it.parentId!! }
+                        val roots = nodes.filter { it.parentId == null }
+                        val sb = StringBuilder()
+                        sb.appendLine("SCENE_ROOT_TREE nodes=${nodes.size} roots=${roots.size} fps=$fps frames=$totalFrames lights=${nodes.count { it.nodeType == NodeType.LIGHT }} cams=${nodes.count { it.nodeType == NodeType.CAMERA }}")
+                        for (r in roots.take(40)) {
+                            val kindTag = when (r.nodeType) {
+                                NodeType.GROUP -> "group"
+                                NodeType.CAMERA -> "cam"
+                                NodeType.LIGHT -> "light"
+                                else -> "mesh"
+                            }
+                            val p = r.transform.position
+                            val cCount = childrenByParent[r.id]?.size ?: 0
+                            val childSuffix = if (cCount > 0) " children=$cCount" else ""
+                            sb.appendLine("${r.name} [$kindTag] pos=(${"%.2f".format(p.x)},${"%.2f".format(p.y)},${"%.2f".format(p.z)})$childSuffix")
+                        }
+                        if (roots.size > 40) sb.appendLine("... +${roots.size - 40} more roots")
+                        commandLogs.add(sb.toString().trimEnd())
                     }
 
                     "spawn_vault_asset" -> {
@@ -4744,7 +4746,53 @@ object DraftRigScriptEngine {
                                 )
                             },
                             commandLogs = commandLogs
-                        )
+                        ) || run {
+                            lateinit var runSubOp: (String, JSONObject) -> Unit
+                            runSubOp = { subOp, subJ ->
+                                when (subOp) {
+                                    "setup_stage" -> {
+                                        if (subJ.optBoolean("clear", true)) {
+                                            nodes.clear(); starterStudioLightIds.clear(); autoDefaultKeyLightId = null
+                                            keyframes.clear(); clips.clear(); cameraCuts.clear(); vfxEmitters.clear()
+                                        }
+                                        val p = parseSkyPreset(subJ.optString("sky", "NIGHT_MOON"))
+                                        val sec = subJ.optDouble("seconds", 6.0).toFloat().coerceIn(1f, 300f)
+                                        fps = subJ.optInt("fps", fps).coerceIn(15, 60)
+                                        totalFrames = kotlin.math.round(sec * fps).toInt().coerceIn(30, 18_000)
+                                        skyConfig = SkyEnvironmentManager.presetConfig(p).copy(
+                                            greenScreenEnabled = false,
+                                            heightFogDensity = subJ.optDouble("fog_density", 0.0).toFloat().coerceIn(0f, 1f),
+                                            heightFogHeight = subJ.optDouble("fog_height", 6.0).toFloat().coerceIn(0.5f, 25f),
+                                            heightFogColor = parseColorHex(subJ.optString("fog_color", "#1E3A4C")),
+                                            bloomIntensity = subJ.optDouble("bloom", 0.0).toFloat().coerceIn(0f, 1f),
+                                            vignetteStrength = subJ.optDouble("vignette", 0.0).toFloat().coerceIn(0f, 1f)
+                                        )
+                                        backdropPreset = p.backdrop
+                                        autoDefaultKeyLightId = null
+                                    }
+                                    else -> {
+                                        handlePhase2AutomationCommand(subOp, subJ, nodes, keyframes, cameraCuts, { nt -> totalFrames = max(totalFrames, nt) }, { createdNodes++ }, ::findNodeIndex, ::uniqueName, ::upsertVec3Keyframe, commandLogs) ||
+                                            handlePhase3SpatialRecipeCommand(subOp, subJ, nodes, { createdNodes++ }, ::findNodeIndex, ::uniqueName, commandLogs) ||
+                                            handlePhase3WorldAndCinemaRecipeCommand(subOp, subJ, nodes, keyframes, cameraCuts, fps, { nt -> totalFrames = max(totalFrames, nt) }, { createdNodes++ }, ::findNodeIndex, ::uniqueName, ::upsertVec3Keyframe, commandLogs) ||
+                                            Phase4WorldAndCharacterRecipes.handle(subOp, subJ, nodes, fps, { nt -> totalFrames = max(totalFrames, nt) }, { createdNodes++ }, ::findNodeIndex, ::uniqueName, ::upsertVec3Keyframe, commandLogs) ||
+                                            Phase4GeometryAndCinemaRecipes.handle(
+                                                subOp, subJ, nodes, keyframes, { nt -> totalFrames = max(totalFrames, nt) }, { createdNodes++ }, ::findNodeIndex, ::uniqueName, ::upsertVec3Keyframe,
+                                                { preset, target -> handlePhase3WorldAndCinemaRecipeCommand("add_lighting_rig", JSONObject().put("preset", preset).put("target", target), nodes, keyframes, cameraCuts, fps, { nt -> totalFrames = max(totalFrames, nt) }, { createdNodes++ }, ::findNodeIndex, ::uniqueName, ::upsertVec3Keyframe, commandLogs) },
+                                                { cn, tgt, ad, ed, fill, fv -> handlePhase3WorldAndCinemaRecipeCommand("frame_camera", JSONObject().put("name", cn).put("target", tgt).put("angle_deg", ad).put("elevation_deg", ed).put("fill", fill.toDouble()).put("fov", fv.toDouble()).put("make_active", true), nodes, keyframes, cameraCuts, fps, { nt -> totalFrames = max(totalFrames, nt) }, { createdNodes++ }, ::findNodeIndex, ::uniqueName, ::upsertVec3Keyframe, commandLogs) },
+                                                commandLogs
+                                            ) ||
+                                            Phase5TokenEfficiencyAndProRecipes.handle(subOp, subJ, nodes, keyframes, cameraCuts, fps, { nt -> totalFrames = max(totalFrames, nt) }, { createdNodes++ }, ::findNodeIndex, ::uniqueName, ::upsertVec3Keyframe, runSubOp, commandLogs)
+                                    }
+                                }
+                            }
+                            Phase5TokenEfficiencyAndProRecipes.handle(
+                                op = cmd.op, j = j, nodes = nodes, keyframes = keyframes, cameraCuts = cameraCuts,
+                                fps = fps, onUpdateTotalFrames = { nt -> totalFrames = max(totalFrames, nt) },
+                                onNodeCreated = { createdNodes++ }, findNodeIndex = ::findNodeIndex,
+                                uniqueName = ::uniqueName, upsertVec3Keyframe = ::upsertVec3Keyframe,
+                                delegateOp = runSubOp, commandLogs = commandLogs
+                            )
+                        }
                         if (!handled) {
                             throw IllegalArgumentException(formatUnsupportedDpyError(cmd.op))
                         }
@@ -5549,6 +5597,7 @@ object DraftRigScriptEngine {
                 val groundTol = j.optDouble("ground_tol", 0.05).toFloat().coerceAtLeast(0f)
                 val maxLights = j.optInt("max_lights", 8).coerceAtLeast(1)
                 val autoFixFloating = j.optBoolean("auto_fix_floating", false)
+                val fixFlatRoughness = j.optBoolean("fix_flat_roughness", false)
                 val lightCount = nodes.count { it.nodeType == NodeType.LIGHT }
                 val lightOverflow = lightCount > maxLights
 
@@ -5594,18 +5643,45 @@ object DraftRigScriptEngine {
                 }
 
                 val overlaps = mutableListOf<String>()
+                val zFighting = mutableListOf<String>()
                 val margin = 0.02f
                 outer@ for (i in 0 until nonGroundMeshes.size) {
                     val (na, ba) = nonGroundMeshes[i]
                     for (k in i + 1 until nonGroundMeshes.size) {
                         val (nb, bb) = nonGroundMeshes[k]
                         if (na.parentId == nb.id || nb.parentId == na.id) continue
+                        if (na.parentId == nb.parentId && zFighting.size < 16) {
+                            val dp = kotlin.math.abs(na.transform.position.x - nb.transform.position.x) +
+                                kotlin.math.abs(na.transform.position.y - nb.transform.position.y) +
+                                kotlin.math.abs(na.transform.position.z - nb.transform.position.z)
+                            val ds = kotlin.math.abs(na.transform.scale.x - nb.transform.scale.x) +
+                                kotlin.math.abs(na.transform.scale.y - nb.transform.scale.y) +
+                                kotlin.math.abs(na.transform.scale.z - nb.transform.scale.z)
+                            if (dp < 0.015f && ds < 0.02f) {
+                                zFighting.add("${na.name} == ${nb.name}")
+                            }
+                        }
                         val ix = (ba.min.x + margin) < bb.max.x && (bb.min.x + margin) < ba.max.x
                         val iy = (ba.min.y + margin) < bb.max.y && (bb.min.y + margin) < ba.max.y
                         val iz = (ba.min.z + margin) < bb.max.z && (bb.min.z + margin) < ba.max.z
-                        if (ix && iy && iz) {
+                        if (ix && iy && iz && overlaps.size < 16) {
                             overlaps.add("${na.name} <-> ${nb.name}")
-                            if (overlaps.size >= 16) break@outer
+                        }
+                    }
+                }
+
+                // Detect & optionally break up flat plastic roughness (== 0.5f shared by >= 3 visible meshes)
+                val flatRoughNodes = visibleMeshes.filter { kotlin.math.abs(it.material.roughness - 0.5f) < 0.002f }
+                var roughnessFixedCount = 0
+                if (fixFlatRoughness && flatRoughNodes.size >= 3) {
+                    val offsets = floatArrayOf(-0.08f, -0.04f, 0.03f, 0.07f, -0.06f, 0.08f, 0.02f, -0.02f)
+                    flatRoughNodes.forEachIndexed { idx, rn ->
+                        val nIdx = nodes.indexOfFirst { it.id == rn.id }
+                        if (nIdx >= 0) {
+                            val delta = offsets[idx % offsets.size]
+                            val nextR = (rn.material.roughness + delta).coerceIn(0.08f, 0.95f)
+                            nodes[nIdx] = nodes[nIdx].copy(material = nodes[nIdx].material.copy(roughness = nextR))
+                            roughnessFixedCount++
                         }
                     }
                 }
@@ -5618,11 +5694,14 @@ object DraftRigScriptEngine {
                     .put("floating", org.json.JSONArray(floating))
                     .put("elevated", org.json.JSONArray(elevated))
                     .put("overlaps", org.json.JSONArray(overlaps))
+                    .put("z_fighting", org.json.JSONArray(zFighting))
+                    .put("flat_roughness", flatRoughNodes.size)
                     .put("auto_fixed", autoFixedCount)
+                    .put("roughness_fixed", roughnessFixedCount)
                     .toString()
 
                 commandLogs.add(
-                    "AUDIT_SCENE: meshes=$meshCount tris=$totalTris lights=$lightCount overflow=$lightOverflow floating=${floating.size} elevated=${elevated.size} overlaps=${overlaps.size} auto_fixed=$autoFixedCount"
+                    "AUDIT_SCENE: meshes=$meshCount tris=$totalTris lights=$lightCount overflow=$lightOverflow floating=${floating.size} elevated=${elevated.size} overlaps=${overlaps.size} z_fighting=${zFighting.size} flat_roughness=${flatRoughNodes.size} auto_fixed=$autoFixedCount roughness_fixed=$roughnessFixedCount"
                 )
                 commandLogs.add(auditJson)
             }

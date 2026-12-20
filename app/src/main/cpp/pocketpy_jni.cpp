@@ -4921,16 +4921,19 @@ static bool dpy_audit_scene(int /*argc*/, py_StackRef argv) {
     double groundTol = 0.05;
     int64_t maxLights = 8;
     bool autoFixFloating = false;
+    bool fixFlatRoughness = false;
     if (!readFloatArg(py_arg(0), &groundTol)) return false;
     if (!readIntArg(py_arg(1), &maxLights)) return false;
     if (!readBoolArg(py_arg(2), &autoFixFloating)) return false;
+    if (!readBoolArg(py_arg(3), &fixFlatRoughness)) return false;
 
     std::ostringstream oss;
     oss << "{\"op\":\"audit_scene\",\"ground_tol\":" << jsonNum(groundTol)
         << ",\"max_lights\":" << maxLights
-        << ",\"auto_fix_floating\":" << (autoFixFloating ? "true" : "false") << "}";
+        << ",\"auto_fix_floating\":" << (autoFixFloating ? "true" : "false")
+        << ",\"fix_flat_roughness\":" << (fixFlatRoughness ? "true" : "false") << "}";
     if (!checkGuardsAndPush(activeCtx(), oss.str())) return false;
-    py_newstr(py_retval(), "{\"meshes\":0,\"tris\":0,\"lights\":0,\"light_overflow\":false,\"floating\":[],\"elevated\":[],\"overlaps\":[],\"auto_fixed\":0}");
+    py_newstr(py_retval(), "{\"meshes\":0,\"tris\":0,\"lights\":0,\"light_overflow\":false,\"floating\":[],\"elevated\":[],\"overlaps\":[],\"z_fighting\":[],\"auto_fixed\":0,\"roughness_fixed\":0}");
     return true;
 }
 
@@ -5714,6 +5717,217 @@ static bool dpy_add_stairs_or_bridge(int /*argc*/, py_StackRef argv) {
     return true;
 }
 
+// Phase 5 Token-Efficiency, Motion Graphics & Pro Cinema Recipes (9 new; 261 -> 270)
+static bool dpy_spawn_preset_scene(int /*argc*/, py_StackRef argv) {
+    std::string preset = "cyberpunk_street";
+    int64_t seed = 42, fps = 30;
+    double seconds = 6.0;
+    if (!readStringArg(py_arg(0), &preset)) return false;
+    if (!readIntArg(py_arg(1), &seed)) return false;
+    if (!readFloatArg(py_arg(2), &seconds)) return false;
+    if (!readIntArg(py_arg(3), &fps)) return false;
+    std::ostringstream oss;
+    oss << "{\"op\":\"spawn_preset_scene\",\"preset\":" << jsonQuoted(preset)
+        << ",\"seed\":" << seed << ",\"seconds\":" << jsonNum(seconds) << ",\"fps\":" << fps << "}";
+    if (!checkGuardsAndPush(activeCtx(), oss.str())) return false;
+    py_newstr(py_retval(), preset.c_str());
+    return true;
+}
+
+static bool dpy_add_camera_shake_rig(int /*argc*/, py_StackRef argv) {
+    std::string camera = "", preset = "handheld";
+    double intensity = 0.5, speed = 1.0;
+    int64_t startFrame = 0, endFrame = 90, blendIn = 8, blendOut = 8;
+    if (!readStringArg(py_arg(0), &camera)) return false;
+    if (!readStringArg(py_arg(1), &preset)) return false;
+    if (!readFloatArg(py_arg(2), &intensity)) return false;
+    if (!readFloatArg(py_arg(3), &speed)) return false;
+    if (!readIntArg(py_arg(4), &startFrame)) return false;
+    if (!readIntArg(py_arg(5), &endFrame)) return false;
+    if (!readIntArg(py_arg(6), &blendIn)) return false;
+    if (!readIntArg(py_arg(7), &blendOut)) return false;
+    std::ostringstream oss;
+    oss << "{\"op\":\"add_camera_shake_rig\",\"camera\":" << jsonQuoted(camera)
+        << ",\"preset\":" << jsonQuoted(preset)
+        << ",\"intensity\":" << jsonNum(intensity) << ",\"speed\":" << jsonNum(speed)
+        << ",\"start_frame\":" << startFrame << ",\"end_frame\":" << endFrame
+        << ",\"blend_in\":" << blendIn << ",\"blend_out\":" << blendOut << "}";
+    if (!checkGuardsAndPush(activeCtx(), oss.str())) return false;
+    py_newstr(py_retval(), camera.c_str());
+    return true;
+}
+
+static bool dpy_animate_exploded_view(int /*argc*/, py_StackRef argv) {
+    std::string rootName = "", mode = "spherical";
+    double distance = 1.5, spinDeg = 35.0;
+    int64_t startFrame = 0, holdFrame = 30, endFrame = 60;
+    bool reverse = false;
+    if (!readStringArg(py_arg(0), &rootName)) return false;
+    if (!readStringArg(py_arg(1), &mode)) return false;
+    if (!readFloatArg(py_arg(2), &distance)) return false;
+    if (!readFloatArg(py_arg(3), &spinDeg)) return false;
+    if (!readIntArg(py_arg(4), &startFrame)) return false;
+    if (!readIntArg(py_arg(5), &holdFrame)) return false;
+    if (!readIntArg(py_arg(6), &endFrame)) return false;
+    if (!readBoolArg(py_arg(7), &reverse)) return false;
+    std::ostringstream oss;
+    oss << "{\"op\":\"animate_exploded_view\",\"root_name\":" << jsonQuoted(rootName)
+        << ",\"mode\":" << jsonQuoted(mode)
+        << ",\"distance\":" << jsonNum(distance) << ",\"spin_deg\":" << jsonNum(spinDeg)
+        << ",\"start_frame\":" << startFrame << ",\"hold_frame\":" << holdFrame
+        << ",\"end_frame\":" << endFrame << ",\"reverse\":" << (reverse ? "true" : "false") << "}";
+    if (!checkGuardsAndPush(activeCtx(), oss.str())) return false;
+    py_newstr(py_retval(), rootName.c_str());
+    return true;
+}
+
+static bool dpy_add_data_chart_3d(int /*argc*/, py_StackRef argv) {
+    std::string prefix = "Chart", kind = "bar", values = "12,28,19,42,35", color = "#38BDF8";
+    double px = 0.0, py = 0.0, pz = 0.0, width = 6.0, maxHeight = 3.5;
+    bool animateGrow = true;
+    int64_t startFrame = 0, endFrame = 45;
+    if (!readStringArg(py_arg(0), &prefix)) return false;
+    if (!readStringArg(py_arg(1), &kind)) return false;
+    if (!readStringArg(py_arg(2), &values)) return false;
+    if (!readVec3Arg(py_arg(3), &px, &py, &pz)) return false;
+    if (!readFloatArg(py_arg(4), &width)) return false;
+    if (!readFloatArg(py_arg(5), &maxHeight)) return false;
+    if (!readStringArg(py_arg(6), &color)) return false;
+    if (!readBoolArg(py_arg(7), &animateGrow)) return false;
+    if (!readIntArg(py_arg(8), &startFrame)) return false;
+    if (!readIntArg(py_arg(9), &endFrame)) return false;
+    std::ostringstream oss;
+    oss << "{\"op\":\"add_data_chart_3d\",\"prefix\":" << jsonQuoted(prefix)
+        << ",\"kind\":" << jsonQuoted(kind) << ",\"values\":" << jsonQuoted(values)
+        << ",\"px\":" << jsonNum(px) << ",\"py\":" << jsonNum(py) << ",\"pz\":" << jsonNum(pz)
+        << ",\"width\":" << jsonNum(width) << ",\"max_height\":" << jsonNum(maxHeight)
+        << ",\"color\":" << jsonQuoted(color) << ",\"animate_grow\":" << (animateGrow ? "true" : "false")
+        << ",\"start_frame\":" << startFrame << ",\"end_frame\":" << endFrame << "}";
+    if (!checkGuardsAndPush(activeCtx(), oss.str())) return false;
+    py_newstr(py_retval(), prefix.c_str());
+    return true;
+}
+
+static bool dpy_animate_beat_sync(int /*argc*/, py_StackRef argv) {
+    std::string filter = "", mode = "pulse_scale";
+    double bpm = 120.0, amplitude = 0.25;
+    int64_t startFrame = 0, endFrame = 120, stagger = 2;
+    if (!readStringArg(py_arg(0), &filter)) return false;
+    if (!readFloatArg(py_arg(1), &bpm)) return false;
+    if (!readStringArg(py_arg(2), &mode)) return false;
+    if (!readFloatArg(py_arg(3), &amplitude)) return false;
+    if (!readIntArg(py_arg(4), &startFrame)) return false;
+    if (!readIntArg(py_arg(5), &endFrame)) return false;
+    if (!readIntArg(py_arg(6), &stagger)) return false;
+    std::ostringstream oss;
+    oss << "{\"op\":\"animate_beat_sync\",\"prefix_filter\":" << jsonQuoted(filter)
+        << ",\"bpm\":" << jsonNum(bpm) << ",\"mode\":" << jsonQuoted(mode)
+        << ",\"amplitude\":" << jsonNum(amplitude)
+        << ",\"start_frame\":" << startFrame << ",\"end_frame\":" << endFrame
+        << ",\"stagger_frames\":" << stagger << "}";
+    if (!checkGuardsAndPush(activeCtx(), oss.str())) return false;
+    py_newstr(py_retval(), filter.c_str());
+    return true;
+}
+
+static bool dpy_add_flock_formation(int /*argc*/, py_StackRef argv) {
+    std::string prefix = "Flock", kind = "birds", formation = "v_wedge", points = "0,4,0;8,6,-4;16,5,2", color = "#F8FAFC";
+    int64_t count = 9, startFrame = 0, endFrame = 120;
+    if (!readStringArg(py_arg(0), &prefix)) return false;
+    if (!readStringArg(py_arg(1), &kind)) return false;
+    if (!readStringArg(py_arg(2), &formation)) return false;
+    if (!readIntArg(py_arg(3), &count)) return false;
+    if (!readStringArg(py_arg(4), &points)) return false;
+    if (!readIntArg(py_arg(5), &startFrame)) return false;
+    if (!readIntArg(py_arg(6), &endFrame)) return false;
+    if (!readStringArg(py_arg(7), &color)) return false;
+    std::ostringstream oss;
+    oss << "{\"op\":\"add_flock_formation\",\"prefix\":" << jsonQuoted(prefix)
+        << ",\"kind\":" << jsonQuoted(kind) << ",\"formation\":" << jsonQuoted(formation)
+        << ",\"count\":" << count << ",\"points\":" << jsonQuoted(points)
+        << ",\"start_frame\":" << startFrame << ",\"end_frame\":" << endFrame
+        << ",\"color\":" << jsonQuoted(color) << "}";
+    if (!checkGuardsAndPush(activeCtx(), oss.str())) return false;
+    py_newstr(py_retval(), prefix.c_str());
+    return true;
+}
+
+static bool dpy_add_gear_mechanism(int /*argc*/, py_StackRef argv) {
+    std::string prefix = "Gears", color = "#94A3B8";
+    int64_t teethA = 12, teethB = 18, startFrame = 0, endFrame = 120;
+    double moduleVal = 0.12, thickness = 0.25, px = 0.0, py = 1.0, pz = 0.0, rpm = 20.0;
+    if (!readStringArg(py_arg(0), &prefix)) return false;
+    if (!readIntArg(py_arg(1), &teethA)) return false;
+    if (!readIntArg(py_arg(2), &teethB)) return false;
+    if (!readFloatArg(py_arg(3), &moduleVal)) return false;
+    if (!readFloatArg(py_arg(4), &thickness)) return false;
+    if (!readVec3Arg(py_arg(5), &px, &py, &pz)) return false;
+    if (!readFloatArg(py_arg(6), &rpm)) return false;
+    if (!readIntArg(py_arg(7), &startFrame)) return false;
+    if (!readIntArg(py_arg(8), &endFrame)) return false;
+    if (!readStringArg(py_arg(9), &color)) return false;
+    std::ostringstream oss;
+    oss << "{\"op\":\"add_gear_mechanism\",\"prefix\":" << jsonQuoted(prefix)
+        << ",\"teeth_a\":" << teethA << ",\"teeth_b\":" << teethB
+        << ",\"module\":" << jsonNum(moduleVal) << ",\"thickness\":" << jsonNum(thickness)
+        << ",\"px\":" << jsonNum(px) << ",\"py\":" << jsonNum(py) << ",\"pz\":" << jsonNum(pz)
+        << ",\"rpm\":" << jsonNum(rpm) << ",\"start_frame\":" << startFrame
+        << ",\"end_frame\":" << endFrame << ",\"color\":" << jsonQuoted(color) << "}";
+    if (!checkGuardsAndPush(activeCtx(), oss.str())) return false;
+    py_newstr(py_retval(), prefix.c_str());
+    return true;
+}
+
+static bool dpy_add_neon_sign(int /*argc*/, py_StackRef argv) {
+    std::string prefix = "Neon", style = "frame_bar", color = "#F43F5E", accent = "#38BDF8";
+    double px = 0.0, py = 3.0, pz = 0.0, rotY = 0.0, width = 3.2, height = 1.2;
+    bool flicker = true;
+    int64_t startFrame = 0, endFrame = 120;
+    if (!readStringArg(py_arg(0), &prefix)) return false;
+    if (!readStringArg(py_arg(1), &style)) return false;
+    if (!readVec3Arg(py_arg(2), &px, &py, &pz)) return false;
+    if (!readFloatArg(py_arg(3), &rotY)) return false;
+    if (!readFloatArg(py_arg(4), &width)) return false;
+    if (!readFloatArg(py_arg(5), &height)) return false;
+    if (!readStringArg(py_arg(6), &color)) return false;
+    if (!readStringArg(py_arg(7), &accent)) return false;
+    if (!readBoolArg(py_arg(8), &flicker)) return false;
+    if (!readIntArg(py_arg(9), &startFrame)) return false;
+    if (!readIntArg(py_arg(10), &endFrame)) return false;
+    std::ostringstream oss;
+    oss << "{\"op\":\"add_neon_sign\",\"prefix\":" << jsonQuoted(prefix)
+        << ",\"style\":" << jsonQuoted(style)
+        << ",\"px\":" << jsonNum(px) << ",\"py\":" << jsonNum(py) << ",\"pz\":" << jsonNum(pz)
+        << ",\"rot_y\":" << jsonNum(rotY) << ",\"width\":" << jsonNum(width) << ",\"height\":" << jsonNum(height)
+        << ",\"color\":" << jsonQuoted(color) << ",\"accent_color\":" << jsonQuoted(accent)
+        << ",\"flicker\":" << (flicker ? "true" : "false")
+        << ",\"start_frame\":" << startFrame << ",\"end_frame\":" << endFrame << "}";
+    if (!checkGuardsAndPush(activeCtx(), oss.str())) return false;
+    py_newstr(py_retval(), prefix.c_str());
+    return true;
+}
+
+static bool dpy_add_dialogue_cameras(int /*argc*/, py_StackRef argv) {
+    std::string spA = "", spB = "";
+    int64_t startFrame = 0, cuts = 4;
+    double secPerCut = 2.5, fov = 42.0;
+    if (!readStringArg(py_arg(0), &spA)) return false;
+    if (!readStringArg(py_arg(1), &spB)) return false;
+    if (!readIntArg(py_arg(2), &startFrame)) return false;
+    if (!readFloatArg(py_arg(3), &secPerCut)) return false;
+    if (!readIntArg(py_arg(4), &cuts)) return false;
+    if (!readFloatArg(py_arg(5), &fov)) return false;
+    std::ostringstream oss;
+    oss << "{\"op\":\"add_dialogue_cameras\",\"speaker_a\":" << jsonQuoted(spA)
+        << ",\"speaker_b\":" << jsonQuoted(spB)
+        << ",\"start_frame\":" << startFrame << ",\"seconds_per_cut\":" << jsonNum(secPerCut)
+        << ",\"cuts\":" << cuts << ",\"fov\":" << jsonNum(fov) << "}";
+    if (!checkGuardsAndPush(activeCtx(), oss.str())) return false;
+    std::string ret = spA + "<->" + spB;
+    py_newstr(py_retval(), ret.c_str());
+    return true;
+}
+
 static int levenshteinDist(const std::string& a, const std::string& b) {
     const size_t n = a.size();
     const size_t m = b.size();
@@ -6120,7 +6334,7 @@ void hardenSandboxAndRegisterDpy() {
     py_bind(dpy, "add_camera_move(name='Shot_Cam', start_pos=(0,2.2,7), end_pos=(0,2.2,5.5), target='', start_frame=0, end_frame=90, fov=44.0, easing='EASE_IN_OUT', blend_frames=0, make_active=True)", dpy_add_camera_move);
 
     // Phase 2 AI Skills & High-Level Automation Helpers (4 new; 231 -> 235)
-    py_bind(dpy, "audit_scene(ground_tol=0.05, max_lights=8, auto_fix_floating=False)", dpy_audit_scene);
+    py_bind(dpy, "audit_scene(ground_tol=0.05, max_lights=8, auto_fix_floating=False, fix_flat_roughness=False)", dpy_audit_scene);
     py_bind(dpy, "animate_prop_loop(name='', mode='spin', axis='y', amplitude=0.35, speed=1.0, start_frame=0, end_frame=120, cycles=2.0)", dpy_animate_prop_loop);
     py_bind(dpy, "setup_turntable(name='Turntable_Cam', target='', radius=6.0, height=2.2, start_frame=0, end_frame=120, start_angle_deg=0.0, sweep_deg=360.0, fov=44.0, make_active=True)", dpy_setup_turntable);
     py_bind(dpy, "prepare_game_ready(name='', target_tris=40000, uv_res=1024, target_height=0.0)", dpy_prepare_game_ready);
@@ -6156,6 +6370,17 @@ void hardenSandboxAndRegisterDpy() {
     py_bind(dpy, "add_title_card_3d(prefix='Title', text='DRAFTRIG', pos=(0,2,0), width=4.5, height=1.4, plate_color='#0F172A', accent_color='#38BDF8', animate_in=True, start_frame=0, end_frame=36)", dpy_add_title_card_3d);
     py_bind(dpy, "add_vfx_setpiece(prefix='Vfx', kind='portal_ring', pos=(0,0,0), scale=1.0, color='#38BDF8', secondary_color='#A855F7', start_frame=0, end_frame=90)", dpy_add_vfx_setpiece);
     py_bind(dpy, "add_stairs_or_bridge(prefix='Struct', kind='straight_stairs', pos=(0,0,0), rot_y=0.0, length=5.0, width=1.8, height=2.6, steps=12, handrails=True, color='#94A3B8')", dpy_add_stairs_or_bridge);
+
+    // Phase 5 Token-Efficiency, Motion Graphics & Pro Cinema Recipes (9 new; 261 -> 270)
+    py_bind(dpy, "spawn_preset_scene(preset='cyberpunk_street', seed=42, seconds=6, fps=30)", dpy_spawn_preset_scene);
+    py_bind(dpy, "add_camera_shake_rig(camera='', preset='handheld', intensity=0.5, speed=1.0, start_frame=0, end_frame=90, blend_in=8, blend_out=8)", dpy_add_camera_shake_rig);
+    py_bind(dpy, "animate_exploded_view(root_name='', mode='spherical', distance=1.5, spin_deg=35.0, start_frame=0, hold_frame=30, end_frame=60, reverse=False)", dpy_animate_exploded_view);
+    py_bind(dpy, "add_data_chart_3d(prefix='Chart', kind='bar', values='12,28,19,42,35', pos=(0,0,0), width=6.0, max_height=3.5, color='#38BDF8', animate_grow=True, start_frame=0, end_frame=45)", dpy_add_data_chart_3d);
+    py_bind(dpy, "animate_beat_sync(prefix_filter='', bpm=120.0, mode='pulse_scale', amplitude=0.25, start_frame=0, end_frame=120, stagger_frames=2)", dpy_animate_beat_sync);
+    py_bind(dpy, "add_flock_formation(prefix='Flock', kind='birds', formation='v_wedge', count=9, points='0,4,0;8,6,-4;16,5,2', start_frame=0, end_frame=120, color='#F8FAFC')", dpy_add_flock_formation);
+    py_bind(dpy, "add_gear_mechanism(prefix='Gears', teeth_a=12, teeth_b=18, module=0.12, thickness=0.25, pos=(0,1,0), rpm=20.0, start_frame=0, end_frame=120, color='#94A3B8')", dpy_add_gear_mechanism);
+    py_bind(dpy, "add_neon_sign(prefix='Neon', style='frame_bar', pos=(0,3,0), rot_y=0.0, width=3.2, height=1.2, color='#F43F5E', accent_color='#38BDF8', flicker=True, start_frame=0, end_frame=120)", dpy_add_neon_sign);
+    py_bind(dpy, "add_dialogue_cameras(speaker_a='', speaker_b='', start_frame=0, seconds_per_cut=2.5, cuts=4, fov=42.0)", dpy_add_dialogue_cameras);
 
     // Attach Pythonic _DpyHandle, dpy.get(name), and dpy.active() helpers inside `dpy`
     if (!py_exec(kDpyPythonHelpers, "<dpy_helpers>", EXEC_MODE, dpy)) {
@@ -6723,6 +6948,9 @@ std::string executeDraftRigPythonUtf8(
                             "add_loft_profile", "connect_points_beam", "add_grid_surface",
                             "apply_surface_recipe", "add_secondary_overlap", "add_product_studio",
                             "add_title_card_3d", "add_vfx_setpiece", "add_stairs_or_bridge",
+                            "spawn_preset_scene", "add_camera_shake_rig", "animate_exploded_view",
+                            "add_data_chart_3d", "animate_beat_sync", "add_flock_formation",
+                            "add_gear_mechanism", "add_neon_sign", "add_dialogue_cameras",
                             "add_water_lake", "add_landscape", "set_weather_preset", "clear_scene"
                         };
                         std::string best = "add_primitive";
