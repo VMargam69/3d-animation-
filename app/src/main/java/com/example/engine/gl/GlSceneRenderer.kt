@@ -458,6 +458,7 @@ class GlSceneRenderer : GLSurfaceView.Renderer {
 
     // FPS tracking & 60 FPS adaptive lag-free controllers (zero per-frame heap allocation)
     private var fpsWindowStartNs = 0L
+    private var lastFrameDrawNs = 0L
     private var fpsFrameAcc = 0
     private val frustumCuller = FrustumCuller()
     private val adaptivePerf = AdaptivePerformanceController()
@@ -1883,6 +1884,7 @@ class GlSceneRenderer : GLSurfaceView.Renderer {
         lineProgram = 0
         postClarityProgram = 0
         fpsWindowStartNs = 0L
+        lastFrameDrawNs = 0L
         fpsFrameAcc = 0
         localSphereCache.clear()
         resetCpuRenderPools()
@@ -1948,6 +1950,13 @@ class GlSceneRenderer : GLSurfaceView.Renderer {
     private fun sampleFps(cfg: RenderConfig) {
         val cb = cfg.onFpsSample ?: return
         val now = System.nanoTime()
+        val frameGapNs = if (lastFrameDrawNs == 0L) 0L else (now - lastFrameDrawNs)
+        lastFrameDrawNs = now
+        if (frameGapNs > 250_000_000L) {
+            fpsWindowStartNs = now
+            fpsFrameAcc = 0
+            return
+        }
         if (fpsWindowStartNs == 0L) {
             fpsWindowStartNs = now
             fpsFrameAcc = 0
@@ -1955,7 +1964,7 @@ class GlSceneRenderer : GLSurfaceView.Renderer {
         }
         fpsFrameAcc++
         val elapsedNs = now - fpsWindowStartNs
-        if (elapsedNs >= 600_000_000L) {
+        if (elapsedNs >= 600_000_000L && fpsFrameAcc >= 4) {
             val fps = ((fpsFrameAcc * 1_000_000_000.0) / elapsedNs.toDouble()).toInt().coerceIn(1, 120)
             fpsWindowStartNs = now
             fpsFrameAcc = 0
