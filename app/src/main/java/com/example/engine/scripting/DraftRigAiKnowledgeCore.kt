@@ -82,6 +82,8 @@ object DraftRigAiKnowledgeCore {
         sb.appendLine()
         sb.appendLine(buildWorkflowRecipesBlock())
         sb.appendLine()
+        sb.appendLine(buildCommonMistakesBlock())
+        sb.appendLine()
         sb.appendLine(buildPreDeliveryChecklistBlock())
         sb.appendLine()
         sb.appendLine(buildLiveEnumsBlock())
@@ -229,6 +231,22 @@ dpy.audit_scene(ground_tol=0.05, max_lights=8)
 - Organic Character Modeling & High-Poly LOD: `skin_from_bones(name='HeroBase', points_csv='0,0.95,0,0.18;0,1.3,0,0.22;0,1.65,0,0.15;...', smoothness=0.12, resolution=36)` -> `subdivide_smooth('HeroBase', levels=1)` -> `add_curve_tube(name='HairLock', points_csv='...', taper=True, profile='FLAT_RIBBON'|'ROUND'|'STAR')` -> `shrinkwrap_to('ArmorPlate', 'HeroBase', offset=0.008)` + `add_solidify('ArmorPlate', thickness=0.02)` -> `apply_mirror_weld('ArmorPlate', axis='X')` -> `boolean_remesh(target, cutter, mode='UNION'|'DIFFERENCE'|'INTERSECT'|'REMESH', smooth_k=0.05)` / `deform_and_clean(obj, deform_type='TAPER'|'BEND'|'TWIST'|'SQUASH', amount=0.3, axis='Y', smoothing_angle_deg=60.0, op='DISSOLVE'|'LINE_CUT'|'NONE')` / `optimize_mesh_lod(obj, target_tris=60000)` -> `auto_rig_mesh('HeroBase', template='HUMAN')`.
 - UI-Only Studio Features (NOT scriptable — guide user to viewport UI): X-Mirror Sculpt Brush (${SculptBrush.entries.joinToString(", ") { it.name }}), Reference Image Pin Overlay, 2D Silhouette Touch Bone Picker, 2D UV Map Preview, Precision Transform Adjuster, 4-Icon Left Selection Mode Rail (Object/Face/Edge/Vertex), Interactive Viewport Gizmo, Full-Page Render/Export, Studio Settings & Material Vault Browser.
 </A_TO_Z_WORKFLOW_RECIPES>
+    """.trimIndent()
+
+    fun buildCommonMistakesBlock(): String = """
+<COMMON_MISTAKES_FIXES>
+Common Mistakes -> Exact `dpy` Fix:
+| Common Mistake | Exact DraftRig 3D `dpy` Fix |
+|---|---|
+| Calling external 3D APIs (`bpy.*`, `trimesh`, `numpy`, `os`) | Use built-in `import dpy`, `math`, `colorsys`, `itertools`, `statistics`, `random`, `json`, `functools` only |
+| Calling `dpy.add_cube`, `dpy.add_sphere`, or `dpy.add_ground_plane` | Use `dpy.add_primitive(kind='cube'|'sphere'|'plane', ...)` or 1-line `dpy.add_part(...)` |
+| Calling `dpy.add_point_light(...)` or exceeding 8 lights | Use `dpy.add_light(kind='POINT'|'DIRECTIONAL'|'SPOT', ...)` and keep total lights `<= 8` |
+| Floating props or wrong center height | Ground flush at Y=0: pass `pos=(x, size_y * 0.5, z)` in `dpy.add_part(...)` |
+| Washed-out milky night / export glow | Keep `bloom=0.0` default in `dpy.setup_stage(...)` (1:1 Viewport == MP4 Export parity) |
+| 40-line manual loop / orbit keyframe boilerplate | Use `dpy.animate_prop_loop(...)` and `dpy.setup_turntable(...)` |
+| Mutable defaults (`def f(items=[]):`) or positional x/y/z | Use `None` defaults and explicit keyword args (`x=`, `y=`, `z=`) |
+| Skipping scene quality verification | Always finish with `dpy.audit_scene(ground_tol=0.05, max_lights=8)` |
+</COMMON_MISTAKES_FIXES>
     """.trimIndent()
 
     fun buildPreDeliveryChecklistBlock(): String = """

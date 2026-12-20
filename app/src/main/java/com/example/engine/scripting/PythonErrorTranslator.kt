@@ -145,7 +145,7 @@ object PythonErrorTranslator {
         if (error.contains("AttributeError")) {
             val badAttr = attrRegex.find(error)?.groupValues?.getOrNull(1).orEmpty()
             if (badAttr.isNotEmpty() && error.contains("dpy") && !error.contains("Did you mean")) {
-                val best = suggestClosestDpyCommand(badAttr)
+                val best = DraftRigScriptEngine.suggestClosestDpyCommand(badAttr)
                 if (best != null) {
                     return "${linePrefix}Unknown dpy command '$badAttr'. Did you mean dpy.$best()?"
                 }
@@ -189,35 +189,5 @@ object PythonErrorTranslator {
         }
 
         return ""
-    }
-
-    private fun suggestClosestDpyCommand(badName: String): String? {
-        var best: String? = null
-        var bestDist = Int.MAX_VALUE
-        for (spec in DpyApiRegistry.allCommands) {
-            val d = levenshtein(badName, spec.op)
-            if (d < bestDist) {
-                bestDist = d
-                best = spec.op
-            }
-        }
-        return if (bestDist <= 6) best else null
-    }
-
-    private fun levenshtein(a: String, b: String): Int {
-        val m = a.length
-        val n = b.length
-        val dp = IntArray(n + 1) { it }
-        for (i in 1..m) {
-            var prev = dp[0]
-            dp[0] = i
-            for (j in 1..n) {
-                val cur = dp[j]
-                val cost = if (a[i - 1] == b[j - 1]) 0 else 1
-                dp[j] = minOf(dp[j] + 1, dp[j - 1] + 1, prev + cost)
-                prev = cur
-            }
-        }
-        return dp[n]
     }
 }

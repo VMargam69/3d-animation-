@@ -144,6 +144,11 @@ object SkillPackageExporter {
 
             writeTextEntry(zos, "scripts/pro_examples.py", buildProExamplesPy(mode))
 
+            // 4b. 8 Modular Specialist Sub-Skills under skills/<slug>/SKILL.md
+            for (subSkill in ModularSubSkillsBuilder.buildAll()) {
+                writeTextEntry(zos, subSkill.zipPath, subSkill.markdown)
+            }
+
             // 5. Sequential multi-angle callout-annotated screenshots (ONLY for EXISTING_PROJECT & CHARACTER_BUILDER)
             if (includeScreenshots && mode != AiPromptMode.NEW_PROJECT) {
                 val summary = MultiAngleSnapshotRenderer.captureSequentialShots(

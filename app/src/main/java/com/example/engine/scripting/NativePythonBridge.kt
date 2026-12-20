@@ -3242,7 +3242,7 @@ object NativePythonBridge {
                 retVal = name
             }
             else -> {
-                val closest = findClosestDpyOp(op)
+                val closest = DraftRigScriptEngine.suggestClosestDpyCommand(op) ?: findClosestDpyOp(op)
                 val hint = if (closest != null) " Did you mean dpy.$closest()?" else ""
                 throw ScriptAbortException("AttributeError at line $lineNo: module 'dpy' has no function '$op'.$hint")
             }

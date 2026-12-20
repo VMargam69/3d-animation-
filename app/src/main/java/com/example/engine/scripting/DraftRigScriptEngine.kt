@@ -469,6 +469,103 @@ object DraftRigScriptEngine {
         "audit_scene", "animate_prop_loop", "setup_turntable", "prepare_game_ready"
     )
 
+    private val DPY_ALIAS_MAP: Map<String, String> = mapOf(
+        "add_box" to "add_primitive",
+        "add_cube" to "add_primitive",
+        "add_ball" to "add_primitive",
+        "add_sphere" to "add_primitive",
+        "add_plane" to "add_primitive",
+        "add_ground" to "add_primitive",
+        "add_ground_plane" to "add_primitive",
+        "add_cylinder" to "add_primitive",
+        "add_cone" to "add_primitive",
+        "add_point_light" to "add_light",
+        "add_spot_light" to "add_light",
+        "add_directional_light" to "add_light",
+        "add_sun" to "add_light",
+        "set_color" to "set_material",
+        "set_albedo" to "set_material",
+        "delete_all" to "clear_scene",
+        "reset_scene" to "clear_scene",
+        "remove" to "delete",
+        "remove_object" to "delete",
+        "delete_object" to "delete",
+        "set_position" to "move",
+        "orbit_camera" to "setup_turntable",
+        "turntable" to "setup_turntable",
+        "add_turntable" to "setup_turntable",
+        "animate_loop" to "animate_prop_loop",
+        "check_scene" to "audit_scene",
+        "validate_scene" to "audit_scene",
+        "optimize" to "prepare_game_ready",
+        "game_ready" to "prepare_game_ready"
+    )
+
+    private val AERIAL_CEILING_TAGS: List<String> = listOf(
+        "bird", "cloud", "drone", "plane", "moon", "sun", "star",
+        "lamp", "lantern", "chandelier", "sign", "hanging", "balloon", "ufo", "sky"
+    )
+
+    /**
+     * Suggests the closest registered `dpy.*` command for an unknown or mistyped name.
+     * Checks verified aliases first, then Levenshtein edit distance (<= 3), then substring match.
+     * Every returned command is guaranteed to exist in [DpyApiRegistry.allCommands].
+     */
+    fun suggestClosestDpyCommand(unknownName: String): String? {
+        val clean = unknownName.trim().removePrefix("dpy.").substringBefore("(").lowercase()
+        if (clean.isEmpty()) return null
+        val alias = DPY_ALIAS_MAP[clean]
+        if (alias != null && alias in SUPPORTED_OPS) return alias
+
+        var bestOp: String? = null
+        var bestDist = Int.MAX_VALUE
+        var bestSub: String? = null
+        for (spec in DpyApiRegistry.allCommands) {
+            val op = spec.op
+            val opLower = op.lowercase()
+            if (opLower == clean) return op
+            val d = dpyLevenshtein(clean, opLower)
+            if (d < bestDist) {
+                bestDist = d
+                bestOp = op
+            }
+            if (bestSub == null && clean.length >= 4 && (opLower.contains(clean) || clean.contains(opLower))) {
+                bestSub = op
+            }
+        }
+        return when {
+            bestDist <= 3 -> bestOp
+            bestSub != null -> bestSub
+            else -> null
+        }
+    }
+
+    private fun dpyLevenshtein(a: String, b: String): Int {
+        val m = a.length
+        val n = b.length
+        val dp = IntArray(n + 1) { it }
+        for (i in 1..m) {
+            var prev = dp[0]
+            dp[0] = i
+            for (j in 1..n) {
+                val cur = dp[j]
+                val cost = if (a[i - 1] == b[j - 1]) 0 else 1
+                dp[j] = minOf(dp[j] + 1, dp[j - 1] + 1, prev + cost)
+                prev = cur
+            }
+        }
+        return dp[n]
+    }
+
+    private fun formatUnsupportedDpyError(unknownOp: String): String {
+        val suggestion = suggestClosestDpyCommand(unknownOp)
+        return if (suggestion != null) {
+            "Unsupported dpy command: '$unknownOp' — Did you mean dpy.$suggestion()?"
+        } else {
+            "Unsupported dpy command: '$unknownOp'"
+        }
+    }
+
     fun runScript(
         scene: SceneDocument,
         sourceCode: String,
@@ -566,7 +663,7 @@ object DraftRigScriptEngine {
                 appliedOps = 0,
                 createdNodes = 0,
                 logs = exec.logs,
-                error = "Unsupported dpy command: '$unknownOp'",
+                error = formatUnsupportedDpyError(unknownOp),
                 elapsedMs = exec.elapsedMs,
                 usedNativePocketPy = exec.usedNativePocketPy
             )
@@ -4564,7 +4661,7 @@ object DraftRigScriptEngine {
                             commandLogs = commandLogs
                         )
                         if (!handled) {
-                            throw IllegalArgumentException("Unsupported dpy command: '${cmd.op}'")
+                            throw IllegalArgumentException(formatUnsupportedDpyError(cmd.op))
                         }
                         if (cmd.op == "set_scene_lod") {
                             val enabled = j.optBoolean("enabled", true)
@@ -5351,6 +5448,7 @@ object DraftRigScriptEngine {
 
                 val nonGroundMeshes = mutableListOf<Pair<SceneNode, com.example.engine.model.Aabb3D>>()
                 val floating = mutableListOf<String>()
+                val elevated = mutableListOf<String>()
                 for (n in visibleMeshes) {
                     val b = ProjectTelemetryBuilder.computeNodeWorldBounds(n)
                     val sizeX = kotlin.math.abs(b.max.x - b.min.x)
@@ -5359,8 +5457,14 @@ object DraftRigScriptEngine {
                     val isGroundPlane = sizeY < 0.05f && (sizeX >= 10f || sizeZ >= 10f)
                     if (isGroundPlane) continue
                     nonGroundMeshes.add(n to b)
-                    if (b.min.y > groundTol && floating.size < 16) {
-                        floating.add(n.name)
+                    if (b.min.y > groundTol) {
+                        val lowerName = n.name.lowercase()
+                        val isAerialOrCeiling = AERIAL_CEILING_TAGS.any { tag -> lowerName.contains(tag) }
+                        if (isAerialOrCeiling) {
+                            if (elevated.size < 16) elevated.add(n.name)
+                        } else {
+                            if (floating.size < 16) floating.add(n.name)
+                        }
                     }
                 }
 
@@ -5387,11 +5491,12 @@ object DraftRigScriptEngine {
                     .put("lights", lightCount)
                     .put("light_overflow", lightOverflow)
                     .put("floating", org.json.JSONArray(floating))
+                    .put("elevated", org.json.JSONArray(elevated))
                     .put("overlaps", org.json.JSONArray(overlaps))
                     .toString()
 
                 commandLogs.add(
-                    "AUDIT_SCENE: meshes=$meshCount tris=$totalTris lights=$lightCount overflow=$lightOverflow floating=${floating.size} overlaps=${overlaps.size}"
+                    "AUDIT_SCENE: meshes=$meshCount tris=$totalTris lights=$lightCount overflow=$lightOverflow floating=${floating.size} elevated=${elevated.size} overlaps=${overlaps.size}"
                 )
                 commandLogs.add(auditJson)
             }

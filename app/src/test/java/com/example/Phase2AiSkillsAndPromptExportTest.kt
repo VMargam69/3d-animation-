@@ -8,6 +8,8 @@ import com.example.engine.model.SceneNode
 import com.example.engine.model.Transform3D
 import com.example.engine.model.TransformTool
 import com.example.engine.model.Vec3
+import com.example.engine.io.SkillPackageExporter
+import com.example.engine.scripting.AiPromptMode
 import com.example.engine.scripting.DpyApiRegistry
 import com.example.engine.scripting.DraftRigScriptEngine
 import com.example.engine.scripting.ProjectTelemetryBuilder
@@ -20,6 +22,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import java.io.File
+import java.util.zip.ZipFile
 import kotlin.math.abs
 import kotlin.math.sqrt
 
@@ -92,6 +95,7 @@ class Phase2AiSkillsAndPromptExportTest {
             dpy.add_part(name='Ground', kind='plane', pos=(0.0, 0.0, 0.0), size=(24.0, 1.0, 24.0), color='#1E293B')
             dpy.add_part(name='Grounded_Box', kind='cube', pos=(-4.0, 0.5, 0.0), size=(1.0, 1.0, 1.0), color='#94A3B8')
             dpy.add_part(name='Float_Box', kind='cube', pos=(4.0, 2.5, 0.0), size=(1.0, 1.0, 1.0), color='#38BDF8')
+            dpy.add_part(name='Cloud_01', kind='sphere', pos=(0.0, 5.5, -5.0), size=(2.0, 1.0, 2.0), color='#F8FAFC')
             dpy.add_part(name='Clash_A', kind='cube', pos=(0.0, 0.5, 0.0), size=(1.5, 1.0, 1.5), color='#EF4444')
             dpy.add_part(name='Clash_B', kind='cube', pos=(0.4, 0.5, 0.2), size=(1.5, 1.0, 1.5), color='#F59E0B')
             for i in range(8):
@@ -117,6 +121,11 @@ class Phase2AiSkillsAndPromptExportTest {
         assertTrue("Float_Box must be reported as floating ($floating)", "Float_Box" in floating)
         assertFalse("Grounded_Box must not be floating ($floating)", "Grounded_Box" in floating)
         assertFalse("Ground plane must be skipped from floating ($floating)", "Ground" in floating)
+        assertFalse("Cloud_01 must NOT be flagged in floating ($floating)", "Cloud_01" in floating)
+
+        val elevatedArr = json.getJSONArray("elevated")
+        val elevated = (0 until elevatedArr.length()).map { elevatedArr.getString(it) }
+        assertTrue("Cloud_01 must be classified under elevated ($elevated)", "Cloud_01" in elevated)
 
         val overlapsArr = json.getJSONArray("overlaps")
         val overlaps = (0 until overlapsArr.length()).map { overlapsArr.getString(it) }
@@ -174,11 +183,16 @@ class Phase2AiSkillsAndPromptExportTest {
         val script = """
             import dpy
             dpy.setup_stage(clear=True)
+            dpy.add_camera_move(name='Main_Cam', start_pos=(0.0, 2.0, 8.0), end_pos=(0.0, 2.0, 7.0), target='', start_frame=0, end_frame=60, fov=45.0, make_active=True)
             dpy.add_part(name='Hero', kind='cube', pos=(2.0, 1.0, -1.0), size=(1.0, 2.0, 1.0), color='#38BDF8')
             dpy.setup_turntable(name='Hero_Orbit', target='Hero', radius=5.0, height=2.0, start_frame=0, end_frame=120, fov=44.0, make_active=True)
         """.trimIndent()
         val res = DraftRigScriptEngine.runScript(SceneDocument(), script)
         assertTrue("setup_turntable failed: ${res.error}", res.ok)
+
+        val mainCam = res.scene.nodes.firstOrNull { it.name == "Main_Cam" }
+        assertNotNull("Existing Main_Cam must be preserved non-destructively", mainCam)
+        assertFalse("Main_Cam should no longer be active after Hero_Orbit takes over", mainCam!!.camera?.isActive == true)
 
         val hero = res.scene.nodes.first { it.name == "Hero" }
         val cam = res.scene.nodes.firstOrNull { it.name == "Hero_Orbit" }
@@ -238,7 +252,35 @@ class Phase2AiSkillsAndPromptExportTest {
     }
 
     @Test
-    fun test6_unlimitedPromptsZeroTruncationAndFiveStepPipeline() {
+    fun test6_selfCorrectingDpyHints() {
+        assertEquals("add_primitive", DraftRigScriptEngine.suggestClosestDpyCommand("add_box"))
+        assertEquals("add_primitive", DraftRigScriptEngine.suggestClosestDpyCommand("add_cube"))
+        assertEquals("add_primitive", DraftRigScriptEngine.suggestClosestDpyCommand("add_primitve"))
+        assertEquals("set_material", DraftRigScriptEngine.suggestClosestDpyCommand("set_color"))
+        assertEquals("add_light", DraftRigScriptEngine.suggestClosestDpyCommand("add_point_light"))
+        assertEquals("setup_turntable", DraftRigScriptEngine.suggestClosestDpyCommand("orbit_camera"))
+
+        // Verify every suggested alias actually exists in DpyApiRegistry
+        listOf("add_box", "add_ball", "add_plane", "set_color", "delete_all", "add_point_light", "orbit_camera").forEach { bad ->
+            val suggestion = DraftRigScriptEngine.suggestClosestDpyCommand(bad)
+            assertNotNull("Expected suggestion for '$bad'", suggestion)
+            assertTrue(
+                "Suggested command '$suggestion' for '$bad' must exist in DpyApiRegistry",
+                suggestion in DpyApiRegistry.allOps
+            )
+        }
+
+        val badScript = "import dpy\ndpy.add_box(name='Oops')\n"
+        val res = DraftRigScriptEngine.runScript(SceneDocument(), badScript)
+        assertFalse("Unknown dpy.add_box() must fail", res.ok)
+        assertTrue(
+            "Error must include self-correcting suggestion, got: ${res.error}",
+            res.error.contains("Did you mean dpy.add_primitive()?")
+        )
+    }
+
+    @Test
+    fun test7_unlimitedPromptsCommonMistakesAndEightSubSkillsZip() {
         val scene = SceneDocument(
             projectName = "Showcase Scene",
             nodes = listOf(
@@ -265,9 +307,45 @@ class Phase2AiSkillsAndPromptExportTest {
             assertTrue("$mode must be non-empty", prompt.isNotBlank())
             assertFalse("$mode must NOT be truncated", prompt.contains("[Truncated safely"))
             assertTrue("$mode must include 5-Step Agent Pipeline", prompt.contains("5-STEP AGENT PIPELINE"))
+            assertTrue("$mode must include Common Mistakes table", prompt.contains("Common Mistakes"))
             for (op in phase2Ops) {
                 assertTrue("$mode must document dpy.$op(", prompt.contains("dpy.$op("))
             }
+        }
+
+        val expectedSubSkills = listOf(
+            "skills/draftrig-stage-lighting/SKILL.md",
+            "skills/draftrig-modeling-recipes/SKILL.md",
+            "skills/draftrig-character-rigging/SKILL.md",
+            "skills/draftrig-animation-camera/SKILL.md",
+            "skills/draftrig-materials-uv/SKILL.md",
+            "skills/draftrig-physics-vfx/SKILL.md",
+            "skills/draftrig-optimization-qa/SKILL.md",
+            "skills/draftrig-scene-edit/SKILL.md"
+        )
+        val tmpZip = File.createTempFile("draftrig_phase2_skill_test", ".zip")
+        try {
+            SkillPackageExporter.buildSkillZipToFile(
+                outFile = tmpZip,
+                scene = scene,
+                mode = AiPromptMode.NEW_PROJECT,
+                includeScreenshots = false
+            )
+            ZipFile(tmpZip).use { zf ->
+                assertNotNull("Root SKILL.md must exist in ZIP", zf.getEntry("SKILL.md"))
+                for (path in expectedSubSkills) {
+                    val entry = zf.getEntry(path)
+                    assertNotNull("Missing modular sub-skill in ZIP: $path", entry)
+                    val content = zf.getInputStream(entry).bufferedReader(Charsets.UTF_8).readText()
+                    assertTrue("$path must start with YAML frontmatter", content.startsWith("---\n"))
+                    assertTrue("$path must contain name: field", content.contains("\nname: "))
+                    assertTrue("$path must contain Use when description", content.contains("description: \"Use when "))
+                    assertTrue("$path must contain Quick Start section", content.contains("## Quick Start"))
+                    assertTrue("$path must contain Common Mistakes section", content.contains("## Common Mistakes"))
+                }
+            }
+        } finally {
+            tmpZip.delete()
         }
     }
 }
