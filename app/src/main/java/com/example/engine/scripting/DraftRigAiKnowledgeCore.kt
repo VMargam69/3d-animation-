@@ -128,9 +128,9 @@ object DraftRigAiKnowledgeCore {
    - ONLY call verified commands listed in `<COMPLETE_DPY_API>` (${DpyApiRegistry.allCommands.size} commands).
    - Interactive viewport-only tools (`X-Mirror Sculpt` brush strokes, `Reference Image Pin` overlay, interactive gizmo drags, manual export screen) have NO `dpy.*` commands — NEVER invent `dpy.sculpt_*` or `dpy.pin_reference*`.
 11. Recipe-First Compact Authoring (45–80 lines, NOT 300+):
-   - Prefer `setup_stage`, `add_part(..., mirror_x=True)`, `add_batch_parts`, `add_styled_row`, `add_camera_move`, `animate_prop_loop`, `setup_turntable`, `prepare_game_ready`, and `audit_scene` over repetitive single-property calls.
+   - Prefer `setup_stage`, `add_part(..., ground=True, mirror_x=True)`, `add_batch_parts`, `add_styled_row(..., jitter=..., scale_var=..., rot_var=...)`, `place_relative`, `add_radial_ring`, `add_scatter_zone`, `add_arch_or_frame`, `add_building_block`, `add_street_segment`, `add_lighting_rig`, `frame_camera`, `add_storyboard_shots`, `add_camera_move`, `animate_prop_loop`, `setup_turntable`, `prepare_game_ready`, and `audit_scene(auto_fix_floating=True)`.
 12. 5-Step Agent Pipeline (`1. Stage -> 2. Block -> 3. Detail -> 4. Animate -> 5. Audit`):
-   - Always finish multi-object scenes with `dpy.audit_scene(ground_tol=0.05, max_lights=8)` to verify grounded contact, zero overlaps, triangle budget, and light count.
+   - Always finish multi-object scenes with `dpy.audit_scene(ground_tol=0.05, max_lights=8, auto_fix_floating=True)` to verify grounded contact, zero overlaps, triangle budget, and light count.
 </HARD_RULES>
     """.trimIndent()
 
@@ -195,14 +195,29 @@ dpy.animate_prop_loop(name='Hero_Crystal', mode='bob', amplitude=0.18, start_fra
 dpy.setup_turntable(name='Hero_Orbit', target='Hero_Crystal', radius=5.2, height=1.6, start_frame=0, end_frame=120, fov=42.0, make_active=True)
 # 5. Audit
 dpy.audit_scene(ground_tol=0.05, max_lights=8)
+
+# Example 7 — 1-Line City & Hero Reel (Phase 3 Ultimate Recipes, 12 lines total)
+import dpy
+dpy.setup_stage(sky='NIGHT_MOON', seconds=7.5, fps=30, aspect='16:9', bloom=0.0, vignette=0.18, clear=True)
+dpy.add_street_segment(prefix='MainSt', pos=(0.0, 0.0, 0.0), length=26.0, road_width=6.0, sidewalk_width=2.0, lamp_count=4, wet_roughness=0.22)
+dpy.add_building_block(prefix='Tower_L', pos=(-8.0, 0.0, -4.0), width=6.5, depth=6.0, floors=5, floor_height=3.0, lit_ratio=0.55, seed=7)
+dpy.add_building_block(prefix='Tower_R', pos=(8.0, 0.0, -5.0), width=6.0, depth=6.0, floors=4, floor_height=3.0, lit_ratio=0.45, seed=11)
+dpy.add_arch_or_frame(prefix='Gate', width=4.2, height=3.6, pos=(0.0, 0.0, -7.0), arch_segments=8)
+dpy.add_part(name='Hero_Pedestal', kind='cylinder', pos=(0.0, 0.0, 0.0), size=(1.8, 0.6, 1.8), color='#475569', ground=True)
+dpy.add_part(name='Hero_Orb', kind='sphere', pos=(0.0, 2.0, 0.0), size=(0.9, 0.9, 0.9), color='#38BDF8', emission=1.4, emission_color='#0EA5E9')
+dpy.place_relative(child='Hero_Orb', target='Hero_Pedestal', relation='on_top', gap=0.15)
+dpy.add_lighting_rig(preset='NEON_CYBER', target='Hero_Orb', radius=6.0, height=4.0)
+dpy.frame_camera(name='Hero_Frame', target='Hero_Orb', angle_deg=28.0, elevation_deg=16.0, fill=0.65, make_active=True)
+dpy.add_storyboard_shots(target='Hero_Orb', shots='wide,closeup,orbit', seconds_per_shot=2.5)
+dpy.audit_scene(ground_tol=0.05, max_lights=8, auto_fix_floating=True)
 </FEW_SHOT_EXAMPLES>
     """.trimIndent()
 
     fun buildWorkflowRecipesBlock(): String = """
 <A_TO_Z_WORKFLOW_RECIPES>
 - 5-STEP AGENT PIPELINE (`1. Stage -> 2. Block -> 3. Detail -> 4. Animate -> 5. Audit`):
-  (1) `setup_stage` (sky/timeline/fog/grade/key light) -> (2) `add_part` / `add_batch_parts` / `add_styled_row` (Y=0 grounded) -> (3) PBR/Vault materials + `mirror_x=True` + `prepare_game_ready` (optional LOD/UV/height) -> (4) `animate_prop_loop` (`spin`/`wheel_roll`/`bob`/`sway`/`pulse`) + `add_camera_move` / `setup_turntable` -> (5) `audit_scene(ground_tol=0.05, max_lights=8)`.
-- Compact High-Level Recipes: `setup_stage` -> `add_part(..., mirror_x=True)` -> `add_batch_parts` / `add_styled_row` -> `add_camera_move` -> `animate_prop_loop` / `setup_turntable` -> `prepare_game_ready` -> `audit_scene`.
+  (1) `setup_stage` + `add_lighting_rig` (sky/timeline/fog/3-pt rig) -> (2) `add_part(..., ground=True)` / `add_batch_parts` / `add_styled_row` / `add_radial_ring` / `add_street_segment` / `add_building_block` / `add_arch_or_frame` / `add_scatter_zone` -> (3) `place_relative` + PBR/Vault materials + `mirror_x=True` + `prepare_game_ready` -> (4) `animate_prop_loop` + `frame_camera` / `add_camera_move` / `setup_turntable` / `add_storyboard_shots` -> (5) `audit_scene(ground_tol=0.05, max_lights=8, auto_fix_floating=True)`.
+- Compact High-Level Recipes (18 total, 244 APIs): `setup_stage`, `add_part(..., ground=True)`, `add_batch_parts`, `add_styled_row(..., jitter=..., scale_var=..., rot_var=...)`, `place_relative`, `add_radial_ring`, `add_scatter_zone`, `add_arch_or_frame`, `add_building_block`, `add_street_segment`, `add_lighting_rig`, `frame_camera`, `add_camera_move`, `setup_turntable`, `add_storyboard_shots`, `animate_prop_loop`, `prepare_game_ready`, `audit_scene(auto_fix_floating=True)`.
 - Timeline & Easing (up to 5 min / 300s): `set_timeline_duration(seconds=30.0, fps=30)` or `set_timeline` -> `keyframe` / `keyframe_transform` / `animate_along_path` / `animate_orbit` -> `set_keyframe_easing(..., easing='EASE_IN_OUT')`.
 - Physics, Ragdoll & Cloth: `set_physics(dynamic=False)` on ground + `set_physics(dynamic=True)` on props -> `bake_physics`; characters use `bake_ragdoll`; wind fabrics use `add_cloth(preset='CAPE'|'FLAG'|'CURTAIN'|'DUPATTA')`.
 - Auto-Rig, DQS & Bone Sockets: `auto_rig_mesh(template='HUMAN'|'QUADRUPED'|'BIRD'|'SNAKE'|'DRAGON'|'OCTOPUS')` -> `list_bones` -> `pose_bone` / `animate_bone_wave` / `animate_wing_flap` / `animate_quadruped_walk` + `attach_to_bone(prop_name, char_name, bone_name='RightHand')`.

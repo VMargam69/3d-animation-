@@ -77,7 +77,7 @@ object ModularSubSkillsBuilder {
                 dpy.audit_scene(ground_tol=0.05, max_lights=8)
             """,
             ops = listOf(
-                "setup_stage", "set_sky", "add_light", "set_light_mask",
+                "setup_stage", "add_lighting_rig", "set_sky", "add_light", "set_light_mask",
                 "animate_flicker", "apply_studio_lookdev", "set_procedural_hdri",
                 "set_bloom", "set_color_grading", "set_aspect_ratio", "set_green_screen"
             ),
@@ -101,9 +101,10 @@ object ModularSubSkillsBuilder {
                 dpy.add_batch_parts(prefix='Crate', specs='A,-3.0,0.4,-2.0,0.8,0.8,0.8,#8B5A2B;B,3.0,0.3,-2.0,0.6,0.6,0.6,#6B4423')
             """,
             ops = listOf(
-                "add_part", "add_batch_parts", "add_styled_row", "add_primitive",
-                "add_loft_limb", "add_limb_between", "mirror_part", "add_solidify",
-                "add_curve_tube", "verify_assembly", "add_house", "add_temple_tower"
+                "add_part", "add_batch_parts", "add_styled_row", "place_relative",
+                "add_radial_ring", "add_scatter_zone", "add_arch_or_frame",
+                "add_building_block", "add_street_segment", "add_primitive",
+                "add_loft_limb", "add_limb_between", "mirror_part", "verify_assembly"
             ),
             mistakesTable = listOf(
                 "Calling `dpy.add_cube`, `add_sphere`, or `add_ground_plane`" to "Use `dpy.add_primitive(kind='cube'|'sphere'|'plane', ...)` or `dpy.add_part(...)`",
@@ -148,9 +149,9 @@ object ModularSubSkillsBuilder {
                 dpy.set_onion_skinning(enabled=True, prev_frames=2, next_frames=2, opacity=0.3)
             """,
             ops = listOf(
-                "animate_prop_loop", "setup_turntable", "add_camera_move", "add_camera_shot",
-                "animate_orbit", "keyframe", "set_keyframe_easing", "set_keyframe_curve",
-                "set_onion_skinning", "set_timeline"
+                "animate_prop_loop", "frame_camera", "add_storyboard_shots", "setup_turntable",
+                "add_camera_move", "add_camera_shot", "animate_orbit", "keyframe",
+                "set_keyframe_easing", "set_keyframe_curve", "set_onion_skinning", "set_timeline"
             ),
             mistakesTable = listOf(
                 "Writing 40-line raw loops for spin/bob/sway/pulse" to "Use 1-line `dpy.animate_prop_loop(name=..., mode='spin'|'bob'|'sway'|'pulse')`",

@@ -4792,8 +4792,10 @@ static bool dpy_add_part(int /*argc*/, py_StackRef argv) {
     if (!readFloatArg(py_arg(8), &emission)) return false;
     if (!readStringArg(py_arg(9), &emissionColor)) return false;
     if (!readFloatArg(py_arg(10), &facet)) return false;
+    bool ground = false;
     if (!readBoolArg(py_arg(11), &mirrorX)) return false;
     if (!readStringArg(py_arg(12), &parent)) return false;
+    if (!readBoolArg(py_arg(13), &ground)) return false;
 
     std::ostringstream oss;
     oss << "{\"op\":\"add_part\",\"name\":" << jsonQuoted(name)
@@ -4808,7 +4810,8 @@ static bool dpy_add_part(int /*argc*/, py_StackRef argv) {
         << ",\"emission_color\":" << jsonQuoted(emissionColor)
         << ",\"facet\":" << jsonNum(facet)
         << ",\"mirror_x\":" << (mirrorX ? "true" : "false")
-        << ",\"parent\":" << jsonQuoted(parent) << "}";
+        << ",\"parent\":" << jsonQuoted(parent)
+        << ",\"ground\":" << (ground ? "true" : "false") << "}";
     if (!checkGuardsAndPush(activeCtx(), oss.str())) return false;
     py_newstr(py_retval(), name.c_str());
     return true;
@@ -4843,7 +4846,8 @@ static bool dpy_add_styled_row(int /*argc*/, py_StackRef argv) {
     double spx = 1.0, spy = 0.0, spz = 0.0;
     double sx = 1.0, sy = 1.0, sz = 1.0;
     double rx = 0.0, ry = 0.0, rz = 0.0;
-    double metallic = 0.0, roughness = 0.5;
+    double metallic = 0.0, roughness = 0.5, jitter = 0.0, scaleVar = 0.0, rotVar = 0.0;
+    int64_t seed = 42;
     if (!readStringArg(py_arg(0), &prefix)) return false;
     if (!readIntArg(py_arg(1), &count)) return false;
     if (!readVec3Arg(py_arg(2), &stx, &sty, &stz)) return false;
@@ -4854,6 +4858,10 @@ static bool dpy_add_styled_row(int /*argc*/, py_StackRef argv) {
     if (!readStringArg(py_arg(7), &color)) return false;
     if (!readFloatArg(py_arg(8), &metallic)) return false;
     if (!readFloatArg(py_arg(9), &roughness)) return false;
+    if (!readFloatArg(py_arg(10), &jitter)) return false;
+    if (!readFloatArg(py_arg(11), &scaleVar)) return false;
+    if (!readFloatArg(py_arg(12), &rotVar)) return false;
+    if (!readIntArg(py_arg(13), &seed)) return false;
 
     std::ostringstream oss;
     oss << "{\"op\":\"add_styled_row\",\"prefix\":" << jsonQuoted(prefix)
@@ -4865,7 +4873,11 @@ static bool dpy_add_styled_row(int /*argc*/, py_StackRef argv) {
         << ",\"rx\":" << jsonNum(rx) << ",\"ry\":" << jsonNum(ry) << ",\"rz\":" << jsonNum(rz)
         << ",\"color\":" << jsonQuoted(color)
         << ",\"metallic\":" << jsonNum(metallic)
-        << ",\"roughness\":" << jsonNum(roughness) << "}";
+        << ",\"roughness\":" << jsonNum(roughness)
+        << ",\"jitter\":" << jsonNum(jitter)
+        << ",\"scale_var\":" << jsonNum(scaleVar)
+        << ",\"rot_var\":" << jsonNum(rotVar)
+        << ",\"seed\":" << seed << "}";
     if (!checkGuardsAndPush(activeCtx(), oss.str())) return false;
     py_newstr(py_retval(), prefix.c_str());
     return true;
@@ -4908,14 +4920,17 @@ static bool dpy_add_camera_move(int /*argc*/, py_StackRef argv) {
 static bool dpy_audit_scene(int /*argc*/, py_StackRef argv) {
     double groundTol = 0.05;
     int64_t maxLights = 8;
+    bool autoFixFloating = false;
     if (!readFloatArg(py_arg(0), &groundTol)) return false;
     if (!readIntArg(py_arg(1), &maxLights)) return false;
+    if (!readBoolArg(py_arg(2), &autoFixFloating)) return false;
 
     std::ostringstream oss;
     oss << "{\"op\":\"audit_scene\",\"ground_tol\":" << jsonNum(groundTol)
-        << ",\"max_lights\":" << maxLights << "}";
+        << ",\"max_lights\":" << maxLights
+        << ",\"auto_fix_floating\":" << (autoFixFloating ? "true" : "false") << "}";
     if (!checkGuardsAndPush(activeCtx(), oss.str())) return false;
-    py_newstr(py_retval(), "{\"meshes\":0,\"tris\":0,\"lights\":0,\"light_overflow\":false,\"floating\":[],\"overlaps\":[]}");
+    py_newstr(py_retval(), "{\"meshes\":0,\"tris\":0,\"lights\":0,\"light_overflow\":false,\"floating\":[],\"elevated\":[],\"overlaps\":[],\"auto_fixed\":0}");
     return true;
 }
 
@@ -4994,6 +5009,269 @@ static bool dpy_prepare_game_ready(int /*argc*/, py_StackRef argv) {
         << ",\"target_height\":" << jsonNum(targetHeight) << "}";
     if (!checkGuardsAndPush(activeCtx(), oss.str())) return false;
     py_newstr(py_retval(), name.c_str());
+    return true;
+}
+
+static bool dpy_place_relative(int /*argc*/, py_StackRef argv) {
+    std::string child, target, relation = "on_top";
+    double gap = 0.0, offsetX = 0.0, offsetZ = 0.0;
+    bool faceTarget = false;
+    if (!readStringArg(py_arg(0), &child)) return false;
+    if (!readStringArg(py_arg(1), &target)) return false;
+    if (!readStringArg(py_arg(2), &relation)) return false;
+    if (!readFloatArg(py_arg(3), &gap)) return false;
+    if (!readFloatArg(py_arg(4), &offsetX)) return false;
+    if (!readFloatArg(py_arg(5), &offsetZ)) return false;
+    if (!readBoolArg(py_arg(6), &faceTarget)) return false;
+
+    std::ostringstream oss;
+    oss << "{\"op\":\"place_relative\",\"child\":" << jsonQuoted(child)
+        << ",\"target\":" << jsonQuoted(target)
+        << ",\"relation\":" << jsonQuoted(relation)
+        << ",\"gap\":" << jsonNum(gap)
+        << ",\"offset_x\":" << jsonNum(offsetX)
+        << ",\"offset_z\":" << jsonNum(offsetZ)
+        << ",\"face_target\":" << (faceTarget ? "true" : "false") << "}";
+    if (!checkGuardsAndPush(activeCtx(), oss.str())) return false;
+    py_newstr(py_retval(), child.c_str());
+    return true;
+}
+
+static bool dpy_frame_camera(int /*argc*/, py_StackRef argv) {
+    std::string name = "Frame_Cam", target;
+    double angleDeg = 30.0, elevationDeg = 18.0, fill = 0.65, fov = 44.0;
+    bool makeActive = true;
+    if (!readStringArg(py_arg(0), &name)) return false;
+    if (!readStringArg(py_arg(1), &target)) return false;
+    if (!readFloatArg(py_arg(2), &angleDeg)) return false;
+    if (!readFloatArg(py_arg(3), &elevationDeg)) return false;
+    if (!readFloatArg(py_arg(4), &fill)) return false;
+    if (!readFloatArg(py_arg(5), &fov)) return false;
+    if (!readBoolArg(py_arg(6), &makeActive)) return false;
+
+    std::ostringstream oss;
+    oss << "{\"op\":\"frame_camera\",\"name\":" << jsonQuoted(name)
+        << ",\"target\":" << jsonQuoted(target)
+        << ",\"angle_deg\":" << jsonNum(angleDeg)
+        << ",\"elevation_deg\":" << jsonNum(elevationDeg)
+        << ",\"fill\":" << jsonNum(fill)
+        << ",\"fov\":" << jsonNum(fov)
+        << ",\"make_active\":" << (makeActive ? "true" : "false") << "}";
+    if (!checkGuardsAndPush(activeCtx(), oss.str())) return false;
+    py_newstr(py_retval(), name.c_str());
+    return true;
+}
+
+static bool dpy_add_radial_ring(int /*argc*/, py_StackRef argv) {
+    std::string prefix = "Ring", kind = "cube", color = "#94A3B8";
+    int64_t count = 8;
+    double cx = 0.0, cy = 0.5, cz = 0.0, radius = 3.0;
+    double sx = 0.5, sy = 1.0, sz = 0.5, metallic = 0.0, roughness = 0.5;
+    double startAngleDeg = 0.0, sweepDeg = 360.0;
+    bool faceCenter = true;
+    if (!readStringArg(py_arg(0), &prefix)) return false;
+    if (!readIntArg(py_arg(1), &count)) return false;
+    if (!readVec3Arg(py_arg(2), &cx, &cy, &cz)) return false;
+    if (!readFloatArg(py_arg(3), &radius)) return false;
+    if (!readStringArg(py_arg(4), &kind)) return false;
+    if (!readVec3Arg(py_arg(5), &sx, &sy, &sz)) return false;
+    if (!readStringArg(py_arg(6), &color)) return false;
+    if (!readFloatArg(py_arg(7), &metallic)) return false;
+    if (!readFloatArg(py_arg(8), &roughness)) return false;
+    if (!readBoolArg(py_arg(9), &faceCenter)) return false;
+    if (!readFloatArg(py_arg(10), &startAngleDeg)) return false;
+    if (!readFloatArg(py_arg(11), &sweepDeg)) return false;
+
+    std::ostringstream oss;
+    oss << "{\"op\":\"add_radial_ring\",\"prefix\":" << jsonQuoted(prefix)
+        << ",\"count\":" << count
+        << ",\"cx\":" << jsonNum(cx) << ",\"cy\":" << jsonNum(cy) << ",\"cz\":" << jsonNum(cz)
+        << ",\"radius\":" << jsonNum(radius)
+        << ",\"kind\":" << jsonQuoted(kind)
+        << ",\"sx\":" << jsonNum(sx) << ",\"sy\":" << jsonNum(sy) << ",\"sz\":" << jsonNum(sz)
+        << ",\"color\":" << jsonQuoted(color)
+        << ",\"metallic\":" << jsonNum(metallic)
+        << ",\"roughness\":" << jsonNum(roughness)
+        << ",\"face_center\":" << (faceCenter ? "true" : "false")
+        << ",\"start_angle_deg\":" << jsonNum(startAngleDeg)
+        << ",\"sweep_deg\":" << jsonNum(sweepDeg) << "}";
+    if (!checkGuardsAndPush(activeCtx(), oss.str())) return false;
+    py_newstr(py_retval(), prefix.c_str());
+    return true;
+}
+
+static bool dpy_add_lighting_rig(int /*argc*/, py_StackRef argv) {
+    std::string preset = "STUDIO_3PT", target;
+    std::string keyColor = "#FFF5E4", fillColor = "#B9D8FF", rimColor = "#FFE4B5";
+    double radius = 6.0, height = 4.0, keyI = 1.2, fillI = 0.45, rimI = 0.6;
+    if (!readStringArg(py_arg(0), &preset)) return false;
+    if (!readStringArg(py_arg(1), &target)) return false;
+    if (!readFloatArg(py_arg(2), &radius)) return false;
+    if (!readFloatArg(py_arg(3), &height)) return false;
+    if (!readFloatArg(py_arg(4), &keyI)) return false;
+    if (!readFloatArg(py_arg(5), &fillI)) return false;
+    if (!readFloatArg(py_arg(6), &rimI)) return false;
+    if (!readStringArg(py_arg(7), &keyColor)) return false;
+    if (!readStringArg(py_arg(8), &fillColor)) return false;
+    if (!readStringArg(py_arg(9), &rimColor)) return false;
+
+    std::ostringstream oss;
+    oss << "{\"op\":\"add_lighting_rig\",\"preset\":" << jsonQuoted(preset)
+        << ",\"target\":" << jsonQuoted(target)
+        << ",\"radius\":" << jsonNum(radius)
+        << ",\"height\":" << jsonNum(height)
+        << ",\"key_intensity\":" << jsonNum(keyI)
+        << ",\"fill_intensity\":" << jsonNum(fillI)
+        << ",\"rim_intensity\":" << jsonNum(rimI)
+        << ",\"key_color\":" << jsonQuoted(keyColor)
+        << ",\"fill_color\":" << jsonQuoted(fillColor)
+        << ",\"rim_color\":" << jsonQuoted(rimColor) << "}";
+    if (!checkGuardsAndPush(activeCtx(), oss.str())) return false;
+    py_newstr(py_retval(), preset.c_str());
+    return true;
+}
+
+static bool dpy_add_arch_or_frame(int /*argc*/, py_StackRef argv) {
+    std::string prefix = "Arch", color = "#CBD5E1";
+    double width = 3.0, height = 3.2, depth = 0.4, thickness = 0.35;
+    double px = 0.0, py = 0.0, pz = 0.0, rotY = 0.0, roughness = 0.6;
+    int64_t archSegs = 0;
+    if (!readStringArg(py_arg(0), &prefix)) return false;
+    if (!readFloatArg(py_arg(1), &width)) return false;
+    if (!readFloatArg(py_arg(2), &height)) return false;
+    if (!readFloatArg(py_arg(3), &depth)) return false;
+    if (!readFloatArg(py_arg(4), &thickness)) return false;
+    if (!readVec3Arg(py_arg(5), &px, &py, &pz)) return false;
+    if (!readFloatArg(py_arg(6), &rotY)) return false;
+    if (!readStringArg(py_arg(7), &color)) return false;
+    if (!readFloatArg(py_arg(8), &roughness)) return false;
+    if (!readIntArg(py_arg(9), &archSegs)) return false;
+
+    std::ostringstream oss;
+    oss << "{\"op\":\"add_arch_or_frame\",\"prefix\":" << jsonQuoted(prefix)
+        << ",\"width\":" << jsonNum(width)
+        << ",\"height\":" << jsonNum(height)
+        << ",\"depth\":" << jsonNum(depth)
+        << ",\"thickness\":" << jsonNum(thickness)
+        << ",\"px\":" << jsonNum(px) << ",\"py\":" << jsonNum(py) << ",\"pz\":" << jsonNum(pz)
+        << ",\"rot_y\":" << jsonNum(rotY)
+        << ",\"color\":" << jsonQuoted(color)
+        << ",\"roughness\":" << jsonNum(roughness)
+        << ",\"arch_segments\":" << archSegs << "}";
+    if (!checkGuardsAndPush(activeCtx(), oss.str())) return false;
+    py_newstr(py_retval(), prefix.c_str());
+    return true;
+}
+
+static bool dpy_add_scatter_zone(int /*argc*/, py_StackRef argv) {
+    std::string prefix = "Prop", kind = "rock", color = "#64748B";
+    int64_t count = 16, seed = 42;
+    double cx = 0.0, cy = 0.0, cz = 0.0, radiusX = 8.0, radiusZ = 8.0;
+    double minScale = 0.4, maxScale = 1.2, roughness = 0.75, clearRadius = 1.5;
+    if (!readStringArg(py_arg(0), &prefix)) return false;
+    if (!readIntArg(py_arg(1), &count)) return false;
+    if (!readVec3Arg(py_arg(2), &cx, &cy, &cz)) return false;
+    if (!readFloatArg(py_arg(3), &radiusX)) return false;
+    if (!readFloatArg(py_arg(4), &radiusZ)) return false;
+    if (!readStringArg(py_arg(5), &kind)) return false;
+    if (!readFloatArg(py_arg(6), &minScale)) return false;
+    if (!readFloatArg(py_arg(7), &maxScale)) return false;
+    if (!readStringArg(py_arg(8), &color)) return false;
+    if (!readFloatArg(py_arg(9), &roughness)) return false;
+    if (!readIntArg(py_arg(10), &seed)) return false;
+    if (!readFloatArg(py_arg(11), &clearRadius)) return false;
+
+    std::ostringstream oss;
+    oss << "{\"op\":\"add_scatter_zone\",\"prefix\":" << jsonQuoted(prefix)
+        << ",\"count\":" << count
+        << ",\"cx\":" << jsonNum(cx) << ",\"cy\":" << jsonNum(cy) << ",\"cz\":" << jsonNum(cz)
+        << ",\"radius_x\":" << jsonNum(radiusX) << ",\"radius_z\":" << jsonNum(radiusZ)
+        << ",\"kind\":" << jsonQuoted(kind)
+        << ",\"min_scale\":" << jsonNum(minScale) << ",\"max_scale\":" << jsonNum(maxScale)
+        << ",\"color\":" << jsonQuoted(color)
+        << ",\"roughness\":" << jsonNum(roughness)
+        << ",\"seed\":" << seed
+        << ",\"clear_radius\":" << jsonNum(clearRadius) << "}";
+    if (!checkGuardsAndPush(activeCtx(), oss.str())) return false;
+    py_newstr(py_retval(), prefix.c_str());
+    return true;
+}
+
+static bool dpy_add_building_block(int /*argc*/, py_StackRef argv) {
+    std::string prefix = "Bldg", wallColor = "#64748B", windowColor = "#FDE68A";
+    double px = 0.0, py = 0.0, pz = 0.0, width = 6.0, depth = 6.0, floorH = 3.0, litRatio = 0.5;
+    int64_t floors = 4, seed = 42;
+    if (!readStringArg(py_arg(0), &prefix)) return false;
+    if (!readVec3Arg(py_arg(1), &px, &py, &pz)) return false;
+    if (!readFloatArg(py_arg(2), &width)) return false;
+    if (!readFloatArg(py_arg(3), &depth)) return false;
+    if (!readIntArg(py_arg(4), &floors)) return false;
+    if (!readFloatArg(py_arg(5), &floorH)) return false;
+    if (!readStringArg(py_arg(6), &wallColor)) return false;
+    if (!readStringArg(py_arg(7), &windowColor)) return false;
+    if (!readFloatArg(py_arg(8), &litRatio)) return false;
+    if (!readIntArg(py_arg(9), &seed)) return false;
+
+    std::ostringstream oss;
+    oss << "{\"op\":\"add_building_block\",\"prefix\":" << jsonQuoted(prefix)
+        << ",\"px\":" << jsonNum(px) << ",\"py\":" << jsonNum(py) << ",\"pz\":" << jsonNum(pz)
+        << ",\"width\":" << jsonNum(width) << ",\"depth\":" << jsonNum(depth)
+        << ",\"floors\":" << floors << ",\"floor_height\":" << jsonNum(floorH)
+        << ",\"wall_color\":" << jsonQuoted(wallColor)
+        << ",\"window_color\":" << jsonQuoted(windowColor)
+        << ",\"lit_ratio\":" << jsonNum(litRatio)
+        << ",\"seed\":" << seed << "}";
+    if (!checkGuardsAndPush(activeCtx(), oss.str())) return false;
+    py_newstr(py_retval(), prefix.c_str());
+    return true;
+}
+
+static bool dpy_add_street_segment(int /*argc*/, py_StackRef argv) {
+    std::string prefix = "Street";
+    double px = 0.0, py = 0.0, pz = 0.0, length = 24.0, roadW = 6.0, sidewalkW = 2.0, rotY = 0.0, wetRough = 0.25;
+    int64_t lampCount = 4;
+    if (!readStringArg(py_arg(0), &prefix)) return false;
+    if (!readVec3Arg(py_arg(1), &px, &py, &pz)) return false;
+    if (!readFloatArg(py_arg(2), &length)) return false;
+    if (!readFloatArg(py_arg(3), &roadW)) return false;
+    if (!readFloatArg(py_arg(4), &sidewalkW)) return false;
+    if (!readIntArg(py_arg(5), &lampCount)) return false;
+    if (!readFloatArg(py_arg(6), &rotY)) return false;
+    if (!readFloatArg(py_arg(7), &wetRough)) return false;
+
+    std::ostringstream oss;
+    oss << "{\"op\":\"add_street_segment\",\"prefix\":" << jsonQuoted(prefix)
+        << ",\"px\":" << jsonNum(px) << ",\"py\":" << jsonNum(py) << ",\"pz\":" << jsonNum(pz)
+        << ",\"length\":" << jsonNum(length)
+        << ",\"road_width\":" << jsonNum(roadW)
+        << ",\"sidewalk_width\":" << jsonNum(sidewalkW)
+        << ",\"lamp_count\":" << lampCount
+        << ",\"rot_y\":" << jsonNum(rotY)
+        << ",\"wet_roughness\":" << jsonNum(wetRough) << "}";
+    if (!checkGuardsAndPush(activeCtx(), oss.str())) return false;
+    py_newstr(py_retval(), prefix.c_str());
+    return true;
+}
+
+static bool dpy_add_storyboard_shots(int /*argc*/, py_StackRef argv) {
+    std::string target, shots = "wide,closeup,orbit";
+    double secPerShot = 2.5, radius = 6.0, height = 2.2, fov = 44.0;
+    if (!readStringArg(py_arg(0), &target)) return false;
+    if (!readStringArg(py_arg(1), &shots)) return false;
+    if (!readFloatArg(py_arg(2), &secPerShot)) return false;
+    if (!readFloatArg(py_arg(3), &radius)) return false;
+    if (!readFloatArg(py_arg(4), &height)) return false;
+    if (!readFloatArg(py_arg(5), &fov)) return false;
+
+    std::ostringstream oss;
+    oss << "{\"op\":\"add_storyboard_shots\",\"target\":" << jsonQuoted(target)
+        << ",\"shots\":" << jsonQuoted(shots)
+        << ",\"seconds_per_shot\":" << jsonNum(secPerShot)
+        << ",\"radius\":" << jsonNum(radius)
+        << ",\"height\":" << jsonNum(height)
+        << ",\"fov\":" << jsonNum(fov) << "}";
+    if (!checkGuardsAndPush(activeCtx(), oss.str())) return false;
+    py_newstr(py_retval(), shots.c_str());
     return true;
 }
 
@@ -5397,16 +5675,27 @@ void hardenSandboxAndRegisterDpy() {
 
     // Compact High-Level Recipe Helpers (5 new; 226 -> 231)
     py_bind(dpy, "setup_stage(sky='NIGHT_MOON',seconds=5,fps=30,aspect='16:9',fog_density=0,fog_height=6,fog_color='#1E3A4C',bloom=0,vignette=0,exposure=0,contrast=1,saturation=1,temperature=0,key_light_color='',key_light_intensity=1,clear=True)", dpy_setup_stage);
-    py_bind(dpy, "add_part(name='', kind='cube', pos=(0,0.5,0), size=(1,1,1), rot=(0,0,0), color='#94A3B8', metallic=0.0, roughness=0.5, emission=0.0, emission_color='', facet=0.0, mirror_x=False, parent='')", dpy_add_part);
+    py_bind(dpy, "add_part(name='', kind='cube', pos=(0,0.5,0), size=(1,1,1), rot=(0,0,0), color='#94A3B8', metallic=0.0, roughness=0.5, emission=0.0, emission_color='', facet=0.0, mirror_x=False, parent='', ground=False)", dpy_add_part);
     py_bind(dpy, "add_batch_parts(prefix='Part', specs='', kind='cube', facet=0.0, metallic=0.0, roughness=0.6)", dpy_add_batch_parts);
-    py_bind(dpy, "add_styled_row(prefix='Row', count=5, start=(0,0.5,0), step=(1,0,0), kind='cube', size=(1,1,1), rot=(0,0,0), color='#94A3B8', metallic=0.0, roughness=0.5)", dpy_add_styled_row);
+    py_bind(dpy, "add_styled_row(prefix='Row', count=5, start=(0,0.5,0), step=(1,0,0), kind='cube', size=(1,1,1), rot=(0,0,0), color='#94A3B8', metallic=0.0, roughness=0.5, jitter=0.0, scale_var=0.0, rot_var=0.0, seed=42)", dpy_add_styled_row);
     py_bind(dpy, "add_camera_move(name='Shot_Cam', start_pos=(0,2.2,7), end_pos=(0,2.2,5.5), target='', start_frame=0, end_frame=90, fov=44.0, easing='EASE_IN_OUT', blend_frames=0, make_active=True)", dpy_add_camera_move);
 
     // Phase 2 AI Skills & High-Level Automation Helpers (4 new; 231 -> 235)
-    py_bind(dpy, "audit_scene(ground_tol=0.05, max_lights=8)", dpy_audit_scene);
+    py_bind(dpy, "audit_scene(ground_tol=0.05, max_lights=8, auto_fix_floating=False)", dpy_audit_scene);
     py_bind(dpy, "animate_prop_loop(name='', mode='spin', axis='y', amplitude=0.35, speed=1.0, start_frame=0, end_frame=120, cycles=2.0)", dpy_animate_prop_loop);
     py_bind(dpy, "setup_turntable(name='Turntable_Cam', target='', radius=6.0, height=2.2, start_frame=0, end_frame=120, start_angle_deg=0.0, sweep_deg=360.0, fov=44.0, make_active=True)", dpy_setup_turntable);
     py_bind(dpy, "prepare_game_ready(name='', target_tris=40000, uv_res=1024, target_height=0.0)", dpy_prepare_game_ready);
+
+    // Phase 3 Ultimate 1-Line Recipes (9 new; 235 -> 244)
+    py_bind(dpy, "place_relative(child='', target='', relation='on_top', gap=0.0, offset_x=0.0, offset_z=0.0, face_target=False)", dpy_place_relative);
+    py_bind(dpy, "frame_camera(name='Frame_Cam', target='', angle_deg=30.0, elevation_deg=18.0, fill=0.65, fov=44.0, make_active=True)", dpy_frame_camera);
+    py_bind(dpy, "add_radial_ring(prefix='Ring', count=8, center=(0,0.5,0), radius=3.0, kind='cube', size=(0.5,1,0.5), color='#94A3B8', metallic=0.0, roughness=0.5, face_center=True, start_angle_deg=0.0, sweep_deg=360.0)", dpy_add_radial_ring);
+    py_bind(dpy, "add_lighting_rig(preset='STUDIO_3PT', target='', radius=6.0, height=4.0, key_intensity=1.2, fill_intensity=0.45, rim_intensity=0.6, key_color='#FFF5E4', fill_color='#B9D8FF', rim_color='#FFE4B5')", dpy_add_lighting_rig);
+    py_bind(dpy, "add_arch_or_frame(prefix='Arch', width=3.0, height=3.2, depth=0.4, thickness=0.35, pos=(0,0,0), rot_y=0.0, color='#CBD5E1', roughness=0.6, arch_segments=0)", dpy_add_arch_or_frame);
+    py_bind(dpy, "add_scatter_zone(prefix='Prop', count=16, center=(0,0,0), radius_x=8.0, radius_z=8.0, kind='rock', min_scale=0.4, max_scale=1.2, color='#64748B', roughness=0.75, seed=42, clear_radius=1.5)", dpy_add_scatter_zone);
+    py_bind(dpy, "add_building_block(prefix='Bldg', pos=(0,0,0), width=6.0, depth=6.0, floors=4, floor_height=3.0, wall_color='#64748B', window_color='#FDE68A', lit_ratio=0.5, seed=42)", dpy_add_building_block);
+    py_bind(dpy, "add_street_segment(prefix='Street', pos=(0,0,0), length=24.0, road_width=6.0, sidewalk_width=2.0, lamp_count=4, rot_y=0.0, wet_roughness=0.25)", dpy_add_street_segment);
+    py_bind(dpy, "add_storyboard_shots(target='', shots='wide,closeup,orbit', seconds_per_shot=2.5, radius=6.0, height=2.2, fov=44.0)", dpy_add_storyboard_shots);
 
     // Attach Pythonic _DpyHandle, dpy.get(name), and dpy.active() helpers inside `dpy`
     if (!py_exec(kDpyPythonHelpers, "<dpy_helpers>", EXEC_MODE, dpy)) {
@@ -5965,6 +6254,9 @@ std::string executeDraftRigPythonUtf8(
                             "import_audio_and_lipsync", "set_keyframe_curve", "set_onion_skinning", "add_vfx_particle_emitter",
                             "setup_stage", "add_part", "add_batch_parts", "add_styled_row", "add_camera_move",
                             "audit_scene", "animate_prop_loop", "setup_turntable", "prepare_game_ready",
+                            "place_relative", "frame_camera", "add_radial_ring", "add_lighting_rig",
+                            "add_arch_or_frame", "add_scatter_zone", "add_building_block",
+                            "add_street_segment", "add_storyboard_shots",
                             "add_water_lake", "add_landscape", "set_weather_preset", "clear_scene"
                         };
                         std::string best = "add_primitive";

@@ -27,7 +27,7 @@ import kotlin.math.abs
 import kotlin.math.sqrt
 
 /**
- * Phase 2 AI Skills, 4 New High-Level `dpy` APIs (231 -> 235), Unlimited Full Prompts,
+ * Phase 2 AI Skills, 4 New High-Level `dpy` APIs (231 -> 244), Unlimited Full Prompts,
  * and SAF `.md`/`.txt` Download + Safe Clipboard verification suite.
  */
 @RunWith(RobolectricTestRunner::class)
@@ -52,16 +52,16 @@ class Phase2AiSkillsAndPromptExportTest {
 
     @Test
     fun test1_fourWaySync235AndPocketPyLimits() {
-        assertEquals(235, DpyApiRegistry.allCommands.size)
-        assertEquals(235, DpyApiRegistry.allOps.size)
-        assertEquals(235, DraftRigScriptEngine.SUPPORTED_OPS.size)
+        assertEquals(244, DpyApiRegistry.allCommands.size)
+        assertEquals(244, DpyApiRegistry.allOps.size)
+        assertEquals(244, DraftRigScriptEngine.SUPPORTED_OPS.size)
         assertEquals(DpyApiRegistry.allOps, DraftRigScriptEngine.SUPPORTED_OPS)
         assertTrue("Registry must contain all 4 Phase 2 ops", DpyApiRegistry.allOps.containsAll(phase2Ops))
 
         val cppText = resolveProjectFile("app/src/main/cpp/pocketpy_jni.cpp").readText()
         val bindRegex = Regex("""py_bind\(\s*dpy\s*,\s*"([^"]+)"\s*,""")
         val matches = bindRegex.findAll(cppText).toList()
-        assertEquals("C++ pocketpy_jni.cpp must bind exactly 235 ops", 235, matches.size)
+        assertEquals("C++ pocketpy_jni.cpp must bind exactly 244 ops", 244, matches.size)
 
         val boundOps = mutableSetOf<String>()
         var maxSigLen = 0

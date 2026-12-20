@@ -466,7 +466,11 @@ object DraftRigScriptEngine {
         // Compact High-Level Recipe Helpers (5 new; 226 -> 231)
         "setup_stage", "add_part", "add_batch_parts", "add_styled_row", "add_camera_move",
         // Phase 2 AI Skills & High-Level Automation Helpers (4 new; 231 -> 235)
-        "audit_scene", "animate_prop_loop", "setup_turntable", "prepare_game_ready"
+        "audit_scene", "animate_prop_loop", "setup_turntable", "prepare_game_ready",
+        // Phase 3 Ultimate 1-Line Recipes (9 new; 235 -> 244)
+        "place_relative", "frame_camera", "add_radial_ring", "add_lighting_rig",
+        "add_arch_or_frame", "add_scatter_zone", "add_building_block",
+        "add_street_segment", "add_storyboard_shots"
     )
 
     private val DPY_ALIAS_MAP: Map<String, String> = mapOf(
@@ -4659,6 +4663,26 @@ object DraftRigScriptEngine {
                             uniqueName = ::uniqueName,
                             upsertVec3Keyframe = ::upsertVec3Keyframe,
                             commandLogs = commandLogs
+                        ) || handlePhase3SpatialRecipeCommand(
+                            op = cmd.op,
+                            j = j,
+                            nodes = nodes,
+                            onNodeCreated = { createdNodes++ },
+                            findNodeIndex = ::findNodeIndex,
+                            uniqueName = ::uniqueName,
+                            commandLogs = commandLogs
+                        ) || handlePhase3WorldAndCinemaRecipeCommand(
+                            op = cmd.op,
+                            j = j,
+                            nodes = nodes,
+                            keyframes = keyframes,
+                            cameraCuts = cameraCuts,
+                            fps = fps,
+                            onUpdateTotalFrames = { nextTotal -> totalFrames = max(totalFrames, nextTotal) },
+                            onNodeCreated = { createdNodes++ },
+                            findNodeIndex = ::findNodeIndex,
+                            upsertVec3Keyframe = ::upsertVec3Keyframe,
+                            commandLogs = commandLogs
                         )
                         if (!handled) {
                             throw IllegalArgumentException(formatUnsupportedDpyError(cmd.op))
@@ -5257,12 +5281,13 @@ object DraftRigScriptEngine {
                 val facet = j.optDouble("facet", 0.0).toFloat().coerceIn(0f, 1f)
                 val mirrorX = j.optBoolean("mirror_x", false)
                 val parentName = j.optString("parent", "").trim()
+                val ground = j.optBoolean("ground", false)
                 val parentId = if (parentName.isNotEmpty()) findNodeIndex(parentName).takeIf { it >= 0 }?.let { nodes[it].id } else null
 
                 val baseMesh = PrimitiveMeshFactory.createPrimitive(kind)
                 val finalMesh = if (facet > 0f) MeshModifiersAdvanced.applyLowPolyFacet(baseMesh, facet) else baseMesh
                 val finalKind = if (facet > 0f) PrimitiveKind.CUSTOM else kind
-                val partNode = SceneNode(
+                var partNode = SceneNode(
                     name = nodeName,
                     nodeType = NodeType.MESH,
                     primitiveKind = finalKind,
@@ -5278,6 +5303,14 @@ object DraftRigScriptEngine {
                         emissionColor = emissionColor
                     )
                 )
+                if (ground) {
+                    val wb = ProjectTelemetryBuilder.computeNodeWorldBounds(partNode)
+                    partNode = partNode.copy(
+                        transform = partNode.transform.copy(
+                            position = partNode.transform.position.copy(y = partNode.transform.position.y + (pos.y - wb.min.y))
+                        )
+                    )
+                }
                 nodes.add(partNode)
                 onNodeCreated()
 
@@ -5358,22 +5391,37 @@ object DraftRigScriptEngine {
                 val colorHex = parseColorHex(j.optString("color", "#94A3B8"))
                 val metallic = j.optDouble("metallic", 0.0).toFloat().coerceIn(0f, 1f)
                 val roughness = j.optDouble("roughness", 0.5).toFloat().coerceIn(0.04f, 1f)
+                val jitter = j.optDouble("jitter", 0.0).toFloat().coerceAtLeast(0f)
+                val scaleVar = j.optDouble("scale_var", 0.0).toFloat().coerceIn(0f, 0.9f)
+                val rotVar = j.optDouble("rot_var", 0.0).toFloat().coerceAtLeast(0f)
+                val seed = j.optInt("seed", 42)
+                val hasVariation = jitter > 0f || scaleVar > 0f || rotVar > 0f
+                val rng = kotlin.random.Random(seed)
                 val mesh = PrimitiveMeshFactory.createPrimitive(kind)
                 for (i in 0 until count) {
                     val name = "${prefix}_$i"
+                    val dx = if (hasVariation && jitter > 0f) (rng.nextFloat() * 2f - 1f) * jitter else 0f
+                    val dz = if (hasVariation && jitter > 0f) (rng.nextFloat() * 2f - 1f) * jitter else 0f
+                    val sMul = if (hasVariation && scaleVar > 0f) (1f + (rng.nextFloat() * 2f - 1f) * scaleVar).coerceAtLeast(0.1f) else 1f
+                    val ryOff = if (hasVariation && rotVar > 0f) (rng.nextFloat() * 2f - 1f) * rotVar else 0f
+                    val yBaseOffset = if (hasVariation && scaleVar > 0f) (sMul - 1f) * (size.y * 0.5f) else 0f
                     nodes.add(
                         SceneNode(
                             name = name,
                             nodeType = NodeType.MESH,
                             primitiveKind = kind,
-                            transform = Transform3D(position = Vec3(startX + stepX * i, startY + stepY * i, startZ + stepZ * i), rotation = rot, scale = size),
+                            transform = Transform3D(
+                                position = Vec3(startX + stepX * i + dx, startY + stepY * i + yBaseOffset, startZ + stepZ * i + dz),
+                                rotation = Vec3(rot.x, rot.y + ryOff, rot.z),
+                                scale = Vec3(size.x * sMul, size.y * sMul, size.z * sMul)
+                            ),
                             mesh = mesh,
                             material = MaterialData(name = "$name Mat", baseColor = colorHex, metallic = metallic, roughness = roughness)
                         )
                     )
                     onNodeCreated()
                 }
-                commandLogs.add("ADD_STYLED_ROW[$prefix]: count=$count")
+                commandLogs.add("ADD_STYLED_ROW[$prefix]: count=$count jitter=$jitter scaleVar=$scaleVar rotVar=$rotVar")
             }
 
             "add_camera_move" -> {
@@ -5439,6 +5487,7 @@ object DraftRigScriptEngine {
             "audit_scene" -> {
                 val groundTol = j.optDouble("ground_tol", 0.05).toFloat().coerceAtLeast(0f)
                 val maxLights = j.optInt("max_lights", 8).coerceAtLeast(1)
+                val autoFixFloating = j.optBoolean("auto_fix_floating", false)
                 val lightCount = nodes.count { it.nodeType == NodeType.LIGHT }
                 val lightOverflow = lightCount > maxLights
 
@@ -5449,23 +5498,38 @@ object DraftRigScriptEngine {
                 val nonGroundMeshes = mutableListOf<Pair<SceneNode, com.example.engine.model.Aabb3D>>()
                 val floating = mutableListOf<String>()
                 val elevated = mutableListOf<String>()
+                var autoFixedCount = 0
                 for (n in visibleMeshes) {
-                    val b = ProjectTelemetryBuilder.computeNodeWorldBounds(n)
+                    var nodeRef = n
+                    var b = ProjectTelemetryBuilder.computeNodeWorldBounds(nodeRef)
                     val sizeX = kotlin.math.abs(b.max.x - b.min.x)
                     val sizeY = kotlin.math.abs(b.max.y - b.min.y)
                     val sizeZ = kotlin.math.abs(b.max.z - b.min.z)
                     val isGroundPlane = sizeY < 0.05f && (sizeX >= 10f || sizeZ >= 10f)
                     if (isGroundPlane) continue
-                    nonGroundMeshes.add(n to b)
                     if (b.min.y > groundTol) {
-                        val lowerName = n.name.lowercase()
+                        val lowerName = nodeRef.name.lowercase()
                         val isAerialOrCeiling = AERIAL_CEILING_TAGS.any { tag -> lowerName.contains(tag) }
                         if (isAerialOrCeiling) {
-                            if (elevated.size < 16) elevated.add(n.name)
+                            if (elevated.size < 16) elevated.add(nodeRef.name)
                         } else {
-                            if (floating.size < 16) floating.add(n.name)
+                            if (floating.size < 16) floating.add(nodeRef.name)
+                            if (autoFixFloating) {
+                                val nodeIdx = nodes.indexOfFirst { it.id == nodeRef.id }
+                                if (nodeIdx >= 0) {
+                                    nodeRef = nodeRef.copy(
+                                        transform = nodeRef.transform.copy(
+                                            position = nodeRef.transform.position.copy(y = nodeRef.transform.position.y - b.min.y)
+                                        )
+                                    )
+                                    nodes[nodeIdx] = nodeRef
+                                    b = ProjectTelemetryBuilder.computeNodeWorldBounds(nodeRef)
+                                    autoFixedCount++
+                                }
+                            }
                         }
                     }
+                    nonGroundMeshes.add(nodeRef to b)
                 }
 
                 val overlaps = mutableListOf<String>()
@@ -5493,10 +5557,11 @@ object DraftRigScriptEngine {
                     .put("floating", org.json.JSONArray(floating))
                     .put("elevated", org.json.JSONArray(elevated))
                     .put("overlaps", org.json.JSONArray(overlaps))
+                    .put("auto_fixed", autoFixedCount)
                     .toString()
 
                 commandLogs.add(
-                    "AUDIT_SCENE: meshes=$meshCount tris=$totalTris lights=$lightCount overflow=$lightOverflow floating=${floating.size} elevated=${elevated.size} overlaps=${overlaps.size}"
+                    "AUDIT_SCENE: meshes=$meshCount tris=$totalTris lights=$lightCount overflow=$lightOverflow floating=${floating.size} elevated=${elevated.size} overlaps=${overlaps.size} auto_fixed=$autoFixedCount"
                 )
                 commandLogs.add(auditJson)
             }
@@ -5728,6 +5793,663 @@ object DraftRigScriptEngine {
                 } else {
                     commandLogs.add("PREPARE_GAME_READY[$targetName]: warning - mesh node not found.")
                 }
+            }
+
+            else -> return false
+        }
+        return true
+    }
+
+    private fun handlePhase3SpatialRecipeCommand(
+        op: String,
+        j: JSONObject,
+        nodes: MutableList<SceneNode>,
+        onNodeCreated: () -> Unit,
+        findNodeIndex: (String) -> Int,
+        uniqueName: (String) -> String,
+        commandLogs: MutableList<String>
+    ): Boolean {
+        when (op) {
+            "place_relative" -> {
+                val childName = j.optString("child", "").trim()
+                val targetName = j.optString("target", "").trim()
+                val relation = j.optString("relation", "on_top").trim().lowercase()
+                val gap = j.optDouble("gap", 0.0).toFloat()
+                val offsetX = j.optDouble("offset_x", 0.0).toFloat()
+                val offsetZ = j.optDouble("offset_z", 0.0).toFloat()
+                val faceTarget = j.optBoolean("face_target", false)
+                val cIdx = findNodeIndex(childName)
+                val tIdx = findNodeIndex(targetName)
+                if (cIdx < 0 || tIdx < 0) {
+                    commandLogs.add("PLACE_RELATIVE[$childName -> $targetName]: warning - node not found.")
+                } else {
+                    val tb = ProjectTelemetryBuilder.computeNodeWorldBounds(nodes[tIdx])
+                    val cb = ProjectTelemetryBuilder.computeNodeWorldBounds(nodes[cIdx])
+                    val tCenter = Vec3((tb.min.x + tb.max.x) * 0.5f, (tb.min.y + tb.max.y) * 0.5f, (tb.min.z + tb.max.z) * 0.5f)
+                    val cCenter = Vec3((cb.min.x + cb.max.x) * 0.5f, (cb.min.y + cb.max.y) * 0.5f, (cb.min.z + cb.max.z) * 0.5f)
+                    val curPos = nodes[cIdx].transform.position
+                    val delta = when (relation) {
+                        "on_top", "top", "above" -> Vec3(
+                            (tCenter.x + offsetX) - cCenter.x,
+                            (tb.max.y + gap) - cb.min.y,
+                            (tCenter.z + offsetZ) - cCenter.z
+                        )
+                        "left" -> Vec3(
+                            (tb.min.x - gap) - cb.max.x + offsetX,
+                            tb.min.y - cb.min.y,
+                            (tCenter.z + offsetZ) - cCenter.z
+                        )
+                        "right" -> Vec3(
+                            (tb.max.x + gap) - cb.min.x + offsetX,
+                            tb.min.y - cb.min.y,
+                            (tCenter.z + offsetZ) - cCenter.z
+                        )
+                        "front" -> Vec3(
+                            (tCenter.x + offsetX) - cCenter.x,
+                            tb.min.y - cb.min.y,
+                            (tb.max.z + gap) - cb.min.z + offsetZ
+                        )
+                        "back", "behind" -> Vec3(
+                            (tCenter.x + offsetX) - cCenter.x,
+                            tb.min.y - cb.min.y,
+                            (tb.min.z - gap) - cb.max.z + offsetZ
+                        )
+                        "center" -> Vec3(
+                            (tCenter.x + offsetX) - cCenter.x,
+                            (tCenter.y + gap) - cCenter.y,
+                            (tCenter.z + offsetZ) - cCenter.z
+                        )
+                        else -> Vec3(
+                            (tCenter.x + offsetX) - cCenter.x,
+                            (tb.max.y + gap) - cb.min.y,
+                            (tCenter.z + offsetZ) - cCenter.z
+                        )
+                    }
+                    val newPos = curPos + delta
+                    var newRot = nodes[cIdx].transform.rotation
+                    if (faceTarget) {
+                        val yaw = (atan2((tCenter.x - newPos.x).toDouble(), (tCenter.z - newPos.z).toDouble()) * 180.0 / PI).toFloat()
+                        newRot = newRot.copy(y = yaw)
+                    }
+                    nodes[cIdx] = nodes[cIdx].copy(transform = nodes[cIdx].transform.copy(position = newPos, rotation = newRot))
+                    commandLogs.add("PLACE_RELATIVE[$childName]: $relation '$targetName' gap=$gap face=$faceTarget")
+                }
+            }
+
+            "add_radial_ring" -> {
+                val prefix = j.optString("prefix", "Ring").trim().ifBlank { "Ring" }
+                val count = j.optInt("count", 8).coerceIn(1, 64)
+                val cx = j.optDouble("cx", 0.0).toFloat()
+                val cy = j.optDouble("cy", 0.5).toFloat()
+                val cz = j.optDouble("cz", 0.0).toFloat()
+                val radius = j.optDouble("radius", 3.0).toFloat().coerceIn(0.1f, 200f)
+                val kind = parsePrimitiveKind(j.optString("kind", "cube"))
+                val size = Vec3(
+                    j.optDouble("sx", 0.5).toFloat().coerceIn(0.01f, 100f),
+                    j.optDouble("sy", 1.0).toFloat().coerceIn(0.01f, 100f),
+                    j.optDouble("sz", 0.5).toFloat().coerceIn(0.01f, 100f)
+                )
+                val colorHex = parseColorHex(j.optString("color", "#94A3B8"))
+                val metallic = j.optDouble("metallic", 0.0).toFloat().coerceIn(0f, 1f)
+                val roughness = j.optDouble("roughness", 0.5).toFloat().coerceIn(0.04f, 1f)
+                val faceCenter = j.optBoolean("face_center", true)
+                val startAngleDeg = j.optDouble("start_angle_deg", 0.0)
+                val sweepDeg = j.optDouble("sweep_deg", 360.0)
+                val denom = if (kotlin.math.abs(sweepDeg) >= 359.9) count.toDouble() else (count - 1).coerceAtLeast(1).toDouble()
+                val mesh = PrimitiveMeshFactory.createPrimitive(kind)
+                for (i in 0 until count) {
+                    val deg = startAngleDeg + sweepDeg * (i.toDouble() / denom)
+                    val rad = deg * PI / 180.0
+                    val px = cx + radius * kotlin.math.sin(rad).toFloat()
+                    val pz = cz + radius * kotlin.math.cos(rad).toFloat()
+                    val ry = if (faceCenter) {
+                        (atan2((cx - px).toDouble(), (cz - pz).toDouble()) * 180.0 / PI).toFloat()
+                    } else 0f
+                    val name = uniqueName("${prefix}_$i")
+                    nodes.add(
+                        SceneNode(
+                            name = name,
+                            nodeType = NodeType.MESH,
+                            primitiveKind = kind,
+                            transform = Transform3D(position = Vec3(px, cy, pz), rotation = Vec3(0f, ry, 0f), scale = size),
+                            mesh = mesh,
+                            material = MaterialData(name = "$name Mat", baseColor = colorHex, metallic = metallic, roughness = roughness)
+                        )
+                    )
+                    onNodeCreated()
+                }
+                commandLogs.add("ADD_RADIAL_RING[$prefix]: count=$count radius=$radius sweep=$sweepDeg")
+            }
+
+            "add_scatter_zone" -> {
+                val prefix = j.optString("prefix", "Prop").trim().ifBlank { "Prop" }
+                val count = j.optInt("count", 16).coerceIn(1, 64)
+                val cx = j.optDouble("cx", 0.0).toFloat()
+                val cy = j.optDouble("cy", 0.0).toFloat()
+                val cz = j.optDouble("cz", 0.0).toFloat()
+                val radiusX = j.optDouble("radius_x", 8.0).toFloat().coerceIn(0.5f, 200f)
+                val radiusZ = j.optDouble("radius_z", 8.0).toFloat().coerceIn(0.5f, 200f)
+                val kindRaw = j.optString("kind", "rock").trim().lowercase()
+                val isRock = kindRaw == "rock" || kindRaw == "boulder" || kindRaw == "stone" || kindRaw == "icosphere"
+                val primKind = if (isRock) PrimitiveKind.CUSTOM else parsePrimitiveKind(kindRaw)
+                val baseMesh = if (isRock) {
+                    MeshModifiersAdvanced.applyLowPolyFacet(PrimitiveMeshFactory.createPrimitive(PrimitiveKind.SPHERE), 0.18f)
+                } else {
+                    PrimitiveMeshFactory.createPrimitive(primKind)
+                }
+                val minScale = j.optDouble("min_scale", 0.4).toFloat().coerceIn(0.05f, 20f)
+                val maxScale = j.optDouble("max_scale", 1.2).toFloat().coerceIn(minScale, 25f)
+                val colorHex = parseColorHex(j.optString("color", "#64748B"))
+                val roughness = j.optDouble("roughness", 0.75).toFloat().coerceIn(0.04f, 1f)
+                val seed = j.optInt("seed", 42)
+                val clearRadius = j.optDouble("clear_radius", 1.5).toFloat().coerceAtLeast(0f)
+                val rng = kotlin.random.Random(seed)
+                var placed = 0
+                var attempts = 0
+                val maxAttempts = count * 12
+                while (placed < count && attempts < maxAttempts) {
+                    attempts++
+                    val ang = rng.nextDouble() * 2.0 * PI
+                    val rr = kotlin.math.sqrt(rng.nextDouble())
+                    val ox = (kotlin.math.cos(ang) * rr * radiusX).toFloat()
+                    val oz = (kotlin.math.sin(ang) * rr * radiusZ).toFloat()
+                    if (kotlin.math.sqrt(ox * ox + oz * oz) < clearRadius) continue
+                    val s = minScale + rng.nextFloat() * (maxScale - minScale)
+                    val ry = rng.nextFloat() * 360f
+                    val name = uniqueName("${prefix}_$placed")
+                    var node = SceneNode(
+                        name = name,
+                        nodeType = NodeType.MESH,
+                        primitiveKind = primKind,
+                        transform = Transform3D(position = Vec3(cx + ox, cy, cz + oz), rotation = Vec3(0f, ry, 0f), scale = Vec3(s, s, s)),
+                        mesh = baseMesh,
+                        material = MaterialData(name = "$name Mat", baseColor = colorHex, metallic = 0f, roughness = roughness)
+                    )
+                    val wb = ProjectTelemetryBuilder.computeNodeWorldBounds(node)
+                    node = node.copy(transform = node.transform.copy(position = node.transform.position.copy(y = node.transform.position.y + (cy - wb.min.y))))
+                    nodes.add(node)
+                    onNodeCreated()
+                    placed++
+                }
+                commandLogs.add("ADD_SCATTER_ZONE[$prefix]: placed=$placed clearRadius=$clearRadius seed=$seed")
+            }
+
+            else -> return false
+        }
+        return true
+    }
+
+    private fun handlePhase3WorldAndCinemaRecipeCommand(
+        op: String,
+        j: JSONObject,
+        nodes: MutableList<SceneNode>,
+        keyframes: MutableList<Keyframe>,
+        cameraCuts: MutableList<CameraCutMarker>,
+        fps: Int,
+        onUpdateTotalFrames: (Int) -> Unit,
+        onNodeCreated: () -> Unit,
+        findNodeIndex: (String) -> Int,
+        upsertVec3Keyframe: (String, Int, KeyframeProperty, Vec3, InterpolationType) -> Unit,
+        commandLogs: MutableList<String>
+    ): Boolean {
+        fun computeTargetCenterAndRadius(targetName: String): Pair<Vec3, Float> {
+            val tIdx = if (targetName.isNotEmpty()) findNodeIndex(targetName) else -1
+            if (tIdx >= 0) {
+                val b = ProjectTelemetryBuilder.computeNodeWorldBounds(nodes[tIdx])
+                val cx = (b.min.x + b.max.x) * 0.5f
+                val cy = (b.min.y + b.max.y) * 0.5f
+                val cz = (b.min.z + b.max.z) * 0.5f
+                val w = b.max.x - b.min.x
+                val h = b.max.y - b.min.y
+                val d = b.max.z - b.min.z
+                return Vec3(cx, cy, cz) to (0.5f * kotlin.math.sqrt(w * w + h * h + d * d)).coerceAtLeast(0.5f)
+            }
+            val visibleMeshes = nodes.filter { it.visible && it.nodeType == NodeType.MESH && it.mesh != null }
+            val nonGround = visibleMeshes.filter {
+                val b = ProjectTelemetryBuilder.computeNodeWorldBounds(it)
+                !((b.max.y - b.min.y) < 0.05f && ((b.max.x - b.min.x) >= 10f || (b.max.z - b.min.z) >= 10f))
+            }
+            if (nonGround.isEmpty()) return Vec3(0f, 1f, 0f) to 2.0f
+            var minX = Float.MAX_VALUE; var minY = Float.MAX_VALUE; var minZ = Float.MAX_VALUE
+            var maxX = -Float.MAX_VALUE; var maxY = -Float.MAX_VALUE; var maxZ = -Float.MAX_VALUE
+            for (n in nonGround) {
+                val b = ProjectTelemetryBuilder.computeNodeWorldBounds(n)
+                if (b.min.x < minX) minX = b.min.x; if (b.min.y < minY) minY = b.min.y; if (b.min.z < minZ) minZ = b.min.z
+                if (b.max.x > maxX) maxX = b.max.x; if (b.max.y > maxY) maxY = b.max.y; if (b.max.z > maxZ) maxZ = b.max.z
+            }
+            val w = maxX - minX; val h = maxY - minY; val d = maxZ - minZ
+            return Vec3((minX + maxX) * 0.5f, (minY + maxY) * 0.5f, (minZ + maxZ) * 0.5f) to (0.5f * kotlin.math.sqrt(w * w + h * h + d * d)).coerceAtLeast(0.5f)
+        }
+
+        fun lookAtRotation(pos: Vec3, target: Vec3): Vec3 {
+            val dir = Vec3(target.x - pos.x, target.y - pos.y, target.z - pos.z).normalized()
+            val horiz = kotlin.math.sqrt(dir.x * dir.x + dir.z * dir.z).coerceAtLeast(0.0001f)
+            val yawDeg = (atan2(dir.x.toDouble(), -dir.z.toDouble()) * 180.0 / PI).toFloat()
+            val pitchDeg = (atan2(dir.y.toDouble(), horiz.toDouble()) * 180.0 / PI).toFloat()
+            return Vec3(pitchDeg, yawDeg, 0f)
+        }
+
+        fun deactivateAllCameras() {
+            for (k in nodes.indices) {
+                val cam = nodes[k].camera
+                if (nodes[k].nodeType == NodeType.CAMERA && cam != null && cam.isActive) {
+                    nodes[k] = nodes[k].copy(camera = cam.copy(isActive = false))
+                }
+            }
+        }
+
+        when (op) {
+            "frame_camera" -> {
+                val camName = j.optString("name", "Frame_Cam").trim().ifBlank { "Frame_Cam" }
+                val targetName = j.optString("target", "").trim()
+                val angleDeg = j.optDouble("angle_deg", 30.0)
+                val elevDeg = j.optDouble("elevation_deg", 18.0).coerceIn(-60.0, 80.0)
+                val fill = j.optDouble("fill", 0.65).toFloat().coerceIn(0.2f, 0.95f)
+                val fov = j.optDouble("fov", 44.0).toFloat().coerceIn(15f, 120f)
+                val makeActive = j.optBoolean("make_active", true)
+                val (center, sphereR) = computeTargetCenterAndRadius(targetName)
+                val fovRad = fov * PI / 180.0
+                val dist = (sphereR / (kotlin.math.sin(fovRad * 0.5).toFloat().coerceAtLeast(0.1f) * fill)).coerceIn(1.2f, 180f)
+                val azim = angleDeg * PI / 180.0
+                val elev = elevDeg * PI / 180.0
+                val camPos = Vec3(
+                    center.x + (dist * kotlin.math.cos(elev) * kotlin.math.sin(azim)).toFloat(),
+                    center.y + (dist * kotlin.math.sin(elev)).toFloat(),
+                    center.z + (dist * kotlin.math.cos(elev) * kotlin.math.cos(azim)).toFloat()
+                )
+                val camRot = lookAtRotation(camPos, center)
+                if (makeActive) deactivateAllCameras()
+                val tIdx = if (targetName.isNotEmpty()) findNodeIndex(targetName) else -1
+                val lookAtId = if (tIdx >= 0) nodes[tIdx].id else null
+                val existingIdx = findNodeIndex(camName)
+                if (existingIdx >= 0 && nodes[existingIdx].nodeType == NodeType.CAMERA) {
+                    nodes[existingIdx] = nodes[existingIdx].copy(
+                        transform = Transform3D(position = camPos, rotation = camRot),
+                        camera = (nodes[existingIdx].camera ?: CameraData()).copy(fov = fov, isActive = makeActive, lookAtTargetNodeId = lookAtId)
+                    )
+                } else {
+                    nodes.add(
+                        SceneNode(
+                            name = camName,
+                            nodeType = NodeType.CAMERA,
+                            primitiveKind = PrimitiveKind.CUSTOM,
+                            transform = Transform3D(position = camPos, rotation = camRot),
+                            camera = CameraData(fov = fov, isActive = makeActive, lookAtTargetNodeId = lookAtId)
+                        )
+                    )
+                    onNodeCreated()
+                }
+                commandLogs.add("FRAME_CAMERA[$camName]: target=${targetName.ifBlank { "scene" }} dist=${"%.2f".format(dist)} fill=$fill fov=$fov")
+            }
+
+            "add_lighting_rig" -> {
+                val preset = j.optString("preset", "STUDIO_3PT").trim().uppercase()
+                val targetName = j.optString("target", "").trim()
+                val radius = j.optDouble("radius", 6.0).toFloat().coerceIn(1.5f, 120f)
+                val height = j.optDouble("height", 4.0).toFloat().coerceIn(0.5f, 120f)
+                val inKeyI = j.optDouble("key_intensity", 1.2).toFloat()
+                val inFillI = j.optDouble("fill_intensity", 0.45).toFloat()
+                val inRimI = j.optDouble("rim_intensity", 0.6).toFloat()
+                val inKeyC = j.optString("key_color", "#FFF5E4").trim()
+                val inFillC = j.optString("fill_color", "#B9D8FF").trim()
+                val inRimC = j.optString("rim_color", "#FFE4B5").trim()
+                data class RigSpec(val keyC: String, val fillC: String, val rimC: String, val keyI: Float, val fillI: Float, val rimI: Float)
+                val spec = when (preset) {
+                    "DRAMATIC_NOIR" -> RigSpec("#E2E8F0", "#475569", "#94A3B8", 1.35f, 0.2f, 0.85f)
+                    "SUNSET_WARM" -> RigSpec("#FFB067", "#7DD3FC", "#FDE047", 1.35f, 0.4f, 0.75f)
+                    "NEON_CYBER" -> RigSpec("#22D3EE", "#E879F9", "#38BDF8", 1.25f, 0.9f, 0.95f)
+                    "MOONLIT_NIGHT" -> RigSpec("#93C5FD", "#334155", "#60A5FA", 0.85f, 0.25f, 0.55f)
+                    "PRODUCT_SOFT" -> RigSpec("#FFFFFF", "#E2E8F0", "#F8FAFC", 1.15f, 0.75f, 0.65f)
+                    else -> RigSpec("#FFF5E4", "#B9D8FF", "#FFE4B5", 1.2f, 0.45f, 0.6f)
+                }
+                val keyColorHex = if (inKeyC != "#FFF5E4" || preset == "STUDIO_3PT") parseColorHex(inKeyC) else parseColorHex(spec.keyC)
+                val fillColorHex = if (inFillC != "#B9D8FF" || preset == "STUDIO_3PT") parseColorHex(inFillC) else parseColorHex(spec.fillC)
+                val rimColorHex = if (inRimC != "#FFE4B5" || preset == "STUDIO_3PT") parseColorHex(inRimC) else parseColorHex(spec.rimC)
+                val keyInt = (if (kotlin.math.abs(inKeyI - 1.2f) > 0.001f || preset == "STUDIO_3PT") inKeyI else spec.keyI).coerceIn(0f, 8f)
+                val fillInt = (if (kotlin.math.abs(inFillI - 0.45f) > 0.001f || preset == "STUDIO_3PT") inFillI else spec.fillI).coerceIn(0f, 8f)
+                val rimInt = (if (kotlin.math.abs(inRimI - 0.6f) > 0.001f || preset == "STUDIO_3PT") inRimI else spec.rimI).coerceIn(0f, 8f)
+
+                // Clean starter studio lights so lights never stack past hardware budget
+                nodes.removeAll { it.nodeType == NodeType.LIGHT && (it.name == "Key Light" || it.name == "Fill Light" || it.name.startsWith("Rig_")) }
+                val (center, _) = computeTargetCenterAndRadius(targetName)
+                val keyPos = Vec3(center.x + radius * 0.75f, center.y + height, center.z + radius * 0.65f)
+                val fillPos = Vec3(center.x - radius * 0.85f, center.y + height * 0.55f, center.z + radius * 0.5f)
+                val rimPos = Vec3(center.x - radius * 0.25f, center.y + height * 0.8f, center.z - radius * 0.9f)
+                nodes.add(
+                    SceneNode(
+                        name = "Rig_Key",
+                        nodeType = NodeType.LIGHT,
+                        primitiveKind = PrimitiveKind.CUSTOM,
+                        transform = Transform3D(position = keyPos, rotation = lookAtRotation(keyPos, center)),
+                        light = LightData(lightType = LightType.DIRECTIONAL, color = keyColorHex, intensity = keyInt, range = radius * 6f, castShadows = true)
+                    )
+                )
+                nodes.add(
+                    SceneNode(
+                        name = "Rig_Fill",
+                        nodeType = NodeType.LIGHT,
+                        primitiveKind = PrimitiveKind.CUSTOM,
+                        transform = Transform3D(position = fillPos, rotation = lookAtRotation(fillPos, center)),
+                        light = LightData(lightType = LightType.POINT, color = fillColorHex, intensity = fillInt, range = radius * 3.5f, castShadows = false)
+                    )
+                )
+                nodes.add(
+                    SceneNode(
+                        name = "Rig_Rim",
+                        nodeType = NodeType.LIGHT,
+                        primitiveKind = PrimitiveKind.CUSTOM,
+                        transform = Transform3D(position = rimPos, rotation = lookAtRotation(rimPos, center)),
+                        light = LightData(lightType = LightType.POINT, color = rimColorHex, intensity = rimInt, range = radius * 3.5f, castShadows = false)
+                    )
+                )
+                onNodeCreated(); onNodeCreated(); onNodeCreated()
+                commandLogs.add("ADD_LIGHTING_RIG[$preset]: spawned Rig_Key/Rig_Fill/Rig_Rim around ${targetName.ifBlank { "origin" }}")
+            }
+
+            "add_arch_or_frame" -> {
+                val prefix = j.optString("prefix", "Arch").trim().ifBlank { "Arch" }
+                val width = j.optDouble("width", 3.0).toFloat().coerceIn(0.6f, 40f)
+                val height = j.optDouble("height", 3.2).toFloat().coerceIn(0.8f, 40f)
+                val depth = j.optDouble("depth", 0.4).toFloat().coerceIn(0.1f, 10f)
+                val thickness = j.optDouble("thickness", 0.35).toFloat().coerceIn(0.08f, width * 0.45f)
+                val px = j.optDouble("px", 0.0).toFloat()
+                val py = j.optDouble("py", 0.0).toFloat()
+                val pz = j.optDouble("pz", 0.0).toFloat()
+                val rotY = j.optDouble("rot_y", 0.0).toFloat()
+                val colorHex = parseColorHex(j.optString("color", "#CBD5E1"))
+                val roughness = j.optDouble("roughness", 0.6).toFloat().coerceIn(0.04f, 1f)
+                val archSegsRaw = j.optInt("arch_segments", 0)
+                val archSegs = if (archSegsRaw > 0) archSegsRaw.coerceIn(3, 16) else 0
+                val mesh = PrimitiveMeshFactory.createPrimitive(PrimitiveKind.CUBE)
+                val radY = rotY * PI / 180.0
+                val cosY = kotlin.math.cos(radY).toFloat()
+                val sinY = kotlin.math.sin(radY).toFloat()
+                fun worldPos(lx: Float, ly: Float, lz: Float): Vec3 = Vec3(px + lx * cosY + lz * sinY, py + ly, pz - lx * sinY + lz * cosY)
+                val pillarSpanHalf = (width - thickness) * 0.5f
+                val pillarH = if (archSegs > 0) (height - width * 0.5f).coerceAtLeast(0.4f) else (height - thickness).coerceAtLeast(0.4f)
+                for ((side, sx) in listOf("L" to -pillarSpanHalf, "R" to pillarSpanHalf)) {
+                    nodes.add(
+                        SceneNode(
+                            name = "${prefix}_Pillar_$side",
+                            nodeType = NodeType.MESH,
+                            primitiveKind = PrimitiveKind.CUBE,
+                            transform = Transform3D(position = worldPos(sx, pillarH * 0.5f, 0f), rotation = Vec3(0f, rotY, 0f), scale = Vec3(thickness, pillarH, depth)),
+                            mesh = mesh,
+                            material = MaterialData(name = "${prefix}_Pillar_$side Mat", baseColor = colorHex, metallic = 0f, roughness = roughness)
+                        )
+                    )
+                    onNodeCreated()
+                }
+                if (archSegs == 0) {
+                    nodes.add(
+                        SceneNode(
+                            name = "${prefix}_Lintel",
+                            nodeType = NodeType.MESH,
+                            primitiveKind = PrimitiveKind.CUBE,
+                            transform = Transform3D(position = worldPos(0f, pillarH + thickness * 0.5f, 0f), rotation = Vec3(0f, rotY, 0f), scale = Vec3(width, thickness, depth)),
+                            mesh = mesh,
+                            material = MaterialData(name = "${prefix}_Lintel Mat", baseColor = colorHex, metallic = 0f, roughness = roughness)
+                        )
+                    )
+                    onNodeCreated()
+                } else {
+                    val archR = pillarSpanHalf
+                    val segLen = (PI * archR / archSegs).toFloat() * 1.12f
+                    for (s in 0 until archSegs) {
+                        val theta = PI * (s + 0.5) / archSegs.toDouble()
+                        val lx = (-archR * kotlin.math.cos(theta)).toFloat()
+                        val ly = pillarH + (archR * kotlin.math.sin(theta)).toFloat()
+                        val rollDeg = ((theta - PI * 0.5) * 180.0 / PI).toFloat()
+                        nodes.add(
+                            SceneNode(
+                                name = "${prefix}_Seg_$s",
+                                nodeType = NodeType.MESH,
+                                primitiveKind = PrimitiveKind.CUBE,
+                                transform = Transform3D(position = worldPos(lx, ly, 0f), rotation = Vec3(0f, rotY, rollDeg), scale = Vec3(segLen, thickness, depth)),
+                                mesh = mesh,
+                                material = MaterialData(name = "${prefix}_Seg_$s Mat", baseColor = colorHex, metallic = 0f, roughness = roughness)
+                            )
+                        )
+                        onNodeCreated()
+                    }
+                }
+                commandLogs.add("ADD_ARCH_OR_FRAME[$prefix]: w=$width h=$height segs=$archSegs")
+            }
+
+            "add_building_block" -> {
+                val prefix = j.optString("prefix", "Bldg").trim().ifBlank { "Bldg" }
+                val px = j.optDouble("px", 0.0).toFloat()
+                val py = j.optDouble("py", 0.0).toFloat()
+                val pz = j.optDouble("pz", 0.0).toFloat()
+                val width = j.optDouble("width", 6.0).toFloat().coerceIn(2f, 60f)
+                val depth = j.optDouble("depth", 6.0).toFloat().coerceIn(2f, 60f)
+                val floors = j.optInt("floors", 4).coerceIn(1, 30)
+                val floorHeight = j.optDouble("floor_height", 3.0).toFloat().coerceIn(2f, 8f)
+                val wallHex = parseColorHex(j.optString("wall_color", "#64748B"))
+                val winHex = parseColorHex(j.optString("window_color", "#FDE68A"))
+                val darkGlassHex = parseColorHex("#1E293B")
+                val litRatio = j.optDouble("lit_ratio", 0.5).toFloat().coerceIn(0f, 1f)
+                val rng = kotlin.random.Random(j.optInt("seed", 42))
+                val cubeMesh = PrimitiveMeshFactory.createPrimitive(PrimitiveKind.CUBE)
+                val totalH = floors * floorHeight
+                // Main body grounded at py
+                nodes.add(
+                    SceneNode(
+                        name = "${prefix}_Body",
+                        nodeType = NodeType.MESH,
+                        primitiveKind = PrimitiveKind.CUBE,
+                        transform = Transform3D(position = Vec3(px, py + totalH * 0.5f, pz), scale = Vec3(width, totalH, depth)),
+                        mesh = cubeMesh,
+                        material = MaterialData(name = "${prefix}_Body Mat", baseColor = wallHex, metallic = 0.05f, roughness = 0.78f)
+                    )
+                )
+                onNodeCreated()
+                // Roof parapet trim + rooftop HVAC unit
+                nodes.add(
+                    SceneNode(
+                        name = "${prefix}_Roof_Parapet",
+                        nodeType = NodeType.MESH,
+                        primitiveKind = PrimitiveKind.CUBE,
+                        transform = Transform3D(position = Vec3(px, py + totalH + 0.2f, pz), scale = Vec3(width + 0.25f, 0.4f, depth + 0.25f)),
+                        mesh = cubeMesh,
+                        material = MaterialData(name = "${prefix}_Parapet Mat", baseColor = wallHex, metallic = 0.1f, roughness = 0.7f)
+                    )
+                )
+                nodes.add(
+                    SceneNode(
+                        name = "${prefix}_Roof_HVAC",
+                        nodeType = NodeType.MESH,
+                        primitiveKind = PrimitiveKind.CUBE,
+                        transform = Transform3D(position = Vec3(px + width * 0.18f, py + totalH + 0.85f, pz - depth * 0.15f), scale = Vec3(width * 0.22f, 0.9f, depth * 0.22f)),
+                        mesh = cubeMesh,
+                        material = MaterialData(name = "${prefix}_HVAC Mat", baseColor = parseColorHex("#475569"), metallic = 0.45f, roughness = 0.45f)
+                    )
+                )
+                onNodeCreated(); onNodeCreated()
+                // Front-facade window strips capped at max 32 nodes
+                val cols = (width / 1.8f).toInt().coerceIn(2, 6)
+                val maxFloors = (32 / cols).coerceAtLeast(1)
+                val shownFloors = floors.coerceAtMost(maxFloors)
+                val winW = (width / cols) * 0.56f
+                val winH = floorHeight * 0.48f
+                var winCount = 0
+                outerWin@ for (f in 0 until shownFloors) {
+                    val wy = py + (f + 0.55f) * floorHeight
+                    for (c in 0 until cols) {
+                        if (winCount >= 32) break@outerWin
+                        val wx = px - width * 0.5f + (c + 0.5f) * (width / cols)
+                        val isLit = rng.nextFloat() < litRatio
+                        nodes.add(
+                            SceneNode(
+                                name = "${prefix}_Win_${f}_$c",
+                                nodeType = NodeType.MESH,
+                                primitiveKind = PrimitiveKind.CUBE,
+                                transform = Transform3D(position = Vec3(wx, wy, pz + depth * 0.5f + 0.03f), scale = Vec3(winW, winH, 0.06f)),
+                                mesh = cubeMesh,
+                                material = MaterialData(
+                                    name = "${prefix}_Win Mat",
+                                    baseColor = if (isLit) winHex else darkGlassHex,
+                                    metallic = if (isLit) 0.0f else 0.2f,
+                                    roughness = if (isLit) 0.25f else 0.12f,
+                                    emissionStrength = if (isLit) 1.4f else 0.0f,
+                                    emissionColor = if (isLit) winHex else darkGlassHex
+                                )
+                            )
+                        )
+                        onNodeCreated()
+                        winCount++
+                    }
+                }
+                commandLogs.add("ADD_BUILDING_BLOCK[$prefix]: floors=$floors totalH=${"%.1f".format(totalH)} windows=$winCount")
+            }
+
+            "add_street_segment" -> {
+                val prefix = j.optString("prefix", "Street").trim().ifBlank { "Street" }
+                val px = j.optDouble("px", 0.0).toFloat()
+                val py = j.optDouble("py", 0.0).toFloat()
+                val pz = j.optDouble("pz", 0.0).toFloat()
+                val length = j.optDouble("length", 24.0).toFloat().coerceIn(4f, 160f)
+                val roadW = j.optDouble("road_width", 6.0).toFloat().coerceIn(2f, 24f)
+                val sidewalkW = j.optDouble("sidewalk_width", 2.0).toFloat().coerceIn(0.5f, 10f)
+                val lampCount = j.optInt("lamp_count", 4).coerceIn(0, 12)
+                val rotY = j.optDouble("rot_y", 0.0).toFloat()
+                val wetRoughness = j.optDouble("wet_roughness", 0.25).toFloat().coerceIn(0.06f, 1f)
+                val cubeMesh = PrimitiveMeshFactory.createPrimitive(PrimitiveKind.CUBE)
+                val cylMesh = PrimitiveMeshFactory.createPrimitive(PrimitiveKind.CYLINDER)
+                val radY = rotY * PI / 180.0
+                val cosY = kotlin.math.cos(radY).toFloat()
+                val sinY = kotlin.math.sin(radY).toFloat()
+                fun wPos(lx: Float, ly: Float, lz: Float): Vec3 = Vec3(px + lx * cosY + lz * sinY, py + ly, pz - lx * sinY + lz * cosY)
+                // Grounded road slab (minY == py)
+                nodes.add(
+                    SceneNode(
+                        name = "${prefix}_Road",
+                        nodeType = NodeType.MESH,
+                        primitiveKind = PrimitiveKind.CUBE,
+                        transform = Transform3D(position = wPos(0f, 0.04f, 0f), rotation = Vec3(0f, rotY, 0f), scale = Vec3(roadW, 0.08f, length)),
+                        mesh = cubeMesh,
+                        material = MaterialData(name = "${prefix}_Road Mat", baseColor = parseColorHex("#1E293B"), metallic = 0.05f, roughness = wetRoughness)
+                    )
+                )
+                onNodeCreated()
+                // Left & right raised sidewalks (height = 0.16m, minY == py)
+                val curbOff = roadW * 0.5f + sidewalkW * 0.5f
+                for ((side, lx) in listOf("L" to -curbOff, "R" to curbOff)) {
+                    nodes.add(
+                        SceneNode(
+                            name = "${prefix}_Sidewalk_$side",
+                            nodeType = NodeType.MESH,
+                            primitiveKind = PrimitiveKind.CUBE,
+                            transform = Transform3D(position = wPos(lx, 0.08f, 0f), rotation = Vec3(0f, rotY, 0f), scale = Vec3(sidewalkW, 0.16f, length)),
+                            mesh = cubeMesh,
+                            material = MaterialData(name = "${prefix}_Sidewalk Mat", baseColor = parseColorHex("#64748B"), metallic = 0f, roughness = 0.85f)
+                        )
+                    )
+                    onNodeCreated()
+                }
+                // Dashed lane markings (up to 12)
+                val dashCount = (length / 3.0f).toInt().coerceIn(1, 12)
+                for (d in 0 until dashCount) {
+                    val lz = -length * 0.5f + (d + 0.5f) * (length / dashCount)
+                    nodes.add(
+                        SceneNode(
+                            name = "${prefix}_Dash_$d",
+                            nodeType = NodeType.MESH,
+                            primitiveKind = PrimitiveKind.CUBE,
+                            transform = Transform3D(position = wPos(0f, 0.09f, lz), rotation = Vec3(0f, rotY, 0f), scale = Vec3(0.14f, 0.02f, 1.3f)),
+                            mesh = cubeMesh,
+                            material = MaterialData(name = "${prefix}_Dash Mat", baseColor = parseColorHex("#E2E8F0"), metallic = 0f, roughness = 0.6f)
+                        )
+                    )
+                    onNodeCreated()
+                }
+                // Alternating streetlamp poles with emissive heads (0 hardware point lights!)
+                for (l in 0 until lampCount) {
+                    val sideSign = if (l % 2 == 0) -1f else 1f
+                    val lx = sideSign * (roadW * 0.5f + 0.35f)
+                    val lz = if (lampCount == 1) 0f else (-length * 0.42f + l * (length * 0.84f / (lampCount - 1)))
+                    nodes.add(
+                        SceneNode(
+                            name = "${prefix}_LampPole_$l",
+                            nodeType = NodeType.MESH,
+                            primitiveKind = PrimitiveKind.CYLINDER,
+                            transform = Transform3D(position = wPos(lx, 2.26f, lz), rotation = Vec3(0f, rotY, 0f), scale = Vec3(0.12f, 4.2f, 0.12f)),
+                            mesh = cylMesh,
+                            material = MaterialData(name = "${prefix}_Pole Mat", baseColor = parseColorHex("#334155"), metallic = 0.7f, roughness = 0.35f)
+                        )
+                    )
+                    nodes.add(
+                        SceneNode(
+                            name = "${prefix}_LampHead_$l",
+                            nodeType = NodeType.MESH,
+                            primitiveKind = PrimitiveKind.CUBE,
+                            transform = Transform3D(position = wPos(lx - sideSign * 0.35f, 4.35f, lz), rotation = Vec3(0f, rotY, 0f), scale = Vec3(0.55f, 0.14f, 0.25f)),
+                            mesh = cubeMesh,
+                            material = MaterialData(
+                                name = "${prefix}_LampHead Mat",
+                                baseColor = parseColorHex("#FDE68A"),
+                                metallic = 0f,
+                                roughness = 0.2f,
+                                emissionStrength = 2.0f,
+                                emissionColor = parseColorHex("#FBBF24")
+                            )
+                        )
+                    )
+                    onNodeCreated(); onNodeCreated()
+                }
+                commandLogs.add("ADD_STREET_SEGMENT[$prefix]: len=$length roadW=$roadW lamps=$lampCount (0 extra point lights)")
+            }
+
+            "add_storyboard_shots" -> {
+                val targetName = j.optString("target", "").trim()
+                val rawShots = j.optString("shots", "wide,closeup,orbit")
+                val shotList = rawShots.split(',').map { it.trim().lowercase() }.filter { it.isNotEmpty() }.take(6)
+                val secPerShot = j.optDouble("seconds_per_shot", 2.5).toFloat().coerceIn(0.5f, 30f)
+                val radius = j.optDouble("radius", 6.0).toFloat().coerceIn(1.0f, 150f)
+                val height = j.optDouble("height", 2.2).toFloat()
+                val fov = j.optDouble("fov", 44.0).toFloat().coerceIn(15f, 120f)
+                val (center, sphereR) = computeTargetCenterAndRadius(targetName)
+                val tIdx = if (targetName.isNotEmpty()) findNodeIndex(targetName) else -1
+                val lookAtId = if (tIdx >= 0) nodes[tIdx].id else null
+                val framesPerShot = (secPerShot * fps).toInt().coerceAtLeast(15)
+                if (shotList.isNotEmpty()) {
+                    deactivateAllCameras()
+                    shotList.forEachIndexed { idx, shotKind ->
+                        val startF = idx * framesPerShot
+                        val endF = (idx + 1) * framesPerShot
+                        val camName = "Story_${idx + 1}_$shotKind"
+                        val (pStart, pEnd) = when (shotKind) {
+                            "wide" -> Vec3(center.x + radius * 1.4f, center.y + height * 1.3f, center.z + radius * 1.4f) to
+                                Vec3(center.x + radius * 1.15f, center.y + height * 1.15f, center.z + radius * 1.2f)
+                            "hero_push" -> Vec3(center.x, center.y + height * 0.85f, center.z + radius * 1.1f) to
+                                Vec3(center.x, center.y + height * 0.65f, center.z + radius * 0.62f)
+                            "closeup" -> Vec3(center.x + sphereR * 0.85f, center.y + sphereR * 0.35f, center.z + (sphereR * 2.1f).coerceAtLeast(1.8f)) to
+                                Vec3(center.x + sphereR * 0.65f, center.y + sphereR * 0.3f, center.z + (sphereR * 1.85f).coerceAtLeast(1.6f))
+                            "low_angle" -> Vec3(center.x - radius * 0.55f, (center.y - sphereR * 0.35f).coerceAtLeast(0.45f), center.z + radius * 0.8f) to
+                                Vec3(center.x - radius * 0.35f, (center.y - sphereR * 0.25f).coerceAtLeast(0.45f), center.z + radius * 0.65f)
+                            else -> Vec3(center.x + radius * kotlin.math.sin(-0.55).toFloat(), center.y + height, center.z + radius * kotlin.math.cos(-0.55).toFloat()) to
+                                Vec3(center.x + radius * kotlin.math.sin(0.75).toFloat(), center.y + height, center.z + radius * kotlin.math.cos(0.75).toFloat())
+                        }
+                        val camNode = SceneNode(
+                            name = camName,
+                            nodeType = NodeType.CAMERA,
+                            primitiveKind = PrimitiveKind.CUSTOM,
+                            transform = Transform3D(position = pStart, rotation = lookAtRotation(pStart, center)),
+                            camera = CameraData(fov = fov, isActive = idx == 0, lookAtTargetNodeId = lookAtId)
+                        )
+                        nodes.add(camNode)
+                        onNodeCreated()
+                        upsertVec3Keyframe(camNode.id, startF, KeyframeProperty.POSITION, pStart, InterpolationType.EASE_IN_OUT)
+                        upsertVec3Keyframe(camNode.id, endF, KeyframeProperty.POSITION, pEnd, InterpolationType.EASE_IN_OUT)
+                        upsertVec3Keyframe(camNode.id, startF, KeyframeProperty.ROTATION, lookAtRotation(pStart, center), InterpolationType.EASE_IN_OUT)
+                        upsertVec3Keyframe(camNode.id, endF, KeyframeProperty.ROTATION, lookAtRotation(pEnd, center), InterpolationType.EASE_IN_OUT)
+                        cameraCuts.removeAll { it.frame == startF }
+                        cameraCuts.add(CameraCutMarker(id = UUID.randomUUID().toString(), frame = startF, cameraNodeId = camNode.id, blendFrames = 0, label = camName))
+                    }
+                    cameraCuts.sortBy { it.frame }
+                    onUpdateTotalFrames(shotList.size * framesPerShot)
+                }
+                commandLogs.add("ADD_STORYBOARD_SHOTS: shots=${shotList.size} framesPerShot=$framesPerShot")
             }
 
             else -> return false
