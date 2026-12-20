@@ -462,7 +462,9 @@ object DraftRigScriptEngine {
         // UV Paint Kit, C++17+NEON Auto-PBR, Flipbook & Alpha-Cutout (3 new; 219 -> 222)
         "export_uv_paint_kit", "generate_pbr_from_albedo", "set_material_flipbook_and_cutout",
         // Phase F: Audio Lip-Sync, Graph Editor Curves, Onion Skinning & GPU VFX Particles (4 new; 222 -> 226)
-        "import_audio_and_lipsync", "set_keyframe_curve", "set_onion_skinning", "add_vfx_particle_emitter"
+        "import_audio_and_lipsync", "set_keyframe_curve", "set_onion_skinning", "add_vfx_particle_emitter",
+        // Compact High-Level Recipe Helpers (5 new; 226 -> 231)
+        "setup_stage", "add_part", "add_batch_parts", "add_styled_row", "add_camera_move"
     )
 
     fun runScript(
@@ -4429,6 +4431,347 @@ object DraftRigScriptEngine {
                         val existingIdx = vfxEmitters.indexOfFirst { it.name.equals(emName, ignoreCase = true) }
                         if (existingIdx >= 0) vfxEmitters[existingIdx] = emitter else vfxEmitters.add(emitter)
                         commandLogs.add("ADD_VFX_PARTICLE_EMITTER[$emName]: preset=${preset.name} count=$count scale=${"%.2f".format(scale)}")
+                    }
+
+                    // ---------- Compact High-Level Recipe Helpers (5 new; 226 -> 231) ----------
+
+                    "setup_stage" -> {
+                        val clear = j.optBoolean("clear", true)
+                        if (clear) {
+                            nodes.clear()
+                            starterStudioLightIds.clear()
+                            autoDefaultKeyLightId = null
+                            keyframes.clear()
+                            clips.clear()
+                            cameraCuts.clear()
+                            vfxEmitters.clear()
+                        }
+                        val preset = parseSkyPreset(j.optString("sky", "NIGHT_MOON"))
+                        val seconds = j.optDouble("seconds", 5.0).toFloat().coerceIn(1f, 300f)
+                        fps = j.optInt("fps", 30).coerceIn(15, 60)
+                        totalFrames = kotlin.math.round(seconds * fps).toInt().coerceIn(30, 18_000)
+                        aspectRatioPreset = AspectRatioPreset.fromString(j.optString("aspect", "16:9"))
+                        val fogDensity = j.optDouble("fog_density", 0.0).toFloat().coerceIn(0f, 1f)
+                        val fogHeight = j.optDouble("fog_height", 6.0).toFloat().coerceIn(0.5f, 25f)
+                        val fogColor = parseColorHex(j.optString("fog_color", "#1E3A4C"))
+                        val bloom = j.optDouble("bloom", 0.0).toFloat().coerceIn(0f, 1f)
+                        val vignette = j.optDouble("vignette", 0.0).toFloat().coerceIn(0f, 1f)
+                        val grade = ColorGradingConfig(
+                            preset = ColorGradingPreset.NEUTRAL,
+                            exposure = j.optDouble("exposure", 0.0).toFloat(),
+                            contrast = j.optDouble("contrast", 1.0).toFloat(),
+                            saturation = j.optDouble("saturation", 1.0).toFloat(),
+                            temperature = j.optDouble("temperature", 0.0).toFloat()
+                        ).clamped()
+                        skyConfig = SkyEnvironmentManager.presetConfig(preset).copy(
+                            greenScreenEnabled = false,
+                            heightFogDensity = fogDensity,
+                            heightFogHeight = fogHeight,
+                            heightFogColor = fogColor,
+                            bloomIntensity = bloom,
+                            vignetteStrength = vignette,
+                            colorGrading = grade
+                        )
+                        backdropPreset = preset.backdrop
+
+                        val keyLightColorRaw = j.optString("key_light_color", "").trim()
+                        if (keyLightColorRaw.isNotEmpty()) {
+                            val keyIntensity = j.optDouble("key_light_intensity", 1.0).toFloat().coerceIn(0.05f, 12f)
+                            nodes.add(
+                                SceneNode(
+                                    name = "Stage_Key_Light",
+                                    nodeType = NodeType.LIGHT,
+                                    transform = Transform3D(position = Vec3(-6f, 12f, 6f)),
+                                    light = LightData(
+                                        lightType = LightType.DIRECTIONAL,
+                                        color = parseColorHex(keyLightColorRaw),
+                                        intensity = keyIntensity,
+                                        castShadows = true
+                                    )
+                                )
+                            )
+                            createdNodes++
+                        } else if (clear) {
+                            val fallbackKey = SceneNode(
+                                name = "Key Light",
+                                nodeType = NodeType.LIGHT,
+                                transform = Transform3D(position = Vec3(5f, 8f, 5f)),
+                                light = LightData(
+                                    lightType = LightType.DIRECTIONAL,
+                                    color = 0xFFFFF8E7,
+                                    intensity = 1.6f
+                                )
+                            )
+                            autoDefaultKeyLightId = fallbackKey.id
+                            nodes.add(fallbackKey)
+                        }
+                        if (clear && nodes.none { it.nodeType == NodeType.CAMERA }) {
+                            nodes.add(
+                                SceneNode(
+                                    name = "Main Camera",
+                                    nodeType = NodeType.CAMERA,
+                                    transform = Transform3D(position = Vec3(0f, 2.2f, 6.8f)),
+                                    camera = CameraData(fov = 45f, isActive = true)
+                                )
+                            )
+                        }
+                        commandLogs.add("SETUP_STAGE: sky=${preset.name} ${seconds}s@${fps}fps aspect=${aspectRatioPreset.name} clear=$clear")
+                    }
+
+                    "add_part" -> {
+                        val kind = parsePrimitiveKind(j.optString("kind", "cube"))
+                        val rawName = j.optString("name", "").trim()
+                        val nodeName = if (rawName.isBlank()) uniqueName(kind.label) else rawName
+                        val pos = Vec3(
+                            j.optDouble("px", 0.0).toFloat(),
+                            j.optDouble("py", 0.5).toFloat(),
+                            j.optDouble("pz", 0.0).toFloat()
+                        )
+                        val size = Vec3(
+                            j.optDouble("sx", 1.0).toFloat().coerceIn(0.01f, 200f),
+                            j.optDouble("sy", 1.0).toFloat().coerceIn(0.01f, 200f),
+                            j.optDouble("sz", 1.0).toFloat().coerceIn(0.01f, 200f)
+                        )
+                        val rot = Vec3(
+                            j.optDouble("rx", 0.0).toFloat(),
+                            j.optDouble("ry", 0.0).toFloat(),
+                            j.optDouble("rz", 0.0).toFloat()
+                        )
+                        val colorHex = parseColorHex(j.optString("color", "#94A3B8"))
+                        val metallic = j.optDouble("metallic", 0.0).toFloat().coerceIn(0f, 1f)
+                        val roughness = j.optDouble("roughness", 0.5).toFloat().coerceIn(0.04f, 1f)
+                        val emissionStrength = j.optDouble("emission", 0.0).toFloat().coerceIn(0f, 3f)
+                        val emissionColorRaw = j.optString("emission_color", "").trim()
+                        val emissionColor = if (emissionColorRaw.isNotEmpty()) parseColorHex(emissionColorRaw) else colorHex
+                        val facet = j.optDouble("facet", 0.0).toFloat().coerceIn(0f, 1f)
+                        val mirrorX = j.optBoolean("mirror_x", false)
+                        val parentName = j.optString("parent", "").trim()
+                        val parentId = if (parentName.isNotEmpty()) findNodeIndex(parentName).takeIf { it >= 0 }?.let { nodes[it].id } else null
+
+                        val baseMesh = PrimitiveMeshFactory.createPrimitive(kind)
+                        val finalMesh = if (facet > 0f) MeshModifiersAdvanced.applyLowPolyFacet(baseMesh, facet) else baseMesh
+                        val finalKind = if (facet > 0f) PrimitiveKind.CUSTOM else kind
+                        val partNode = SceneNode(
+                            name = nodeName,
+                            nodeType = NodeType.MESH,
+                            primitiveKind = finalKind,
+                            parentId = parentId,
+                            transform = Transform3D(position = pos, rotation = rot, scale = size),
+                            mesh = finalMesh,
+                            material = MaterialData(
+                                name = "$nodeName Mat",
+                                baseColor = colorHex,
+                                metallic = metallic,
+                                roughness = roughness,
+                                emissionStrength = emissionStrength,
+                                emissionColor = emissionColor
+                            )
+                        )
+                        nodes.add(partNode)
+                        createdNodes++
+
+                        if (mirrorX) {
+                            val mirrorName = when {
+                                nodeName.endsWith("_R") -> nodeName.dropLast(2) + "_L"
+                                nodeName.endsWith("_r") -> nodeName.dropLast(2) + "_l"
+                                else -> "${nodeName}_Mirror"
+                            }
+                            val mirrored = ModularAssemblyEngine.mirrorPartNode(
+                                source = partNode,
+                                newName = mirrorName,
+                                axisRaw = "X"
+                            ).copy(parentId = parentId)
+                            nodes.add(mirrored)
+                            createdNodes++
+                        }
+                    }
+
+                    "add_batch_parts" -> {
+                        val prefix = j.optString("prefix", "Part").trim().ifBlank { "Part" }
+                        val specs = j.optString("specs", "").trim()
+                        val kind = parsePrimitiveKind(j.optString("kind", "cube"))
+                        val facet = j.optDouble("facet", 0.0).toFloat().coerceIn(0f, 1f)
+                        val metallic = j.optDouble("metallic", 0.0).toFloat().coerceIn(0f, 1f)
+                        val roughness = j.optDouble("roughness", 0.6).toFloat().coerceIn(0.04f, 1f)
+                        val baseMesh = PrimitiveMeshFactory.createPrimitive(kind)
+                        val finalMesh = if (facet > 0f) MeshModifiersAdvanced.applyLowPolyFacet(baseMesh, facet) else baseMesh
+                        val finalKind = if (facet > 0f) PrimitiveKind.CUSTOM else kind
+
+                        val rows = specs.split(';').map { it.trim() }.filter { it.isNotEmpty() }.take(64)
+                        rows.forEachIndexed { idx, row ->
+                            val cols = row.split(',').map { it.trim() }
+                            val rawRowName = cols.getOrNull(0).orEmpty()
+                            val partName = when {
+                                rawRowName.isBlank() -> "${prefix}_$idx"
+                                rawRowName.startsWith("${prefix}_") -> rawRowName
+                                else -> "${prefix}_$rawRowName"
+                            }
+                            val px = cols.getOrNull(1)?.toFloatOrNull() ?: 0f
+                            val py = cols.getOrNull(2)?.toFloatOrNull() ?: 0.5f
+                            val pz = cols.getOrNull(3)?.toFloatOrNull() ?: 0f
+                            val sx = (cols.getOrNull(4)?.toFloatOrNull() ?: 1f).coerceIn(0.01f, 200f)
+                            val sy = (cols.getOrNull(5)?.toFloatOrNull() ?: 1f).coerceIn(0.01f, 200f)
+                            val sz = (cols.getOrNull(6)?.toFloatOrNull() ?: 1f).coerceIn(0.01f, 200f)
+                            val colorHex = parseColorHex(cols.getOrNull(7)?.takeIf { it.isNotEmpty() } ?: "#94A3B8")
+                            nodes.add(
+                                SceneNode(
+                                    name = partName,
+                                    nodeType = NodeType.MESH,
+                                    primitiveKind = finalKind,
+                                    transform = Transform3D(
+                                        position = Vec3(px, py, pz),
+                                        scale = Vec3(sx, sy, sz)
+                                    ),
+                                    mesh = finalMesh,
+                                    material = MaterialData(
+                                        name = "$partName Mat",
+                                        baseColor = colorHex,
+                                        metallic = metallic,
+                                        roughness = roughness
+                                    )
+                                )
+                            )
+                            createdNodes++
+                        }
+                        commandLogs.add("ADD_BATCH_PARTS[$prefix]: spawned=${rows.size}")
+                    }
+
+                    "add_styled_row" -> {
+                        val prefix = j.optString("prefix", "Row").trim().ifBlank { "Row" }
+                        val count = j.optInt("count", 5).coerceIn(1, 64)
+                        val startX = j.optDouble("start_x", 0.0).toFloat()
+                        val startY = j.optDouble("start_y", 0.5).toFloat()
+                        val startZ = j.optDouble("start_z", 0.0).toFloat()
+                        val stepX = j.optDouble("step_x", 1.0).toFloat()
+                        val stepY = j.optDouble("step_y", 0.0).toFloat()
+                        val stepZ = j.optDouble("step_z", 0.0).toFloat()
+                        val kind = parsePrimitiveKind(j.optString("kind", "cube"))
+                        val size = Vec3(
+                            j.optDouble("sx", 1.0).toFloat().coerceIn(0.01f, 200f),
+                            j.optDouble("sy", 1.0).toFloat().coerceIn(0.01f, 200f),
+                            j.optDouble("sz", 1.0).toFloat().coerceIn(0.01f, 200f)
+                        )
+                        val rot = Vec3(
+                            j.optDouble("rx", 0.0).toFloat(),
+                            j.optDouble("ry", 0.0).toFloat(),
+                            j.optDouble("rz", 0.0).toFloat()
+                        )
+                        val colorHex = parseColorHex(j.optString("color", "#94A3B8"))
+                        val metallic = j.optDouble("metallic", 0.0).toFloat().coerceIn(0f, 1f)
+                        val roughness = j.optDouble("roughness", 0.5).toFloat().coerceIn(0.04f, 1f)
+                        val mesh = PrimitiveMeshFactory.createPrimitive(kind)
+                        for (i in 0 until count) {
+                            val name = "${prefix}_$i"
+                            nodes.add(
+                                SceneNode(
+                                    name = name,
+                                    nodeType = NodeType.MESH,
+                                    primitiveKind = kind,
+                                    transform = Transform3D(
+                                        position = Vec3(
+                                            startX + stepX * i,
+                                            startY + stepY * i,
+                                            startZ + stepZ * i
+                                        ),
+                                        rotation = rot,
+                                        scale = size
+                                    ),
+                                    mesh = mesh,
+                                    material = MaterialData(
+                                        name = "$name Mat",
+                                        baseColor = colorHex,
+                                        metallic = metallic,
+                                        roughness = roughness
+                                    )
+                                )
+                            )
+                            createdNodes++
+                        }
+                        commandLogs.add("ADD_STYLED_ROW[$prefix]: count=$count")
+                    }
+
+                    "add_camera_move" -> {
+                        val camName = j.optString("name", "Shot_Cam").trim().ifBlank { uniqueName("Shot_Cam") }
+                        val startPos = Vec3(
+                            j.optDouble("sx", 0.0).toFloat(),
+                            j.optDouble("sy", 2.2).toFloat(),
+                            j.optDouble("sz", 7.0).toFloat()
+                        )
+                        val endPos = Vec3(
+                            j.optDouble("ex", 0.0).toFloat(),
+                            j.optDouble("ey", 2.2).toFloat(),
+                            j.optDouble("ez", 5.5).toFloat()
+                        )
+                        val targetName = j.optString("target", "").trim()
+                        val startFrame = j.optInt("start_frame", 0).coerceIn(0, 18_000)
+                        val endFrame = j.optInt("end_frame", 90).coerceIn(startFrame, 18_000)
+                        val fov = j.optDouble("fov", 44.0).toFloat().coerceIn(15f, 120f)
+                        val easingCurve = EasingCurve.fromString(j.optString("easing", "EASE_IN_OUT"))
+                        val legacyInterp = when (easingCurve) {
+                            EasingCurve.LINEAR -> InterpolationType.LINEAR
+                            EasingCurve.BOUNCE -> InterpolationType.BOUNCE
+                            EasingCurve.ELASTIC -> InterpolationType.ELASTIC
+                            else -> InterpolationType.EASE_IN_OUT
+                        }
+                        val blendFrames = j.optInt("blend_frames", 0).coerceIn(0, 120)
+                        val makeActive = j.optBoolean("make_active", true)
+
+                        if (makeActive) {
+                            for (k in nodes.indices) {
+                                val existingCam = nodes[k].camera
+                                if (nodes[k].nodeType == NodeType.CAMERA && existingCam != null && existingCam.isActive) {
+                                    nodes[k] = nodes[k].copy(camera = existingCam.copy(isActive = false))
+                                }
+                            }
+                        }
+
+                        val targetIdx = if (targetName.isNotEmpty()) findNodeIndex(targetName) else -1
+                        val lookAtId = if (targetIdx >= 0) nodes[targetIdx].id else null
+                        val initRot = if (lookAtId == null) {
+                            val dir = Vec3(0f - startPos.x, 1f - startPos.y, 0f - startPos.z).normalized()
+                            val horiz = kotlin.math.sqrt(dir.x * dir.x + dir.z * dir.z).coerceAtLeast(0.0001f)
+                            val yawDeg = (atan2(dir.x.toDouble(), -dir.z.toDouble()) * 180.0 / PI).toFloat()
+                            val pitchDeg = (atan2(dir.y.toDouble(), horiz.toDouble()) * 180.0 / PI).toFloat()
+                            Vec3(pitchDeg, yawDeg, 0f)
+                        } else {
+                            Vec3.ZERO
+                        }
+
+                        val camNode = SceneNode(
+                            name = camName,
+                            nodeType = NodeType.CAMERA,
+                            primitiveKind = PrimitiveKind.CUSTOM,
+                            transform = Transform3D(position = startPos, rotation = initRot),
+                            camera = CameraData(
+                                fov = fov,
+                                isActive = makeActive,
+                                lookAtTargetNodeId = lookAtId
+                            )
+                        )
+                        nodes.add(camNode)
+                        createdNodes++
+
+                        upsertPositionKeyframe(camNode.id, startFrame, startPos, legacyInterp)
+                        upsertPositionKeyframe(camNode.id, endFrame, endPos, legacyInterp)
+                        for (k in keyframes.indices) {
+                            val kf = keyframes[k]
+                            if (kf.targetNodeId == camNode.id && (kf.frame == startFrame || kf.frame == endFrame)) {
+                                keyframes[k] = kf.copy(easing = easingCurve, interpolation = legacyInterp)
+                            }
+                        }
+                        if (endFrame > totalFrames) totalFrames = endFrame
+                        cameraCuts.removeAll { it.frame == startFrame }
+                        cameraCuts.add(
+                            CameraCutMarker(
+                                id = UUID.randomUUID().toString(),
+                                frame = startFrame,
+                                cameraNodeId = camNode.id,
+                                blendFrames = blendFrames,
+                                label = camName
+                            )
+                        )
+                        cameraCuts.sortBy { it.frame }
+                        commandLogs.add("ADD_CAMERA_MOVE[$camName]: f$startFrame->$endFrame target=${targetName.ifBlank { "origin" }}")
                     }
 
                     else -> {

@@ -1277,6 +1277,45 @@ object NativePythonBridge {
             val v = kw[key] ?: pos.getOrNull(idx) ?: return def
             return toBool(v)
         }
+        fun vec3Arg(idx: Int, key: String, defX: Double, defY: Double, defZ: Double): Triple<Double, Double, Double> {
+            val v = kw[key] ?: pos.getOrNull(idx) ?: return Triple(defX, defY, defZ)
+            return when (v) {
+                is List<*> -> {
+                    if (v.size >= 3) {
+                        Triple(
+                            toDouble(v[0], lineNo),
+                            toDouble(v[1], lineNo),
+                            toDouble(v[2], lineNo)
+                        )
+                    } else Triple(defX, defY, defZ)
+                }
+                is String -> {
+                    val parts = v.split(',')
+                    Triple(
+                        parts.getOrNull(0)?.trim()?.toDoubleOrNull() ?: defX,
+                        parts.getOrNull(1)?.trim()?.toDoubleOrNull() ?: defY,
+                        parts.getOrNull(2)?.trim()?.toDoubleOrNull() ?: defZ
+                    )
+                }
+                else -> Triple(defX, defY, defZ)
+            }
+        }
+        fun batchSpecsArg(idx: Int, key: String): String {
+            val v = kw[key] ?: pos.getOrNull(idx) ?: return ""
+            return when (v) {
+                is String -> v
+                is List<*> -> v.take(64).mapNotNull { row ->
+                    when (row) {
+                        is String -> row.takeIf { it.isNotBlank() }
+                        is List<*> -> row.take(8).joinToString(",") { cell ->
+                            if (cell == null) "" else formatPythonValue(cell)
+                        }
+                        else -> null
+                    }
+                }.joinToString(";")
+                else -> formatPythonValue(v)
+            }
+        }
 
         val cmd = JSONObject().put("op", op)
         var retVal: Any? = null
@@ -3080,6 +3119,88 @@ object NativePythonBridge {
                     .put("z", numArg(4, "z", 0.0))
                     .put("count", intArg(5, "count", 400L))
                     .put("scale", numArg(6, "scale", 1.0))
+            }
+            "setup_stage" -> {
+                cmd.put("sky", strArg(0, "sky", "NIGHT_MOON"))
+                    .put("seconds", numArg(1, "seconds", 5.0))
+                    .put("fps", intArg(2, "fps", 30L))
+                    .put("aspect", strArg(3, "aspect", "16:9"))
+                    .put("fog_density", numArg(4, "fog_density", 0.0))
+                    .put("fog_height", numArg(5, "fog_height", 6.0))
+                    .put("fog_color", strArg(6, "fog_color", "#1E3A4C"))
+                    .put("bloom", numArg(7, "bloom", 0.0))
+                    .put("vignette", numArg(8, "vignette", 0.0))
+                    .put("exposure", numArg(9, "exposure", 0.0))
+                    .put("contrast", numArg(10, "contrast", 1.0))
+                    .put("saturation", numArg(11, "saturation", 1.0))
+                    .put("temperature", numArg(12, "temperature", 0.0))
+                    .put("key_light_color", strArg(13, "key_light_color", ""))
+                    .put("key_light_intensity", numArg(14, "key_light_intensity", 1.0))
+                    .put("clear", boolArg(15, "clear", true))
+            }
+            "add_part" -> {
+                val name = strArg(0, "name", "")
+                val (px, py, pz) = vec3Arg(2, "pos", 0.0, 0.5, 0.0)
+                val (sx, sy, sz) = vec3Arg(3, "size", 1.0, 1.0, 1.0)
+                val (rx, ry, rz) = vec3Arg(4, "rot", 0.0, 0.0, 0.0)
+                cmd.put("name", name)
+                    .put("kind", strArg(1, "kind", "cube"))
+                    .put("px", px).put("py", py).put("pz", pz)
+                    .put("sx", sx).put("sy", sy).put("sz", sz)
+                    .put("rx", rx).put("ry", ry).put("rz", rz)
+                    .put("color", strArg(5, "color", "#94A3B8"))
+                    .put("metallic", numArg(6, "metallic", 0.0))
+                    .put("roughness", numArg(7, "roughness", 0.5))
+                    .put("emission", numArg(8, "emission", 0.0))
+                    .put("emission_color", strArg(9, "emission_color", ""))
+                    .put("facet", numArg(10, "facet", 0.0))
+                    .put("mirror_x", boolArg(11, "mirror_x", false))
+                    .put("parent", strArg(12, "parent", ""))
+                retVal = name
+            }
+            "add_batch_parts" -> {
+                val prefix = strArg(0, "prefix", "Part")
+                cmd.put("prefix", prefix)
+                    .put("specs", batchSpecsArg(1, "specs"))
+                    .put("kind", strArg(2, "kind", "cube"))
+                    .put("facet", numArg(3, "facet", 0.0))
+                    .put("metallic", numArg(4, "metallic", 0.0))
+                    .put("roughness", numArg(5, "roughness", 0.6))
+                retVal = prefix
+            }
+            "add_styled_row" -> {
+                val prefix = strArg(0, "prefix", "Row")
+                val (stx, sty, stz) = vec3Arg(2, "start", 0.0, 0.5, 0.0)
+                val (spx, spy, spz) = vec3Arg(3, "step", 1.0, 0.0, 0.0)
+                val (sx, sy, sz) = vec3Arg(5, "size", 1.0, 1.0, 1.0)
+                val (rx, ry, rz) = vec3Arg(6, "rot", 0.0, 0.0, 0.0)
+                cmd.put("prefix", prefix)
+                    .put("count", intArg(1, "count", 5L))
+                    .put("start_x", stx).put("start_y", sty).put("start_z", stz)
+                    .put("step_x", spx).put("step_y", spy).put("step_z", spz)
+                    .put("kind", strArg(4, "kind", "cube"))
+                    .put("sx", sx).put("sy", sy).put("sz", sz)
+                    .put("rx", rx).put("ry", ry).put("rz", rz)
+                    .put("color", strArg(7, "color", "#94A3B8"))
+                    .put("metallic", numArg(8, "metallic", 0.0))
+                    .put("roughness", numArg(9, "roughness", 0.5))
+                retVal = prefix
+            }
+            "add_camera_move" -> {
+                val name = strArg(0, "name", "Shot_Cam")
+                val (sx, sy, sz) = vec3Arg(1, "start_pos", 0.0, 2.2, 7.0)
+                val (ex, ey, ez) = vec3Arg(2, "end_pos", 0.0, 2.2, 5.5)
+                cmd.put("name", name)
+                    .put("sx", sx).put("sy", sy).put("sz", sz)
+                    .put("ex", ex).put("ey", ey).put("ez", ez)
+                    .put("target", strArg(3, "target", ""))
+                    .put("start_frame", intArg(4, "start_frame", 0L))
+                    .put("end_frame", intArg(5, "end_frame", 90L))
+                    .put("fov", numArg(6, "fov", 44.0))
+                    .put("easing", strArg(7, "easing", "EASE_IN_OUT"))
+                    .put("blend_frames", intArg(8, "blend_frames", 0L))
+                    .put("make_active", boolArg(9, "make_active", true))
+                retVal = name
             }
             else -> {
                 val closest = findClosestDpyOp(op)

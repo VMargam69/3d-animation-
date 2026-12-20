@@ -330,10 +330,10 @@ dpy.add_character(name='$name', style='desi_hero', x=0.0, y=0.0, z=0.0)
 
     @Test
     fun test7_dpyPhaseD1ScriptEndToEndAnd222FourWaySync() {
-        // 1. Exact 226 commands across DpyApiRegistry, DraftRigScriptEngine, and C++ pocketpy_jni.cpp
-        assertEquals(226, DpyApiRegistry.allCommands.size)
-        assertEquals(226, DpyApiRegistry.allOps.size)
-        assertEquals(226, DraftRigScriptEngine.SUPPORTED_OPS.size)
+        // 1. Exact 231 commands across DpyApiRegistry, DraftRigScriptEngine, and C++ pocketpy_jni.cpp
+        assertEquals(231, DpyApiRegistry.allCommands.size)
+        assertEquals(231, DpyApiRegistry.allOps.size)
+        assertEquals(231, DraftRigScriptEngine.SUPPORTED_OPS.size)
         assertEquals(DpyApiRegistry.allOps, DraftRigScriptEngine.SUPPORTED_OPS)
 
         val phaseD1Ops = listOf(
@@ -356,7 +356,7 @@ dpy.add_character(name='$name', style='desi_hero', x=0.0, y=0.0, z=0.0)
         val cppText = cppFile.readText()
         val bindRegex = Regex("""py_bind\(\s*dpy\s*,\s*"([^"]+)"\s*,""")
         val matches = bindRegex.findAll(cppText).toList()
-        assertEquals("C++ pocketpy_jni.cpp must bind exactly 226 ops", 226, matches.size)
+        assertEquals("C++ pocketpy_jni.cpp must bind exactly 231 ops", 231, matches.size)
         val cppOps = matches.map { it.groupValues[1].substringBefore('(') }.toSet()
         assertEquals("C++ py_bind ops must match DpyApiRegistry 1:1", DpyApiRegistry.allOps, cppOps)
         for (m in matches) {

@@ -117,12 +117,16 @@ object DraftRigAiKnowledgeCore {
      * Clear camera sightlines: NEVER place props, trees, or animals between a camera and its `camera_look_at` target.
      * Walking/running locomotion: Always pair walking/running animations (`fb_walk`, `fb_run`, `fb_jogging`) with physical translation (`dpy.walk_to_target(...)`, `dpy.keyframe(...)`, or `dpy.animate_along_path(...)`) so characters never slide in place.
      * Always verify custom modular builds with `dpy.get_bounds(name='...')` and `dpy.verify_assembly(prefix='...')`.
-   - Lighting & Motion Polish:
-     * For night or moody scenes, combine dark sky (`NIGHT_MOON`) + practical warm `POINT`/`SPOT` lights (`add_light`, `add_lamp_post`, `add_campfire`) + subtle `set_bloom` + `set_color_grading`.
-     * Use `dpy.set_keyframe_easing(name=..., frame=..., easing='EASE_IN_OUT')` for natural acceleration/deceleration and pair `add_spring_bone` / `add_cloth` for anticipation & follow-through overlap.
+     * Flush Y=0 contact: for a part of height `sy` sitting on ground, set `center_y = sy * 0.5`.
+   - Lighting & Motion Polish (Universal 8-Light Physical Hygiene):
+     * Up to 8 hardware lights (directional first, then nearest point/spot) at unified 1.0x scale; `bloom=0.0` default for 1:1 Viewport == MP4 Export parity.
+     * For night scenes: `NIGHT_MOON` sky + warm practical `POINT`/`SPOT` lights (`add_light`, `add_lamp_post`, `add_campfire`) + optional subtle `vignette` / `color_grading`.
+     * Use `dpy.set_keyframe_easing(name=..., frame=..., easing='EASE_IN_OUT')` and pair `add_spring_bone` / `add_cloth` for follow-through overlap.
 10. UI-Only vs Scriptable Boundary (ZERO Hallucinated Commands):
    - ONLY call verified commands listed in `<COMPLETE_DPY_API>` (${DpyApiRegistry.allCommands.size} commands).
    - Interactive viewport-only tools (`X-Mirror Sculpt` brush strokes, `Reference Image Pin` overlay, interactive gizmo drags, manual export screen) have NO `dpy.*` commands — NEVER invent `dpy.sculpt_*` or `dpy.pin_reference*`.
+11. Recipe-First Compact Authoring (45–80 lines, NOT 300+):
+   - Prefer `setup_stage`, `add_part(..., mirror_x=True)`, `add_batch_parts`, `add_styled_row`, and `add_camera_move` over repetitive single-property calls.
 </HARD_RULES>
     """.trimIndent()
 
@@ -158,12 +162,24 @@ dpy.add_limb_between(name='Mech_Arm_R', x1=0.26, y1=1.28, z1=0.0, x2=0.56, y2=0.
 dpy.mirror_part(source_name='Mech_Arm_R', new_name='Mech_Arm_L', axis='X')
 dpy.verify_assembly(prefix='Mech_')
 # ❌ DON'T: dpy.sculpt_brush(name='Mech_Torso', brush='INFLATE')  # Hallucinated! Sculpt is UI-only.
+
+# Example 5 — Compact Animated Night Scene (Recipe-First, 1.0x Lights, bloom=0.0, Y=0 Flush)
+import dpy
+dpy.setup_stage(sky='NIGHT_MOON', seconds=5.0, fps=30, aspect='16:9', fog_density=0.015, fog_height=6.0, fog_color='#0F1E2E', bloom=0.0, vignette=0.22, key_light_color='#93C5FD', key_light_intensity=0.85, clear=True)
+dpy.add_part(name='Ground', kind='plane', pos=(0.0, 0.0, 0.0), size=(24.0, 1.0, 24.0), color='#1E293B', roughness=0.92)
+dpy.add_part(name='Cabin_Wall', kind='cube', pos=(0.0, 1.2, -5.0), size=(4.0, 2.4, 3.0), color='#5C4033', roughness=0.88)
+dpy.add_part(name='Cabin_Window_R', kind='cube', pos=(1.1, 1.3, -3.48), size=(0.7, 0.7, 0.06), color='#FDE68A', emission=2.2, emission_color='#FBBF24', mirror_x=True)
+dpy.add_batch_parts(prefix='Crate', specs='A,-2.8,0.35,-2.5,0.7,0.7,0.7,#8B5A2B;B,2.8,0.25,-2.2,0.5,0.5,0.5,#6B4423')
+dpy.add_styled_row(prefix='Fence', count=5, start=(-4.0, 0.45, -1.5), step=(2.0, 0.0, 0.0), kind='cube', size=(0.18, 0.9, 0.18), color='#4B3621', roughness=0.9)
+dpy.add_light(kind='POINT', name='Lantern_Warm', x=0.0, y=2.0, z=-2.8, color='#FDBA74', intensity=1.0, radius=10.0)
+dpy.add_camera_move(name='Night_Shot', start_pos=(4.5, 2.4, 7.5), end_pos=(2.0, 1.9, 5.2), target='Cabin_Wall', start_frame=0, end_frame=150, fov=42.0, easing='EASE_IN_OUT', make_active=True)
 </FEW_SHOT_EXAMPLES>
     """.trimIndent()
 
     fun buildWorkflowRecipesBlock(): String = """
 <A_TO_Z_WORKFLOW_RECIPES>
 - 5-STEP CINEMA STORY BLUEPRINT: (1) Stage/Sky/Ground/Lights -> (2) Background Props (z=-6..-3) -> (3) Hero Characters & Desi Presets (z=-1..+1) -> (4) Cloth/Particles/3D Title -> (5) 2+ Cameras with Look-At, Follow & Smooth Blend Cuts.
+- Compact High-Level Recipes: `setup_stage` -> `add_part(..., mirror_x=True)` -> `add_batch_parts` / `add_styled_row` -> `add_camera_move` (1-line stage, styled/mirrored parts, batch CSV, arrays & animated shots).
 - Timeline & Easing (up to 5 min / 300s): `set_timeline_duration(seconds=30.0, fps=30)` or `set_timeline` -> `keyframe` / `keyframe_transform` / `animate_along_path` / `animate_orbit` -> `set_keyframe_easing(..., easing='EASE_IN_OUT')`.
 - Physics, Ragdoll & Cloth: `set_physics(dynamic=False)` on ground + `set_physics(dynamic=True)` on props -> `bake_physics`; characters use `bake_ragdoll`; wind fabrics use `add_cloth(preset='CAPE'|'FLAG'|'CURTAIN'|'DUPATTA')`.
 - Auto-Rig, DQS & Bone Sockets: `auto_rig_mesh(template='HUMAN'|'QUADRUPED'|'BIRD'|'SNAKE'|'DRAGON'|'OCTOPUS')` -> `list_bones` -> `pose_bone` / `animate_bone_wave` / `animate_wing_flap` / `animate_quadruped_walk` + `attach_to_bone(prop_name, char_name, bone_name='RightHand')`.

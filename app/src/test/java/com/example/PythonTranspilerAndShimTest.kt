@@ -352,8 +352,8 @@ class PythonTranspilerAndShimTest {
         assertTrue("JNI must install CPython runtime shim", jni.contains("installCpythonCompatShim"))
         assertTrue("JNI must remap traceback lines via lineMap", jni.contains("remapTracebackLines"))
 
-        assertEquals(226, DpyApiRegistry.allCommands.size)
-        assertEquals(226, DraftRigScriptEngine.SUPPORTED_OPS.size)
+        assertEquals(231, DpyApiRegistry.allCommands.size)
+        assertEquals(231, DraftRigScriptEngine.SUPPORTED_OPS.size)
     }
 
     private fun locateProjectRoot(): File {

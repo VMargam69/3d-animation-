@@ -224,6 +224,93 @@ py_Ref getSeqItem(py_Ref seq, bool isTuple, int idx) {
     return isTuple ? py_tuple_getitem(seq, idx) : py_list_getitem(seq, idx);
 }
 
+bool readVec3Arg(py_Ref ref, double* ox, double* oy, double* oz) {
+    if (py_isnone(ref)) {
+        return true;
+    }
+    if (py_islist(ref) || py_istuple(ref)) {
+        int len = 0;
+        bool isTuple = false;
+        if (!readSeqLength(ref, &len, &isTuple)) return false;
+        if (len < 3) return TypeError("expected 3-element vec3 tuple or list");
+        if (!readFloatArg(getSeqItem(ref, isTuple, 0), ox)) return false;
+        if (!readFloatArg(getSeqItem(ref, isTuple, 1), oy)) return false;
+        if (!readFloatArg(getSeqItem(ref, isTuple, 2), oz)) return false;
+        return true;
+    }
+    if (py_isstr(ref)) {
+        const char* s = py_tostr(ref);
+        if (s == nullptr || s[0] == '\0') return true;
+        std::istringstream ss(s);
+        std::string tok;
+        double vals[3] = {*ox, *oy, *oz};
+        int idx = 0;
+        while (idx < 3 && std::getline(ss, tok, ',')) {
+            char* endPtr = nullptr;
+            double v = std::strtod(tok.c_str(), &endPtr);
+            if (endPtr != tok.c_str() && std::isfinite(v)) {
+                vals[idx] = v;
+            }
+            ++idx;
+        }
+        *ox = vals[0];
+        *oy = vals[1];
+        *oz = vals[2];
+        return true;
+    }
+    return TypeError("expected vec3 tuple/list or 'x,y,z' string");
+}
+
+bool readBatchSpecsArg(py_Ref ref, std::string* out) {
+    if (py_isnone(ref)) {
+        out->clear();
+        return true;
+    }
+    if (py_isstr(ref)) {
+        const char* s = py_tostr(ref);
+        *out = (s != nullptr) ? std::string(s) : std::string();
+        return true;
+    }
+    if (py_islist(ref) || py_istuple(ref)) {
+        int rowCount = 0;
+        bool outerTuple = false;
+        if (!readSeqLength(ref, &rowCount, &outerTuple)) return false;
+        if (rowCount > 64) rowCount = 64;
+        std::ostringstream oss;
+        for (int i = 0; i < rowCount; ++i) {
+            py_Ref row = getSeqItem(ref, outerTuple, i);
+            if (py_isstr(row)) {
+                const char* rs = py_tostr(row);
+                if (rs != nullptr && rs[0] != '\0') {
+                    if (i > 0) oss << ';';
+                    oss << rs;
+                }
+                continue;
+            }
+            int cols = 0;
+            bool innerTuple = false;
+            if (!readSeqLength(row, &cols, &innerTuple)) return false;
+            if (i > 0) oss << ';';
+            const int lim = (cols < 8) ? cols : 8;
+            for (int c = 0; c < lim; ++c) {
+                if (c > 0) oss << ',';
+                py_Ref cell = getSeqItem(row, innerTuple, c);
+                if (py_isstr(cell)) {
+                    const char* cs = py_tostr(cell);
+                    if (cs != nullptr) oss << cs;
+                } else {
+                    double dv = 0.0;
+                    if (!readFloatArg(cell, &dv)) return false;
+                    oss << jsonNum(dv);
+                }
+            }
+        }
+        *out = oss.str();
+        return true;
+    }
+    return TypeError("expected specs str or list of tuples");
+}
+
 // ---------- Sandbox Callbacks ----------
 
 char* sandboxImportFile(const char* /*path*/, int* data_size) {
@@ -4640,6 +4727,184 @@ static bool dpy_add_vfx_particle_emitter(int /*argc*/, py_StackRef argv) {
     return true;
 }
 
+// ---------- Compact High-Level Recipe Helpers (5 new ops; 226 -> 231) ----------
+
+static bool dpy_setup_stage(int /*argc*/, py_StackRef argv) {
+    std::string sky = "NIGHT_MOON", aspect = "16:9", fogColor = "#1E3A4C", keyLightColor;
+    double seconds = 5.0, fogDensity = 0.0, fogHeight = 6.0, bloom = 0.0, vignette = 0.0;
+    double exposure = 0.0, contrast = 1.0, saturation = 1.0, temperature = 0.0, keyLightIntensity = 1.0;
+    int64_t fps = 30;
+    bool clear = true;
+    if (!readStringArg(py_arg(0), &sky)) return false;
+    if (!readFloatArg(py_arg(1), &seconds)) return false;
+    if (!readIntArg(py_arg(2), &fps)) return false;
+    if (!readStringArg(py_arg(3), &aspect)) return false;
+    if (!readFloatArg(py_arg(4), &fogDensity)) return false;
+    if (!readFloatArg(py_arg(5), &fogHeight)) return false;
+    if (!readStringArg(py_arg(6), &fogColor)) return false;
+    if (!readFloatArg(py_arg(7), &bloom)) return false;
+    if (!readFloatArg(py_arg(8), &vignette)) return false;
+    if (!readFloatArg(py_arg(9), &exposure)) return false;
+    if (!readFloatArg(py_arg(10), &contrast)) return false;
+    if (!readFloatArg(py_arg(11), &saturation)) return false;
+    if (!readFloatArg(py_arg(12), &temperature)) return false;
+    if (!readStringArg(py_arg(13), &keyLightColor)) return false;
+    if (!readFloatArg(py_arg(14), &keyLightIntensity)) return false;
+    if (!readBoolArg(py_arg(15), &clear)) return false;
+
+    std::ostringstream oss;
+    oss << "{\"op\":\"setup_stage\",\"sky\":" << jsonQuoted(sky)
+        << ",\"seconds\":" << jsonNum(seconds)
+        << ",\"fps\":" << fps
+        << ",\"aspect\":" << jsonQuoted(aspect)
+        << ",\"fog_density\":" << jsonNum(fogDensity)
+        << ",\"fog_height\":" << jsonNum(fogHeight)
+        << ",\"fog_color\":" << jsonQuoted(fogColor)
+        << ",\"bloom\":" << jsonNum(bloom)
+        << ",\"vignette\":" << jsonNum(vignette)
+        << ",\"exposure\":" << jsonNum(exposure)
+        << ",\"contrast\":" << jsonNum(contrast)
+        << ",\"saturation\":" << jsonNum(saturation)
+        << ",\"temperature\":" << jsonNum(temperature)
+        << ",\"key_light_color\":" << jsonQuoted(keyLightColor)
+        << ",\"key_light_intensity\":" << jsonNum(keyLightIntensity)
+        << ",\"clear\":" << (clear ? "true" : "false") << "}";
+    if (!checkGuardsAndPush(activeCtx(), oss.str())) return false;
+    py_newnone(py_retval());
+    return true;
+}
+
+static bool dpy_add_part(int /*argc*/, py_StackRef argv) {
+    std::string name, kind = "cube", color = "#94A3B8", emissionColor, parent;
+    double px = 0.0, py = 0.5, pz = 0.0;
+    double sx = 1.0, sy = 1.0, sz = 1.0;
+    double rx = 0.0, ry = 0.0, rz = 0.0;
+    double metallic = 0.0, roughness = 0.5, emission = 0.0, facet = 0.0;
+    bool mirrorX = false;
+    if (!readStringArg(py_arg(0), &name)) return false;
+    if (!readStringArg(py_arg(1), &kind)) return false;
+    if (!readVec3Arg(py_arg(2), &px, &py, &pz)) return false;
+    if (!readVec3Arg(py_arg(3), &sx, &sy, &sz)) return false;
+    if (!readVec3Arg(py_arg(4), &rx, &ry, &rz)) return false;
+    if (!readStringArg(py_arg(5), &color)) return false;
+    if (!readFloatArg(py_arg(6), &metallic)) return false;
+    if (!readFloatArg(py_arg(7), &roughness)) return false;
+    if (!readFloatArg(py_arg(8), &emission)) return false;
+    if (!readStringArg(py_arg(9), &emissionColor)) return false;
+    if (!readFloatArg(py_arg(10), &facet)) return false;
+    if (!readBoolArg(py_arg(11), &mirrorX)) return false;
+    if (!readStringArg(py_arg(12), &parent)) return false;
+
+    std::ostringstream oss;
+    oss << "{\"op\":\"add_part\",\"name\":" << jsonQuoted(name)
+        << ",\"kind\":" << jsonQuoted(kind)
+        << ",\"px\":" << jsonNum(px) << ",\"py\":" << jsonNum(py) << ",\"pz\":" << jsonNum(pz)
+        << ",\"sx\":" << jsonNum(sx) << ",\"sy\":" << jsonNum(sy) << ",\"sz\":" << jsonNum(sz)
+        << ",\"rx\":" << jsonNum(rx) << ",\"ry\":" << jsonNum(ry) << ",\"rz\":" << jsonNum(rz)
+        << ",\"color\":" << jsonQuoted(color)
+        << ",\"metallic\":" << jsonNum(metallic)
+        << ",\"roughness\":" << jsonNum(roughness)
+        << ",\"emission\":" << jsonNum(emission)
+        << ",\"emission_color\":" << jsonQuoted(emissionColor)
+        << ",\"facet\":" << jsonNum(facet)
+        << ",\"mirror_x\":" << (mirrorX ? "true" : "false")
+        << ",\"parent\":" << jsonQuoted(parent) << "}";
+    if (!checkGuardsAndPush(activeCtx(), oss.str())) return false;
+    py_newstr(py_retval(), name.c_str());
+    return true;
+}
+
+static bool dpy_add_batch_parts(int /*argc*/, py_StackRef argv) {
+    std::string prefix = "Part", specs, kind = "cube";
+    double facet = 0.0, metallic = 0.0, roughness = 0.6;
+    if (!readStringArg(py_arg(0), &prefix)) return false;
+    if (!readBatchSpecsArg(py_arg(1), &specs)) return false;
+    if (!readStringArg(py_arg(2), &kind)) return false;
+    if (!readFloatArg(py_arg(3), &facet)) return false;
+    if (!readFloatArg(py_arg(4), &metallic)) return false;
+    if (!readFloatArg(py_arg(5), &roughness)) return false;
+
+    std::ostringstream oss;
+    oss << "{\"op\":\"add_batch_parts\",\"prefix\":" << jsonQuoted(prefix)
+        << ",\"specs\":" << jsonQuoted(specs)
+        << ",\"kind\":" << jsonQuoted(kind)
+        << ",\"facet\":" << jsonNum(facet)
+        << ",\"metallic\":" << jsonNum(metallic)
+        << ",\"roughness\":" << jsonNum(roughness) << "}";
+    if (!checkGuardsAndPush(activeCtx(), oss.str())) return false;
+    py_newstr(py_retval(), prefix.c_str());
+    return true;
+}
+
+static bool dpy_add_styled_row(int /*argc*/, py_StackRef argv) {
+    std::string prefix = "Row", kind = "cube", color = "#94A3B8";
+    int64_t count = 5;
+    double stx = 0.0, sty = 0.5, stz = 0.0;
+    double spx = 1.0, spy = 0.0, spz = 0.0;
+    double sx = 1.0, sy = 1.0, sz = 1.0;
+    double rx = 0.0, ry = 0.0, rz = 0.0;
+    double metallic = 0.0, roughness = 0.5;
+    if (!readStringArg(py_arg(0), &prefix)) return false;
+    if (!readIntArg(py_arg(1), &count)) return false;
+    if (!readVec3Arg(py_arg(2), &stx, &sty, &stz)) return false;
+    if (!readVec3Arg(py_arg(3), &spx, &spy, &spz)) return false;
+    if (!readStringArg(py_arg(4), &kind)) return false;
+    if (!readVec3Arg(py_arg(5), &sx, &sy, &sz)) return false;
+    if (!readVec3Arg(py_arg(6), &rx, &ry, &rz)) return false;
+    if (!readStringArg(py_arg(7), &color)) return false;
+    if (!readFloatArg(py_arg(8), &metallic)) return false;
+    if (!readFloatArg(py_arg(9), &roughness)) return false;
+
+    std::ostringstream oss;
+    oss << "{\"op\":\"add_styled_row\",\"prefix\":" << jsonQuoted(prefix)
+        << ",\"count\":" << count
+        << ",\"start_x\":" << jsonNum(stx) << ",\"start_y\":" << jsonNum(sty) << ",\"start_z\":" << jsonNum(stz)
+        << ",\"step_x\":" << jsonNum(spx) << ",\"step_y\":" << jsonNum(spy) << ",\"step_z\":" << jsonNum(spz)
+        << ",\"kind\":" << jsonQuoted(kind)
+        << ",\"sx\":" << jsonNum(sx) << ",\"sy\":" << jsonNum(sy) << ",\"sz\":" << jsonNum(sz)
+        << ",\"rx\":" << jsonNum(rx) << ",\"ry\":" << jsonNum(ry) << ",\"rz\":" << jsonNum(rz)
+        << ",\"color\":" << jsonQuoted(color)
+        << ",\"metallic\":" << jsonNum(metallic)
+        << ",\"roughness\":" << jsonNum(roughness) << "}";
+    if (!checkGuardsAndPush(activeCtx(), oss.str())) return false;
+    py_newstr(py_retval(), prefix.c_str());
+    return true;
+}
+
+static bool dpy_add_camera_move(int /*argc*/, py_StackRef argv) {
+    std::string name = "Shot_Cam", target, easing = "EASE_IN_OUT";
+    double sx = 0.0, sy = 2.2, sz = 7.0;
+    double ex = 0.0, ey = 2.2, ez = 5.5;
+    int64_t startFrame = 0, endFrame = 90, blendFrames = 0;
+    double fov = 44.0;
+    bool makeActive = true;
+    if (!readStringArg(py_arg(0), &name)) return false;
+    if (!readVec3Arg(py_arg(1), &sx, &sy, &sz)) return false;
+    if (!readVec3Arg(py_arg(2), &ex, &ey, &ez)) return false;
+    if (!readStringArg(py_arg(3), &target)) return false;
+    if (!readIntArg(py_arg(4), &startFrame)) return false;
+    if (!readIntArg(py_arg(5), &endFrame)) return false;
+    if (!readFloatArg(py_arg(6), &fov)) return false;
+    if (!readStringArg(py_arg(7), &easing)) return false;
+    if (!readIntArg(py_arg(8), &blendFrames)) return false;
+    if (!readBoolArg(py_arg(9), &makeActive)) return false;
+
+    std::ostringstream oss;
+    oss << "{\"op\":\"add_camera_move\",\"name\":" << jsonQuoted(name)
+        << ",\"sx\":" << jsonNum(sx) << ",\"sy\":" << jsonNum(sy) << ",\"sz\":" << jsonNum(sz)
+        << ",\"ex\":" << jsonNum(ex) << ",\"ey\":" << jsonNum(ey) << ",\"ez\":" << jsonNum(ez)
+        << ",\"target\":" << jsonQuoted(target)
+        << ",\"start_frame\":" << startFrame
+        << ",\"end_frame\":" << endFrame
+        << ",\"fov\":" << jsonNum(fov)
+        << ",\"easing\":" << jsonQuoted(easing)
+        << ",\"blend_frames\":" << blendFrames
+        << ",\"make_active\":" << (makeActive ? "true" : "false") << "}";
+    if (!checkGuardsAndPush(activeCtx(), oss.str())) return false;
+    py_newstr(py_retval(), name.c_str());
+    return true;
+}
+
 static int levenshteinDist(const std::string& a, const std::string& b) {
     const size_t n = a.size();
     const size_t m = b.size();
@@ -5037,6 +5302,13 @@ void hardenSandboxAndRegisterDpy() {
     py_bind(dpy, "set_keyframe_curve(object_name='', frame=0, easing='ease_in_out', out_x=0.42, out_y=0.0, in_x=0.58, in_y=1.0)", dpy_set_keyframe_curve);
     py_bind(dpy, "set_onion_skinning(enabled=True, prev_frames=2, next_frames=2, opacity=0.3)", dpy_set_onion_skinning);
     py_bind(dpy, "add_vfx_particle_emitter(name='', preset='fire', x=0.0, y=0.0, z=0.0, count=400, scale=1.0)", dpy_add_vfx_particle_emitter);
+
+    // Compact High-Level Recipe Helpers (5 new; 226 -> 231)
+    py_bind(dpy, "setup_stage(sky='NIGHT_MOON',seconds=5,fps=30,aspect='16:9',fog_density=0,fog_height=6,fog_color='#1E3A4C',bloom=0,vignette=0,exposure=0,contrast=1,saturation=1,temperature=0,key_light_color='',key_light_intensity=1,clear=True)", dpy_setup_stage);
+    py_bind(dpy, "add_part(name='', kind='cube', pos=(0,0.5,0), size=(1,1,1), rot=(0,0,0), color='#94A3B8', metallic=0.0, roughness=0.5, emission=0.0, emission_color='', facet=0.0, mirror_x=False, parent='')", dpy_add_part);
+    py_bind(dpy, "add_batch_parts(prefix='Part', specs='', kind='cube', facet=0.0, metallic=0.0, roughness=0.6)", dpy_add_batch_parts);
+    py_bind(dpy, "add_styled_row(prefix='Row', count=5, start=(0,0.5,0), step=(1,0,0), kind='cube', size=(1,1,1), rot=(0,0,0), color='#94A3B8', metallic=0.0, roughness=0.5)", dpy_add_styled_row);
+    py_bind(dpy, "add_camera_move(name='Shot_Cam', start_pos=(0,2.2,7), end_pos=(0,2.2,5.5), target='', start_frame=0, end_frame=90, fov=44.0, easing='EASE_IN_OUT', blend_frames=0, make_active=True)", dpy_add_camera_move);
 
     // Attach Pythonic _DpyHandle, dpy.get(name), and dpy.active() helpers inside `dpy`
     if (!py_exec(kDpyPythonHelpers, "<dpy_helpers>", EXEC_MODE, dpy)) {
@@ -5593,6 +5865,7 @@ std::string executeDraftRigPythonUtf8(
                             "set_cloth_v2_solver", "add_cloth_seam_or_softbody",
                             "export_uv_paint_kit", "generate_pbr_from_albedo", "set_material_flipbook_and_cutout",
                             "import_audio_and_lipsync", "set_keyframe_curve", "set_onion_skinning", "add_vfx_particle_emitter",
+                            "setup_stage", "add_part", "add_batch_parts", "add_styled_row", "add_camera_move",
                             "add_water_lake", "add_landscape", "set_weather_preset", "clear_scene"
                         };
                         std::string best = "add_primitive";

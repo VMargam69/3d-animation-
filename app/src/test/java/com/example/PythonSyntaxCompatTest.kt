@@ -246,9 +246,9 @@ class PythonSyntaxCompatTest {
         assertTrue(result.scene.nodes.any { it.name == "Pillar_0_3" && it.transform.position.x == 2.0f })
         assertTrue(result.scene.nodes.any { it.name == "Pillar_1_6" && it.transform.position.z == 5.0f })
 
-        // Verify 226 dpy commands intact & PocketPy v2.2.0 (MIT) prompt hint present
-        assertEquals(226, DpyApiRegistry.allCommands.size)
-        assertEquals(226, DraftRigScriptEngine.SUPPORTED_OPS.size)
+        // Verify 231 dpy commands intact & PocketPy v2.2.0 (MIT) prompt hint present
+        assertEquals(231, DpyApiRegistry.allCommands.size)
+        assertEquals(231, DraftRigScriptEngine.SUPPORTED_OPS.size)
         val prompt = DpyApiRegistry.buildDynamicAiStoryPrompt()
         assertTrue(prompt.contains("PocketPy v2.2.0 (MIT)"))
         assertFalse(prompt.contains("linalg"))
