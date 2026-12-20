@@ -4746,9 +4746,12 @@ object DraftRigScriptEngine {
                                 )
                             },
                             commandLogs = commandLogs
-                        ) || run {
-                            lateinit var runSubOp: (String, JSONObject) -> Unit
-                            runSubOp = { subOp, subJ ->
+                        ) || Phase5TokenEfficiencyAndProRecipes.handle(
+                            op = cmd.op, j = j, nodes = nodes, keyframes = keyframes, cameraCuts = cameraCuts,
+                            fps = fps, onUpdateTotalFrames = { nt -> totalFrames = max(totalFrames, nt) },
+                            onNodeCreated = { createdNodes++ }, findNodeIndex = ::findNodeIndex,
+                            uniqueName = ::uniqueName, upsertVec3Keyframe = ::upsertVec3Keyframe,
+                            delegateOp = { subOp, subJ ->
                                 when (subOp) {
                                     "setup_stage" -> {
                                         if (subJ.optBoolean("clear", true)) {
@@ -4780,19 +4783,12 @@ object DraftRigScriptEngine {
                                                 { preset, target -> handlePhase3WorldAndCinemaRecipeCommand("add_lighting_rig", JSONObject().put("preset", preset).put("target", target), nodes, keyframes, cameraCuts, fps, { nt -> totalFrames = max(totalFrames, nt) }, { createdNodes++ }, ::findNodeIndex, ::uniqueName, ::upsertVec3Keyframe, commandLogs) },
                                                 { cn, tgt, ad, ed, fill, fv -> handlePhase3WorldAndCinemaRecipeCommand("frame_camera", JSONObject().put("name", cn).put("target", tgt).put("angle_deg", ad).put("elevation_deg", ed).put("fill", fill.toDouble()).put("fov", fv.toDouble()).put("make_active", true), nodes, keyframes, cameraCuts, fps, { nt -> totalFrames = max(totalFrames, nt) }, { createdNodes++ }, ::findNodeIndex, ::uniqueName, ::upsertVec3Keyframe, commandLogs) },
                                                 commandLogs
-                                            ) ||
-                                            Phase5TokenEfficiencyAndProRecipes.handle(subOp, subJ, nodes, keyframes, cameraCuts, fps, { nt -> totalFrames = max(totalFrames, nt) }, { createdNodes++ }, ::findNodeIndex, ::uniqueName, ::upsertVec3Keyframe, runSubOp, commandLogs)
+                                            )
                                     }
                                 }
-                            }
-                            Phase5TokenEfficiencyAndProRecipes.handle(
-                                op = cmd.op, j = j, nodes = nodes, keyframes = keyframes, cameraCuts = cameraCuts,
-                                fps = fps, onUpdateTotalFrames = { nt -> totalFrames = max(totalFrames, nt) },
-                                onNodeCreated = { createdNodes++ }, findNodeIndex = ::findNodeIndex,
-                                uniqueName = ::uniqueName, upsertVec3Keyframe = ::upsertVec3Keyframe,
-                                delegateOp = runSubOp, commandLogs = commandLogs
-                            )
-                        }
+                            },
+                            commandLogs = commandLogs
+                        )
                         if (!handled) {
                             throw IllegalArgumentException(formatUnsupportedDpyError(cmd.op))
                         }

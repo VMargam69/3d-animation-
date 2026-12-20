@@ -50,7 +50,7 @@ object Phase5TokenEfficiencyAndProRecipes {
         commandLogs: MutableList<String>
     ): Boolean {
         when (op) {
-            "spawn_preset_scene" -> handleSpawnPresetScene(j, fps, onUpdateTotalFrames, delegateOp, commandLogs)
+            "spawn_preset_scene" -> handleSpawnPresetScene(j, nodes, fps, onUpdateTotalFrames, uniqueName, onNodeCreated, upsertVec3Keyframe, delegateOp, commandLogs)
             "add_camera_shake_rig" -> handleAddCameraShakeRig(j, nodes, onUpdateTotalFrames, findNodeIndex, upsertVec3Keyframe, commandLogs)
             "animate_exploded_view" -> handleAnimateExplodedView(j, nodes, onUpdateTotalFrames, findNodeIndex, upsertVec3Keyframe, commandLogs)
             "add_data_chart_3d" -> handleAddDataChart3d(j, nodes, onUpdateTotalFrames, uniqueName, onNodeCreated, upsertVec3Keyframe, commandLogs)
@@ -69,8 +69,12 @@ object Phase5TokenEfficiencyAndProRecipes {
     // -------------------------------------------------------------------------
     private fun handleSpawnPresetScene(
         j: JSONObject,
+        nodes: MutableList<SceneNode>,
         currentFps: Int,
         onUpdateTotalFrames: (Int) -> Unit,
+        uniqueName: (String) -> String,
+        onNodeCreated: () -> Unit,
+        upsertVec3Keyframe: (String, Int, KeyframeProperty, Vec3, InterpolationType) -> Unit,
         delegateOp: (String, JSONObject) -> Unit,
         commandLogs: MutableList<String>
     ) {
@@ -106,7 +110,7 @@ object Phase5TokenEfficiencyAndProRecipes {
                 delegateOp("add_nature_cluster", JSONObject().put("prefix", "Palms").put("kind", "palm").put("count", 5).put("cx", 0.0).put("cy", 0.6).put("cz", -1.0).put("radius", 3.6).put("seed", seed))
                 delegateOp("add_nature_cluster", JSONObject().put("prefix", "Rocks").put("kind", "boulder_pile").put("count", 4).put("cx", -2.5).put("cy", 0.25).put("cz", 1.2).put("radius", 2.0).put("seed", seed + 7))
                 delegateOp("add_lighting_rig", JSONObject().put("preset", "SUNSET_WARM").put("target", "Island_Mound").put("radius", 9.0).put("height", 5.0))
-                delegateOp("add_flock_formation", JSONObject().put("prefix", "Gulls").put("kind", "birds").put("formation", "v_wedge").put("count", 7).put("points", "-8,5,-4;0,6,-2;10,5.5,1").put("start_frame", 0).put("end_frame", totalFrames).put("color", "#F8FAFC"))
+                handleAddFlockFormation(JSONObject().put("prefix", "Gulls").put("kind", "birds").put("formation", "v_wedge").put("count", 7).put("points", "-8,5,-4;0,6,-2;10,5.5,1").put("start_frame", 0).put("end_frame", totalFrames).put("color", "#F8FAFC"), nodes, onUpdateTotalFrames, uniqueName, onNodeCreated, upsertVec3Keyframe, commandLogs)
                 delegateOp("setup_turntable", JSONObject().put("name", "Island_Cam").put("target", "Island_Mound").put("radius", 14.0).put("height", 4.5).put("start_frame", 0).put("end_frame", totalFrames).put("sweep_deg", 120.0).put("fov", 46.0).put("make_active", true))
             }
             "sci_fi_hangar" -> {
@@ -114,7 +118,7 @@ object Phase5TokenEfficiencyAndProRecipes {
                 delegateOp("add_room_shell", JSONObject().put("prefix", "Hangar").put("width", 14.0).put("depth", 16.0).put("height", 6.0).put("door_wall", "front").put("window_wall", "none").put("wall_color", "#1E293B").put("floor_color", "#0F172A"))
                 delegateOp("add_vehicle", JSONObject().put("name", "Rover").put("kind", "sci_fi_rover").put("px", 0.0).put("py", 0.0).put("pz", -1.5).put("scale", 1.15).put("color", "#334155").put("glass_color", "#38BDF8"))
                 delegateOp("add_vfx_setpiece", JSONObject().put("prefix", "WarpGate").put("kind", "portal_ring").put("px", 0.0).put("py", 0.0).put("pz", -5.5).put("scale", 1.35).put("color", "#38BDF8").put("secondary_color", "#A855F7").put("start_frame", 0).put("end_frame", totalFrames))
-                delegateOp("add_neon_sign", JSONObject().put("prefix", "BaySign").put("style", "cyber_arch").put("px", 0.0).put("py", 3.9).put("pz", -7.4).put("width", 5.5).put("height", 1.4).put("color", "#38BDF8").put("accent_color", "#F43F5E").put("flicker", true).put("start_frame", 0).put("end_frame", totalFrames))
+                handleAddNeonSign(JSONObject().put("prefix", "BaySign").put("style", "cyber_arch").put("px", 0.0).put("py", 3.9).put("pz", -7.4).put("width", 5.5).put("height", 1.4).put("color", "#38BDF8").put("accent_color", "#F43F5E").put("flicker", true).put("start_frame", 0).put("end_frame", totalFrames), nodes, onUpdateTotalFrames, uniqueName, onNodeCreated, upsertVec3Keyframe, commandLogs)
                 delegateOp("add_lighting_rig", JSONObject().put("preset", "NEON_CYBER").put("target", "Rover").put("radius", 6.0).put("height", 4.0))
                 delegateOp("add_storyboard_shots", JSONObject().put("target", "Rover").put("shots", "wide,hero_push,low_angle").put("seconds_per_shot", (seconds / 3.0).coerceAtLeast(1.0)).put("radius", 7.0).put("height", 2.1).put("fov", 44.0).put("tracking_mode", "STATIC"))
             }
@@ -124,7 +128,7 @@ object Phase5TokenEfficiencyAndProRecipes {
                 delegateOp("add_building_block", JSONObject().put("prefix", "TowerL").put("px", -8.5).put("py", 0.0).put("pz", -5.0).put("width", 6.5).put("depth", 6.0).put("floors", 5).put("style", "cyber").put("roof", "spire").put("seed", seed).put("grouped", true))
                 delegateOp("add_building_block", JSONObject().put("prefix", "TowerR").put("px", 8.5).put("py", 0.0).put("pz", -4.0).put("width", 6.5).put("depth", 6.0).put("floors", 4).put("style", "cyber").put("roof", "flat").put("seed", seed + 13).put("grouped", true))
                 delegateOp("add_vehicle", JSONObject().put("name", "NeonCar").put("kind", "sedan").put("px", 0.0).put("py", 0.0).put("pz", 6.0).put("rot_y", 180.0).put("color", "#E11D48").put("wheel_spin_fps", 3.0))
-                delegateOp("add_neon_sign", JSONObject().put("prefix", "DistrictSign").put("style", "frame_bar").put("px", -4.8).put("py", 4.2).put("pz", -3.0).put("rot_y", 25.0).put("color", "#F43F5E").put("accent_color", "#38BDF8").put("flicker", true).put("start_frame", 0).put("end_frame", totalFrames))
+                handleAddNeonSign(JSONObject().put("prefix", "DistrictSign").put("style", "frame_bar").put("px", -4.8).put("py", 4.2).put("pz", -3.0).put("rot_y", 25.0).put("color", "#F43F5E").put("accent_color", "#38BDF8").put("flicker", true).put("start_frame", 0).put("end_frame", totalFrames), nodes, onUpdateTotalFrames, uniqueName, onNodeCreated, upsertVec3Keyframe, commandLogs)
                 delegateOp("add_lighting_rig", JSONObject().put("preset", "NEON_CYBER").put("target", "NeonCar").put("radius", 7.0).put("height", 4.5))
                 delegateOp("add_camera_move", JSONObject().put("name", "Cyber_HeroCam").put("sx", 4.5).put("sy", 2.1).put("sz", 11.5).put("ex", -2.2).put("ey", 1.7).put("ez", 6.8).put("target", "NeonCar").put("start_frame", 0).put("end_frame", totalFrames).put("fov", 44.0).put("easing", "EASE_IN_OUT").put("make_active", true))
             }
