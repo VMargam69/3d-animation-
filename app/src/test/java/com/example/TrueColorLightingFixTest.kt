@@ -1,9 +1,12 @@
 package com.example
 
 import com.example.engine.gl.ShaderLibrary
+import com.example.engine.model.LightData
 import com.example.engine.model.LightType
 import com.example.engine.model.NodeType
+import com.example.engine.model.PrimitiveKind
 import com.example.engine.model.SceneDocument
+import com.example.engine.model.SceneNode
 import com.example.engine.scripting.DraftRigScriptEngine
 import com.example.engine.scripting.ScriptCommand
 import java.io.File
@@ -149,5 +152,119 @@ class TrueColorLightingFixTest {
         assertTrue("Missing night ground floor 0.012f", src.contains("if (isNightSky) 0.012f else 0.04f"))
         val oldAmbientCount = Regex("if \\(isNeutralStudio\\) 0\\.17f else 0\\.14f").findAll(src).count()
         assertEquals("Both main and ambient particle IBL blocks must use night-aware floors", 0, oldAmbientCount)
+    }
+
+    @Test
+    fun agxToneMapAndSkyAgxApplyLinearEotfWithoutDoubleGamma() {
+        val skyFs = ShaderLibrary.SKY_FRAGMENT_SHADER
+        val meshFs = ShaderLibrary.MESH_FRAGMENT_SHADER
+
+        val skyAgxStart = skyFs.indexOf("vec3 skyAgxToneMap(")
+        assertTrue("SKY_FRAGMENT_SHADER must contain skyAgxToneMap", skyAgxStart >= 0)
+        val skyAgxEnd = skyFs.indexOf("vec3 skyApplyToneMap(", startIndex = skyAgxStart)
+        assertTrue("SKY_FRAGMENT_SHADER must contain skyApplyToneMap", skyAgxEnd > skyAgxStart)
+        val skyAgxBody = skyFs.substring(skyAgxStart, skyAgxEnd)
+        assertTrue(
+            "skyAgxToneMap must convert AgX polynomial output back to linear via pow(..., vec3(2.2))",
+            skyAgxBody.contains("pow(clamp(agxOutset * c, 0.0, 1.0), vec3(2.2))")
+        )
+
+        val meshAgxStart = meshFs.indexOf("vec3 agxToneMap(")
+        assertTrue("MESH_FRAGMENT_SHADER must contain agxToneMap", meshAgxStart >= 0)
+        val meshAgxEnd = meshFs.indexOf("vec3 applyFilmicToneMap(", startIndex = meshAgxStart)
+        assertTrue("MESH_FRAGMENT_SHADER must contain applyFilmicToneMap", meshAgxEnd > meshAgxStart)
+        val meshAgxBody = meshFs.substring(meshAgxStart, meshAgxEnd)
+        assertTrue(
+            "agxToneMap must convert AgX polynomial output back to linear via pow(..., vec3(2.2))",
+            meshAgxBody.contains("pow(clamp(agxOutset * c, 0.0, 1.0), vec3(2.2))")
+        )
+
+        assertFalse(
+            "MESH_FRAGMENT_SHADER must no longer force a 0.30 linear IBL zenith floor",
+            meshFs.contains("vec3(0.30, 0.30, 0.31)")
+        )
+        assertTrue(
+            "MESH_FRAGMENT_SHADER must use night-preserving 0.015 zenith IBL floor",
+            meshFs.contains("vec3(0.015, 0.018, 0.024)")
+        )
+    }
+
+    @Test
+    fun deleteCubeWithoutClearSceneRemovesStarterStudioLightsWhenDirectionalLightAdded() {
+        val starterScene = SceneDocument(
+            nodes = listOf(
+                SceneNode(
+                    name = "Cube",
+                    nodeType = NodeType.MESH,
+                    primitiveKind = PrimitiveKind.CUBE
+                ),
+                SceneNode(
+                    name = "Key Light",
+                    nodeType = NodeType.LIGHT,
+                    light = LightData(LightType.POINT, 0xFFFFFFFF, 1.52f, range = 24f, castShadows = true)
+                ),
+                SceneNode(
+                    name = "Fill Light",
+                    nodeType = NodeType.LIGHT,
+                    light = LightData(LightType.POINT, 0xFFF2F2F4, 0.36f, range = 20f, castShadows = false)
+                )
+            )
+        )
+
+        val result = DraftRigScriptEngine.applyCommands(
+            starterScene,
+            listOf(
+                cmd("delete") { put("name", "Cube") },
+                cmd("add_light") {
+                    put("kind", "DIRECTIONAL")
+                    put("name", "Dusk_Moon_Key")
+                    put("intensity", 1.15)
+                },
+                cmd("add_light") {
+                    put("kind", "POINT")
+                    put("name", "Bridge_Warm_Glow")
+                    put("intensity", 1.25)
+                }
+            )
+        )
+
+        assertTrue("Expected script success, got error: ${result.error}", result.ok)
+        val lights = result.scene.nodes.filter { it.nodeType == NodeType.LIGHT }
+        assertEquals("Starter studio lights must be removed when DIRECTIONAL light is added", 2, lights.size)
+        assertEquals(listOf("Dusk_Moon_Key", "Bridge_Warm_Glow"), lights.map { it.name })
+    }
+
+    @Test
+    fun addPointLightWithoutClearSceneKeepsStarterStudioLights() {
+        val starterScene = SceneDocument(
+            nodes = listOf(
+                SceneNode(
+                    name = "Key Light",
+                    nodeType = NodeType.LIGHT,
+                    light = LightData(LightType.POINT, 0xFFFFFFFF, 1.52f, range = 24f, castShadows = true)
+                ),
+                SceneNode(
+                    name = "Fill Light",
+                    nodeType = NodeType.LIGHT,
+                    light = LightData(LightType.POINT, 0xFFF2F2F4, 0.36f, range = 20f, castShadows = false)
+                )
+            )
+        )
+
+        val result = DraftRigScriptEngine.applyCommands(
+            starterScene,
+            listOf(
+                cmd("add_light") {
+                    put("kind", "POINT")
+                    put("name", "Accent_Lamp")
+                    put("intensity", 0.9)
+                }
+            )
+        )
+
+        assertTrue("Expected script success, got error: ${result.error}", result.ok)
+        val lights = result.scene.nodes.filter { it.nodeType == NodeType.LIGHT }
+        assertEquals("Adding only a POINT light must preserve starter studio lights", 3, lights.size)
+        assertEquals(listOf("Key Light", "Fill Light", "Accent_Lamp"), lights.map { it.name })
     }
 }

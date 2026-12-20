@@ -98,7 +98,7 @@ vec3 skyAgxToneMap(vec3 col) {
     vec3 x2 = c * c;
     vec3 x4 = x2 * x2;
     c = 15.5 * x4 * x2 - 40.14 * x4 * c + 31.96 * x4 - 6.868 * x2 * c + 0.4298 * x2 + 0.1191 * c - 0.00232;
-    return clamp(agxOutset * c, 0.0, 1.0);
+    return pow(clamp(agxOutset * c, 0.0, 1.0), vec3(2.2));
 }
 
 vec3 skyApplyToneMap(vec3 linCol, int mode) {
@@ -1131,7 +1131,7 @@ vec3 agxToneMap(vec3 col) {
     vec3 x2 = c * c;
     vec3 x4 = x2 * x2;
     c = 15.5 * x4 * x2 - 40.14 * x4 * c + 31.96 * x4 - 6.868 * x2 * c + 0.4298 * x2 + 0.1191 * c - 0.00232;
-    return clamp(agxOutset * c, 0.0, 1.0);
+    return pow(clamp(agxOutset * c, 0.0, 1.0), vec3(2.2));
 }
 
 vec3 applyFilmicToneMap(vec3 linCol) {
@@ -1697,9 +1697,9 @@ void main() {
     float coatRough = clamp(uSkinCoatParams.y, 0.02, 0.80);
 
     // Real-Time Procedural HDRI IBL hemisphere diffuse + reflection + optional Reflection Map
-    vec3 zenithIbl = max(uSkyZenithLinear, vec3(0.30, 0.30, 0.31));
-    vec3 horizonIbl = max(uSkyHorizonLinear, mix(uSkyGroundLinear, zenithIbl, 0.5));
-    vec3 groundIbl = max(uSkyGroundLinear, vec3(0.09, 0.09, 0.095));
+    vec3 zenithIbl = max(uSkyZenithLinear, vec3(0.015, 0.018, 0.024));
+    vec3 horizonIbl = max(uSkyHorizonLinear, vec3(0.012, 0.014, 0.020));
+    vec3 groundIbl = max(uSkyGroundLinear, vec3(0.008, 0.009, 0.012));
     vec3 sunDirNorm = normalize(uShadowLightDir);
 
     float hemi = N.y * 0.5 + 0.5;

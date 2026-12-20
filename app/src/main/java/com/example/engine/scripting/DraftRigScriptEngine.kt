@@ -609,6 +609,16 @@ object DraftRigScriptEngine {
         var sceneLodDistance = scene.sceneLodDistance
         var sceneFarCullDistance = scene.sceneFarCullDistance
         var autoDefaultKeyLightId: String? = null
+        val starterStudioLightIds = nodes
+            .filter { n ->
+                val light = n.light
+                n.nodeType == NodeType.LIGHT && light != null && light.lightType == LightType.POINT && (
+                    (n.name == "Key Light" && kotlin.math.abs(light.intensity - 1.52f) < 0.02f) ||
+                    (n.name == "Fill Light" && kotlin.math.abs(light.intensity - 0.36f) < 0.02f)
+                )
+            }
+            .map { it.id }
+            .toMutableSet()
         var onionSkin = scene.onionSkin
         val vfxEmitters = scene.vfxEmitters.toMutableList()
         var activeLayer = "Default"
@@ -1481,6 +1491,7 @@ object DraftRigScriptEngine {
 
                     "clear_scene" -> {
                         nodes.clear()
+                        starterStudioLightIds.clear()
                         keyframes.clear()
                         clips.clear()
                         cameraCuts.clear()
@@ -1537,6 +1548,10 @@ object DraftRigScriptEngine {
                             autoDefaultKeyLightId = null
                         }
                         val kind = parseLightType(j.optString("kind", "POINT"))
+                        if (kind == LightType.DIRECTIONAL && starterStudioLightIds.isNotEmpty()) {
+                            nodes.removeAll { it.id in starterStudioLightIds }
+                            starterStudioLightIds.clear()
+                        }
                         val name = j.optString("name", "Key_Light").trim().ifBlank { uniqueName("Light") }
                         val color = parseColorHex(j.optString("color", "#FFF8E7"))
                         val intensity = j.optFloat("intensity", 1.6f).coerceIn(0.05f, 12f)
