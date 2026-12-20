@@ -33,7 +33,7 @@ import kotlin.math.sqrt
  * 4. Safeguarded Anderson-VBD Beats Plain VBD at 5 Iterations with Monotonic Energy Guarantee
  * 5. Motion-Aware Adaptive Iteration Scaling (5 Calm -> 18..20 Rapid Spin/Jump)
  * 6. Progressive Garment Seam Stitching (1.0 -> 0.0) & Soft-Body Plasticity Yield Deformation
- * 7. Python `dpy` `set_cloth_v2_solver` & `add_cloth_seam_or_softbody` End-to-End + Exact 273 / 273 4-Way Sync
+ * 7. Python `dpy` `set_cloth_v2_solver` & `add_cloth_seam_or_softbody` End-to-End + Exact 276 / 276 4-Way Sync
  * 8. SceneSerializer Round-Trip Persistence & Compose Inspector UI Hygiene (StudioProSlider, 0 .blur, Trademark-Free)
  */
 @RunWith(RobolectricTestRunner::class)
@@ -437,15 +437,15 @@ class ClothV2SolverTest {
 
     @Test
     fun test7_dpyClothV2CommandsEndToEndAnd222FourWaySync() {
-        // 1. Strict 4-Way Sync at 273 commands
-        assertEquals(273, DpyApiRegistry.allCommands.size)
-        assertEquals(273, DpyApiRegistry.allOps.size)
-        assertEquals(273, DraftRigScriptEngine.SUPPORTED_OPS.size)
+        // 1. Strict 4-Way Sync at 276 commands
+        assertEquals(276, DpyApiRegistry.allCommands.size)
+        assertEquals(276, DpyApiRegistry.allOps.size)
+        assertEquals(276, DraftRigScriptEngine.SUPPORTED_OPS.size)
         assertEquals(DpyApiRegistry.allOps, DraftRigScriptEngine.SUPPORTED_OPS)
 
         val cppJni = resolveSourceFile("src/main/cpp/pocketpy_jni.cpp").readText()
         val bindMatches = Regex("""py_bind\(\s*dpy\s*,\s*"([^"]+)"""").findAll(cppJni).toList()
-        assertEquals("C++ pocketpy_jni.cpp must bind exactly 273 ops", 273, bindMatches.size)
+        assertEquals("C++ pocketpy_jni.cpp must bind exactly 276 ops", 276, bindMatches.size)
         val boundOps = bindMatches.map { it.groupValues[1].substringBefore('(').trim() }.toSet()
         assertEquals("C++ py_bind ops must match DpyApiRegistry 1:1", DpyApiRegistry.allOps, boundOps)
         for (m in bindMatches) {

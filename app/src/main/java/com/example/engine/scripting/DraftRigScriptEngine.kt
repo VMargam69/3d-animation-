@@ -490,7 +490,9 @@ object DraftRigScriptEngine {
         "add_data_chart_3d", "animate_beat_sync", "add_flock_formation",
         "add_gear_mechanism", "add_neon_sign", "add_dialogue_cameras",
         // Phase 6A Pro Realism Pass, Glass/Water & Social Reel Director UX (3 new; 270 -> 273)
-        "set_realism_pass", "set_glass_water_material", "set_director_reel_mode"
+        "set_realism_pass", "set_glass_water_material", "set_director_reel_mode",
+        // Phase 6B Pro C++17 Mesh & UV Engine (meshoptimizer + xatlas + manifold; 3 new; 273 -> 276)
+        "optimize_mesh_pro", "unwrap_uv_xatlas", "boolean_manifold"
     )
 
     private val DPY_ALIAS_MAP: Map<String, String> = mapOf(
@@ -4834,6 +4836,33 @@ object DraftRigScriptEngine {
                                 )
                                 true
                             }
+                            "optimize_mesh_pro" -> {
+                                Phase5TokenEfficiencyAndProRecipes.handlePhase6BOptimizeMeshPro(
+                                    j = j,
+                                    nodes = nodes,
+                                    findNodeIndex = ::findNodeIndex,
+                                    commandLogs = commandLogs
+                                )
+                                true
+                            }
+                            "unwrap_uv_xatlas" -> {
+                                Phase5TokenEfficiencyAndProRecipes.handlePhase6BUnwrapUvXatlas(
+                                    j = j,
+                                    nodes = nodes,
+                                    findNodeIndex = ::findNodeIndex,
+                                    commandLogs = commandLogs
+                                )
+                                true
+                            }
+                            "boolean_manifold" -> {
+                                Phase5TokenEfficiencyAndProRecipes.handlePhase6BBooleanManifold(
+                                    j = j,
+                                    nodes = nodes,
+                                    findNodeIndex = ::findNodeIndex,
+                                    commandLogs = commandLogs
+                                )
+                                true
+                            }
                             else -> false
                         }
                         if (!handled) {
@@ -5949,23 +5978,42 @@ object DraftRigScriptEngine {
                     var curMesh = node.mesh ?: return true
                     val beforeTris = curMesh.triangleCount
                     if (curMesh.triangleCount > targetTris) {
-                        curMesh = com.example.engine.model.NativeModelingBridge.optimizeMeshLod(curMesh, targetTris)
+                        curMesh = if (com.example.engine.mesh.NativeMeshUvProBridge.hasNativeAccel) {
+                            val opt = com.example.engine.mesh.NativeMeshUvProBridge.optimizeMeshPro(curMesh, targetTris)
+                            if (opt.ok) opt.mesh else com.example.engine.model.NativeModelingBridge.optimizeMeshLod(curMesh, targetTris)
+                        } else {
+                            com.example.engine.model.NativeModelingBridge.optimizeMeshLod(curMesh, targetTris)
+                        }
                     }
-                    val uvResOut = com.example.engine.model.NativeUvBakerBridge.autoUvUnwrapAndPack(
-                        mesh = curMesh,
-                        resolution = uvRes,
-                        paddingPx = 8,
-                        preRotateDeg = 90
-                    )
-                    val stats = com.example.engine.model.UvPackStats(
-                        resolution = uvRes,
-                        paddingPx = 8,
-                        preRotateDeg = 90,
-                        coveragePercent = uvResOut.coveragePercent,
-                        chartCount = uvResOut.chartCount,
-                        elapsedMs = uvResOut.elapsedMs
-                    )
-                    node = node.copy(mesh = uvResOut.mesh, uvPackStats = stats)
+                    val uvNativeOut = if (com.example.engine.mesh.NativeMeshUvProBridge.hasNativeAccel) {
+                        com.example.engine.mesh.NativeMeshUvProBridge.unwrapUvXatlas(curMesh, resolution = uvRes, padding = 4)
+                    } else null
+                    val (packedMesh, stats) = if (uvNativeOut != null && uvNativeOut.ok) {
+                        uvNativeOut.mesh to com.example.engine.model.UvPackStats(
+                            resolution = uvNativeOut.atlasWidth.coerceAtLeast(uvRes),
+                            paddingPx = 4,
+                            preRotateDeg = 0,
+                            coveragePercent = uvNativeOut.utilizationPercent,
+                            chartCount = uvNativeOut.chartCount,
+                            elapsedMs = uvNativeOut.elapsedMs
+                        )
+                    } else {
+                        val uvResOut = com.example.engine.model.NativeUvBakerBridge.autoUvUnwrapAndPack(
+                            mesh = curMesh,
+                            resolution = uvRes,
+                            paddingPx = 8,
+                            preRotateDeg = 90
+                        )
+                        uvResOut.mesh to com.example.engine.model.UvPackStats(
+                            resolution = uvRes,
+                            paddingPx = 8,
+                            preRotateDeg = 90,
+                            coveragePercent = uvResOut.coveragePercent,
+                            chartCount = uvResOut.chartCount,
+                            elapsedMs = uvResOut.elapsedMs
+                        )
+                    }
+                    node = node.copy(mesh = packedMesh, uvPackStats = stats)
                     if (targetHeight > 0f) {
                         node = com.example.engine.model.SurfaceFoliageEngine.setRealHeight(node, targetHeight)
                         val wb = ProjectTelemetryBuilder.computeNodeWorldBounds(node)
@@ -6869,22 +6917,42 @@ object DraftRigScriptEngine {
                 val idx = if (objName.isNotBlank()) findNodeIndex(objName) else nodes.indexOfFirst { it.mesh != null }
                 if (idx >= 0 && nodes[idx].mesh != null) {
                     val cur = nodes[idx]
-                    val res = com.example.engine.model.NativeUvBakerBridge.autoUvUnwrapAndPack(
-                        mesh = cur.mesh!!,
-                        resolution = resolution,
-                        paddingPx = padding,
-                        preRotateDeg = preRotateDeg
-                    )
-                    val stats = com.example.engine.model.UvPackStats(
-                        resolution = resolution,
-                        paddingPx = padding,
-                        preRotateDeg = preRotateDeg,
-                        coveragePercent = res.coveragePercent,
-                        chartCount = res.chartCount,
-                        elapsedMs = res.elapsedMs
-                    )
-                    nodes[idx] = cur.copy(mesh = res.mesh, uvPackStats = stats)
-                    commandLogs.add("AUTO_UV_PACK[${cur.name}]: charts=${res.chartCount} coverage=${"%.1f".format(res.coveragePercent)}% (${res.elapsedMs}ms)")
+                    val xatlasOut = if (com.example.engine.mesh.NativeMeshUvProBridge.hasNativeAccel) {
+                        com.example.engine.mesh.NativeMeshUvProBridge.unwrapUvXatlas(
+                            mesh = cur.mesh!!,
+                            resolution = resolution,
+                            padding = padding
+                        )
+                    } else null
+                    if (xatlasOut != null && xatlasOut.ok) {
+                        val stats = com.example.engine.model.UvPackStats(
+                            resolution = xatlasOut.atlasWidth.coerceAtLeast(resolution),
+                            paddingPx = padding,
+                            preRotateDeg = 0,
+                            coveragePercent = xatlasOut.utilizationPercent,
+                            chartCount = xatlasOut.chartCount,
+                            elapsedMs = xatlasOut.elapsedMs
+                        )
+                        nodes[idx] = cur.copy(mesh = xatlasOut.mesh, uvPackStats = stats)
+                        commandLogs.add("AUTO_UV_PACK[${cur.name}]: xatlas charts=${xatlasOut.chartCount} coverage=${"%.1f".format(xatlasOut.utilizationPercent)}% (${"%.1f".format(xatlasOut.elapsedMs)}ms)")
+                    } else {
+                        val res = com.example.engine.model.NativeUvBakerBridge.autoUvUnwrapAndPack(
+                            mesh = cur.mesh!!,
+                            resolution = resolution,
+                            paddingPx = padding,
+                            preRotateDeg = preRotateDeg
+                        )
+                        val stats = com.example.engine.model.UvPackStats(
+                            resolution = resolution,
+                            paddingPx = padding,
+                            preRotateDeg = preRotateDeg,
+                            coveragePercent = res.coveragePercent,
+                            chartCount = res.chartCount,
+                            elapsedMs = res.elapsedMs
+                        )
+                        nodes[idx] = cur.copy(mesh = res.mesh, uvPackStats = stats)
+                        commandLogs.add("AUTO_UV_PACK[${cur.name}]: charts=${res.chartCount} coverage=${"%.1f".format(res.coveragePercent)}% (${res.elapsedMs}ms)")
+                    }
                 } else {
                     commandLogs.add("AUTO_UV_PACK[$objName]: mesh object not found.")
                 }
@@ -7220,7 +7288,12 @@ object DraftRigScriptEngine {
                 if (idx >= 0) {
                     val mesh = nodes[idx].mesh ?: return true
                     val beforeTris = mesh.triangleCount
-                    val optimized = com.example.engine.model.NativeModelingBridge.optimizeMeshLod(mesh, targetTris)
+                    val optimized = if (com.example.engine.mesh.NativeMeshUvProBridge.hasNativeAccel) {
+                        val opt = com.example.engine.mesh.NativeMeshUvProBridge.optimizeMeshPro(mesh, targetTris)
+                        if (opt.ok) opt.mesh else com.example.engine.model.NativeModelingBridge.optimizeMeshLod(mesh, targetTris)
+                    } else {
+                        com.example.engine.model.NativeModelingBridge.optimizeMeshLod(mesh, targetTris)
+                    }
                     nodes[idx] = nodes[idx].copy(mesh = optimized)
                     commandLogs.add("OPTIMIZE_MESH_LOD[${nodes[idx].name}]: $beforeTris -> ${optimized.triangleCount} tris (target=$targetTris)")
                 }

@@ -144,7 +144,7 @@ class ProCinemaVisualAndPromptTest {
 
     @Test
     fun dynamicAiStoryPromptIncludesKeywordSpatialAndBlueprintRulesWith108Sync() {
-        assertEquals("Must preserve all 273 dpy commands", 273, DpyApiRegistry.allOps.size)
+        assertEquals("Must preserve all 276 dpy commands", 276, DpyApiRegistry.allOps.size)
         assertEquals("4-way sync with DraftRigScriptEngine must remain exact", DpyApiRegistry.allOps, DraftRigScriptEngine.SUPPORTED_OPS)
 
         val prompt = DpyApiRegistry.buildDynamicAiStoryPrompt()

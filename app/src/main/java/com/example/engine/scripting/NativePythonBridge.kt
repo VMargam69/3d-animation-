@@ -3748,6 +3748,35 @@ object NativePythonBridge {
                     .put("show_cut_track", boolArg(4, "show_cut_track", true))
                 retVal = preset
             }
+            "optimize_mesh_pro" -> {
+                val targetName = strArg(0, "name", "")
+                cmd.put("name", targetName)
+                    .put("target_tris", intArg(1, "target_tris", 0L))
+                    .put("target_error", numArg(2, "target_error", 0.01))
+                    .put("cache_optimize", boolArg(3, "cache_optimize", true))
+                    .put("overdraw_optimize", boolArg(4, "overdraw_optimize", true))
+                    .put("weld_eps", numArg(5, "weld_eps", 0.0001))
+                retVal = targetName.ifBlank { "optimize_mesh_pro" }
+            }
+            "unwrap_uv_xatlas" -> {
+                val targetName = strArg(0, "name", "")
+                cmd.put("name", targetName)
+                    .put("resolution", intArg(1, "resolution", 1024L))
+                    .put("padding", intArg(2, "padding", 4L))
+                    .put("max_chart_area", numArg(3, "max_chart_area", 0.0))
+                    .put("normal_seam_weight", numArg(4, "normal_seam_weight", 4.0))
+                retVal = targetName.ifBlank { "unwrap_uv_xatlas" }
+            }
+            "boolean_manifold" -> {
+                val targetName = strArg(0, "target_name", "")
+                val cutterName = strArg(1, "cutter_name", "")
+                val mode = strArg(2, "mode", "DIFFERENCE")
+                cmd.put("target_name", targetName)
+                    .put("cutter_name", cutterName)
+                    .put("mode", mode)
+                    .put("delete_cutter", boolArg(3, "delete_cutter", false))
+                retVal = targetName.ifBlank { mode }
+            }
             else -> {
                 val closest = DraftRigScriptEngine.suggestClosestDpyCommand(op) ?: findClosestDpyOp(op)
                 val hint = if (closest != null) " Did you mean dpy.$closest()?" else ""

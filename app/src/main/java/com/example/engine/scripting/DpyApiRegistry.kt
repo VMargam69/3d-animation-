@@ -722,7 +722,12 @@ object DpyApiRegistry {
         // Phase 6A Pro Realism Pass, Glass/Water & Social Reel Director UX (3 new; 270 -> 273)
         DpyCommandSpec("set_realism_pass", "dpy.set_realism_pass(ssao=True, ssao_strength=0.45, ssao_radius=0.6, soft_shadows=True, shadow_softness=1.2, glass_refraction=True)", CAT_STAGE, "Toggles 1:1 WYSIWYG Pro Realism features: half-res depth SSAO contact shadows (Green Screen safe), 16-tap rotated Poisson soft PCF shadows, and glass/water Fresnel refraction tint"),
         DpyCommandSpec("set_glass_water_material", "dpy.set_glass_water_material(name='', kind='glass', ior=1.45, opacity=0.32, tint='#BAE6FD', reflection=0.75, ripple=0.0)", CAT_PRIMITIVES, "Configures Fresnel glass, crystal, frosted glass, clear water, or ocean material preset with IOR, opacity, refraction tint, reflection strength, and ripple micro-normal intensity"),
-        DpyCommandSpec("set_director_reel_mode", "dpy.set_director_reel_mode(preset='9:16_REELS', camera_pip=True, pip_corner='TOP_RIGHT', show_safe_frame=True, show_cut_track=True)", CAT_TRANSFORMS, "Sets social reel aspect ratio preset (16:9, 9:16_REELS, 1:1, 4:5, 21:9), live camera PiP corner preview, safe-frame overlay, and visual timeline cut track")
+        DpyCommandSpec("set_director_reel_mode", "dpy.set_director_reel_mode(preset='9:16_REELS', camera_pip=True, pip_corner='TOP_RIGHT', show_safe_frame=True, show_cut_track=True)", CAT_TRANSFORMS, "Sets social reel aspect ratio preset (16:9, 9:16_REELS, 1:1, 4:5, 21:9), live camera PiP corner preview, safe-frame overlay, and visual timeline cut track"),
+
+        // Phase 6B Pro C++17 Mesh & UV Engine (meshoptimizer + xatlas + manifold; 3 new; 273 -> 276)
+        DpyCommandSpec("optimize_mesh_pro", "dpy.optimize_mesh_pro(name='', target_tris=0, target_error=0.01, cache_optimize=True, overdraw_optimize=True, weld_eps=0.0001)", CAT_STUDIO_PRO, "Runs meshoptimizer (MIT) attribute-aware simplification plus GPU vertex-cache, overdraw, and vertex-fetch optimization (with deterministic JVM fallback)"),
+        DpyCommandSpec("unwrap_uv_xatlas", "dpy.unwrap_uv_xatlas(name='', resolution=1024, padding=4, max_chart_area=0.0, normal_seam_weight=4.0)", CAT_STUDIO_PRO, "Runs xatlas (MIT) distortion-free UV chart parameterization and atlas packing with exact seam splitting and texel padding"),
+        DpyCommandSpec("boolean_manifold", "dpy.boolean_manifold(target_name='', cutter_name='', mode='DIFFERENCE', delete_cutter=False)", CAT_PRIMITIVES, "Runs manifold (Apache-2.0) exact watertight 2-manifold CSG boolean (UNION, DIFFERENCE, INTERSECTION) with optional cutter deletion")
     )
 
     val allOps: Set<String> by lazy { allCommands.map { it.op }.toSet() }

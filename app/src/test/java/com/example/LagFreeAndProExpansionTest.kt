@@ -304,8 +304,8 @@ class LagFreeAndProExpansionTest {
 
     @Test
     fun endToEndDpyScriptCombinesNewModifiersAndStoryPacksWith1TapUndo() {
-        // Confirm strict 273-op sync
-        assertEquals(273, DpyApiRegistry.allOps.size)
+        // Confirm strict 276-op sync
+        assertEquals(276, DpyApiRegistry.allOps.size)
         assertEquals(DpyApiRegistry.allOps, DraftRigScriptEngine.SUPPORTED_OPS)
 
         val script = """

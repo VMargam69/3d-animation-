@@ -10,11 +10,12 @@
     native <methods>;
 }
 
-# Explicit keep rules for all 13 JNI bridge classes (called across C++ <-> Kotlin boundary)
+# Explicit keep rules for all 14 JNI bridge classes (called across C++ <-> Kotlin boundary)
 -keep class com.example.engine.audio.NativeLipSyncBridge { *; }
 -keep class com.example.engine.gl.NativePbrBakerBridge { *; }
 -keep class com.example.engine.gl.NativePbrUvKitBridge { *; }
 -keep class com.example.engine.io.NativeDracoBridge { *; }
+-keep class com.example.engine.mesh.NativeMeshUvProBridge { *; }
 -keep class com.example.engine.model.NativeMathBridge { *; }
 -keep class com.example.engine.model.NativeModelingBridge { *; }
 -keep class com.example.engine.model.NativeTurboBatchBridge { *; }

@@ -57,16 +57,16 @@ class Phase4UltimateRecipesTest {
 
     @Test
     fun test1_fourWaySync261AndPocketPyLimits() {
-        assertEquals(273, DpyApiRegistry.allCommands.size)
-        assertEquals(273, DpyApiRegistry.allOps.size)
-        assertEquals(273, DraftRigScriptEngine.SUPPORTED_OPS.size)
+        assertEquals(276, DpyApiRegistry.allCommands.size)
+        assertEquals(276, DpyApiRegistry.allOps.size)
+        assertEquals(276, DraftRigScriptEngine.SUPPORTED_OPS.size)
         assertEquals(DpyApiRegistry.allOps, DraftRigScriptEngine.SUPPORTED_OPS)
         assertTrue(DpyApiRegistry.allOps.containsAll(phase4NewOps))
 
         val cppText = resolveProjectFile("app/src/main/cpp/pocketpy_jni.cpp").readText()
         val bindRegex = Regex("""py_bind\(\s*dpy\s*,\s*"([^"]+)"\s*,""")
         val matches = bindRegex.findAll(cppText).toList()
-        assertEquals("C++ pocketpy_jni.cpp must bind exactly 273 ops", 273, matches.size)
+        assertEquals("C++ pocketpy_jni.cpp must bind exactly 276 ops", 276, matches.size)
 
         val boundOps = mutableSetOf<String>()
         var maxSigLen = 0
@@ -258,6 +258,6 @@ class Phase4UltimateRecipesTest {
         assertFalse(pEdit.contains("[Truncated safely"))
         assertFalse(pChar.contains("[Truncated safely"))
         assertTrue(pNew.contains("add_room_shell") && pNew.contains("add_stairs_or_bridge"))
-        assertTrue(pNew.contains("count=\"273\""))
+        assertTrue(pNew.contains("count=\"276\""))
     }
 }

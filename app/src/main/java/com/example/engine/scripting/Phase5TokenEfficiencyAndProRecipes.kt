@@ -14,7 +14,10 @@ import com.example.engine.model.NodeType
 import com.example.engine.model.PrimitiveKind
 import com.example.engine.model.PrimitiveMeshFactory
 import com.example.engine.model.SceneNode
+import com.example.engine.mesh.ManifoldBoolMode
+import com.example.engine.mesh.NativeMeshUvProBridge
 import com.example.engine.model.Transform3D
+import com.example.engine.model.UvPackStats
 import com.example.engine.model.Vec3
 import org.json.JSONObject
 import kotlin.math.PI
@@ -1007,4 +1010,123 @@ object Phase5TokenEfficiencyAndProRecipes {
         val ripple: Float,
         val tintHex: String
     )
+
+    // -------------------------------------------------------------------------
+    // Phase 6B handlers (Pro C++17 Mesh & UV Engine; 273 -> 276 dpy)
+    // -------------------------------------------------------------------------
+
+    fun handlePhase6BOptimizeMeshPro(
+        j: JSONObject,
+        nodes: MutableList<SceneNode>,
+        findNodeIndex: (String) -> Int,
+        commandLogs: MutableList<String>
+    ) {
+        val targetName = j.optString("name", "").trim()
+        val idx = if (targetName.isNotEmpty()) findNodeIndex(targetName) else nodes.indexOfLast { it.mesh != null }
+        if (idx < 0 || nodes[idx].mesh == null) {
+            commandLogs.add("OPTIMIZE_MESH_PRO: warning - mesh '${targetName.ifBlank { "<last>" }}' not found.")
+            return
+        }
+        val node = nodes[idx]
+        val mesh = node.mesh ?: return
+        val targetTris = j.optInt("target_tris", 0)
+        val targetError = j.optDouble("target_error", 0.01).toFloat()
+        val cacheOpt = j.optBoolean("cache_optimize", true)
+        val overdrawOpt = j.optBoolean("overdraw_optimize", true)
+        val weldEps = j.optDouble("weld_eps", 0.0001).toFloat()
+
+        val res = NativeMeshUvProBridge.optimizeMeshPro(
+            mesh = mesh,
+            targetTris = targetTris,
+            targetError = targetError,
+            cacheOptimize = cacheOpt,
+            overdrawOptimize = overdrawOpt,
+            weldEps = weldEps
+        )
+        if (res.ok) {
+            nodes[idx] = node.copy(mesh = res.mesh)
+        }
+        commandLogs.add("OPTIMIZE_MESH_PRO[${node.name}]: ${res.message} (native=${res.usedNative})")
+    }
+
+    fun handlePhase6BUnwrapUvXatlas(
+        j: JSONObject,
+        nodes: MutableList<SceneNode>,
+        findNodeIndex: (String) -> Int,
+        commandLogs: MutableList<String>
+    ) {
+        val targetName = j.optString("name", "").trim()
+        val idx = if (targetName.isNotEmpty()) findNodeIndex(targetName) else nodes.indexOfLast { it.mesh != null }
+        if (idx < 0 || nodes[idx].mesh == null) {
+            commandLogs.add("UNWRAP_UV_XATLAS: warning - mesh '${targetName.ifBlank { "<last>" }}' not found.")
+            return
+        }
+        val node = nodes[idx]
+        val mesh = node.mesh ?: return
+        val resolution = j.optInt("resolution", 1024).coerceIn(256, 4096)
+        val padding = j.optInt("padding", 4).coerceIn(0, 32)
+        val maxChartArea = j.optDouble("max_chart_area", 0.0).toFloat()
+        val normalSeamWeight = j.optDouble("normal_seam_weight", 4.0).toFloat()
+
+        val res = NativeMeshUvProBridge.unwrapUvXatlas(
+            mesh = mesh,
+            resolution = resolution,
+            padding = padding,
+            maxChartArea = maxChartArea,
+            normalSeamWeight = normalSeamWeight
+        )
+        if (res.ok) {
+            val stats = UvPackStats(
+                resolution = res.atlasWidth.coerceAtLeast(resolution),
+                paddingPx = padding,
+                preRotateDeg = 0,
+                coveragePercent = res.utilizationPercent,
+                chartCount = res.chartCount,
+                elapsedMs = res.elapsedMs
+            )
+            nodes[idx] = node.copy(mesh = res.mesh, uvPackStats = stats)
+        }
+        commandLogs.add("UNWRAP_UV_XATLAS[${node.name}]: ${res.message} (native=${res.usedNative})")
+    }
+
+    fun handlePhase6BBooleanManifold(
+        j: JSONObject,
+        nodes: MutableList<SceneNode>,
+        findNodeIndex: (String) -> Int,
+        commandLogs: MutableList<String>
+    ) {
+        val targetName = j.optString("target_name", "").trim()
+        val cutterName = j.optString("cutter_name", "").trim()
+        val mode = ManifoldBoolMode.fromString(j.optString("mode", "DIFFERENCE"))
+        val deleteCutter = j.optBoolean("delete_cutter", false)
+
+        val tIdx = findNodeIndex(targetName)
+        val cIdx = findNodeIndex(cutterName)
+        if (tIdx < 0 || nodes[tIdx].mesh == null) {
+            commandLogs.add("BOOLEAN_MANIFOLD: warning - target '${targetName.ifBlank { "<empty>" }}' not found.")
+            return
+        }
+        if (cIdx < 0 || nodes[cIdx].mesh == null) {
+            commandLogs.add("BOOLEAN_MANIFOLD: warning - cutter '${cutterName.ifBlank { "<empty>" }}' not found.")
+            return
+        }
+        if (tIdx == cIdx) {
+            commandLogs.add("BOOLEAN_MANIFOLD: warning - target and cutter cannot be the same node.")
+            return
+        }
+
+        val targetNode = nodes[tIdx]
+        val cutterNode = nodes[cIdx]
+        val res = NativeMeshUvProBridge.booleanManifold(targetNode, cutterNode, mode)
+        if (res.ok) {
+            nodes[tIdx] = targetNode.copy(mesh = res.mesh)
+            if (deleteCutter) {
+                nodes.removeAll { it.id == cutterNode.id }
+            }
+        }
+        commandLogs.add(
+            "BOOLEAN_MANIFOLD[${targetNode.name} ${mode.name} ${cutterNode.name}]: " +
+                "${res.message} delete_cutter=${deleteCutter && res.ok} (native=${res.usedNative})"
+        )
+    }
 }

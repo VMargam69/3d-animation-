@@ -427,8 +427,8 @@ class AiSkillAndAssemblyTest {
 
     @Test
     fun test6_dpy174Commands4WaySyncAndUiHygieneAudit() {
-        assertEquals(273, DpyApiRegistry.allCommands.size)
-        assertEquals(273, DpyApiRegistry.allOps.size)
+        assertEquals(276, DpyApiRegistry.allCommands.size)
+        assertEquals(276, DpyApiRegistry.allOps.size)
         assertEquals(DpyApiRegistry.allOps, DraftRigScriptEngine.SUPPORTED_OPS)
 
         val phase5Ops = setOf(
@@ -461,8 +461,8 @@ class AiSkillAndAssemblyTest {
             assertFalse("Forbidden {} default: $sig", sig.contains("={}") || sig.contains("= {}"))
             boundOps.add(sig.substringBefore("(").trim())
         }
-        assertEquals("Zero duplicate C++ py_bind ops allowed", 273, bindCount)
-        assertEquals("C++ pocketpy_jni.cpp must match DpyApiRegistry 1:1 (273 ops)", DpyApiRegistry.allOps, boundOps)
+        assertEquals("Zero duplicate C++ py_bind ops allowed", 276, bindCount)
+        assertEquals("C++ pocketpy_jni.cpp must match DpyApiRegistry 1:1 (276 ops)", DpyApiRegistry.allOps, boundOps)
         assertTrue("Max signature length ($maxSigLen) must be < 244", maxSigLen < 244)
 
         // UI Hygiene Audit across all UI files

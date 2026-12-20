@@ -139,7 +139,7 @@ object ModularSubSkillsBuilder {
                 "add_furniture_prop", "add_vehicle", "add_nature_cluster",
                 "add_stairs_or_bridge", "add_loft_profile", "connect_points_beam",
                 "add_grid_surface", "add_title_card_3d", "add_primitive",
-                "sculpt_stroke", "sculpt_path",
+                "sculpt_stroke", "sculpt_path", "boolean_manifold",
                 "add_loft_limb", "add_limb_between", "mirror_part", "verify_assembly"
             ),
             mistakesTable = listOf(
@@ -216,7 +216,7 @@ object ModularSubSkillsBuilder {
                 "set_material", "apply_surface_recipe", "apply_palette_theme",
                 "list_vault_materials", "apply_vault_material",
                 "set_procedural_pbr", "set_advanced_skin_mat", "set_toon_shader",
-                "auto_uv_pack", "paint_texture_3d", "generate_pbr_from_albedo",
+                "auto_uv_pack", "unwrap_uv_xatlas", "paint_texture_3d", "generate_pbr_from_albedo",
                 "bake_high_to_low", "set_material_flipbook_and_cutout",
                 "set_glass_water_material"
             ),
@@ -263,7 +263,8 @@ object ModularSubSkillsBuilder {
                 dpy.get_scene_summary()
             """,
             ops = listOf(
-                "prepare_game_ready", "optimize_mesh_lod", "auto_uv_pack",
+                "prepare_game_ready", "optimize_mesh_pro", "optimize_mesh_lod",
+                "unwrap_uv_xatlas", "auto_uv_pack",
                 "audit_scene", "verify_assembly", "verify_rig",
                 "get_bounds", "get_scene_summary"
             ),

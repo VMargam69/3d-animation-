@@ -126,6 +126,62 @@ if(TARGET pocketpy)
     target_compile_definitions(pocketpy PUBLIC PK_ENABLE_OS=0 PK_ENABLE_WATCHDOG=1)
 endif()
 
+# meshoptimizer v0.22 (MIT License) — GPU vertex-cache, overdraw, fetch optimization & attribute simplification
+set(MESHOPT_BUILD_DEMO OFF CACHE BOOL "" FORCE)
+set(MESHOPT_BUILD_GLTFPACK OFF CACHE BOOL "" FORCE)
+set(MESHOPT_BUILD_SHARED_LIBS OFF CACHE BOOL "" FORCE)
+set(MESHOPT_WERROR OFF CACHE BOOL "" FORCE)
+
+draftrig_fetch_shared_archive(
+    meshoptimizer
+    "https://github.com/zeux/meshoptimizer/archive/refs/tags/v0.22.tar.gz"
+    "meshoptimizer-0.22"
+    "CMakeLists.txt"
+    meshoptimizer_SOURCE_DIR
+)
+add_subdirectory("${meshoptimizer_SOURCE_DIR}" "${CMAKE_BINARY_DIR}/_deps/meshoptimizer-build" EXCLUDE_FROM_ALL)
+if(TARGET meshoptimizer)
+    target_compile_options(meshoptimizer PRIVATE "-g0" "-ffunction-sections" "-fdata-sections" "-w" "$<$<NOT:$<CONFIG:Debug>>:-O3>")
+endif()
+
+# xatlas (MIT License, pinned commit f700c779) — distortion-free UV parameterization & atlas packing
+draftrig_fetch_shared_archive(
+    xatlas
+    "https://github.com/jpcy/xatlas/archive/f700c7790aaa030e794b52ba7791a05c085faf0c.tar.gz"
+    "xatlas-f700c7790aaa030e794b52ba7791a05c085faf0c"
+    "source/xatlas/xatlas.cpp"
+    xatlas_SOURCE_DIR
+)
+add_library(xatlas STATIC "${xatlas_SOURCE_DIR}/source/xatlas/xatlas.cpp")
+target_include_directories(xatlas PUBLIC "${xatlas_SOURCE_DIR}/source")
+target_compile_options(xatlas PRIVATE "-g0" "-ffunction-sections" "-fdata-sections" "-w" "$<$<NOT:$<CONFIG:Debug>>:-O3>")
+
+# Manifold v3.0.1 (Apache-2.0 License) — exact watertight 2-manifold CSG Booleans (no Clipper2/TBB/Assimp)
+set(MANIFOLD_PAR OFF CACHE BOOL "" FORCE)
+set(MANIFOLD_CROSS_SECTION OFF CACHE BOOL "" FORCE)
+set(MANIFOLD_EXPORT OFF CACHE BOOL "" FORCE)
+set(MANIFOLD_TEST OFF CACHE BOOL "" FORCE)
+set(MANIFOLD_CBIND OFF CACHE BOOL "" FORCE)
+set(MANIFOLD_PYBIND OFF CACHE BOOL "" FORCE)
+set(MANIFOLD_JSBIND OFF CACHE BOOL "" FORCE)
+set(MANIFOLD_DOWNLOADS OFF CACHE BOOL "" FORCE)
+set(MANIFOLD_DEBUG OFF CACHE BOOL "" FORCE)
+set(MANIFOLD_USE_BUILTIN_TBB OFF CACHE BOOL "" FORCE)
+set(MANIFOLD_USE_BUILTIN_CLIPPER2 OFF CACHE BOOL "" FORCE)
+set(MANIFOLD_USE_BUILTIN_NANOBIND OFF CACHE BOOL "" FORCE)
+
+draftrig_fetch_shared_archive(
+    manifold
+    "https://github.com/elalish/manifold/archive/refs/tags/v3.0.1.tar.gz"
+    "manifold-3.0.1"
+    "CMakeLists.txt"
+    manifold_SOURCE_DIR
+)
+add_subdirectory("${manifold_SOURCE_DIR}" "${CMAKE_BINARY_DIR}/_deps/manifold-build" EXCLUDE_FROM_ALL)
+if(TARGET manifold)
+    target_compile_options(manifold PRIVATE "-g0" "-fno-fast-math" "-ffunction-sections" "-fdata-sections" "-w" "$<$<NOT:$<CONFIG:Debug>>:-O3>")
+endif()
+
 add_library(
     draftrig_native
     SHARED
@@ -148,6 +204,7 @@ add_library(
     lipsync_analyzer.cpp
     vfx_particles.cpp
     sculpt_engine.cpp
+    mesh_uv_pro_engine.cpp
 )
 
 set_source_files_properties(
@@ -173,6 +230,7 @@ set_source_files_properties(
     lipsync_analyzer.cpp
     vfx_particles.cpp
     sculpt_engine.cpp
+    mesh_uv_pro_engine.cpp
     PROPERTIES
     COMPILE_OPTIONS "-O3;-Wall;-Wextra;-Werror;-fno-fast-math;-ffunction-sections;-fdata-sections"
 )
@@ -184,6 +242,9 @@ target_include_directories(
     ${draco_BINARY_DIR}
     ${joltphysics_SOURCE_DIR}
     ${pocketpy_SOURCE_DIR}/include
+    ${meshoptimizer_SOURCE_DIR}/src
+    ${xatlas_SOURCE_DIR}/source
+    ${manifold_SOURCE_DIR}/include
     ${CMAKE_BINARY_DIR}
 )
 
@@ -252,6 +313,9 @@ target_link_libraries(
     ${DRAFTRIG_DRACO_TARGET}
     Jolt
     pocketpy
+    meshoptimizer
+    xatlas
+    manifold
     ${jnigraphics-lib}
     ${log-lib}
     m

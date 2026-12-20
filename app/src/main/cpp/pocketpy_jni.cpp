@@ -5991,6 +5991,66 @@ static bool dpy_set_director_reel_mode(int /*argc*/, py_StackRef argv) {
     return true;
 }
 
+static bool dpy_optimize_mesh_pro(int /*argc*/, py_StackRef argv) {
+    std::string name = "";
+    int64_t targetTris = 0;
+    double targetError = 0.01, weldEps = 0.0001;
+    bool cacheOpt = true, overdrawOpt = true;
+    if (!readStringArg(py_arg(0), &name)) return false;
+    if (!readIntArg(py_arg(1), &targetTris)) return false;
+    if (!readFloatArg(py_arg(2), &targetError)) return false;
+    if (!readBoolArg(py_arg(3), &cacheOpt)) return false;
+    if (!readBoolArg(py_arg(4), &overdrawOpt)) return false;
+    if (!readFloatArg(py_arg(5), &weldEps)) return false;
+    std::ostringstream oss;
+    oss << "{\"op\":\"optimize_mesh_pro\",\"name\":" << jsonQuoted(name)
+        << ",\"target_tris\":" << targetTris
+        << ",\"target_error\":" << jsonNum(targetError)
+        << ",\"cache_optimize\":" << (cacheOpt ? "true" : "false")
+        << ",\"overdraw_optimize\":" << (overdrawOpt ? "true" : "false")
+        << ",\"weld_eps\":" << jsonNum(weldEps) << "}";
+    if (!checkGuardsAndPush(activeCtx(), oss.str())) return false;
+    py_newstr(py_retval(), name.empty() ? "optimize_mesh_pro" : name.c_str());
+    return true;
+}
+
+static bool dpy_unwrap_uv_xatlas(int /*argc*/, py_StackRef argv) {
+    std::string name = "";
+    int64_t resolution = 1024, padding = 4;
+    double maxChartArea = 0.0, normalSeamWeight = 4.0;
+    if (!readStringArg(py_arg(0), &name)) return false;
+    if (!readIntArg(py_arg(1), &resolution)) return false;
+    if (!readIntArg(py_arg(2), &padding)) return false;
+    if (!readFloatArg(py_arg(3), &maxChartArea)) return false;
+    if (!readFloatArg(py_arg(4), &normalSeamWeight)) return false;
+    std::ostringstream oss;
+    oss << "{\"op\":\"unwrap_uv_xatlas\",\"name\":" << jsonQuoted(name)
+        << ",\"resolution\":" << resolution
+        << ",\"padding\":" << padding
+        << ",\"max_chart_area\":" << jsonNum(maxChartArea)
+        << ",\"normal_seam_weight\":" << jsonNum(normalSeamWeight) << "}";
+    if (!checkGuardsAndPush(activeCtx(), oss.str())) return false;
+    py_newstr(py_retval(), name.empty() ? "unwrap_uv_xatlas" : name.c_str());
+    return true;
+}
+
+static bool dpy_boolean_manifold(int /*argc*/, py_StackRef argv) {
+    std::string targetName = "", cutterName = "", mode = "DIFFERENCE";
+    bool deleteCutter = false;
+    if (!readStringArg(py_arg(0), &targetName)) return false;
+    if (!readStringArg(py_arg(1), &cutterName)) return false;
+    if (!readStringArg(py_arg(2), &mode)) return false;
+    if (!readBoolArg(py_arg(3), &deleteCutter)) return false;
+    std::ostringstream oss;
+    oss << "{\"op\":\"boolean_manifold\",\"target_name\":" << jsonQuoted(targetName)
+        << ",\"cutter_name\":" << jsonQuoted(cutterName)
+        << ",\"mode\":" << jsonQuoted(mode)
+        << ",\"delete_cutter\":" << (deleteCutter ? "true" : "false") << "}";
+    if (!checkGuardsAndPush(activeCtx(), oss.str())) return false;
+    py_newstr(py_retval(), targetName.empty() ? mode.c_str() : targetName.c_str());
+    return true;
+}
+
 static int levenshteinDist(const std::string& a, const std::string& b) {
     const size_t n = a.size();
     const size_t m = b.size();
@@ -6449,6 +6509,11 @@ void hardenSandboxAndRegisterDpy() {
     py_bind(dpy, "set_realism_pass(ssao=True, ssao_strength=0.45, ssao_radius=0.6, soft_shadows=True, shadow_softness=1.2, glass_refraction=True)", dpy_set_realism_pass);
     py_bind(dpy, "set_glass_water_material(name='', kind='glass', ior=1.45, opacity=0.32, tint='#BAE6FD', reflection=0.75, ripple=0.0)", dpy_set_glass_water_material);
     py_bind(dpy, "set_director_reel_mode(preset='9:16_REELS', camera_pip=True, pip_corner='TOP_RIGHT', show_safe_frame=True, show_cut_track=True)", dpy_set_director_reel_mode);
+
+    // Phase 6B Pro C++17 Mesh & UV Engine (meshoptimizer + xatlas + manifold; 3 new; 273 -> 276)
+    py_bind(dpy, "optimize_mesh_pro(name='', target_tris=0, target_error=0.01, cache_optimize=True, overdraw_optimize=True, weld_eps=0.0001)", dpy_optimize_mesh_pro);
+    py_bind(dpy, "unwrap_uv_xatlas(name='', resolution=1024, padding=4, max_chart_area=0.0, normal_seam_weight=4.0)", dpy_unwrap_uv_xatlas);
+    py_bind(dpy, "boolean_manifold(target_name='', cutter_name='', mode='DIFFERENCE', delete_cutter=False)", dpy_boolean_manifold);
 
     // Attach Pythonic _DpyHandle, dpy.get(name), and dpy.active() helpers inside `dpy`
     if (!py_exec(kDpyPythonHelpers, "<dpy_helpers>", EXEC_MODE, dpy)) {
@@ -7020,6 +7085,7 @@ std::string executeDraftRigPythonUtf8(
                             "add_data_chart_3d", "animate_beat_sync", "add_flock_formation",
                             "add_gear_mechanism", "add_neon_sign", "add_dialogue_cameras",
                             "set_realism_pass", "set_glass_water_material", "set_director_reel_mode",
+                            "optimize_mesh_pro", "unwrap_uv_xatlas", "boolean_manifold",
                             "add_water_lake", "add_landscape", "set_weather_preset", "clear_scene"
                         };
                         std::string best = "add_primitive";

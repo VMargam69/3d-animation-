@@ -581,10 +581,10 @@ class PhaseCModularAutoRigTest {
 
     @Test
     fun test7_Dpy222FourWaySyncAllSixPhaseCCommandsPersistenceAndHygiene() {
-        // 1. Strict 4-Way Sync at 273 commands
-        assertEquals(273, DpyApiRegistry.allCommands.size)
-        assertEquals(273, DpyApiRegistry.allOps.size)
-        assertEquals(273, DraftRigScriptEngine.SUPPORTED_OPS.size)
+        // 1. Strict 4-Way Sync at 276 commands
+        assertEquals(276, DpyApiRegistry.allCommands.size)
+        assertEquals(276, DpyApiRegistry.allOps.size)
+        assertEquals(276, DraftRigScriptEngine.SUPPORTED_OPS.size)
         assertEquals(DpyApiRegistry.allOps, DraftRigScriptEngine.SUPPORTED_OPS)
 
         val phaseCOps = listOf(
@@ -600,7 +600,7 @@ class PhaseCModularAutoRigTest {
             assertTrue("DraftRigScriptEngine missing Phase C op '$op'", op in DraftRigScriptEngine.SUPPORTED_OPS)
         }
 
-        // 2. Verify C++ pocketpy_jni.cpp binds all 273 ops, max sig <= 273, 0 bad defaults
+        // 2. Verify C++ pocketpy_jni.cpp binds all 276 ops, max sig <= 276, 0 bad defaults
         val cppCandidates = listOf(
             File("src/main/cpp/pocketpy_jni.cpp"),
             File("app/src/main/cpp/pocketpy_jni.cpp")
@@ -611,7 +611,7 @@ class PhaseCModularAutoRigTest {
         val cppText = cppFile.readText()
         val bindRegex = Regex("""py_bind\(\s*dpy\s*,\s*"([^"]+)"\s*,""")
         val matches = bindRegex.findAll(cppText).toList()
-        assertEquals("C++ pocketpy_jni.cpp must bind exactly 273 ops", 273, matches.size)
+        assertEquals("C++ pocketpy_jni.cpp must bind exactly 276 ops", 276, matches.size)
         val cppOps = matches.map { it.groupValues[1].substringBefore('(') }.toSet()
         assertEquals("C++ py_bind ops must match DpyApiRegistry 1:1", DpyApiRegistry.allOps, cppOps)
         for (m in matches) {

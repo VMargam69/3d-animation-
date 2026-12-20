@@ -40,7 +40,7 @@ import kotlin.math.sin
  * - Stage 2: Cubic Bezier 64-LUT + Newton-Raphson F-Curve Evaluator & 18k-Frame Speed Budget
  * - Stage 3: 3D Onion Skinning Config Clamping & Export/Green-Screen Purity Guards
  * - Stage 4: Deterministic VFX Particle System (6 presets, 2,000 hard cap, bit-exact scrubbing)
- * - Stage 5: SceneSerializer Round-Trip, 273/273 dpy 4-Way Sync & Repo Hygiene
+ * - Stage 5: SceneSerializer Round-Trip, 276/276 dpy 4-Way Sync & Repo Hygiene
  */
 @RunWith(RobolectricTestRunner::class)
 class PhaseFAnimationStudioTest {
@@ -298,9 +298,9 @@ class PhaseFAnimationStudioTest {
 
     @Test
     fun test6_dpy226FourWaySyncAndExecution() {
-        assertEquals(273, DpyApiRegistry.allCommands.size)
-        assertEquals(273, DpyApiRegistry.allOps.size)
-        assertEquals(273, DraftRigScriptEngine.SUPPORTED_OPS.size)
+        assertEquals(276, DpyApiRegistry.allCommands.size)
+        assertEquals(276, DpyApiRegistry.allOps.size)
+        assertEquals(276, DraftRigScriptEngine.SUPPORTED_OPS.size)
         assertEquals(DpyApiRegistry.allOps, DraftRigScriptEngine.SUPPORTED_OPS)
 
         val phaseFOps = setOf(
@@ -314,7 +314,7 @@ class PhaseFAnimationStudioTest {
         val cppText = resolveProjectFile("app/src/main/cpp/pocketpy_jni.cpp").readText()
         val bindRegex = Regex("""py_bind\(\s*dpy\s*,\s*"([^"]+)"\s*,""")
         val matches = bindRegex.findAll(cppText).toList()
-        assertEquals(273, matches.size)
+        assertEquals(276, matches.size)
         val maxSigLen = matches.maxOf { it.groupValues[1].length }
         assertTrue("Max PocketPy sig <= 244 (got $maxSigLen)", maxSigLen <= 244)
 
