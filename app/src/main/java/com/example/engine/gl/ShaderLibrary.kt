@@ -2096,25 +2096,20 @@ void main() {
     // Stage 4b: Optional Pro Cinema Polish (ACES Filmic grade + highlight glow + subtle 12% cinema vignette)
     if (uCinemaTone == 1) {
         // Soft highlight sheen from bright specular taps without washing out shadows
-        vec3 b0 = max(c  - vec3(0.80), vec3(0.0));
-        vec3 b1 = max(n  - vec3(0.80), vec3(0.0));
-        vec3 b2 = max(s  - vec3(0.80), vec3(0.0));
-        vec3 b3 = max(e  - vec3(0.80), vec3(0.0));
-        vec3 b4 = max(w  - vec3(0.80), vec3(0.0));
-        vec3 b5 = max(ne - vec3(0.80), vec3(0.0));
-        vec3 b6 = max(nw - vec3(0.80), vec3(0.0));
-        vec3 b7 = max(se - vec3(0.80), vec3(0.0));
-        vec3 b8 = max(sw - vec3(0.80), vec3(0.0));
-        vec3 bloomGlow = (b0 * 2.0 + b1 + b2 + b3 + b4 + (b5 + b6 + b7 + b8) * 0.6) * (0.040);
+        vec3 b0 = max(c  - vec3(0.86), vec3(0.0));
+        vec3 b1 = max(n  - vec3(0.86), vec3(0.0));
+        vec3 b2 = max(s  - vec3(0.86), vec3(0.0));
+        vec3 b3 = max(e  - vec3(0.86), vec3(0.0));
+        vec3 b4 = max(w  - vec3(0.86), vec3(0.0));
+        vec3 b5 = max(ne - vec3(0.86), vec3(0.0));
+        vec3 b6 = max(nw - vec3(0.86), vec3(0.0));
+        vec3 b7 = max(se - vec3(0.86), vec3(0.0));
+        vec3 b8 = max(sw - vec3(0.86), vec3(0.0));
+        vec3 bloomGlow = (b0 * 2.0 + b1 + b2 + b3 + b4 + (b5 + b6 + b7 + b8) * 0.6) * (0.022);
         outCol = clamp(outCol + bloomGlow, 0.0, 1.0);
 
-        // Balanced AgX / ACES Filmic polish in linear space blended smoothly to preserve bright midtones
-        vec3 linCol = pow(max(outCol, vec3(0.0)), vec3(2.2));
-        vec3 mappedPost = (uToneMapMode == 1)
-            ? acesFilmicPost(linCol * 1.24)
-            : ((uToneMapMode == 2) ? clamp(linCol, 0.0, 1.0) : agxFilmicPost(linCol * 1.18));
-        vec3 filmSrgb = pow(max(mappedPost, vec3(0.0)), vec3(1.0 / 2.2));
-        outCol = mix(outCol, filmSrgb, (uToneMapMode == 2) ? 0.0 : 0.32);
+        // Single-pass filmic tone mapping is already applied in MESH_FRAGMENT_SHADER;
+        // avoid redundant second AgX/ACES boost so midtones and night scenes stay true-color.
 
         // Subtle vibrance boost (compensates for MP4 YUV 4:2:0 chroma subsampling)
         float lum = luma(outCol);

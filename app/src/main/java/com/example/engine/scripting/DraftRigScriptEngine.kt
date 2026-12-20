@@ -608,6 +608,7 @@ object DraftRigScriptEngine {
         var aspectRatioPreset = scene.aspectRatioPreset
         var sceneLodDistance = scene.sceneLodDistance
         var sceneFarCullDistance = scene.sceneFarCullDistance
+        var autoDefaultKeyLightId: String? = null
         var onionSkin = scene.onionSkin
         val vfxEmitters = scene.vfxEmitters.toMutableList()
         var activeLayer = "Default"
@@ -1493,18 +1494,18 @@ object DraftRigScriptEngine {
                                 camera = CameraData(fov = 45f, isActive = true)
                             )
                         )
-                        nodes.add(
-                            SceneNode(
-                                name = "Key Light",
-                                nodeType = NodeType.LIGHT,
-                                transform = Transform3D(position = Vec3(5f, 8f, 5f)),
-                                light = LightData(
-                                    lightType = LightType.DIRECTIONAL,
-                                    color = 0xFFFFF8E7,
-                                    intensity = 1.6f
-                                )
+                        val defaultKeyLight = SceneNode(
+                            name = "Key Light",
+                            nodeType = NodeType.LIGHT,
+                            transform = Transform3D(position = Vec3(5f, 8f, 5f)),
+                            light = LightData(
+                                lightType = LightType.DIRECTIONAL,
+                                color = 0xFFFFF8E7,
+                                intensity = 1.6f
                             )
                         )
+                        autoDefaultKeyLightId = defaultKeyLight.id
+                        nodes.add(defaultKeyLight)
                     }
 
                     "set_timeline" -> {
@@ -1531,6 +1532,10 @@ object DraftRigScriptEngine {
                     }
 
                     "add_light" -> {
+                        autoDefaultKeyLightId?.let { autoId ->
+                            nodes.removeAll { it.id == autoId }
+                            autoDefaultKeyLightId = null
+                        }
                         val kind = parseLightType(j.optString("kind", "POINT"))
                         val name = j.optString("name", "Key_Light").trim().ifBlank { uniqueName("Light") }
                         val color = parseColorHex(j.optString("color", "#FFF8E7"))

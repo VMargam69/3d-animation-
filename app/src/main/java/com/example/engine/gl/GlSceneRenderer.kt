@@ -2026,6 +2026,23 @@ class GlSceneRenderer : GLSurfaceView.Renderer {
             lightCount++
         }
 
+        // Smooth multi-light total-radiance soft-knee clamp to prevent additive overexposure washout
+        if (lightCount >= 2) {
+            var totalDirect = 0f
+            for (i in 0 until lightCount) {
+                val weight = if (lightTypeArr[i] == 1) 1.0f else 0.55f
+                totalDirect += lightIntArr[i] * weight
+            }
+            val softBudget = 2.4f
+            if (totalDirect > softBudget) {
+                val compressed = softBudget + kotlin.math.ln(1f + (totalDirect - softBudget)) * 0.45f
+                val scale = (compressed / totalDirect).coerceIn(0.25f, 1.0f)
+                for (i in 0 until lightCount) {
+                    lightIntArr[i] *= scale
+                }
+            }
+        }
+
         // Inject procedural Sky Sun directional light when no explicit scene lights are active
         if (lightCount == 0) {
             val sunHex = effectiveSky.preset.backdrop.sunColorHex
@@ -2349,15 +2366,35 @@ class GlSceneRenderer : GLSurfaceView.Renderer {
         val horizonLin = if (evalHdri.enabled) evalHdri.horizonLinear else SkyEnvironmentManager.hexToLinearRgb(effectiveSky.preset.backdrop.horizonHex)
         val groundLin = if (evalHdri.enabled) evalHdri.groundLinear else SkyEnvironmentManager.hexToLinearRgb(effectiveSky.preset.backdrop.groundHex)
         val isNeutralStudio = !evalHdri.enabled && effectiveSky.preset == SkyEnvironmentPreset.STUDIO_DARK_GRID
-        val skyZenithR = (zenithLin[0] * 0.48f + if (isNeutralStudio) 0.17f else 0.14f) * iblScale
-        val skyZenithG = (zenithLin[1] * 0.48f + if (isNeutralStudio) 0.17f else 0.16f) * iblScale
-        val skyZenithB = (zenithLin[2] * 0.48f + if (isNeutralStudio) 0.175f else 0.20f) * iblScale
-        val skyHorizonR = (horizonLin[0] * 0.56f + 0.10f) * iblScale
-        val skyHorizonG = (horizonLin[1] * 0.56f + 0.10f) * iblScale
-        val skyHorizonB = (horizonLin[2] * 0.56f + 0.12f) * iblScale
-        val skyGroundR = (groundLin[0] * 0.40f + if (isNeutralStudio) 0.068f else 0.06f) * iblScale
-        val skyGroundG = (groundLin[1] * 0.40f + if (isNeutralStudio) 0.068f else 0.06f) * iblScale
-        val skyGroundB = (groundLin[2] * 0.40f + if (isNeutralStudio) 0.070f else 0.08f) * iblScale
+        val isNightSky = !evalHdri.enabled && effectiveSky.preset == SkyEnvironmentPreset.NIGHT_MOON
+        val zenithFloorR = when {
+            isNightSky -> 0.025f
+            isNeutralStudio -> 0.14f
+            else -> 0.08f
+        }
+        val zenithFloorG = when {
+            isNightSky -> 0.032f
+            isNeutralStudio -> 0.14f
+            else -> 0.09f
+        }
+        val zenithFloorB = when {
+            isNightSky -> 0.055f
+            isNeutralStudio -> 0.145f
+            else -> 0.11f
+        }
+        val horizonFloor = if (isNightSky) 0.020f else 0.06f
+        val horizonFloorB = if (isNightSky) 0.032f else 0.075f
+        val groundFloor = if (isNightSky) 0.012f else 0.04f
+        val groundFloorB = if (isNightSky) 0.018f else 0.05f
+        val skyZenithR = (zenithLin[0] * 0.48f + zenithFloorR) * iblScale
+        val skyZenithG = (zenithLin[1] * 0.48f + zenithFloorG) * iblScale
+        val skyZenithB = (zenithLin[2] * 0.48f + zenithFloorB) * iblScale
+        val skyHorizonR = (horizonLin[0] * 0.56f + horizonFloor) * iblScale
+        val skyHorizonG = (horizonLin[1] * 0.56f + horizonFloor) * iblScale
+        val skyHorizonB = (horizonLin[2] * 0.56f + horizonFloorB) * iblScale
+        val skyGroundR = (groundLin[0] * 0.40f + groundFloor) * iblScale
+        val skyGroundG = (groundLin[1] * 0.40f + groundFloor) * iblScale
+        val skyGroundB = (groundLin[2] * 0.40f + groundFloorB) * iblScale
         activeSkyHorizonR = skyHorizonR
         activeSkyHorizonG = skyHorizonG
         activeSkyHorizonB = skyHorizonB
@@ -2727,12 +2764,12 @@ class GlSceneRenderer : GLSurfaceView.Renderer {
 
         // 3b-particles. Deterministic Hardware-Instanced Ambient Particles (Dust, Rain, Snow, Fireflies, Birds <= 250)
         if (particleDraws.isNotEmpty() && shadingInt != 2 && instancedMeshProgram != 0 && activeInstUniforms != null && instanceMatrixVbo != 0) {
-            val skyZenithR = (zenithLin[0] * 0.48f + if (isNeutralStudio) 0.17f else 0.14f) * iblScale
-            val skyZenithG = (zenithLin[1] * 0.48f + if (isNeutralStudio) 0.17f else 0.16f) * iblScale
-            val skyZenithB = (zenithLin[2] * 0.48f + if (isNeutralStudio) 0.175f else 0.20f) * iblScale
-            val skyGroundR = (groundLin[0] * 0.40f + if (isNeutralStudio) 0.068f else 0.06f) * iblScale
-            val skyGroundG = (groundLin[1] * 0.40f + if (isNeutralStudio) 0.068f else 0.06f) * iblScale
-            val skyGroundB = (groundLin[2] * 0.40f + if (isNeutralStudio) 0.070f else 0.08f) * iblScale
+            val skyZenithR = (zenithLin[0] * 0.48f + zenithFloorR) * iblScale
+            val skyZenithG = (zenithLin[1] * 0.48f + zenithFloorG) * iblScale
+            val skyZenithB = (zenithLin[2] * 0.48f + zenithFloorB) * iblScale
+            val skyGroundR = (groundLin[0] * 0.40f + groundFloor) * iblScale
+            val skyGroundG = (groundLin[1] * 0.40f + groundFloor) * iblScale
+            val skyGroundB = (groundLin[2] * 0.40f + groundFloorB) * iblScale
             drawAmbientParticlesPass(
                 u = activeInstUniforms,
                 camPos = camPos,
