@@ -1,12 +1,14 @@
 package com.example
 
 import com.example.engine.gl.ShaderLibrary
+import com.example.engine.gl.SkyEnvironmentManager
 import com.example.engine.model.LightData
 import com.example.engine.model.LightType
 import com.example.engine.model.NodeType
 import com.example.engine.model.PrimitiveKind
 import com.example.engine.model.SceneDocument
 import com.example.engine.model.SceneNode
+import com.example.engine.model.SkyEnvironmentPreset
 import com.example.engine.scripting.DraftRigScriptEngine
 import com.example.engine.scripting.ScriptCommand
 import java.io.File
@@ -141,10 +143,13 @@ class TrueColorLightingFixTest {
             ?: error("Could not locate GlSceneRenderer.kt from ${File(".").absolutePath}")
         val src = rendererFile.readText()
 
-        assertTrue("Missing multi-light soft-knee guard", src.contains("if (lightCount >= 2)"))
-        assertTrue("Missing softBudget = 2.4f constant", src.contains("val softBudget = 2.4f"))
-        assertTrue("Missing ln soft-knee compression", src.contains("kotlin.math.ln(1f + (totalDirect - softBudget)) * 0.45f"))
-        assertTrue("Missing clamp range 0.25f..1.0f", src.contains(".coerceIn(0.25f, 1.0f)"))
+        assertTrue("Expected 8-light FloatArray(24) backing storage", src.contains("FloatArray(24)"))
+        assertTrue("Expected 8-light loop limit", src.contains("if (lightCount >= 8) break"))
+        assertFalse("Artificial 2.4f light clamp must be removed", src.contains("val softBudget = 2.4f"))
+        assertTrue("Forced per-sky rim light must be disabled", src.contains("val rimStrength = 0.0f"))
+        assertTrue("Export post-pass must force uPostCinemaTone = 0 for 1:1 WYSIWYG parity", src.contains("GLES30.glUniform1i(uPostCinemaTone, 0)"))
+        assertTrue("Horizon hills must build at radius = 80f", src.contains("radius = 80f"))
+        assertTrue("Horizon hills must scale dynamically beyond active scene radius", src.contains("val hillScale = maxOf(1.0f, (activeSceneRadius * 1.8f) / 80f)"))
 
         assertTrue("Missing isNightSky floor guard", src.contains("val isNightSky = !evalHdri.enabled && effectiveSky.preset == SkyEnvironmentPreset.NIGHT_MOON"))
         assertTrue("Missing night zenith R floor 0.025f", src.contains("isNightSky -> 0.025f"))
@@ -266,5 +271,46 @@ class TrueColorLightingFixTest {
         val lights = result.scene.nodes.filter { it.nodeType == NodeType.LIGHT }
         assertEquals("Adding only a POINT light must preserve starter studio lights", 3, lights.size)
         assertEquals(listOf("Key Light", "Fill Light", "Accent_Lamp"), lights.map { it.name })
+    }
+
+    @Test
+    fun meshFragmentShaderImplementsEightLightsSkyTintedSoftboxShadowDepthAndNeutralAo() {
+        val meshFs = ShaderLibrary.MESH_FRAGMENT_SHADER
+        assertTrue("Shader must declare uLightPos[8]", meshFs.contains("uniform vec3 uLightPos[8];"))
+        assertFalse("Shader must not declare old uLightPos[4]", meshFs.contains("uniform vec3 uLightPos[4];"))
+        val clamp8Count = Regex("int count = clamp\\(uLightCount, 0, 8\\);").findAll(meshFs).count()
+        assertEquals("Both Toon and PBR loops must iterate up to 8 lights", 2, clamp8Count)
+        assertFalse("Hidden 1.48x PBR light boost must be removed", meshFs.contains("* 1.48)"))
+        assertTrue("Shadow cap must be 0.94", meshFs.contains("return 1.0 - shadow * fade * 0.94;"))
+        assertFalse("Hardcoded white studio softbox must be removed", meshFs.contains("vec3(0.56, 0.56, 0.58)"))
+        assertTrue("Fallback softbox must be sky-tinted by horizonLin * 0.45", meshFs.contains("horizonLin * 0.45 * softbox"))
+        assertTrue("Ground contact AO must be neutral when aoStrength <= 0.005", meshFs.contains("aoStrength > 0.005"))
+        assertFalse("Forced 0.20 y=0 darkening must be removed", meshFs.contains("0.20 + 0.42 * aoStrength"))
+    }
+
+    @Test
+    fun shadowFrustumAndSkyDefaultsAreUniversalAndZeroBloom() {
+        val candidates = listOf(
+            File("src/main/java/com/example/engine/gl/GlShadowPass.kt"),
+            File("app/src/main/java/com/example/engine/gl/GlShadowPass.kt")
+        )
+        val shadowFile = candidates.firstOrNull { it.exists() }
+            ?: error("Could not locate GlShadowPass.kt from ${File(".").absolutePath}")
+        val shadowSrc = shadowFile.readText()
+        assertTrue("Shadow frustum must support 1.2m..45.0m range", shadowSrc.contains(".coerceIn(1.2f, 45.0f)"))
+
+        val skyCandidates = listOf(
+            File("src/main/java/com/example/engine/gl/SkyEnvironmentManager.kt"),
+            File("app/src/main/java/com/example/engine/gl/SkyEnvironmentManager.kt")
+        )
+        val skyFile = skyCandidates.firstOrNull { it.exists() }
+            ?: error("Could not locate SkyEnvironmentManager.kt from ${File(".").absolutePath}")
+        val skySrc = skyFile.readText()
+        assertTrue("NIGHT_MOON ambientFloor must be 0.06f", skySrc.contains("SkyEnvironmentPreset.NIGHT_MOON -> 0.06f"))
+
+        for (preset in SkyEnvironmentPreset.entries) {
+            val cfg = SkyEnvironmentManager.presetConfig(preset)
+            assertEquals("Preset $preset must default bloomStrength to 0.0f", 0.0f, cfg.bloomStrength, 0.0f)
+        }
     }
 }

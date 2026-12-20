@@ -726,7 +726,7 @@ class GlSceneRenderer : GLSurfaceView.Renderer {
     // Shared pure-Kotlin 3D viewport picker (gizmo axes, IK handles, bones, objects)
     private val picker = SceneViewportPicker()
     private val horizonHillsCache = HashMap<SkyEnvironmentPreset, MeshData>()
-    private val horizonHillsIdentity = Math3D.identity()
+    private val horizonHillsMatrix = Math3D.identity()
     private val horizonHillsMaterial = MaterialData(
         baseColor = 0xFFFFFFFF,
         roughness = 1.0f,
@@ -776,14 +776,15 @@ class GlSceneRenderer : GLSurfaceView.Renderer {
     @Volatile
     var activeDragAxisOverride: GizmoAxisHit = GizmoAxisHit.NONE
 
-    private val lightPosArr = FloatArray(12)
-    private val lightDirArr = FloatArray(12)
-    private val lightColorArr = FloatArray(12)
-    private val lightIntArr = FloatArray(4)
-    private val lightRangeArr = FloatArray(4)
-    private val lightSpotCosArr = FloatArray(8)
-    private val lightTypeArr = IntArray(4)
-    private val lightMaskArr = IntArray(4) { LightMasks.ALL }
+    private val lightNodesScratch = ArrayList<SceneNode>(16)
+    private val lightPosArr = FloatArray(24)
+    private val lightDirArr = FloatArray(24)
+    private val lightColorArr = FloatArray(24)
+    private val lightIntArr = FloatArray(8)
+    private val lightRangeArr = FloatArray(8)
+    private val lightSpotCosArr = FloatArray(16)
+    private val lightTypeArr = IntArray(8)
+    private val lightMaskArr = IntArray(8) { LightMasks.ALL }
     private val tempViewMat = FloatArray(16)
     private val tempProjMat = FloatArray(16)
     private val tempViewProj = FloatArray(16)
@@ -1432,7 +1433,7 @@ class GlSceneRenderer : GLSurfaceView.Renderer {
         GLES30.glUniform1f(uPostScaleRatio, scaleRatio)
         GLES30.glUniform1f(uPostSharpness, exportSharpness.coerceIn(0f, 1.0f))
         GLES30.glUniform1f(uPostDetailClarity, exportDetailClarity.coerceIn(0f, 1.0f))
-        GLES30.glUniform1i(uPostCinemaTone, if (exportCinemaTone && !greenScreenEnabled) 1 else 0)
+        GLES30.glUniform1i(uPostCinemaTone, 0)
         GLES30.glUniform1i(uPostGreenScreen, if (greenScreenEnabled) 1 else 0)
         GLES30.glUniform1f(uPostBloomIntensity, if (greenScreenEnabled) 0f else bloomIntensity.coerceIn(0f, 1f))
         GLES30.glUniform1f(uPostVignetteStrength, if (greenScreenEnabled) 0f else vignetteStrength.coerceIn(0f, 1f))
@@ -1971,16 +1972,51 @@ class GlSceneRenderer : GLSurfaceView.Renderer {
         val litSky = SkyEnvironmentManager.evaluateLighting(effectiveSky)
         val skyToSunDir = Vec3(-litSky.sunDirection.x, -litSky.sunDirection.y, -litSky.sunDirection.z).normalized()
 
-        // Collect visible lights (up to 4) with accurate world position, rotation-based direction, and spot cone angles
+        // Collect visible lights (up to 8): DIRECTIONAL first, then nearest Point/Spot lights to camPos (zero-GC insertion sort)
+        lightNodesScratch.clear()
+        for (ln in cfg.scene.nodes) {
+            if (ln.nodeType != NodeType.LIGHT) continue
+            val st = evaluated.nodeStates[ln.id]
+            if (st?.visible != true) continue
+            if (ln.light == null) continue
+            lightNodesScratch.add(ln)
+        }
+        for (i in 1 until lightNodesScratch.size) {
+            val keyNode = lightNodesScratch[i]
+            val keyIsDir = keyNode.light?.lightType == LightType.DIRECTIONAL
+            val keyWm = evaluated.nodeStates[keyNode.id]?.worldMatrix
+            val kdx = (keyWm?.get(12) ?: 0f) - camPos.x
+            val kdy = (keyWm?.get(13) ?: 0f) - camPos.y
+            val kdz = (keyWm?.get(14) ?: 0f) - camPos.z
+            val keyDistSq = kdx * kdx + kdy * kdy + kdz * kdz
+            var j = i - 1
+            while (j >= 0) {
+                val candNode = lightNodesScratch[j]
+                val candIsDir = candNode.light?.lightType == LightType.DIRECTIONAL
+                val swap = if (keyIsDir != candIsDir) {
+                    keyIsDir
+                } else {
+                    val cWm = evaluated.nodeStates[candNode.id]?.worldMatrix
+                    val cdx = (cWm?.get(12) ?: 0f) - camPos.x
+                    val cdy = (cWm?.get(13) ?: 0f) - camPos.y
+                    val cdz = (cWm?.get(14) ?: 0f) - camPos.z
+                    keyDistSq < (cdx * cdx + cdy * cdy + cdz * cdz)
+                }
+                if (!swap) break
+                lightNodesScratch[j + 1] = candNode
+                j--
+            }
+            lightNodesScratch[j + 1] = keyNode
+        }
+
         var lightCount = 0
         var shadowDirToLight: Vec3? = null
         var anyShadowLight = false
 
-        for (ln in cfg.scene.nodes) {
-            if (lightCount >= 4) break
-            if (ln.nodeType != NodeType.LIGHT) continue
-            val st = evaluated.nodeStates[ln.id]
-            if (st?.visible != true) continue
+        for (i in 0 until lightNodesScratch.size) {
+            if (lightCount >= 8) break
+            val ln = lightNodesScratch[i]
+            val st = evaluated.nodeStates[ln.id] ?: continue
             val ld = ln.light ?: continue
 
             val wm = st.worldMatrix
@@ -2024,23 +2060,6 @@ class GlSceneRenderer : GLSurfaceView.Renderer {
                 }
             }
             lightCount++
-        }
-
-        // Smooth multi-light total-radiance soft-knee clamp to prevent additive overexposure washout
-        if (lightCount >= 2) {
-            var totalDirect = 0f
-            for (i in 0 until lightCount) {
-                val weight = if (lightTypeArr[i] == 1) 1.0f else 0.55f
-                totalDirect += lightIntArr[i] * weight
-            }
-            val softBudget = 2.4f
-            if (totalDirect > softBudget) {
-                val compressed = softBudget + kotlin.math.ln(1f + (totalDirect - softBudget)) * 0.45f
-                val scale = (compressed / totalDirect).coerceIn(0.25f, 1.0f)
-                for (i in 0 until lightCount) {
-                    lightIntArr[i] *= scale
-                }
-            }
         }
 
         // Inject procedural Sky Sun directional light when no explicit scene lights are active
@@ -2322,14 +2341,14 @@ class GlSceneRenderer : GLSurfaceView.Renderer {
         GLES30.glUniformMatrix4fv(uLightSpaceMatrix, 1, false, shadowPass.shadowLightSpace, 0)
         GLES30.glUniform3f(uCameraPos, camPos.x, camPos.y, camPos.z)
         GLES30.glUniform1i(uLightCount, lightCount)
-        GLES30.glUniform3fv(uLightPos, 4, lightPosArr, 0)
-        GLES30.glUniform3fv(uLightDir, 4, lightDirArr, 0)
-        GLES30.glUniform3fv(uLightColor, 4, lightColorArr, 0)
-        GLES30.glUniform1fv(uLightIntensity, 4, lightIntArr, 0)
-        GLES30.glUniform1fv(uLightRange, 4, lightRangeArr, 0)
-        GLES30.glUniform2fv(uLightSpotCos, 4, lightSpotCosArr, 0)
-        GLES30.glUniform1iv(uLightType, 4, lightTypeArr, 0)
-        GLES30.glUniform1iv(uLightMask, 4, lightMaskArr, 0)
+        GLES30.glUniform3fv(uLightPos, 8, lightPosArr, 0)
+        GLES30.glUniform3fv(uLightDir, 8, lightDirArr, 0)
+        GLES30.glUniform3fv(uLightColor, 8, lightColorArr, 0)
+        GLES30.glUniform1fv(uLightIntensity, 8, lightIntArr, 0)
+        GLES30.glUniform1fv(uLightRange, 8, lightRangeArr, 0)
+        GLES30.glUniform2fv(uLightSpotCos, 8, lightSpotCosArr, 0)
+        GLES30.glUniform1iv(uLightType, 8, lightTypeArr, 0)
+        GLES30.glUniform1iv(uLightMask, 8, lightMaskArr, 0)
         GLES30.glUniform3f(uShadowLightDir, effectiveShadowDir.x, effectiveShadowDir.y, effectiveShadowDir.z)
         GLES30.glUniform1f(uShadowTexelSize, 1f / shadowPass.activeShadowMapSize.toFloat())
         val isProExportPass = forExport && exportHighQuality
@@ -2353,7 +2372,7 @@ class GlSceneRenderer : GLSurfaceView.Renderer {
         val effGrade = effectiveSky.effectiveColorGrading()
         activeEffectiveColorGrading = effGrade
         activeViewportGradeEnabled = !useExportPostPipeline && !effectiveSky.greenScreenEnabled && !effGrade.isNeutral()
-        GLES30.glUniform1f(uBloomIntensity, if (effectiveSky.greenScreenEnabled) 0f else maxOf(litSky.bloomIntensity, effBloom))
+        GLES30.glUniform1f(uBloomIntensity, if (effectiveSky.greenScreenEnabled) 0f else effBloom)
         GLES30.glUniform1i(uGradeEnabled, if (activeViewportGradeEnabled) 1 else 0)
         GLES30.glUniform1f(uGradeExposure, effGrade.exposure)
         GLES30.glUniform1f(uGradeContrast, effGrade.contrast)
@@ -2408,13 +2427,7 @@ class GlSceneRenderer : GLSurfaceView.Renderer {
             evalHdri.toneMapMode.shaderId.toFloat(),
             if (effectiveSky.greenScreenEnabled) 1.0f else 0.0f
         )
-        val rimStrength = when (effectiveSky.preset) {
-            SkyEnvironmentPreset.VILLAGE_SUNSET -> 0.72f
-            SkyEnvironmentPreset.BRIGHT_DAYLIGHT -> 0.36f
-            SkyEnvironmentPreset.OCEAN_HORIZON -> 0.42f
-            SkyEnvironmentPreset.NIGHT_MOON -> 0.48f
-            SkyEnvironmentPreset.STUDIO_DARK_GRID -> 0.18f
-        }
+        val rimStrength = 0.0f
         val activeSunRgb = if (evalHdri.enabled) evalHdri.sunColorLinear else litSky.sunColorLinear
         GLES30.glUniform3f(
             uRimWarmColor,
@@ -2443,12 +2456,44 @@ class GlSceneRenderer : GLSurfaceView.Renderer {
         // 2b. Distant Silhouetted Horizon Hills Ring (outdoor Sky presets)
         if (litSky.showHorizonHills && shadingInt != 2) {
             val hillsMesh = getOrBuildHorizonHills(effectiveSky.preset)
+            var activeSceneRadius = 0f
+            for (i in 0 until opaqueDraws.size) {
+                val entry = opaqueDraws[i]
+                val wm = entry.state.worldMatrix
+                val b = getOrComputeLocalBounds10(entry.mesh)
+                val sx = sqrt(wm[0] * wm[0] + wm[1] * wm[1] + wm[2] * wm[2])
+                val sz = sqrt(wm[8] * wm[8] + wm[9] * wm[9] + wm[10] * wm[10])
+                val r = sqrt(wm[12] * wm[12] + wm[14] * wm[14]) + b[3] * maxOf(sx, sz)
+                if (r > activeSceneRadius) activeSceneRadius = r
+            }
+            for (i in 0 until transparentDraws.size) {
+                val entry = transparentDraws[i]
+                val wm = entry.state.worldMatrix
+                val b = getOrComputeLocalBounds10(entry.mesh)
+                val sx = sqrt(wm[0] * wm[0] + wm[1] * wm[1] + wm[2] * wm[2])
+                val sz = sqrt(wm[8] * wm[8] + wm[9] * wm[9] + wm[10] * wm[10])
+                val r = sqrt(wm[12] * wm[12] + wm[14] * wm[14]) + b[3] * maxOf(sx, sz)
+                if (r > activeSceneRadius) activeSceneRadius = r
+            }
+            for (i in 0 until waterDraws.size) {
+                val entry = waterDraws[i]
+                val wm = entry.state.worldMatrix
+                val b = getOrComputeLocalBounds10(entry.mesh)
+                val sx = sqrt(wm[0] * wm[0] + wm[1] * wm[1] + wm[2] * wm[2])
+                val sz = sqrt(wm[8] * wm[8] + wm[9] * wm[9] + wm[10] * wm[10])
+                val r = sqrt(wm[12] * wm[12] + wm[14] * wm[14]) + b[3] * maxOf(sx, sz)
+                if (r > activeSceneRadius) activeSceneRadius = r
+            }
+            val hillScale = maxOf(1.0f, (activeSceneRadius * 1.8f) / 80f)
+            Matrix.setIdentityM(horizonHillsMatrix, 0)
+            horizonHillsMatrix[0] = hillScale
+            horizonHillsMatrix[10] = hillScale
             GLES30.glDepthMask(true)
             GLES30.glUniform1i(uShadingMode, 1)
             drawMeshSolidCached(
                 cacheKey = "__horizon_hills_${effectiveSky.preset.name}",
                 mesh = hillsMesh,
-                worldMatrix = horizonHillsIdentity,
+                worldMatrix = horizonHillsMatrix,
                 material = horizonHillsMaterial,
                 skeleton = null,
                 bonePose = emptyMap(),
@@ -2981,7 +3026,7 @@ class GlSceneRenderer : GLSurfaceView.Renderer {
                 outWidth = safeW,
                 outHeight = safeH,
                 greenScreenEnabled = effectiveSky.greenScreenEnabled,
-                bloomIntensity = if (effectiveSky.greenScreenEnabled) 0f else maxOf(litSky.bloomIntensity, effectiveSky.effectiveBloomIntensity()),
+                bloomIntensity = if (effectiveSky.greenScreenEnabled) 0f else effectiveSky.effectiveBloomIntensity(),
                 vignetteStrength = effectiveVignette,
                 colorGrading = effectiveSky.colorGrading,
                 toneMapMode = evalHdri.toneMapMode
@@ -3000,7 +3045,7 @@ class GlSceneRenderer : GLSurfaceView.Renderer {
                 else -> 0xFF28192E
             }
             SkyEnvironmentManager.buildHorizonHillsMesh(
-                radius = 42f,
+                radius = 80f,
                 segments = 72,
                 baseHeight = -0.35f,
                 maxPeakHeight = 8.5f,
@@ -4739,14 +4784,14 @@ class GlSceneRenderer : GLSurfaceView.Renderer {
         GLES30.glUniformMatrix4fv(u.uLightSpaceMatrix, 1, false, shadowPass.shadowLightSpace, 0)
         GLES30.glUniform3f(u.uCameraPos, camPos.x, camPos.y, camPos.z)
         GLES30.glUniform1i(u.uLightCount, lightCount)
-        GLES30.glUniform3fv(u.uLightPos, 4, lightPosArr, 0)
-        GLES30.glUniform3fv(u.uLightDir, 4, lightDirArr, 0)
-        GLES30.glUniform3fv(u.uLightColor, 4, lightColorArr, 0)
-        GLES30.glUniform1fv(u.uLightIntensity, 4, lightIntArr, 0)
-        GLES30.glUniform1fv(u.uLightRange, 4, lightRangeArr, 0)
-        GLES30.glUniform2fv(u.uLightSpotCos, 4, lightSpotCosArr, 0)
-        GLES30.glUniform1iv(u.uLightType, 4, lightTypeArr, 0)
-        GLES30.glUniform1iv(u.uLightMask, 4, lightMaskArr, 0)
+        GLES30.glUniform3fv(u.uLightPos, 8, lightPosArr, 0)
+        GLES30.glUniform3fv(u.uLightDir, 8, lightDirArr, 0)
+        GLES30.glUniform3fv(u.uLightColor, 8, lightColorArr, 0)
+        GLES30.glUniform1fv(u.uLightIntensity, 8, lightIntArr, 0)
+        GLES30.glUniform1fv(u.uLightRange, 8, lightRangeArr, 0)
+        GLES30.glUniform2fv(u.uLightSpotCos, 8, lightSpotCosArr, 0)
+        GLES30.glUniform1iv(u.uLightType, 8, lightTypeArr, 0)
+        GLES30.glUniform1iv(u.uLightMask, 8, lightMaskArr, 0)
         GLES30.glUniform3f(u.uShadowLightDir, effectiveShadowDir.x, effectiveShadowDir.y, effectiveShadowDir.z)
         GLES30.glUniform1f(u.uShadowTexelSize, 1f / shadowPass.activeShadowMapSize.toFloat())
         GLES30.glUniform1i(u.uHighQualityExport, if (isProExportPass) 1 else 0)

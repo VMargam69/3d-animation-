@@ -1082,14 +1082,14 @@ uniform vec4 uHdriIblParams;     // x=hdriEnabled(0/1), y=hdriPresetId(0..5), z=
 uniform vec3 uSkyHorizonLinear;  // Linear RGB horizon radiance for 3-band procedural IBL
 
 uniform int uLightCount;
-uniform vec3 uLightPos[4];
-uniform vec3 uLightDir[4];       // Light forward emission direction in world space
-uniform vec3 uLightColor[4];     // sRGB [0..1], converted to linear in shader
-uniform float uLightIntensity[4];
-uniform float uLightRange[4];
-uniform vec2 uLightSpotCos[4];   // x = cos(innerAngle), y = cos(outerAngle)
-uniform int uLightType[4];       // 0 = Point, 1 = Directional, 2 = Spot
-uniform int uLightMask[4];       // Bitmask matching uObjectLightMask
+uniform vec3 uLightPos[8];
+uniform vec3 uLightDir[8];       // Light forward emission direction in world space
+uniform vec3 uLightColor[8];     // sRGB [0..1], converted to linear in shader
+uniform float uLightIntensity[8];
+uniform float uLightRange[8];
+uniform vec2 uLightSpotCos[8];   // x = cos(innerAngle), y = cos(outerAngle)
+uniform int uLightType[8];       // 0 = Point, 1 = Directional, 2 = Spot
+uniform int uLightMask[8];       // Bitmask matching uObjectLightMask
 
 out vec4 fragColor;
 
@@ -1293,7 +1293,7 @@ vec3 sampleProceduralHdriIbl(vec3 R, float rough, vec3 zenithLin, vec3 horizonLi
         }
     } else {
         float softbox = smoothstep(0.65, 0.96, max(dot(R, sunDir), 0.0));
-        envCol += vec3(0.56, 0.56, 0.58) * softbox * (1.0 - rough * 0.85);
+        envCol += horizonLin * 0.45 * softbox * (1.0 - rough * 0.85);
     }
     return envCol;
 }
@@ -1407,7 +1407,7 @@ float computeShadowFactor(vec4 lightSpacePos, vec3 N, vec3 lightDir) {
 
     vec2 edge = smoothstep(vec2(0.0), vec2(0.05), projCoords.xy) * smoothstep(vec2(0.0), vec2(0.05), 1.0 - projCoords.xy);
     float fade = edge.x * edge.y;
-    return 1.0 - shadow * fade * 0.74;
+    return 1.0 - shadow * fade * 0.94;
 }
 
 void main() {
@@ -1546,7 +1546,9 @@ void main() {
     float localContact = smoothstep(0.0, 0.36, max(vLocalHeight, 0.0));
     float contactHeight = min(worldContact, mix(localContact, 1.0, 0.35));
     float downWeight = 0.62 + 0.38 * clamp(-N.y * 0.5 + 0.5, 0.0, 1.0);
-    float groundContactAo = mix(1.0 - (0.20 + 0.42 * aoStrength) * downWeight, 1.0, contactHeight);
+    float groundContactAo = (aoStrength > 0.005)
+        ? mix(1.0 - (0.45 * aoStrength) * downWeight, 1.0, contactHeight)
+        : 1.0;
     groundContactAo *= mix(1.0, bakedAo, 0.85);
     if (aoStrength > 0.02 && (isBakedTriplanar || uHighQualityExport == 1)) {
         vec3 dNx = dFdx(N);
@@ -1618,7 +1620,7 @@ void main() {
         // Cool-violet stylized shadow tint prevents muddy grey shadows on anime skin & clothing
         vec3 shadowTint = mix(vec3(0.74, 0.76, 0.90), vec3(0.84, 0.76, 0.86), clamp(uSubsurface, 0.0, 1.0));
         vec3 celAccum = albedo * shadowTint * 0.24 * groundContactAo;
-        int count = clamp(uLightCount, 0, 4);
+        int count = clamp(uLightCount, 0, 8);
         if (count == 0) {
             vec3 L = normalize(uShadowLightDir);
             float ndl = dot(N, L) * shadowVis;
@@ -1730,7 +1732,7 @@ void main() {
     vec3 multiScatterComp = (uHighQualityExport == 1) ? (vec3(1.0) + F0 * (rough * 0.28)) : vec3(1.0);
 
     vec3 Lo = vec3(0.0);
-    int count = clamp(uLightCount, 0, 4);
+    int count = clamp(uLightCount, 0, 8);
 
     if (count == 0) {
         vec3 L = sunDirNorm;
@@ -1799,7 +1801,7 @@ void main() {
             }
 
             float sVis = (i == 0) ? shadowVis : 1.0;
-            vec3 radiance = srgbToLinear(uLightColor[i]) * (uLightIntensity[i] * 1.48) * atten * sVis;
+            vec3 radiance = srgbToLinear(uLightColor[i]) * uLightIntensity[i] * atten * sVis;
 
             Lo += (kD * albedo / PI + specular + coatSpec) * radiance * NdotL * groundContactAo;
 

@@ -106,7 +106,7 @@ object SkyEnvironmentManager {
             SkyEnvironmentPreset.OCEAN_HORIZON -> 0.58f
             SkyEnvironmentPreset.VILLAGE_SUNSET -> 0.56f
             SkyEnvironmentPreset.STUDIO_DARK_GRID -> 0.58f
-            SkyEnvironmentPreset.NIGHT_MOON -> 0.34f
+            SkyEnvironmentPreset.NIGHT_MOON -> 0.06f
         }
 
         // Procedural 3-band Spherical Harmonics (27 floats = 9 RGB coefficients)
@@ -262,13 +262,7 @@ object SkyEnvironmentManager {
         fogEnabled = preset != SkyEnvironmentPreset.STUDIO_DARK_GRID,
         fogDistance = preset.fogDistance,
         fogOpacity = preset.fogOpacity,
-        bloomStrength = when (preset) {
-            SkyEnvironmentPreset.VILLAGE_SUNSET -> 0.18f
-            SkyEnvironmentPreset.NIGHT_MOON -> 0.18f
-            SkyEnvironmentPreset.BRIGHT_DAYLIGHT -> 0.12f
-            SkyEnvironmentPreset.OCEAN_HORIZON -> 0.14f
-            SkyEnvironmentPreset.STUDIO_DARK_GRID -> 0.0f
-        },
+        bloomStrength = 0.0f,
         exposure = when (preset) {
             SkyEnvironmentPreset.NIGHT_MOON -> 0.95f
             SkyEnvironmentPreset.BRIGHT_DAYLIGHT -> 1.05f

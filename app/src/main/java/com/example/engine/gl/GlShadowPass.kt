@@ -272,8 +272,8 @@ internal class GlShadowPass {
             val dy = (focusMaxY - focusMinY) * 0.5f
             val dz = (focusMaxZ - focusMinZ) * 0.5f
             val radius = sqrt(dx * dx + dy * dy + dz * dz)
-            // Keep frustum tight (<= 15.5m half-extent) so 1024/2048px texels stay razor-sharp under characters, cows, houses & carts
-            orthoHalf = (radius * 1.12f).coerceIn(2.8f, 15.5f)
+            // Support both tiny tabletop macro models and wide valleys/cities with stable texel-snapped shadows
+            orthoHalf = (radius * 1.12f).coerceIn(1.2f, 45.0f)
         } else {
             centerX = 0f; centerY = 0.7f; centerZ = 0f
             orthoHalf = 6.5f
