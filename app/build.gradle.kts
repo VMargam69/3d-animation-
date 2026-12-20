@@ -27,7 +27,7 @@ android {
     }
     externalNativeBuild {
       cmake {
-        cppFlags += listOf("-O3", "-ffast-math", "-std=c++17")
+        cppFlags += listOf("-ffast-math", "-std=c++17")
         targets += "draftrig_native"
       }
     }
@@ -56,6 +56,11 @@ android {
       isCrunchPngs = false
       isMinifyEnabled = false
       proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
+      externalNativeBuild {
+        cmake {
+          cppFlags += listOf("-O3")
+        }
+      }
       // Do not remove or modify this signingConfig assignment. It is necessary for Android apps in
       // AI Studio.
       signingConfig = signingConfigs.getByName("release")
@@ -65,6 +70,14 @@ android {
       // can install and load libdraftrig_native.so while release builds remain ARM-only.
       ndk {
         abiFilters += listOf("x86_64")
+      }
+      // Use -O1 -g0 for Debug native builds so cold 3-ABI builds (Draco + Jolt + PocketPy)
+      // finish well under the 10-minute build timeout without affecting release -O3 speed.
+      externalNativeBuild {
+        cmake {
+          cFlags += listOf("-O1", "-g0")
+          cppFlags += listOf("-O1", "-g0")
+        }
       }
       // Do not remove or modify this signingConfig assignment. It is necessary for Android apps in
       // AI Studio.
