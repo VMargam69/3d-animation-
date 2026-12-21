@@ -595,12 +595,17 @@ object NativePythonBridge {
                         val lhs = stmt.substring(0, assignIdx).trim()
                         val rhs = stmt.substring(assignIdx + 1).trim()
                         val rhsVal = evalExpr(rhs, env, line.lineNo)
-                        if (lhs.contains('.') && !lhs.contains(',')) {
-                            val dotIdx = lhs.indexOf('.')
-                            val targetVar = lhs.substring(0, dotIdx).trim()
-                            val propName = lhs.substring(dotIdx + 1).trim()
-                            val handle = env.vars[targetVar] as? FallbackNodeHandle
-                                ?: throw ScriptAbortException("AttributeError at line ${line.lineNo}: cannot set attribute '$propName' on '$targetVar'")
+                        val lastDot = findLastTopLevelDot(lhs)
+                        if (lastDot > 0 && lastDot < lhs.length - 1 && !hasTopLevelComma(lhs)) {
+                            val targetExpr = lhs.substring(0, lastDot).trim()
+                            val propName = lhs.substring(lastDot + 1).trim()
+                            val handleObj = if (env.vars.containsKey(targetExpr)) {
+                                env.vars[targetExpr]
+                            } else {
+                                evalExpr(targetExpr, env, line.lineNo)
+                            }
+                            val handle = handleObj as? FallbackNodeHandle
+                                ?: throw ScriptAbortException("AttributeError at line ${line.lineNo}: cannot set attribute '$propName' on '$targetExpr'")
                             applyHandleProperty(handle, propName, rhsVal, env, line.lineNo)
                         } else {
                             assignFlatTarget(lhs, rhsVal, env, line.lineNo)
@@ -856,17 +861,21 @@ object NativePythonBridge {
         }
         if (env.vars.containsKey(s)) return env.vars[s]
 
-        // Handle attribute reads (e.g., obj.name, obj.location, obj.rotation, obj.scale)
-        val dotIdx = s.indexOf('.')
+        // Handle attribute reads (e.g., obj.name, obj.location, dpy.get('X').location)
+        val dotIdx = findLastTopLevelDot(s)
         if (dotIdx > 0 && dotIdx < s.length - 1) {
-            val varName = s.substring(0, dotIdx).trim()
+            val targetExpr = s.substring(0, dotIdx).trim()
             val attr = s.substring(dotIdx + 1).trim()
-            val handle = env.vars[varName] as? FallbackNodeHandle
+            val handle = (env.vars[targetExpr] ?: runCatching {
+                if (targetExpr.startsWith("dpy.get(") || targetExpr.startsWith("dpy.active(")) {
+                    evalExpr(targetExpr, env, lineNo)
+                } else null
+            }.getOrNull()) as? FallbackNodeHandle
             if (handle != null) {
                 return when (attr) {
                     "name" -> handle.name
-                    "location" -> listOf(handle.loc.first, handle.loc.second, handle.loc.third)
-                    "rotation" -> listOf(handle.rot.first, handle.rot.second, handle.rot.third)
+                    "location", "pos", "position" -> listOf(handle.loc.first, handle.loc.second, handle.loc.third)
+                    "rotation", "rot" -> listOf(handle.rot.first, handle.rot.second, handle.rot.third)
                     "scale" -> listOf(handle.scl.first, handle.scl.second, handle.scl.third)
                     else -> throw ScriptAbortException("AttributeError at line $lineNo: handle '${handle.name}' has no attribute '$attr'")
                 }
@@ -912,7 +921,7 @@ object NativePythonBridge {
     ) {
         val v = parseVec3OrScalar(value, lineNo)
         when (prop) {
-            "location" -> {
+            "location", "pos", "position" -> {
                 handle.loc = v
                 env.pushCommand(
                     JSONObject()
@@ -923,7 +932,7 @@ object NativePythonBridge {
                         .put("z", v.third)
                 )
             }
-            "rotation" -> {
+            "rotation", "rot" -> {
                 handle.rot = v
                 env.pushCommand(
                     JSONObject()
@@ -1254,13 +1263,88 @@ object NativePythonBridge {
         return -1
     }
 
+    private fun findLastTopLevelDot(s: String): Int {
+        var depth = 0
+        var inS = false
+        var inD = false
+        var lastDot = -1
+        for (i in s.indices) {
+            val c = s[i]
+            if (c == '\\' && (inS || inD)) continue
+            if (c == '\'' && !inD) inS = !inS
+            else if (c == '"' && !inS) inD = !inD
+            else if (!inS && !inD) {
+                when (c) {
+                    '(', '[', '{' -> depth++
+                    ')', ']', '}' -> if (depth > 0) depth--
+                    '.' -> if (depth == 0) lastDot = i
+                }
+            }
+        }
+        return lastDot
+    }
+
+    private fun hasTopLevelComma(s: String): Boolean {
+        var depth = 0
+        var inS = false
+        var inD = false
+        for (i in s.indices) {
+            val c = s[i]
+            if (c == '\\' && (inS || inD)) continue
+            if (c == '\'' && !inD) inS = !inS
+            else if (c == '"' && !inS) inD = !inD
+            else if (!inS && !inD) {
+                when (c) {
+                    '(', '[', '{' -> depth++
+                    ')', ']', '}' -> if (depth > 0) depth--
+                    ',' -> if (depth == 0) return true
+                }
+            }
+        }
+        return false
+    }
+
+    private fun normalizeDpyKwargs(op: String, raw: Map<String, Any?>): Map<String, Any?> {
+        if (raw.isEmpty()) return raw
+        val out = LinkedHashMap<String, Any?>(raw)
+        fun alias(src: String, dst: String) {
+            if (out.containsKey(src)) {
+                val v = out.remove(src)
+                if (!out.containsKey(dst)) out[dst] = v
+            }
+        }
+        when (op) {
+            "add_part" -> {
+                alias("metalness", "metallic")
+                alias("position", "pos")
+                alias("location", "pos")
+                alias("rotation", "rot")
+            }
+            "add_loft_limb" -> {
+                alias("metalness", "metallic")
+                alias("position", "pos")
+                alias("location", "pos")
+                alias("rotation", "rot")
+            }
+            "add_loft_profile", "add_grid_surface" -> {
+                alias("position", "pos")
+                alias("location", "pos")
+            }
+            "set_material" -> {
+                alias("metalness", "metallic")
+            }
+        }
+        return out
+    }
+
     private fun evalDpyCommand(
         op: String,
         pos: List<Any?>,
-        kw: Map<String, Any?>,
+        kwRaw: Map<String, Any?>,
         env: FallbackEnv,
         lineNo: Int
     ): Any? {
+        val kw = normalizeDpyKwargs(op, kwRaw)
         fun strArg(idx: Int, key: String, def: String): String {
             val v = kw[key] ?: pos.getOrNull(idx) ?: return def
             return formatPythonValue(v)
@@ -1459,10 +1543,25 @@ object NativePythonBridge {
                 cmd.put("name", strArg(0, "name", ""))
             }
             "set_material" -> {
-                cmd.put("name", strArg(0, "name", ""))
-                    .put("color", strArg(1, "color", "#38BDF8"))
+                val targetName = strArg(0, "name", "")
+                val colHex = strArg(1, "color", "#38BDF8")
+                cmd.put("name", targetName)
+                    .put("color", colHex)
                     .put("metallic", numArg(2, "metallic", 0.1))
                     .put("roughness", numArg(3, "roughness", 0.45))
+                val emRaw = kw["emissive"] ?: kw["emission"]
+                if (emRaw != null) {
+                    val emVal = toDouble(emRaw, lineNo)
+                    if (emVal > 0.0) {
+                        env.pushCommand(
+                            JSONObject()
+                                .put("op", "set_emission")
+                                .put("name", targetName)
+                                .put("strength", emVal)
+                                .put("color_hex", colHex)
+                        )
+                    }
+                }
             }
             "set_physics" -> {
                 cmd.put("name", strArg(0, "name", ""))
@@ -2625,12 +2724,19 @@ object NativePythonBridge {
             }
             "add_loft_limb" -> {
                 val name = strArg(0, "name", "Loft_Limb")
+                val (px, py, pz) = vec3Arg(6, "pos", 0.0, 0.0, 0.0)
+                val (rx, ry, rz) = vec3Arg(7, "rot", 0.0, 0.0, 0.0)
                 cmd.put("name", name)
                     .put("rings_csv", strArg(1, "rings_csv", "0.0,0.12,0.10;0.5,0.08,0.07"))
                     .put("segments", intArg(2, "segments", 12L))
                     .put("mirror_x", boolArg(3, "mirror_x", false))
                     .put("smooth", boolArg(4, "smooth", true))
                     .put("color", strArg(5, "color", "#E0AC69"))
+                    .put("px", px).put("py", py).put("pz", pz)
+                    .put("rx", rx).put("ry", ry).put("rz", rz)
+                    .put("roughness", numArg(8, "roughness", 0.5))
+                    .put("metallic", numArg(9, "metallic", 0.0))
+                    .put("parent", strArg(10, "parent", ""))
                 retVal = name
             }
             "mirror_part" -> {
@@ -3143,6 +3249,7 @@ object NativePythonBridge {
                 val (px, py, pz) = vec3Arg(2, "pos", 0.0, 0.5, 0.0)
                 val (sx, sy, sz) = vec3Arg(3, "size", 1.0, 1.0, 1.0)
                 val (rx, ry, rz) = vec3Arg(4, "rot", 0.0, 0.0, 0.0)
+                val effEmission = maxOf(numArg(8, "emission", 0.0), numArg(14, "emissive", 0.0))
                 cmd.put("name", name)
                     .put("kind", strArg(1, "kind", "cube"))
                     .put("px", px).put("py", py).put("pz", pz)
@@ -3151,7 +3258,7 @@ object NativePythonBridge {
                     .put("color", strArg(5, "color", "#94A3B8"))
                     .put("metallic", numArg(6, "metallic", 0.0))
                     .put("roughness", numArg(7, "roughness", 0.5))
-                    .put("emission", numArg(8, "emission", 0.0))
+                    .put("emission", effEmission)
                     .put("emission_color", strArg(9, "emission_color", ""))
                     .put("facet", numArg(10, "facet", 0.0))
                     .put("mirror_x", boolArg(11, "mirror_x", false))

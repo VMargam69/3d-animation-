@@ -1149,13 +1149,19 @@ object DraftRigScriptEngine {
                         if (idx >= 0) {
                             val n = nodes[idx]
                             val color = parseColorHex(j.optString("color", "#38BDF8"))
-                            val metallic = j.optFloat("metallic", n.material.metallic).coerceIn(0f, 1f)
+                            val metallicRaw = if (j.has("metallic")) j.optFloat("metallic", n.material.metallic) else j.optFloat("metalness", n.material.metallic)
+                            val metallic = metallicRaw.coerceIn(0f, 1f)
                             val roughness = j.optFloat("roughness", n.material.roughness).coerceIn(0.04f, 1f)
+                            val emAlias = maxOf(
+                                j.optFloat("emission", n.material.emissionStrength),
+                                j.optFloat("emissive", 0f)
+                            ).coerceIn(0f, 3f)
                             nodes[idx] = n.copy(
                                 material = n.material.copy(
                                     baseColor = color,
                                     metallic = metallic,
-                                    roughness = roughness
+                                    roughness = roughness,
+                                    emissionStrength = emAlias
                                 )
                             )
                         }
@@ -4043,18 +4049,38 @@ object DraftRigScriptEngine {
                         val mirrorX = j.optBoolean("mirror_x", false)
                         val smooth = j.optBoolean("smooth", true)
                         val color = parseColorHex(j.optString("color", "#E0AC69"))
+                        val px = j.optDouble("px", 0.0).toFloat()
+                        val py = j.optDouble("py", 0.0).toFloat()
+                        val pz = j.optDouble("pz", 0.0).toFloat()
+                        val rx = j.optDouble("rx", 0.0).toFloat()
+                        val ry = j.optDouble("ry", 0.0).toFloat()
+                        val rz = j.optDouble("rz", 0.0).toFloat()
+                        val roughness = j.optDouble("roughness", 0.5).toFloat().coerceIn(0.02f, 1f)
+                        val metallicRaw = if (j.has("metallic")) j.optDouble("metallic", 0.0) else j.optDouble("metalness", 0.0)
+                        val metallic = metallicRaw.toFloat().coerceIn(0f, 1f)
+                        val parentName = j.optString("parent", "").trim()
+                        val parentId = if (parentName.isNotEmpty()) findNodeIndex(parentName).takeIf { it >= 0 }?.let { nodes[it].id } else null
                         val mesh = ModularAssemblyEngine.buildLoftLimbMesh(
                             ringsCsv = ringsCsv,
                             segments = segments,
                             mirrorX = mirrorX,
                             smooth = smooth
                         )
+                        val pos = if (mirrorX) Vec3(-px, py, pz) else Vec3(px, py, pz)
+                        val rot = if (mirrorX) Vec3(rx, -ry, -rz) else Vec3(rx, ry, rz)
                         nodes.add(
                             SceneNode(
                                 name = name,
                                 nodeType = NodeType.MESH,
+                                parentId = parentId,
+                                transform = Transform3D(position = pos, rotation = rot),
                                 mesh = mesh,
-                                material = MaterialData(name = "$name Mat", baseColor = color, metallic = 0.08f, roughness = 0.55f)
+                                material = MaterialData(
+                                    name = "$name Mat",
+                                    baseColor = color,
+                                    metallic = metallic,
+                                    roughness = roughness
+                                )
                             )
                         )
                         createdNodes++
@@ -5547,9 +5573,13 @@ object DraftRigScriptEngine {
                 )
                 val rot = Vec3(j.optDouble("rx", 0.0).toFloat(), j.optDouble("ry", 0.0).toFloat(), j.optDouble("rz", 0.0).toFloat())
                 val colorHex = parseColorHex(j.optString("color", "#94A3B8"))
-                val metallic = j.optDouble("metallic", 0.0).toFloat().coerceIn(0f, 1f)
+                val metallicRaw = if (j.has("metallic")) j.optDouble("metallic", 0.0) else j.optDouble("metalness", 0.0)
+                val metallic = metallicRaw.toFloat().coerceIn(0f, 1f)
                 val roughness = j.optDouble("roughness", 0.5).toFloat().coerceIn(0.04f, 1f)
-                val emissionStrength = j.optDouble("emission", 0.0).toFloat().coerceIn(0f, 3f)
+                val emissionStrength = maxOf(
+                    j.optDouble("emission", 0.0),
+                    j.optDouble("emissive", 0.0)
+                ).toFloat().coerceIn(0f, 3f)
                 val emissionColorRaw = j.optString("emission_color", "").trim()
                 val emissionColor = if (emissionColorRaw.isNotEmpty()) parseColorHex(emissionColorRaw) else colorHex
                 val facet = j.optDouble("facet", 0.0).toFloat().coerceIn(0f, 1f)

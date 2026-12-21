@@ -3295,15 +3295,23 @@ static bool dpy_add_camera_shot(int /*argc*/, py_StackRef argv) {
 }
 
 static bool dpy_add_loft_limb(int /*argc*/, py_StackRef argv) {
-    std::string name, ringsCsv, color;
+    std::string name, ringsCsv, color, parent;
     int64_t segments = 12;
     bool mirrorX = false, smooth = true;
+    double px = 0.0, py = 0.0, pz = 0.0;
+    double rx = 0.0, ry = 0.0, rz = 0.0;
+    double roughness = 0.5, metallic = 0.0;
     if (!readStringArg(py_arg(0), &name)) return false;
     if (!readStringArg(py_arg(1), &ringsCsv)) return false;
     if (!readIntArg(py_arg(2), &segments)) return false;
     if (!readBoolArg(py_arg(3), &mirrorX)) return false;
     if (!readBoolArg(py_arg(4), &smooth)) return false;
     if (!readStringArg(py_arg(5), &color)) return false;
+    if (!readVec3Arg(py_arg(6), &px, &py, &pz)) return false;
+    if (!readVec3Arg(py_arg(7), &rx, &ry, &rz)) return false;
+    if (!readFloatArg(py_arg(8), &roughness)) return false;
+    if (!readFloatArg(py_arg(9), &metallic)) return false;
+    if (!readStringArg(py_arg(10), &parent)) return false;
 
     std::ostringstream oss;
     oss << "{\"op\":\"add_loft_limb\""
@@ -3312,7 +3320,12 @@ static bool dpy_add_loft_limb(int /*argc*/, py_StackRef argv) {
         << ",\"segments\":" << segments
         << ",\"mirror_x\":" << (mirrorX ? "true" : "false")
         << ",\"smooth\":" << (smooth ? "true" : "false")
-        << ",\"color\":" << jsonQuoted(color) << "}";
+        << ",\"color\":" << jsonQuoted(color)
+        << ",\"px\":" << jsonNum(px) << ",\"py\":" << jsonNum(py) << ",\"pz\":" << jsonNum(pz)
+        << ",\"rx\":" << jsonNum(rx) << ",\"ry\":" << jsonNum(ry) << ",\"rz\":" << jsonNum(rz)
+        << ",\"roughness\":" << jsonNum(roughness)
+        << ",\"metallic\":" << jsonNum(metallic)
+        << ",\"parent\":" << jsonQuoted(parent) << "}";
     if (!checkGuardsAndPush(activeCtx(), oss.str())) return false;
     py_newstr(py_retval(), name.c_str());
     return true;
@@ -4793,9 +4806,12 @@ static bool dpy_add_part(int /*argc*/, py_StackRef argv) {
     if (!readStringArg(py_arg(9), &emissionColor)) return false;
     if (!readFloatArg(py_arg(10), &facet)) return false;
     bool ground = false;
+    double emissive = 0.0;
     if (!readBoolArg(py_arg(11), &mirrorX)) return false;
     if (!readStringArg(py_arg(12), &parent)) return false;
     if (!readBoolArg(py_arg(13), &ground)) return false;
+    if (!readFloatArg(py_arg(14), &emissive)) return false;
+    if (emissive > emission) emission = emissive;
 
     std::ostringstream oss;
     oss << "{\"op\":\"add_part\",\"name\":" << jsonQuoted(name)
@@ -6261,11 +6277,92 @@ class _DpyHandle:
             self._scl[0], self._scl[1], self._scl[2]
         )
 
+    @property
+    def pos(self):
+        return self._loc
+
+    @pos.setter
+    def pos(self, val):
+        self.location = val
+
+    @property
+    def position(self):
+        return self._loc
+
+    @position.setter
+    def position(self, val):
+        self.location = val
+
+    @property
+    def rot(self):
+        return self._rot
+
+    @rot.setter
+    def rot(self, val):
+        self.rotation = val
+
 def get(name=''):
     return _DpyHandle(name)
 
 def active():
     return _DpyHandle(_active_name)
+
+def _dpy_norm_kw(kw, rules):
+    for src, dst in rules:
+        if src in kw:
+            v = kw[src]
+            del kw[src]
+            if dst not in kw:
+                kw[dst] = v
+    return kw
+
+_orig_add_part = add_part
+def add_part(*args, **kwargs):
+    _dpy_norm_kw(kwargs, (('metalness', 'metallic'), ('position', 'pos'), ('location', 'pos'), ('rotation', 'rot')))
+    if 'emissive' in kwargs:
+        _ev = kwargs['emissive']
+        del kwargs['emissive']
+        if 'emission' in kwargs:
+            if _ev > kwargs['emission']:
+                kwargs['emission'] = _ev
+        elif len(args) < 9:
+            kwargs['emission'] = _ev
+        else:
+            kwargs['emissive'] = _ev
+    return _orig_add_part(*args, **kwargs)
+
+_orig_add_loft_limb = add_loft_limb
+def add_loft_limb(*args, **kwargs):
+    _dpy_norm_kw(kwargs, (('metalness', 'metallic'), ('position', 'pos'), ('location', 'pos'), ('rotation', 'rot')))
+    return _orig_add_loft_limb(*args, **kwargs)
+
+_orig_add_loft_profile = add_loft_profile
+def add_loft_profile(*args, **kwargs):
+    _dpy_norm_kw(kwargs, (('position', 'pos'), ('location', 'pos')))
+    return _orig_add_loft_profile(*args, **kwargs)
+
+_orig_add_grid_surface = add_grid_surface
+def add_grid_surface(*args, **kwargs):
+    _dpy_norm_kw(kwargs, (('position', 'pos'), ('location', 'pos')))
+    return _orig_add_grid_surface(*args, **kwargs)
+
+_orig_set_material = set_material
+def set_material(*args, **kwargs):
+    _dpy_norm_kw(kwargs, (('metalness', 'metallic'),))
+    _em = None
+    if 'emissive' in kwargs:
+        _em = kwargs['emissive']
+        del kwargs['emissive']
+    if 'emission' in kwargs:
+        if _em is None or kwargs['emission'] > _em:
+            _em = kwargs['emission']
+        del kwargs['emission']
+    _res = _orig_set_material(*args, **kwargs)
+    if _em is not None and _em > 0.0:
+        _nm = args[0] if len(args) > 0 else (kwargs['name'] if 'name' in kwargs else '')
+        _col = args[1] if len(args) > 1 else (kwargs['color'] if 'color' in kwargs else '#FFFFFF')
+        set_emission(name=_nm, strength=_em, color_hex=_col)
+    return _res
 )PY";
 
 void hardenSandboxAndRegisterDpy() {
@@ -6494,7 +6591,7 @@ void hardenSandboxAndRegisterDpy() {
     py_bind(dpy, "get_scene_summary()", dpy_get_scene_summary);
     py_bind(dpy, "spawn_vault_asset(asset_name='', node_name='', x=0.0, y=0.0, z=0.0, scale=1.0)", dpy_spawn_vault_asset);
     py_bind(dpy, "add_camera_shot(start_frame=0, end_frame=60, cam_x=0.0, cam_y=2.0, cam_z=6.0, target_x=0.0, target_y=1.0, target_z=0.0, fov=45.0)", dpy_add_camera_shot);
-    py_bind(dpy, "add_loft_limb(name='Loft_Limb', rings_csv='0.0,0.12,0.10;0.5,0.08,0.07', segments=12, mirror_x=False, smooth=True, color='#E0AC69')", dpy_add_loft_limb);
+    py_bind(dpy, "add_loft_limb(name='Loft_Limb', rings_csv='0.0,0.12,0.10;0.5,0.08,0.07', segments=12, mirror_x=False, smooth=True, color='#E0AC69', pos=(0,0,0), rot=(0,0,0), roughness=0.5, metallic=0.0, parent='')", dpy_add_loft_limb);
     py_bind(dpy, "mirror_part(source_name='', new_name='', axis='X')", dpy_mirror_part);
     py_bind(dpy, "add_limb_between(name='Limb', x1=0.0, y1=0.0, z1=0.0, x2=0.0, y2=0.5, z2=0.0, r1=0.08, r2=0.06, color='#E0AC69')", dpy_add_limb_between);
     py_bind(dpy, "get_bounds(name='')", dpy_get_bounds);
@@ -6585,7 +6682,7 @@ void hardenSandboxAndRegisterDpy() {
 
     // Compact High-Level Recipe Helpers (5 new; 226 -> 231)
     py_bind(dpy, "setup_stage(sky='NIGHT_MOON',seconds=5,fps=30,aspect='16:9',fog_density=0,fog_height=6,fog_color='#1E3A4C',bloom=0,vignette=0,exposure=0,contrast=1,saturation=1,temperature=0,key_light_color='',key_light_intensity=1,clear=True)", dpy_setup_stage);
-    py_bind(dpy, "add_part(name='', kind='cube', pos=(0,0.5,0), size=(1,1,1), rot=(0,0,0), color='#94A3B8', metallic=0.0, roughness=0.5, emission=0.0, emission_color='', facet=0.0, mirror_x=False, parent='', ground=False)", dpy_add_part);
+    py_bind(dpy, "add_part(name='', kind='cube', pos=(0,0.5,0), size=(1,1,1), rot=(0,0,0), color='#94A3B8', metallic=0.0, roughness=0.5, emission=0.0, emission_color='', facet=0.0, mirror_x=False, parent='', ground=False, emissive=0.0)", dpy_add_part);
     py_bind(dpy, "add_batch_parts(prefix='Part', specs='', kind='cube', facet=0.0, metallic=0.0, roughness=0.6)", dpy_add_batch_parts);
     py_bind(dpy, "add_styled_row(prefix='Row', count=5, start=(0,0.5,0), step=(1,0,0), kind='cube', size=(1,1,1), rot=(0,0,0), color='#94A3B8', metallic=0.0, roughness=0.5, jitter=0.0, scale_var=0.0, rot_var=0.0, seed=42)", dpy_add_styled_row);
     py_bind(dpy, "add_camera_move(name='Shot_Cam', start_pos=(0,2.2,7), end_pos=(0,2.2,5.5), target='', start_frame=0, end_frame=90, fov=44.0, easing='EASE_IN_OUT', blend_frames=0, make_active=True)", dpy_add_camera_move);
