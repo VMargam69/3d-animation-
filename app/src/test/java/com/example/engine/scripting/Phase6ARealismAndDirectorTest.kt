@@ -48,15 +48,15 @@ class Phase6ARealismAndDirectorTest {
 
     @Test
     fun verifyStrictFourWaySyncAt273() {
-        assertEquals(276, DpyApiRegistry.allCommands.size)
-        assertEquals(276, DpyApiRegistry.allOps.size)
-        assertEquals(276, DraftRigScriptEngine.SUPPORTED_OPS.size)
+        assertEquals(280, DpyApiRegistry.allCommands.size)
+        assertEquals(280, DpyApiRegistry.allOps.size)
+        assertEquals(280, DraftRigScriptEngine.SUPPORTED_OPS.size)
         assertEquals(DpyApiRegistry.allOps, DraftRigScriptEngine.SUPPORTED_OPS)
 
         val cppText = resolveProjectFile("app/src/main/cpp/pocketpy_jni.cpp").readText()
         val regex = Regex("""py_bind\(\s*dpy\s*,\s*"([^"]+)"\s*,""")
         val matches = regex.findAll(cppText).toList()
-        assertEquals("C++ pocketpy_jni.cpp must bind exactly 276 ops", 276, matches.size)
+        assertEquals("C++ pocketpy_jni.cpp must bind exactly 280 ops", 280, matches.size)
 
         val phase6Ops = setOf("set_realism_pass", "set_glass_water_material", "set_director_reel_mode")
         val boundOps = mutableSetOf<String>()
@@ -253,13 +253,13 @@ class Phase6ARealismAndDirectorTest {
     @Test
     fun verifyPromptsAndModularSkillsUpdated() {
         val prompt = DraftRigAiKnowledgeCore.buildKnowledgeCore(emptyList(), compactForClipboard = true, includePromptFooter = true)
-        assertTrue(prompt.contains("count=\"276\""))
+        assertTrue(prompt.contains("count=\"280\""))
         assertTrue(prompt.contains("set_realism_pass"))
         assertTrue(prompt.contains("set_glass_water_material"))
         assertTrue(prompt.contains("set_director_reel_mode"))
 
         val skills = ModularSubSkillsBuilder.buildAll()
-        assertEquals(10, skills.size)
+        assertEquals(11, skills.size)
         val stageSkill = skills.firstOrNull { it.zipPath.contains("draftrig-stage-lighting") }
         val matSkill = skills.firstOrNull { it.zipPath.contains("draftrig-materials-uv") }
         val camSkill = skills.firstOrNull { it.zipPath.contains("draftrig-animation-camera") }

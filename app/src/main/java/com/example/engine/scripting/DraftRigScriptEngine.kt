@@ -492,7 +492,9 @@ object DraftRigScriptEngine {
         // Phase 6A Pro Realism Pass, Glass/Water & Social Reel Director UX (3 new; 270 -> 273)
         "set_realism_pass", "set_glass_water_material", "set_director_reel_mode",
         // Phase 6B Pro C++17 Mesh & UV Engine (meshoptimizer + xatlas + manifold; 3 new; 273 -> 276)
-        "optimize_mesh_pro", "unwrap_uv_xatlas", "boolean_manifold"
+        "optimize_mesh_pro", "unwrap_uv_xatlas", "boolean_manifold",
+        // Phase 7A Compositional AAA Stylized VFX & 2-Effect Fusion Engine (4 new; 276 -> 280)
+        "add_aaa_vfx", "fuse_aaa_vfx", "set_vfx_erosion", "add_impact_frames"
     )
 
     private val DPY_ALIAS_MAP: Map<String, String> = mapOf(
@@ -753,6 +755,7 @@ object DraftRigScriptEngine {
             .toMutableSet()
         var onionSkin = scene.onionSkin
         val vfxEmitters = scene.vfxEmitters.toMutableList()
+        val impactFramesList = scene.impactFrames.toMutableList()
         var activeLayer = "Default"
         var createdNodes = 0
 
@@ -1627,6 +1630,7 @@ object DraftRigScriptEngine {
                         keyframes.clear()
                         clips.clear()
                         cameraCuts.clear()
+                        impactFramesList.clear()
                         skyConfig = SkyEnvironmentConfig()
                         backdropPreset = skyConfig.preset.backdrop
                         nodes.add(
@@ -4863,6 +4867,89 @@ object DraftRigScriptEngine {
                                 )
                                 true
                             }
+                            "add_aaa_vfx" -> {
+                                Phase7AaaVfxAndFusionRecipes.handleAddAaaVfx(
+                                    cmd = j,
+                                    nodes = nodes,
+                                    keyframes = keyframes,
+                                    vfxEmitters = vfxEmitters,
+                                    impactFrameList = impactFramesList,
+                                    uniqueName = ::uniqueName,
+                                    addKf = { nodeId, frame, prop, vec, flt, interp ->
+                                        keyframes.removeAll { it.targetNodeId == nodeId && it.frame == frame && it.property == prop && it.targetBoneId == null }
+                                        keyframes.add(
+                                            Keyframe(
+                                                targetNodeId = nodeId,
+                                                frame = frame,
+                                                property = prop,
+                                                vec3Value = vec,
+                                                floatValue = flt,
+                                                interpolation = interp
+                                            )
+                                        )
+                                    },
+                                    onNodeCreated = { createdNodes++ },
+                                    log = { msg -> commandLogs.add(msg) }
+                                )
+                                true
+                            }
+                            "fuse_aaa_vfx" -> {
+                                Phase7AaaVfxAndFusionRecipes.handleFuseAaaVfx(
+                                    cmd = j,
+                                    nodes = nodes,
+                                    keyframes = keyframes,
+                                    vfxEmitters = vfxEmitters,
+                                    impactFrameList = impactFramesList,
+                                    uniqueName = ::uniqueName,
+                                    addKf = { nodeId, frame, prop, vec, flt, interp ->
+                                        keyframes.removeAll { it.targetNodeId == nodeId && it.frame == frame && it.property == prop && it.targetBoneId == null }
+                                        keyframes.add(
+                                            Keyframe(
+                                                targetNodeId = nodeId,
+                                                frame = frame,
+                                                property = prop,
+                                                vec3Value = vec,
+                                                floatValue = flt,
+                                                interpolation = interp
+                                            )
+                                        )
+                                    },
+                                    onNodeCreated = { createdNodes++ },
+                                    log = { msg -> commandLogs.add(msg) }
+                                )
+                                true
+                            }
+                            "set_vfx_erosion" -> {
+                                Phase7AaaVfxAndFusionRecipes.handleSetVfxErosion(
+                                    cmd = j,
+                                    nodes = nodes,
+                                    log = { msg -> commandLogs.add(msg) }
+                                )
+                                true
+                            }
+                            "add_impact_frames" -> {
+                                Phase7AaaVfxAndFusionRecipes.handleAddImpactFrames(
+                                    cmd = j,
+                                    nodes = nodes,
+                                    keyframes = keyframes,
+                                    impactFrameList = impactFramesList,
+                                    addKf = { nodeId, frame, prop, vec, flt, interp ->
+                                        keyframes.removeAll { it.targetNodeId == nodeId && it.frame == frame && it.property == prop && it.targetBoneId == null }
+                                        keyframes.add(
+                                            Keyframe(
+                                                targetNodeId = nodeId,
+                                                frame = frame,
+                                                property = prop,
+                                                vec3Value = vec,
+                                                floatValue = flt,
+                                                interpolation = interp
+                                            )
+                                        )
+                                    },
+                                    log = { msg -> commandLogs.add(msg) }
+                                )
+                                true
+                            }
                             else -> false
                         }
                         if (!handled) {
@@ -4906,6 +4993,7 @@ object DraftRigScriptEngine {
                 sceneFarCullDistance = sceneFarCullDistance,
                 onionSkin = onionSkin,
                 vfxEmitters = vfxEmitters.toList(),
+                impactFrames = impactFramesList.toList(),
                 updatedAt = System.currentTimeMillis()
             )
             ScriptApplyResult(

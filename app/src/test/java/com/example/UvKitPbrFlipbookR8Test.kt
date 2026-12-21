@@ -247,9 +247,9 @@ class UvKitPbrFlipbookR8Test {
     @Test
     fun test6_dpy222FourWaySyncAndNewCommandsEndToEnd() {
         // 1. Strict 4-Way Sync at 276 commands
-        assertEquals(276, DpyApiRegistry.allCommands.size)
-        assertEquals(276, DpyApiRegistry.allOps.size)
-        assertEquals(276, DraftRigScriptEngine.SUPPORTED_OPS.size)
+        assertEquals(280, DpyApiRegistry.allCommands.size)
+        assertEquals(280, DpyApiRegistry.allOps.size)
+        assertEquals(280, DraftRigScriptEngine.SUPPORTED_OPS.size)
         assertEquals(DpyApiRegistry.allOps, DraftRigScriptEngine.SUPPORTED_OPS)
 
         val newOps = listOf("export_uv_paint_kit", "generate_pbr_from_albedo", "set_material_flipbook_and_cutout")
@@ -264,7 +264,7 @@ class UvKitPbrFlipbookR8Test {
         val cppText = cppFile.readText()
         val bindRegex = Regex("""py_bind\(\s*dpy\s*,\s*"([^"]+)"\s*,""")
         val matches = bindRegex.findAll(cppText).toList()
-        assertEquals("C++ pocketpy_jni.cpp must bind exactly 276 ops", 276, matches.size)
+        assertEquals("C++ pocketpy_jni.cpp must bind exactly 280 ops", 280, matches.size)
         val boundOps = matches.map { it.groupValues[1].substringBefore('(').trim() }.toSet()
         assertEquals(DpyApiRegistry.allOps, boundOps)
         val maxSigLen = matches.maxOf { it.groupValues[1].length }

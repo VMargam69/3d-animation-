@@ -352,6 +352,29 @@ object ModularSubSkillsBuilder {
                 "Hand-coding BPM frame math for reels" to "Use `dpy.animate_beat_sync(bpm=120, mode='pulse_scale'|'bounce'|'emissive_flash')`"
             ),
             referenceLinks = listOf("Luxury Exploded Product Ad (32 lines)" to "references/product_exploded_ad_35lines.py")
+        ),
+        buildSubSkill(
+            slug = "draftrig-aaa-vfx-director",
+            title = "DraftRig Compositional AAA Stylized VFX & Fusion Director",
+            useWhen = "building stylized anime/AAA beams, sky orbs, explosions, meteors, frost bursts, auras, lightning, sword slashes, vortexes, 2-effect fusions, dual-mask erosion shaders, or impact frames in DraftRig 3D.",
+            quickStartPy = """
+                import dpy
+                dpy.setup_stage(sky='NIGHT_MOON', seconds=5.0, fps=30, bloom=0.35, clear=True)
+                dpy.fuse_aaa_vfx(prefix='HeroClash', kind_a='energy_wave', kind_b='violet_void', mode='CLASH_COLLISION', pos=(-3.2, 1.3, 0.0), target=(3.2, 1.3, 0.0), scale=1.1, color_a='#38BDF8', color_b='#A855F7', start_frame=8, end_frame=130, impact_frames=True)
+                dpy.add_impact_frames(frame=70, dim_frames=1, flash_frames=2, hit_x=0.5, hit_y=0.5, radial_lines=True, safe_mode=False, shake_amp=0.22)
+                dpy.set_vfx_erosion(name='HeroClash', enabled=True, bands=3, erosion=0.45, scroll_speed=2.4, edge_hardness=0.88, core_color='#FFFFFF', mid_color='#38BDF8', deep_color='#0C4A6E', dissolve_start=0.65, start_frame=8, end_frame=130)
+                dpy.audit_scene(ground_tol=0.05, max_lights=8, auto_fix_floating=True)
+            """,
+            ops = listOf(
+                "add_aaa_vfx", "fuse_aaa_vfx", "set_vfx_erosion", "add_impact_frames",
+                "add_vfx_particle_emitter", "add_vfx_setpiece", "add_camera_shake_rig"
+            ),
+            mistakesTable = listOf(
+                "Spawning point lights for every energy beam or spark" to "`add_aaa_vfx` and `fuse_aaa_vfx` use 0 extra hardware lights (emissive 3-tone shader + C++17 particles)",
+                "Applying full-screen flash in Green Screen mode" to "Impact frames are automatically bypassed when `green_screen` is enabled to keep `#00FF00` pure",
+                "Hand-animating single raw spheres for explosions" to "Use `dpy.add_aaa_vfx(kind='grand_blast'|'nuke'|'energy_wave'|...)` for 5-stage multi-layer geometry",
+                "Forgetting `set_vfx_erosion` for crisp anime dissolve" to "Use `bands=2..4` and `dissolve_start=0.65` for clean Body -> Heat -> Embers breakup"
+            )
         )
     )
 }

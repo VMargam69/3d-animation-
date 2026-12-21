@@ -1107,7 +1107,8 @@ data class MaterialData(
     val ior: Float = 1.45f,
     val reflectionStrength: Float = 0.0f,
     val refractionTintColor: Long = 0xFFBAE6FD,
-    val rippleStrength: Float = 0.0f
+    val rippleStrength: Float = 0.0f,
+    val vfxErosion: VfxErosionConfig = VfxErosionConfig()
 ) {
     fun effectiveProceduralPatternId(): Int =
         if (proceduralPatternId > 0) proceduralPatternId else proceduralPbrType.shaderId
@@ -1740,13 +1741,61 @@ data class OnionSkinConfig(
     )
 }
 
+@Immutable
+data class VfxErosionConfig(
+    val enabled: Boolean = false,
+    val bands: Int = 3,
+    val erosion: Float = 0.45f,
+    val scrollSpeed: Float = 1.8f,
+    val edgeHardness: Float = 0.85f,
+    val coreColorHex: Long = 0xFFFFFFFFL,
+    val midColorHex: Long = 0xFF38BDF8L,
+    val deepColorHex: Long = 0xFF0C4A6EL,
+    val dissolveStart: Float = 0.65f,
+    val phaseStartFrame: Int = 0,
+    val phaseEndFrame: Int = 60
+) {
+    fun clamped(): VfxErosionConfig = copy(
+        bands = bands.coerceIn(2, 4),
+        erosion = erosion.coerceIn(0f, 1f),
+        scrollSpeed = scrollSpeed.coerceIn(0f, 8f),
+        edgeHardness = edgeHardness.coerceIn(0.1f, 1f),
+        dissolveStart = dissolveStart.coerceIn(0.1f, 0.95f),
+        phaseStartFrame = phaseStartFrame.coerceAtLeast(0),
+        phaseEndFrame = maxOf(phaseStartFrame + 1, phaseEndFrame)
+    )
+}
+
+@Immutable
+data class ImpactFrameEvent(
+    val triggerFrame: Int,
+    val dimFrames: Int = 1,
+    val flashFrames: Int = 2,
+    val hitScreenX: Float = 0.5f,
+    val hitScreenY: Float = 0.5f,
+    val radialLines: Boolean = true,
+    val safeMode: Boolean = false
+) {
+    fun clamped(): ImpactFrameEvent = copy(
+        triggerFrame = triggerFrame.coerceAtLeast(0),
+        dimFrames = dimFrames.coerceIn(0, 2),
+        flashFrames = flashFrames.coerceIn(0, 4),
+        hitScreenX = hitScreenX.coerceIn(0f, 1f),
+        hitScreenY = hitScreenY.coerceIn(0f, 1f)
+    )
+}
+
 enum class VfxParticlePreset(val label: String, val presetId: Int) {
     FIRE("Fire", 0),
     SMOKE("Smoke", 1),
     SPARKS("Sparks", 2),
     RAIN("Rain", 3),
     SNOW("Snow", 4),
-    MAGIC("Magic", 5);
+    MAGIC("Magic", 5),
+    STREAKS("Streaks", 6),
+    SHOCKWAVE_RING("Shockwave Ring", 7),
+    DEBRIS_ROCKS("Debris Rocks", 8),
+    LOOSE_WISPS("Loose Wisps", 9);
 
     companion object {
         fun fromString(raw: String): VfxParticlePreset = when (
@@ -1757,6 +1806,10 @@ enum class VfxParticlePreset(val label: String, val presetId: Int) {
             "RAIN", "STORM" -> RAIN
             "SNOW", "BLIZZARD" -> SNOW
             "MAGIC", "PORTAL", "AURA", "STARDUST" -> MAGIC
+            "STREAKS", "STREAK", "SPEED_LINES", "RADIAL_STREAKS" -> STREAKS
+            "SHOCKWAVE_RING", "SHOCKWAVE", "RING", "PULSE_RING" -> SHOCKWAVE_RING
+            "DEBRIS_ROCKS", "DEBRIS", "ROCKS", "SHARDS" -> DEBRIS_ROCKS
+            "LOOSE_WISPS", "WISPS", "WISP", "TRAILS" -> LOOSE_WISPS
             else -> FIRE
         }
     }
@@ -1895,7 +1948,8 @@ data class SceneDocument(
     val turnaroundPlanes: List<TurnaroundPlaneConfig> = emptyList(),
     val onionSkin: OnionSkinConfig = OnionSkinConfig(),
     val vfxEmitters: List<VfxEmitterConfig> = emptyList(),
-    val realismPass: RealismPassConfig = RealismPassConfig()
+    val realismPass: RealismPassConfig = RealismPassConfig(),
+    val impactFrames: List<ImpactFrameEvent> = emptyList()
 )
 
 @Immutable

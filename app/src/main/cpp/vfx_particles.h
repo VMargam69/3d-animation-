@@ -14,7 +14,11 @@ enum Preset : int32_t {
     PRESET_SPARKS = 2,
     PRESET_RAIN = 3,
     PRESET_SNOW = 4,
-    PRESET_MAGIC = 5
+    PRESET_MAGIC = 5,
+    PRESET_STREAKS = 6,
+    PRESET_SHOCKWAVE_RING = 7,
+    PRESET_DEBRIS_ROCKS = 8,
+    PRESET_LOOSE_WISPS = 9
 };
 
 struct EmitterParams {

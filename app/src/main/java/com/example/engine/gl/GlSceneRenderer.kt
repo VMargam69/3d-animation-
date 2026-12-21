@@ -19,6 +19,7 @@ import com.example.engine.model.CullMode
 import com.example.engine.model.EditSubMode
 import com.example.engine.model.EditorMode
 import com.example.engine.model.IkLimb
+import com.example.engine.model.ImpactFrameEvent
 import com.example.engine.model.LightMasks
 import com.example.engine.model.LightType
 import com.example.engine.model.MaterialData
@@ -230,8 +231,45 @@ private class InstancedMeshUniforms(program: Int) {
  */
 class GlSceneRenderer : GLSurfaceView.Renderer {
 
+    data class ImpactFrameEval(
+        val mode: Int,
+        val hitX: Float,
+        val hitY: Float,
+        val radialLines: Boolean,
+        val safeMode: Boolean
+    ) {
+        companion object {
+            val NONE = ImpactFrameEval(0, 0.5f, 0.5f, true, false)
+        }
+    }
+
     companion object {
         private const val MAX_EXPORT_FBO_DIM = 4096
+
+        /**
+         * Evaluates active Anime Impact Frame mode (`0=off, 1=dim, 2=flash`) at timeline [frame].
+         * Strictly forced to [ImpactFrameEval.NONE] when [greenScreenEnabled] is true to preserve `#00FF00`.
+         */
+        internal fun evaluateImpactFrameState(
+            events: List<ImpactFrameEvent>,
+            frame: Float,
+            greenScreenEnabled: Boolean
+        ): ImpactFrameEval {
+            if (greenScreenEnabled || events.isEmpty()) return ImpactFrameEval.NONE
+            val f = frame.toInt()
+            for (i in events.indices) {
+                val ev = events[i].clamped()
+                val dimStart = ev.triggerFrame - ev.dimFrames
+                val flashEnd = ev.triggerFrame + ev.flashFrames
+                if (f in dimStart until ev.triggerFrame) {
+                    return ImpactFrameEval(1, ev.hitScreenX, ev.hitScreenY, ev.radialLines, ev.safeMode)
+                }
+                if (f in ev.triggerFrame until flashEnd) {
+                    return ImpactFrameEval(2, ev.hitScreenX, ev.hitScreenY, ev.radialLines, ev.safeMode)
+                }
+            }
+            return ImpactFrameEval.NONE
+        }
 
         /**
          * Determines whether a node should be rendered in the current pass.
@@ -400,6 +438,7 @@ class GlSceneRenderer : GLSurfaceView.Renderer {
     private var lightBeamProgram = 0
     private var waterLakeProgram = 0
     private var vfxParticleProgram = 0
+    private var stylizedVfxProgram = 0
     private var vignetteOverlayProgram = 0
     private var postClarityProgram = 0
     private var viewportW = 1
@@ -699,6 +738,10 @@ class GlSceneRenderer : GLSurfaceView.Renderer {
     private var uPostGradeSaturation = -1
     private var uPostGradeTemperature = -1
     private var uPostToneMapMode = -1
+    private var uPostImpactMode = -1
+    private var uPostImpactHitUv = -1
+    private var uPostImpactRadialLines = -1
+    private var uPostImpactSafeMode = -1
     private var activeViewportGradeEnabled = false
     private var activeEffectiveColorGrading = ColorGradingConfig()
     private var activeHdriIblEnabled = false
@@ -709,8 +752,32 @@ class GlSceneRenderer : GLSurfaceView.Renderer {
     private var activeSkyHorizonG = 0.26f
     private var activeSkyHorizonB = 0.30f
 
-    // Cached uniform locations for vignetteOverlayProgram (live viewport cinematic vignette)
+    // Cached uniform locations for vignetteOverlayProgram (live viewport cinematic vignette + impact frames)
     private var uVigOverlayStrength = -1
+    private var uVigImpactMode = -1
+    private var uVigImpactHitUv = -1
+    private var uVigImpactRadialLines = -1
+    private var uVigImpactSafeMode = -1
+
+    // Cached uniform locations for stylizedVfxProgram (Phase 7A 3-tone dual-mask erosion shader)
+    private var uSvfxModel = -1
+    private var uSvfxNormalMatrix = -1
+    private var uSvfxView = -1
+    private var uSvfxProj = -1
+    private var uSvfxCameraPos = -1
+    private var uSvfxCoreColor = -1
+    private var uSvfxMidColor = -1
+    private var uSvfxDeepColor = -1
+    private var uSvfxOpacity = -1
+    private var uSvfxTime = -1
+    private var uSvfxErosion = -1
+    private var uSvfxScrollSpeed = -1
+    private var uSvfxEdgeHardness = -1
+    private var uSvfxDissolveProgress = -1
+    private var uSvfxDissolveStart = -1
+    private var uSvfxBands = -1
+    private var uSvfxSelected = -1
+    private var uSvfxGreenScreen = -1
 
     // Cached uniform locations for waterLakeProgram (Phase 4B procedural animated water lake)
     private var uWaterModel = -1
@@ -811,6 +878,7 @@ class GlSceneRenderer : GLSurfaceView.Renderer {
     private val opaqueDraws = ArrayList<MeshDrawEntry>(32)
     private val transparentDraws = ArrayList<MeshDrawEntry>(8)
     private val waterDraws = ArrayList<MeshDrawEntry>(4)
+    private val stylizedVfxDraws = ArrayList<MeshDrawEntry>(8)
     private val lightBeamDraws = ArrayList<MeshDrawEntry>(4)
     private val particleDraws = ArrayList<Pair<SceneNode, EvaluatedNodeState>>(4)
     private val particleLocalMatrices = FloatArray(AmbientParticleSystem.MAX_AMBIENT_PARTICLES * 16)
@@ -895,6 +963,10 @@ class GlSceneRenderer : GLSurfaceView.Renderer {
         vfxParticleProgram = ShaderLibrary.compileProgram(
             ShaderLibrary.VFX_PARTICLE_VERTEX_SHADER,
             ShaderLibrary.VFX_PARTICLE_FRAGMENT_SHADER
+        )
+        stylizedVfxProgram = ShaderLibrary.compileProgram(
+            ShaderLibrary.STYLIZED_VFX_VERTEX_SHADER,
+            ShaderLibrary.STYLIZED_VFX_FRAGMENT_SHADER
         )
         vignetteOverlayProgram = ShaderLibrary.compileProgram(
             ShaderLibrary.POST_CLARITY_VERTEX_SHADER,
@@ -1101,9 +1173,37 @@ class GlSceneRenderer : GLSurfaceView.Renderer {
             uPostGradeSaturation = GLES30.glGetUniformLocation(postClarityProgram, "uGradeSaturation")
             uPostGradeTemperature = GLES30.glGetUniformLocation(postClarityProgram, "uGradeTemperature")
             uPostToneMapMode = GLES30.glGetUniformLocation(postClarityProgram, "uToneMapMode")
+            uPostImpactMode = GLES30.glGetUniformLocation(postClarityProgram, "uImpactMode")
+            uPostImpactHitUv = GLES30.glGetUniformLocation(postClarityProgram, "uImpactHitUv")
+            uPostImpactRadialLines = GLES30.glGetUniformLocation(postClarityProgram, "uImpactRadialLines")
+            uPostImpactSafeMode = GLES30.glGetUniformLocation(postClarityProgram, "uImpactSafeMode")
         }
         if (vignetteOverlayProgram != 0) {
             uVigOverlayStrength = GLES30.glGetUniformLocation(vignetteOverlayProgram, "uVignetteStrength")
+            uVigImpactMode = GLES30.glGetUniformLocation(vignetteOverlayProgram, "uImpactMode")
+            uVigImpactHitUv = GLES30.glGetUniformLocation(vignetteOverlayProgram, "uImpactHitUv")
+            uVigImpactRadialLines = GLES30.glGetUniformLocation(vignetteOverlayProgram, "uImpactRadialLines")
+            uVigImpactSafeMode = GLES30.glGetUniformLocation(vignetteOverlayProgram, "uImpactSafeMode")
+        }
+        if (stylizedVfxProgram != 0) {
+            uSvfxModel = GLES30.glGetUniformLocation(stylizedVfxProgram, "uModel")
+            uSvfxNormalMatrix = GLES30.glGetUniformLocation(stylizedVfxProgram, "uNormalMatrix")
+            uSvfxView = GLES30.glGetUniformLocation(stylizedVfxProgram, "uView")
+            uSvfxProj = GLES30.glGetUniformLocation(stylizedVfxProgram, "uProjection")
+            uSvfxCameraPos = GLES30.glGetUniformLocation(stylizedVfxProgram, "uCameraPos")
+            uSvfxCoreColor = GLES30.glGetUniformLocation(stylizedVfxProgram, "uCoreColor")
+            uSvfxMidColor = GLES30.glGetUniformLocation(stylizedVfxProgram, "uMidColor")
+            uSvfxDeepColor = GLES30.glGetUniformLocation(stylizedVfxProgram, "uDeepColor")
+            uSvfxOpacity = GLES30.glGetUniformLocation(stylizedVfxProgram, "uOpacity")
+            uSvfxTime = GLES30.glGetUniformLocation(stylizedVfxProgram, "uTimeSeconds")
+            uSvfxErosion = GLES30.glGetUniformLocation(stylizedVfxProgram, "uErosion")
+            uSvfxScrollSpeed = GLES30.glGetUniformLocation(stylizedVfxProgram, "uScrollSpeed")
+            uSvfxEdgeHardness = GLES30.glGetUniformLocation(stylizedVfxProgram, "uEdgeHardness")
+            uSvfxDissolveProgress = GLES30.glGetUniformLocation(stylizedVfxProgram, "uDissolveProgress")
+            uSvfxDissolveStart = GLES30.glGetUniformLocation(stylizedVfxProgram, "uDissolveStart")
+            uSvfxBands = GLES30.glGetUniformLocation(stylizedVfxProgram, "uBands")
+            uSvfxSelected = GLES30.glGetUniformLocation(stylizedVfxProgram, "uSelected")
+            uSvfxGreenScreen = GLES30.glGetUniformLocation(stylizedVfxProgram, "uGreenScreen")
         }
         if (waterLakeProgram != 0) {
             uWaterModel = GLES30.glGetUniformLocation(waterLakeProgram, "uModel")
@@ -1430,7 +1530,12 @@ class GlSceneRenderer : GLSurfaceView.Renderer {
         vignetteStrength: Float,
         colorGrading: ColorGradingConfig = ColorGradingConfig(),
         toneMapMode: ToneMapMode = ToneMapMode.AGX,
-        skipMsaaBlit: Boolean = false
+        skipMsaaBlit: Boolean = false,
+        impactMode: Int = 0,
+        impactHitX: Float = 0.5f,
+        impactHitY: Float = 0.5f,
+        impactRadialLines: Boolean = true,
+        impactSafeMode: Boolean = false
     ) {
         if (exportUseMsaa && !skipMsaaBlit) {
             GLES30.glBindFramebuffer(GLES30.GL_READ_FRAMEBUFFER, exportMsaaFbo)
@@ -1470,6 +1575,11 @@ class GlSceneRenderer : GLSurfaceView.Renderer {
         GLES30.glUniform1f(uPostGradeSaturation, effGrade.saturation)
         GLES30.glUniform1f(uPostGradeTemperature, effGrade.temperature)
         GLES30.glUniform1i(uPostToneMapMode, if (greenScreenEnabled) ToneMapMode.NEUTRAL.shaderId else toneMapMode.shaderId)
+        val effImpact = if (greenScreenEnabled) 0 else impactMode
+        if (uPostImpactMode >= 0) GLES30.glUniform1i(uPostImpactMode, effImpact)
+        if (uPostImpactHitUv >= 0) GLES30.glUniform2f(uPostImpactHitUv, impactHitX, impactHitY)
+        if (uPostImpactRadialLines >= 0) GLES30.glUniform1i(uPostImpactRadialLines, if (impactRadialLines) 1 else 0)
+        if (uPostImpactSafeMode >= 0) GLES30.glUniform1i(uPostImpactSafeMode, if (impactSafeMode) 1 else 0)
 
         GLES30.glBindVertexArray(skyVao)
         GLES30.glDrawArrays(GLES30.GL_TRIANGLES, 0, 3)
@@ -1511,6 +1621,7 @@ class GlSceneRenderer : GLSurfaceView.Renderer {
         if (lightBeamProgram != 0) GLES30.glDeleteProgram(lightBeamProgram)
         if (waterLakeProgram != 0) GLES30.glDeleteProgram(waterLakeProgram)
         if (vfxParticleProgram != 0) GLES30.glDeleteProgram(vfxParticleProgram)
+        if (stylizedVfxProgram != 0) GLES30.glDeleteProgram(stylizedVfxProgram)
         if (vignetteOverlayProgram != 0) GLES30.glDeleteProgram(vignetteOverlayProgram)
         if (postClarityProgram != 0) GLES30.glDeleteProgram(postClarityProgram)
         skyVao = 0
@@ -1546,6 +1657,7 @@ class GlSceneRenderer : GLSurfaceView.Renderer {
         lightBeamProgram = 0
         waterLakeProgram = 0
         vfxParticleProgram = 0
+        stylizedVfxProgram = 0
         vignetteOverlayProgram = 0
         postClarityProgram = 0
         initialized = false
@@ -1559,6 +1671,7 @@ class GlSceneRenderer : GLSurfaceView.Renderer {
         opaqueDraws.clear()
         transparentDraws.clear()
         waterDraws.clear()
+        stylizedVfxDraws.clear()
         lightBeamDraws.clear()
         particleDraws.clear()
         visibleOpaqueDraws.clear()
@@ -1882,6 +1995,7 @@ class GlSceneRenderer : GLSurfaceView.Renderer {
         uInstShadowLightSpace = -1
         instMeshUniforms = null
         lineProgram = 0
+        stylizedVfxProgram = 0
         postClarityProgram = 0
         fpsWindowStartNs = 0L
         lastFrameDrawNs = 0L
@@ -2141,6 +2255,7 @@ class GlSceneRenderer : GLSurfaceView.Renderer {
         opaqueDraws.clear()
         transparentDraws.clear()
         waterDraws.clear()
+        stylizedVfxDraws.clear()
         lightBeamDraws.clear()
         particleDraws.clear()
         for (node in cfg.scene.nodes) {
@@ -2170,6 +2285,10 @@ class GlSceneRenderer : GLSurfaceView.Renderer {
                 waterDraws.add(entry)
                 continue
             }
+            if (node.material.vfxErosion.enabled) {
+                stylizedVfxDraws.add(entry)
+                continue
+            }
             val hasChroma = node.nodeType == NodeType.MEDIA_PLANE &&
                 (node.mediaPlane?.chromaKeyMode ?: ChromaKeyMode.NONE) != ChromaKeyMode.NONE
             if (node.material.opacity < 0.995f || hasChroma) {
@@ -2180,6 +2299,9 @@ class GlSceneRenderer : GLSurfaceView.Renderer {
         }
         if (transparentDraws.size > 1) {
             transparentDraws.sortByDescending { it.distSq }
+        }
+        if (stylizedVfxDraws.size > 1) {
+            stylizedVfxDraws.sortByDescending { it.distSq }
         }
         if (waterDraws.size > 1) {
             waterDraws.sortByDescending { it.distSq }
@@ -2967,6 +3089,18 @@ class GlSceneRenderer : GLSurfaceView.Renderer {
             }
         }
 
+        // 3c-svfx. Phase 7A 3-Tone Hard-Edge Stylized VFX + Dual-Mask Erosion (1:1 viewport == MP4 export, #00FF00 safe)
+        if (stylizedVfxDraws.isNotEmpty() && shadingInt != 2 && stylizedVfxProgram != 0) {
+            drawStylizedVfxPass(
+                camPos = camPos,
+                activeFrame = effectiveFrame,
+                timeSec = currentTimelineTimeSec,
+                greenScreenEnabled = effectiveSky.greenScreenEnabled,
+                selectedNodeId = if (forExport) null else cfg.selectedNodeId
+            )
+            GLES30.glUseProgram(meshProgram)
+        }
+
         // 3c-vfx. Deterministic Instanced GPU VFX Particles (<= 2,000, viewport + MP4 export)
         if (cfg.scene.vfxEmitters.isNotEmpty() && shadingInt != 2 && vfxParticleProgram != 0 && vfxVao != 0) {
             drawVfxParticlesPass(cfg, currentTimelineTimeSec)
@@ -3018,14 +3152,15 @@ class GlSceneRenderer : GLSurfaceView.Renderer {
         }
 
         val effectiveVignette = effectiveSky.effectiveVignetteStrength()
+        val impactResult = evaluateImpactFrameState(cfg.scene.impactFrames, effectiveFrame, effectiveSky.greenScreenEnabled)
         if (isPipPass) {
             GLES30.glDisable(GLES30.GL_SCISSOR_TEST)
             return
         }
         if (!forExport) {
-            // Phase 4B: Live Viewport Cinematic Vignette (bypassed strictly in #00FF00 Green Screen mode, drawn beneath HUD/gizmos)
-            if (effectiveVignette > 0.004f && vignetteOverlayProgram != 0) {
-                drawVignetteOverlayPass(effectiveVignette)
+            // Phase 4B + 7A: Live Viewport Cinematic Vignette + Impact Frames (bypassed strictly in #00FF00 Green Screen mode)
+            if ((effectiveVignette > 0.004f || impactResult.mode != 0) && vignetteOverlayProgram != 0) {
+                drawVignetteOverlayPass(effectiveVignette, impactResult)
             }
             // 4. Light & Camera Viewport Markers
             gizmoOverlayRenderer.drawHelpersForLightsAndCameras(cfg.scene, evaluated, cfg.selectedNodeId, tempViewProj)
@@ -3190,10 +3325,15 @@ class GlSceneRenderer : GLSurfaceView.Renderer {
                 vignetteStrength = effectiveVignette,
                 colorGrading = effectiveSky.colorGrading,
                 toneMapMode = evalHdri.toneMapMode,
-                skipMsaaBlit = true
+                skipMsaaBlit = true,
+                impactMode = impactResult.mode,
+                impactHitX = impactResult.hitX,
+                impactHitY = impactResult.hitY,
+                impactRadialLines = impactResult.radialLines,
+                impactSafeMode = impactResult.safeMode
             )
-        } else if (effectiveVignette > 0.004f && vignetteOverlayProgram != 0) {
-            drawVignetteOverlayPass(effectiveVignette)
+        } else if ((effectiveVignette > 0.004f || impactResult.mode != 0) && vignetteOverlayProgram != 0) {
+            drawVignetteOverlayPass(effectiveVignette, impactResult)
         }
     }
 
@@ -4928,7 +5068,60 @@ class GlSceneRenderer : GLSurfaceView.Renderer {
         GLES30.glDepthMask(true)
     }
 
-    private fun drawVignetteOverlayPass(strength: Float) {
+    private fun drawStylizedVfxPass(
+        camPos: Vec3,
+        activeFrame: Float,
+        timeSec: Float,
+        greenScreenEnabled: Boolean,
+        selectedNodeId: String?
+    ) {
+        GLES30.glUseProgram(stylizedVfxProgram)
+        GLES30.glUniformMatrix4fv(uSvfxView, 1, false, tempViewMat, 0)
+        GLES30.glUniformMatrix4fv(uSvfxProj, 1, false, tempProjMat, 0)
+        GLES30.glUniform3f(uSvfxCameraPos, camPos.x, camPos.y, camPos.z)
+        GLES30.glUniform1f(uSvfxTime, timeSec)
+        GLES30.glUniform1i(uSvfxGreenScreen, if (greenScreenEnabled) 1 else 0)
+
+        GLES30.glEnable(GLES30.GL_DEPTH_TEST)
+        GLES30.glDepthMask(false)
+        GLES30.glDisable(GLES30.GL_CULL_FACE)
+        GLES30.glEnable(GLES30.GL_BLEND)
+        GLES30.glBlendFunc(GLES30.GL_SRC_ALPHA, GLES30.GL_ONE_MINUS_SRC_ALPHA)
+
+        for (i in 0 until stylizedVfxDraws.size) {
+            val entry = stylizedVfxDraws[i]
+            val node = entry.node
+            val er = node.material.vfxErosion.clamped()
+            val gpuMesh = getOrUploadGpuMesh(node.sharedMeshId ?: node.id, entry.mesh)
+            computeNormalMatrix3x3(entry.state.worldMatrix, tempNormalMat)
+            GLES30.glUniformMatrix4fv(uSvfxModel, 1, false, entry.state.worldMatrix, 0)
+            GLES30.glUniformMatrix3fv(uSvfxNormalMatrix, 1, false, tempNormalMat, 0)
+
+            val c = er.coreColorHex
+            val m = er.midColorHex
+            val d = er.deepColorHex
+            GLES30.glUniform3f(uSvfxCoreColor, ((c shr 16) and 0xFF) / 255f, ((c shr 8) and 0xFF) / 255f, (c and 0xFF) / 255f)
+            GLES30.glUniform3f(uSvfxMidColor, ((m shr 16) and 0xFF) / 255f, ((m shr 8) and 0xFF) / 255f, (m and 0xFF) / 255f)
+            GLES30.glUniform3f(uSvfxDeepColor, ((d shr 16) and 0xFF) / 255f, ((d shr 8) and 0xFF) / 255f, (d and 0xFF) / 255f)
+            GLES30.glUniform1f(uSvfxOpacity, node.material.opacity.coerceIn(0f, 1f))
+            GLES30.glUniform1f(uSvfxErosion, er.erosion)
+            GLES30.glUniform1f(uSvfxScrollSpeed, er.scrollSpeed)
+            GLES30.glUniform1f(uSvfxEdgeHardness, er.edgeHardness)
+            val span = (er.phaseEndFrame - er.phaseStartFrame).coerceAtLeast(1).toFloat()
+            val dissolveProg = ((activeFrame - er.phaseStartFrame.toFloat()) / span).coerceIn(0f, 1f)
+            GLES30.glUniform1f(uSvfxDissolveProgress, dissolveProg)
+            GLES30.glUniform1f(uSvfxDissolveStart, er.dissolveStart)
+            GLES30.glUniform1i(uSvfxBands, er.bands)
+            GLES30.glUniform1i(uSvfxSelected, if (selectedNodeId != null && node.id == selectedNodeId) 1 else 0)
+
+            GLES30.glBindVertexArray(gpuMesh.vaoId)
+            GLES30.glDrawElements(GLES30.GL_TRIANGLES, gpuMesh.indexCount, GLES30.GL_UNSIGNED_INT, 0)
+        }
+        GLES30.glBindVertexArray(0)
+        GLES30.glDepthMask(true)
+    }
+
+    private fun drawVignetteOverlayPass(strength: Float, impact: ImpactFrameEval = ImpactFrameEval.NONE) {
         GLES30.glDisable(GLES30.GL_DEPTH_TEST)
         GLES30.glDepthMask(false)
         GLES30.glDisable(GLES30.GL_CULL_FACE)
@@ -4936,6 +5129,10 @@ class GlSceneRenderer : GLSurfaceView.Renderer {
         GLES30.glBlendFunc(GLES30.GL_SRC_ALPHA, GLES30.GL_ONE_MINUS_SRC_ALPHA)
         GLES30.glUseProgram(vignetteOverlayProgram)
         GLES30.glUniform1f(uVigOverlayStrength, strength.coerceIn(0f, 1f))
+        if (uVigImpactMode >= 0) GLES30.glUniform1i(uVigImpactMode, impact.mode)
+        if (uVigImpactHitUv >= 0) GLES30.glUniform2f(uVigImpactHitUv, impact.hitX, impact.hitY)
+        if (uVigImpactRadialLines >= 0) GLES30.glUniform1i(uVigImpactRadialLines, if (impact.radialLines) 1 else 0)
+        if (uVigImpactSafeMode >= 0) GLES30.glUniform1i(uVigImpactSafeMode, if (impact.safeMode) 1 else 0)
         GLES30.glBindVertexArray(skyVao)
         GLES30.glDrawArrays(GLES30.GL_TRIANGLES, 0, 3)
         GLES30.glBindVertexArray(0)

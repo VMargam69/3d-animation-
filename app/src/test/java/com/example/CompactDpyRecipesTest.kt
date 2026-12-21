@@ -53,16 +53,16 @@ class CompactDpyRecipesTest {
 
     @Test
     fun test1_exact231FourWaySyncAndPocketPyLimits() {
-        assertEquals(276, DpyApiRegistry.allCommands.size)
-        assertEquals(276, DpyApiRegistry.allOps.size)
-        assertEquals(276, DraftRigScriptEngine.SUPPORTED_OPS.size)
+        assertEquals(280, DpyApiRegistry.allCommands.size)
+        assertEquals(280, DpyApiRegistry.allOps.size)
+        assertEquals(280, DraftRigScriptEngine.SUPPORTED_OPS.size)
         assertEquals(DpyApiRegistry.allOps, DraftRigScriptEngine.SUPPORTED_OPS)
         assertTrue("Registry must contain all 5 recipe ops", DpyApiRegistry.allOps.containsAll(newRecipeOps))
 
         val cppText = resolveProjectFile("app/src/main/cpp/pocketpy_jni.cpp").readText()
         val bindRegex = Regex("""py_bind\(\s*dpy\s*,\s*"([^"]+)"\s*,""")
         val matches = bindRegex.findAll(cppText).toList()
-        assertEquals("C++ pocketpy_jni.cpp must bind exactly 276 ops", 276, matches.size)
+        assertEquals("C++ pocketpy_jni.cpp must bind exactly 280 ops", 280, matches.size)
 
         val boundOps = mutableSetOf<String>()
         for (m in matches) {

@@ -203,6 +203,32 @@ object DraftRigAiKnowledgeCore {
         dpy.audit_scene(ground_tol=0.05, max_lights=8, auto_fix_floating=True, fix_flat_roughness=True)
     """.trimIndent()
 
+    val BLUEPRINT_AAA_VFX_CLASH_PY: String = """
+        import dpy
+        # Gold-Standard Blueprint 4 — Stylized AAA VFX Clash (20 lines, 0 extra lights)
+        dpy.setup_stage(sky='NIGHT_MOON', seconds=5.0, fps=30, aspect='16:9', bloom=0.35, vignette=0.22, clear=True)
+        dpy.add_character(name='HeroA', style='HERO', pos=(-4.0, 0.0, 0.0), rot_y=90.0)
+        dpy.add_character(name='HeroB', style='HERO', pos=(4.0, 0.0, 0.0), rot_y=-90.0)
+        dpy.fuse_aaa_vfx(
+            prefix='ClashBeam',
+            kind_a='energy_wave',
+            kind_b='violet_void',
+            mode='CLASH_COLLISION',
+            pos=(-3.2, 1.35, 0.0),
+            target=(3.2, 1.35, 0.0),
+            scale=1.15,
+            color_a='#38BDF8',
+            color_b='#A855F7',
+            start_frame=10,
+            end_frame=130,
+            impact_frames=True
+        )
+        dpy.add_aaa_vfx(prefix='AuraA', kind='golden_aura', pos=(-4.0, 0.0, 0.0), target=(-4.0, 2.0, 0.0), scale=0.85, color='#38BDF8', start_frame=0, end_frame=120, ground=True)
+        dpy.add_impact_frames(frame=72, dim_frames=1, flash_frames=2, hit_x=0.5, hit_y=0.5, radial_lines=True, safe_mode=False, shake_amp=0.24)
+        dpy.setup_turntable(name='ClashCam', target='ClashBeam', radius=11.0, height=2.6, start_frame=0, end_frame=150, start_angle_deg=-18.0, sweep_deg=42.0, fov=46.0, make_active=True)
+        dpy.audit_scene(ground_tol=0.05, max_lights=8, auto_fix_floating=True)
+    """.trimIndent()
+
     fun buildRecipeFirstCheatsheetBlock(): String = """
 <RECIPE_FIRST_CHEATSHEET>
 RULE: Always prefer 1-line high-level recipes and Auto-Parent Root Groups over writing 100+ raw `add_primitive`/`add_cube` calls — target 30–45 clean lines for complete animated scenes.
@@ -234,6 +260,7 @@ Top-25 1-Line Recipes:
 25. `dpy.add_storyboard_shots` / `add_dialogue_cameras` / `add_camera_shake_rig` / `audit_scene(auto_fix_floating=True, fix_flat_roughness=True)`
 - Phase 6A Pro Realism & Director Reel UX: `dpy.set_realism_pass(ssao=True, ssao_strength=0.45, ssao_radius=0.6, soft_shadows=True, shadow_softness=1.2, glass_refraction=True)` (Green Screen safe 1:1 WYSIWYG), `dpy.set_glass_water_material(name, kind='glass'|'clear_water'|'frosted_glass'|'ocean'|'crystal', ior=1.45, opacity=0.32, tint='#BAE6FD', reflection=0.75, ripple=0.0)`, `dpy.set_director_reel_mode(preset='9:16_REELS'|'16:9'|'1:1'|'4:5'|'21:9', camera_pip=True, pip_corner='TOP_RIGHT', show_safe_frame=True, show_cut_track=True)`.
 - Phase 6B Pro C++17 Mesh & UV Engine: `dpy.optimize_mesh_pro(name='', target_tris=0, target_error=0.01, cache_optimize=True, overdraw_optimize=True, weld_eps=0.0001)` (meshoptimizer simplification + GPU cache/overdraw/fetch), `dpy.unwrap_uv_xatlas(name='', resolution=1024, padding=4, max_chart_area=0.0, normal_seam_weight=4.0)` (xatlas distortion-free UV charts), `dpy.boolean_manifold(target_name='', cutter_name='', mode='DIFFERENCE'|'UNION'|'INTERSECTION', delete_cutter=False)` (watertight 2-manifold CSG).
+- Phase 7A Compositional AAA Stylized VFX & Fusion Engine (0 extra lights, Green Screen safe): `dpy.add_aaa_vfx(prefix, kind, pos, target, scale, color, deep_color, start_frame, end_frame, erosion, ground, impact_frames)` (12 archetypes: `energy_wave`, `big_sky_orb`, `grand_blast`, `nuke`, `violet_void`, `space_rock_rain`, `frost_burst`, `golden_aura`, `sky_zapper`, `moon_slash`, `water_serpent`, `tornado_vortex`), `dpy.fuse_aaa_vfx(prefix, kind_a, kind_b, mode='HYBRID_CORE_SHELL'|'CHAIN_SEQUENCE'|'CLASH_COLLISION'|'ELEMENT_SWAP', ...)`, `dpy.set_vfx_erosion(name, enabled, bands=2..4, erosion, scroll_speed, edge_hardness, core_color, mid_color, deep_color, dissolve_start, start_frame, end_frame)`, `dpy.add_impact_frames(frame, dim_frames=1, flash_frames=2, hit_x=0.5, hit_y=0.5, radial_lines=True, safe_mode=False, shake_amp=0.18)`.
 </RECIPE_FIRST_CHEATSHEET>
     """.trimIndent()
 
@@ -249,6 +276,10 @@ $BLUEPRINT_COZY_ROOM_PY
 
 ```python
 $BLUEPRINT_PRODUCT_EXPLODED_AD_PY
+```
+
+```python
+$BLUEPRINT_AAA_VFX_CLASH_PY
 ```
 </GOLD_STANDARD_BLUEPRINTS>
     """.trimIndent()
@@ -336,13 +367,14 @@ dpy.audit_scene(ground_tol=0.05, max_lights=8, auto_fix_floating=True)
 <A_TO_Z_WORKFLOW_RECIPES>
 - 5-STEP AGENT PIPELINE (`1. Stage -> 2. Block -> 3. Detail -> 4. Animate -> 5. Audit`):
   (1) `setup_stage` + `add_lighting_rig` (sky/timeline/fog/3-pt rig) -> (2) `add_part(..., ground=True)` / `add_batch_parts` / `add_styled_row` / `add_radial_ring` / `add_street_segment` / `add_building_block` / `add_arch_or_frame` / `add_scatter_zone` -> (3) `place_relative` + PBR/Vault materials + `mirror_x=True` + `prepare_game_ready` -> (4) `animate_prop_loop` + `frame_camera` / `add_camera_move` / `setup_turntable` / `add_storyboard_shots` -> (5) `audit_scene(ground_tol=0.05, max_lights=8, auto_fix_floating=True)`.
-- Compact High-Level Recipes (48 total, 276 APIs): `spawn_preset_scene`, `setup_stage`, `add_part(..., ground=True)`, `add_batch_parts`, `add_styled_row`, `place_relative`, `add_radial_ring`, `add_scatter_zone`, `add_arch_or_frame`, `add_building_block(style=, roof=, grouped=True)`, `add_street_segment(grouped=True)`, `add_lighting_rig`, `frame_camera`, `add_camera_move`, `setup_turntable`, `add_storyboard_shots(tracking_mode='STATIC'|'FOLLOW')`, `add_camera_shake_rig`, `add_dialogue_cameras`, `animate_prop_loop`, `prepare_game_ready`, `audit_scene(auto_fix_floating=True, fix_flat_roughness=True)`, Phase 4A+4B: `add_room_shell`, `add_furniture_prop`, `add_vehicle`, `choreograph_character`, `apply_palette_theme`, `add_nature_cluster`, `add_loft_profile`, `connect_points_beam`, `add_grid_surface`, `apply_surface_recipe`, `add_secondary_overlap`, `add_product_studio`, `add_title_card_3d`, `add_vfx_setpiece`, `add_stairs_or_bridge`, Phase 5: `animate_exploded_view`, `add_data_chart_3d`, `animate_beat_sync`, `add_flock_formation`, `add_gear_mechanism`, `add_neon_sign`, Phase 6A: `set_realism_pass`, `set_glass_water_material`, `set_director_reel_mode`, plus Phase 6B: `optimize_mesh_pro`, `unwrap_uv_xatlas`, `boolean_manifold`.
-- Phase 4A+4B+5+6A+6B World, Motion Graphics, Pro Realism, Director Reel & Pro C++17 Mesh/UV Workflows:
+- Compact High-Level Recipes (52 total, 280 APIs): `spawn_preset_scene`, `setup_stage`, `add_part(..., ground=True)`, `add_batch_parts`, `add_styled_row`, `place_relative`, `add_radial_ring`, `add_scatter_zone`, `add_arch_or_frame`, `add_building_block(style=, roof=, grouped=True)`, `add_street_segment(grouped=True)`, `add_lighting_rig`, `frame_camera`, `add_camera_move`, `setup_turntable`, `add_storyboard_shots(tracking_mode='STATIC'|'FOLLOW')`, `add_camera_shake_rig`, `add_dialogue_cameras`, `animate_prop_loop`, `prepare_game_ready`, `audit_scene(auto_fix_floating=True, fix_flat_roughness=True)`, Phase 4A+4B: `add_room_shell`, `add_furniture_prop`, `add_vehicle`, `choreograph_character`, `apply_palette_theme`, `add_nature_cluster`, `add_loft_profile`, `connect_points_beam`, `add_grid_surface`, `apply_surface_recipe`, `add_secondary_overlap`, `add_product_studio`, `add_title_card_3d`, `add_vfx_setpiece`, `add_stairs_or_bridge`, Phase 5: `animate_exploded_view`, `add_data_chart_3d`, `animate_beat_sync`, `add_flock_formation`, `add_gear_mechanism`, `add_neon_sign`, Phase 6A: `set_realism_pass`, `set_glass_water_material`, `set_director_reel_mode`, Phase 6B: `optimize_mesh_pro`, `unwrap_uv_xatlas`, `boolean_manifold`, plus Phase 7A: `add_aaa_vfx`, `fuse_aaa_vfx`, `set_vfx_erosion`, `add_impact_frames`.
+- Phase 4A+4B+5+6A+6B+7A World, Motion Graphics, Pro Realism, Director Reel, Mesh/UV & AAA VFX Workflows:
   * 1-Line Worlds & Interiors: `dpy.spawn_preset_scene(preset='cyberpunk_street'|'cozy_room'|'product_ad'|'sunset_island'|'sci_fi_hangar')` or `dpy.add_room_shell(...)` + `dpy.add_furniture_prop(...)` (0 extra point lights).
   * Vehicles, Choreography & Dialogue: `dpy.add_vehicle(..., wheel_spin_fps=2.0)` + `dpy.choreograph_character(...)` + `dpy.add_storyboard_shots(tracking_mode='FOLLOW')` + `dpy.add_dialogue_cameras(speaker_a, speaker_b)` (180-deg rule) + `dpy.add_camera_shake_rig(preset='handheld'|'vehicle'|'impact'|'earthquake'|'idle_breathing')`.
   * Motion Graphics, Clockwork, Charts & VFX: `dpy.add_data_chart_3d(kind='bar'|'line_ribbon'|'pie_ring'|'radial_equalizer')`, `dpy.animate_exploded_view(root_name, mode='spherical'|'y_axis'|'axial', reverse=False)`, `dpy.animate_beat_sync(bpm=120, mode='pulse_scale'|'bounce'|'emissive_flash')`, `dpy.add_flock_formation(kind='birds'|'drones'|'fish'|'fireflies', formation='v_wedge'|'cloud'|'column')`, `dpy.add_gear_mechanism(teeth_a=12, teeth_b=18, rpm=20.0)`, `dpy.add_neon_sign(style='frame_bar'|'arrow'|'open_box'|'cyber_arch', flicker=True)` (0 extra point lights), `dpy.add_vfx_setpiece(...)` (0 extra point lights).
   * Pro Realism & Social Reel Director UX (Phase 6A): `dpy.set_realism_pass(ssao=True, ssao_strength=0.45, ssao_radius=0.6, soft_shadows=True, shadow_softness=1.2, glass_refraction=True)` (1:1 WYSIWYG, bypassed in `#00FF00` Green Screen), `dpy.set_glass_water_material(name, kind='glass'|'clear_water'|'frosted_glass'|'ocean'|'crystal', ior=1.45, opacity=0.32, tint='#BAE6FD', reflection=0.75, ripple=0.0)`, `dpy.set_director_reel_mode(preset='9:16_REELS'|'16:9'|'1:1'|'4:5'|'21:9', camera_pip=True, pip_corner='TOP_RIGHT', show_safe_frame=True, show_cut_track=True)`.
   * Pro C++17 Mesh & UV Engine (Phase 6B): `dpy.optimize_mesh_pro(name='', target_tris=0, target_error=0.01, cache_optimize=True, overdraw_optimize=True, weld_eps=0.0001)` (meshoptimizer attribute-aware LOD + GPU cache/overdraw/fetch), `dpy.unwrap_uv_xatlas(name='', resolution=1024, padding=4, max_chart_area=0.0, normal_seam_weight=4.0)` (xatlas UV parameterization & packing), `dpy.boolean_manifold(target_name='', cutter_name='', mode='DIFFERENCE'|'UNION'|'INTERSECTION', delete_cutter=False)` (exact watertight 2-manifold CSG booleans).
+  * Compositional AAA Stylized VFX & Fusion (Phase 7A): `dpy.add_aaa_vfx(prefix, kind, pos, target, ...)` (12 archetypes, 5-stage keyframes, 3-tone dual-mask erosion, C++17 particles `STREAKS`/`SHOCKWAVE_RING`/`DEBRIS_ROCKS`/`LOOSE_WISPS`, 0 extra lights), `dpy.fuse_aaa_vfx(prefix, kind_a, kind_b, mode='HYBRID_CORE_SHELL'|'CHAIN_SEQUENCE'|'CLASH_COLLISION'|'ELEMENT_SWAP', ...)`, `dpy.set_vfx_erosion(...)`, `dpy.add_impact_frames(frame, dim_frames, flash_frames, hit_x, hit_y, radial_lines, safe_mode, shake_amp)` (bypassed in `#00FF00` Green Screen).
   * Universal Shapes & Surfaces: `dpy.add_loft_profile(...)`, `dpy.connect_points_beam(..., sag=0.6)`, `dpy.add_grid_surface(...)`, `dpy.apply_surface_recipe(...)`, `dpy.apply_palette_theme(...)`, `dpy.add_nature_cluster(...)`, `dpy.add_stairs_or_bridge(...)`, `dpy.add_product_studio(...)`, `dpy.add_title_card_3d(...)`, `dpy.add_secondary_overlap(...)`.
 - Timeline & Easing (up to 5 min / 300s): `set_timeline_duration(seconds=30.0, fps=30)` or `set_timeline` -> `keyframe` / `keyframe_transform` / `animate_along_path` / `animate_orbit` -> `set_keyframe_easing(..., easing='EASE_IN_OUT')`.
 - Physics, Ragdoll & Cloth: `set_physics(dynamic=False)` on ground + `set_physics(dynamic=True)` on props -> `bake_physics`; characters use `bake_ragdoll`; wind fabrics use `add_cloth(preset='CAPE'|'FLAG'|'CURTAIN'|'DUPATTA')`.

@@ -359,9 +359,9 @@ class HighCapacityLimitsAnd32BitMeshTest {
     @Test
     fun test7_dpy222FourWaySyncTimelineDurationLodScriptAndHygiene() {
         // 1. Exact 276 commands across DpyApiRegistry, DraftRigScriptEngine, and C++ pocketpy_jni.cpp
-        assertEquals(276, DpyApiRegistry.allCommands.size)
-        assertEquals(276, DpyApiRegistry.allOps.size)
-        assertEquals(276, DraftRigScriptEngine.SUPPORTED_OPS.size)
+        assertEquals(280, DpyApiRegistry.allCommands.size)
+        assertEquals(280, DpyApiRegistry.allOps.size)
+        assertEquals(280, DraftRigScriptEngine.SUPPORTED_OPS.size)
         assertEquals(DpyApiRegistry.allOps, DraftRigScriptEngine.SUPPORTED_OPS)
 
         val newOps = listOf("set_timeline_duration", "optimize_mesh_lod")
@@ -375,7 +375,7 @@ class HighCapacityLimitsAnd32BitMeshTest {
         val cppText = cppFile.readText()
         val bindRegex = Regex("""py_bind\(\s*dpy\s*,\s*"([^"]+)"\s*,""")
         val matches = bindRegex.findAll(cppText).toList()
-        assertEquals("C++ pocketpy_jni.cpp must bind exactly 276 ops", 276, matches.size)
+        assertEquals("C++ pocketpy_jni.cpp must bind exactly 280 ops", 280, matches.size)
         val cppOps = matches.map { it.groupValues[1].substringBefore('(') }.toSet()
         assertEquals("C++ py_bind ops must match DpyApiRegistry 1:1", DpyApiRegistry.allOps, cppOps)
         for (m in matches) {

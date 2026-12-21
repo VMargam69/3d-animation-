@@ -300,6 +300,22 @@ object SceneSerializer {
                     }
                 })
             }
+            if (doc.impactFrames.isNotEmpty()) {
+                put("impactFrames", JSONArray().apply {
+                    doc.impactFrames.forEach { ev ->
+                        val c = ev.clamped()
+                        put(JSONObject().apply {
+                            put("triggerFrame", c.triggerFrame)
+                            put("dimFrames", c.dimFrames)
+                            put("flashFrames", c.flashFrames)
+                            put("hitScreenX", safeDouble(c.hitScreenX, 0.5))
+                            put("hitScreenY", safeDouble(c.hitScreenY, 0.5))
+                            put("radialLines", c.radialLines)
+                            put("safeMode", c.safeMode)
+                        })
+                    }
+                })
+            }
         }
         return root.toString()
     }
@@ -597,6 +613,22 @@ object SceneSerializer {
             }
         }
 
+        val impactFrames = mutableListOf<com.example.engine.model.ImpactFrameEvent>()
+        root.optJSONArray("impactFrames")?.let { ifArr ->
+            for (i in 0 until ifArr.length()) {
+                val obj = ifArr.optJSONObject(i) ?: continue
+                impactFrames += com.example.engine.model.ImpactFrameEvent(
+                    triggerFrame = obj.optInt("triggerFrame", 0),
+                    dimFrames = obj.optInt("dimFrames", 1),
+                    flashFrames = obj.optInt("flashFrames", 2),
+                    hitScreenX = obj.optDouble("hitScreenX", 0.5).toFloat(),
+                    hitScreenY = obj.optDouble("hitScreenY", 0.5).toFloat(),
+                    radialLines = obj.optBoolean("radialLines", true),
+                    safeMode = obj.optBoolean("safeMode", false)
+                ).clamped()
+            }
+        }
+
         return SceneDocument(
             projectId = root.optString("projectId"),
             projectName = root.optString("projectName", "Untitled Scene"),
@@ -625,7 +657,8 @@ object SceneSerializer {
             proportionalEdit = proportionalEdit,
             turnaroundPlanes = turnaroundPlanes,
             onionSkin = onionSkin,
-            vfxEmitters = vfxEmitters
+            vfxEmitters = vfxEmitters,
+            impactFrames = impactFrames
         )
     }
 
@@ -705,6 +738,22 @@ object SceneSerializer {
             put("proceduralPatternId", node.material.proceduralPatternId)
             put("proceduralWeaveFreq", safeDouble(node.material.proceduralWeaveFreq, 1.0))
             put("proceduralAnisotropy", safeDouble(node.material.proceduralAnisotropy, 0.0))
+            val er = node.material.vfxErosion.clamped()
+            if (er.enabled) {
+                put("vfxErosion", JSONObject().apply {
+                    put("enabled", er.enabled)
+                    put("bands", er.bands)
+                    put("erosion", safeDouble(er.erosion, 0.45))
+                    put("scrollSpeed", safeDouble(er.scrollSpeed, 1.8))
+                    put("edgeHardness", safeDouble(er.edgeHardness, 0.85))
+                    put("coreColorHex", er.coreColorHex)
+                    put("midColorHex", er.midColorHex)
+                    put("deepColorHex", er.deepColorHex)
+                    put("dissolveStart", safeDouble(er.dissolveStart, 0.65))
+                    put("phaseStartFrame", er.phaseStartFrame)
+                    put("phaseEndFrame", er.phaseEndFrame)
+                })
+            }
         })
         node.mesh?.let { m ->
             put("mesh", JSONObject().apply {
@@ -1090,7 +1139,22 @@ object SceneSerializer {
                 proceduralSecondaryColor = matObj.optLong("proceduralSecondaryColor", 0xFF888888L),
                 proceduralPatternId = matObj.optInt("proceduralPatternId", 0).coerceIn(0, 21),
                 proceduralWeaveFreq = matObj.optDouble("proceduralWeaveFreq", 1.0).toFloat().coerceIn(0.25f, 8f),
-                proceduralAnisotropy = matObj.optDouble("proceduralAnisotropy", 0.0).toFloat().coerceIn(0f, 1f)
+                proceduralAnisotropy = matObj.optDouble("proceduralAnisotropy", 0.0).toFloat().coerceIn(0f, 1f),
+                vfxErosion = matObj.optJSONObject("vfxErosion")?.let { er ->
+                    com.example.engine.model.VfxErosionConfig(
+                        enabled = er.optBoolean("enabled", false),
+                        bands = er.optInt("bands", 3),
+                        erosion = er.optDouble("erosion", 0.45).toFloat(),
+                        scrollSpeed = er.optDouble("scrollSpeed", 1.8).toFloat(),
+                        edgeHardness = er.optDouble("edgeHardness", 0.85).toFloat(),
+                        coreColorHex = er.optLong("coreColorHex", 0xFFFFFFFFL),
+                        midColorHex = er.optLong("midColorHex", 0xFF38BDF8L),
+                        deepColorHex = er.optLong("deepColorHex", 0xFF0C4A6EL),
+                        dissolveStart = er.optDouble("dissolveStart", 0.65).toFloat(),
+                        phaseStartFrame = er.optInt("phaseStartFrame", 0),
+                        phaseEndFrame = er.optInt("phaseEndFrame", 60)
+                    ).clamped()
+                } ?: com.example.engine.model.VfxErosionConfig()
             )
         } else MaterialData()
 

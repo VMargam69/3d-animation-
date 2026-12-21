@@ -1991,6 +1991,10 @@ uniform float uGradeContrast;    // 0.5..1.8 (strictly bypassed in Green Screen)
 uniform float uGradeSaturation;  // 0..2.0 (strictly bypassed in Green Screen)
 uniform float uGradeTemperature; // -1..1 warm/cool shift (strictly bypassed in Green Screen)
 uniform int uToneMapMode;        // 0=AGX, 1=ACES, 2=NEUTRAL (strictly bypassed in Green Screen)
+uniform int uImpactMode;         // 0=off, 1=pre-hit dim, 2=anime impact flash (strictly bypassed in Green Screen)
+uniform vec2 uImpactHitUv;       // 0..1 focal point for radial impact lines
+uniform int uImpactRadialLines;  // 1=draw crisp radial ink/speed lines
+uniform int uImpactSafeMode;     // 1=gentle non-strobe impact tint
 
 out vec4 fragColor;
 
@@ -2208,6 +2212,40 @@ void main() {
         outCol *= clamp(1.0 - radial * userVig * 0.85, 0.08, 1.0);
     }
 
+    // Stage 4e: Anime Impact Frames (strictly bypassed in Green Screen via early return above)
+    if (uImpactMode == 1 || uImpactMode == 2) {
+        vec2 dp = vUv - uImpactHitUv;
+        float dist = length(dp);
+        float ang = atan(dp.y, dp.x);
+        float rayA = sin(ang * 28.0 + 0.7) * 0.5 + 0.5;
+        float rayB = sin(ang * 52.0 - 1.3) * 0.5 + 0.5;
+        float spike = smoothstep(0.68, 0.94, rayA * 0.65 + rayB * 0.35) * smoothstep(0.06, 0.42, dist);
+        if (uImpactSafeMode == 1) {
+            if (uImpactMode == 1) {
+                outCol *= 0.62;
+            } else {
+                outCol = mix(outCol, vec3(0.96, 0.94, 0.88), 0.38);
+            }
+            if (uImpactRadialLines == 1) {
+                outCol = mix(outCol, vec3(0.98, 0.96, 0.92), spike * 0.28);
+            }
+        } else if (uImpactMode == 1) {
+            outCol *= 0.16;
+            if (uImpactRadialLines == 1) {
+                outCol = mix(outCol, vec3(1.0), spike * 0.35);
+            }
+        } else {
+            float bw = smoothstep(0.38, 0.46, luma(outCol));
+            vec3 ink = vec3(bw);
+            if (uImpactRadialLines == 1) {
+                float inkLine = smoothstep(0.70, 0.92, rayA * 0.6 + rayB * 0.4) * smoothstep(0.08, 0.40, dist);
+                ink = mix(ink, vec3(1.0 - bw), inkLine * 0.82);
+            }
+            outCol = ink;
+        }
+        outCol = clamp(outCol, 0.0, 1.0);
+    }
+
     // Stage 5: Interleaved Gradient Noise Triangular Sub-LSB Dithering (zero 8-bit banding)
     float r1 = ign(gl_FragCoord.xy);
     float r2 = ign(gl_FragCoord.xy + vec2(5.588238, 7.123456));
@@ -2298,6 +2336,10 @@ precision mediump float;
 
 in vec2 vUv;
 uniform float uVignetteStrength;
+uniform int uImpactMode;
+uniform vec2 uImpactHitUv;
+uniform int uImpactRadialLines;
+uniform int uImpactSafeMode;
 
 out vec4 fragColor;
 
@@ -2305,11 +2347,38 @@ void main() {
     float s = clamp(uVignetteStrength, 0.0, 1.0);
     vec2 vC = (vUv - vec2(0.5)) * vec2(1.12, 1.0);
     float radial = smoothstep(0.32, 1.15, length(vC));
-    float alpha = clamp(radial * s * 0.85, 0.0, 0.92);
+    float vigAlpha = clamp(radial * s * 0.85, 0.0, 0.92);
+    vec3 col = vec3(0.0);
+    float alpha = vigAlpha;
+
+    if (uImpactMode == 1 || uImpactMode == 2) {
+        vec2 dp = vUv - uImpactHitUv;
+        float dist = length(dp);
+        float ang = atan(dp.y, dp.x);
+        float rayA = sin(ang * 28.0 + 0.7) * 0.5 + 0.5;
+        float rayB = sin(ang * 52.0 - 1.3) * 0.5 + 0.5;
+        float spike = (uImpactRadialLines == 1)
+            ? smoothstep(0.68, 0.94, rayA * 0.65 + rayB * 0.35) * smoothstep(0.06, 0.42, dist)
+            : 0.0;
+        if (uImpactSafeMode == 1) {
+            vec3 tint = (uImpactMode == 1) ? vec3(0.05, 0.05, 0.08) : vec3(0.96, 0.94, 0.88);
+            float tA = (uImpactMode == 1) ? 0.38 : 0.36;
+            col = mix(tint, vec3(0.98, 0.96, 0.92), spike * 0.5);
+            alpha = max(alpha, clamp(tA + spike * 0.18, 0.0, 0.72));
+        } else if (uImpactMode == 1) {
+            col = mix(vec3(0.0), vec3(1.0), spike * 0.65);
+            alpha = max(alpha, clamp(0.82, 0.0, 0.94));
+        } else {
+            float flashMask = smoothstep(0.0, 0.55, dist);
+            col = mix(vec3(1.0), vec3(0.06), spike * 0.85);
+            alpha = max(alpha, clamp(0.76 * (1.0 - flashMask * 0.18) + spike * 0.2, 0.0, 0.92));
+        }
+    }
+
     if (alpha <= 0.002) {
         discard;
     }
-    fragColor = vec4(0.0, 0.0, 0.0, alpha);
+    fragColor = vec4(col, alpha);
 }
 """
 
@@ -2667,6 +2736,161 @@ void main() {
         discard;
     }
     fragColor = uBorderColor;
+}
+"""
+
+    /**
+     * Phase 7A: 3-Tone Hard-Edge Stylized VFX Vertex Shader (100% procedural, zero extra textures).
+     * Drives dual-mask scrolling erosion, Fresnel rim readability, and Body->Heat->Embers dissolve.
+     */
+    const val STYLIZED_VFX_VERTEX_SHADER = """#version 300 es
+precision highp float;
+
+layout(location = 0) in vec3 aPosition;
+layout(location = 1) in vec3 aNormal;
+layout(location = 2) in vec2 aTexCoord;
+
+uniform mat4 uModel;
+uniform mat3 uNormalMatrix;
+uniform mat4 uView;
+uniform mat4 uProjection;
+
+out vec3 vWorldPos;
+out vec3 vWorldNormal;
+out vec3 vLocalPos;
+out vec2 vUv;
+
+void main() {
+    vec4 worldPos = uModel * vec4(aPosition, 1.0);
+    vWorldPos = worldPos.xyz;
+    vLocalPos = aPosition;
+    vec3 n = uNormalMatrix * aNormal;
+    float nLen = length(n);
+    vWorldNormal = (nLen > 0.0001) ? (n / nLen) : vec3(0.0, 1.0, 0.0);
+    vUv = aTexCoord;
+    gl_Position = uProjection * uView * worldPos;
+}
+"""
+
+    /**
+     * Phase 7A: 3-Tone Hard-Edge Stylized VFX Fragment Shader.
+     * Supports 2..4 quantized cel bands, dual-mask scrolling procedural noise erosion,
+     * 3-channel dissolve (Body -> Heat -> Embers), and #00FF00 Green Screen safe hard-edge alpha.
+     */
+    const val STYLIZED_VFX_FRAGMENT_SHADER = """#version 300 es
+precision highp float;
+
+in vec3 vWorldPos;
+in vec3 vWorldNormal;
+in vec3 vLocalPos;
+in vec2 vUv;
+
+uniform vec3 uCameraPos;
+uniform vec3 uCoreColor;
+uniform vec3 uMidColor;
+uniform vec3 uDeepColor;
+uniform float uOpacity;
+uniform float uTimeSeconds;
+uniform float uErosion;
+uniform float uScrollSpeed;
+uniform float uEdgeHardness;
+uniform float uDissolveProgress;
+uniform float uDissolveStart;
+uniform int uBands;
+uniform int uSelected;
+uniform int uGreenScreen;
+
+out vec4 fragColor;
+
+float vfxHash21(vec2 p) {
+    vec2 q = fract(p * vec2(123.34, 456.21));
+    q += dot(q, q + 45.32);
+    return fract(q.x * q.y);
+}
+
+float vfxNoise(vec2 p) {
+    vec2 i = floor(p);
+    vec2 f = fract(p);
+    vec2 u = f * f * (3.0 - 2.0 * f);
+    float a = vfxHash21(i);
+    float b = vfxHash21(i + vec2(1.0, 0.0));
+    float c = vfxHash21(i + vec2(0.0, 1.0));
+    float d = vfxHash21(i + vec2(1.0, 1.0));
+    return mix(mix(a, b, u.x), mix(c, d, u.x), u.y);
+}
+
+float vfxFbm(vec2 p) {
+    float v = 0.0;
+    float amp = 0.55;
+    v += vfxNoise(p) * amp;
+    p = p * 2.07 + vec2(1.7, 9.2);
+    amp *= 0.5;
+    v += vfxNoise(p) * amp;
+    p = p * 2.13 + vec2(8.3, 2.8);
+    amp *= 0.5;
+    v += vfxNoise(p) * amp;
+    return clamp(v, 0.0, 1.0);
+}
+
+void main() {
+    vec3 N = normalize(vWorldNormal);
+    vec3 V = normalize(uCameraPos - vWorldPos);
+    float ndv = abs(dot(N, V));
+    float fresnel = pow(clamp(1.0 - ndv, 0.0, 1.0), 2.2);
+
+    float scroll = uTimeSeconds * uScrollSpeed;
+    // Dual-mask procedural erosion: broad sweeping bands + fine counter-scrolling flame/energy detail
+    vec2 uvA = vUv * vec2(3.5, 2.5) + vec2(scroll * 0.35, -scroll * 0.92);
+    vec2 uvB = vUv * vec2(7.0, 5.0) + vec2(-scroll * 0.65, -scroll * 1.45) + vLocalPos.xz * 0.8;
+    float maskA = vfxFbm(uvA);
+    float maskB = vfxNoise(uvB);
+    float dualMask = maskA * 0.68 + maskB * 0.32;
+
+    float dStart = clamp(uDissolveStart, 0.1, 0.95);
+    float dProg = clamp((uDissolveProgress - dStart) / max(1.0 - dStart, 0.05), 0.0, 1.0);
+    float erosionThresh = clamp(uErosion * 0.55 + dProg * 0.95, 0.0, 1.05);
+    float softW = mix(0.22, 0.025, clamp(uEdgeHardness, 0.1, 1.0));
+
+    float alphaMask = smoothstep(erosionThresh - softW, erosionThresh + softW, dualMask + fresnel * 0.22);
+    // Hard alpha discard keeps #00FF00 Green Screen edge keying pure
+    if (alphaMask < 0.08 && uErosion > 0.02) {
+        discard;
+    }
+
+    // Quantized 2..4 band hard-edge stylized tone ramp (bright core -> saturated mid -> deep ink/shade)
+    float bands = float(clamp(uBands, 2, 4));
+    float energy = clamp(ndv * 0.72 + (1.0 - fresnel) * 0.18 + dualMask * 0.42 - dProg * 0.35, 0.0, 1.0);
+    float stepped = floor(energy * bands + 0.001) / max(bands - 1.0, 1.0);
+
+    vec3 col;
+    if (stepped >= 0.78) {
+        col = uCoreColor;
+    } else if (stepped >= 0.36) {
+        col = mix(uMidColor, uCoreColor, smoothstep(0.55, 0.82, stepped) * 0.28);
+    } else {
+        col = mix(uDeepColor, uMidColor, smoothstep(0.10, 0.38, stepped) * 0.35);
+    }
+
+    // 3-channel dissolve transition: Body -> Hot rim heat -> Glowing ember specks
+    float edgeBand = smoothstep(erosionThresh + softW * 2.8, erosionThresh, dualMask + fresnel * 0.22);
+    vec3 heatColor = mix(uMidColor, uCoreColor, 0.72);
+    vec3 emberColor = mix(uCoreColor, vec3(1.0, 0.62, 0.18), 0.35);
+    float emberSpark = step(0.76, maskB) * dProg;
+    col = mix(col, heatColor, clamp(edgeBand * (0.45 + dProg * 0.55), 0.0, 1.0));
+    col = mix(col, emberColor, clamp(emberSpark * 0.85, 0.0, 1.0));
+
+    // Crisp Fresnel rim boost for silhouette readability from side & behind-character cameras
+    col += mix(uMidColor, uCoreColor, 0.45) * (fresnel * 0.55);
+
+    if (uSelected == 1 && uGreenScreen == 0) {
+        col = mix(col, vec3(1.0, 0.85, 0.25), fresnel * 0.45);
+    }
+
+    float finalAlpha = clamp(uOpacity * (uErosion > 0.02 ? alphaMask : 1.0), 0.0, 1.0);
+    if (uGreenScreen == 1 && finalAlpha < 0.25) {
+        discard;
+    }
+    fragColor = vec4(clamp(col, 0.0, 1.0), finalAlpha);
 }
 """
 

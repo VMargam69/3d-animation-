@@ -53,16 +53,16 @@ class Phase5TokenEfficiencyAndSkillsTest {
 
     @Test
     fun test1_fourWaySync270AndPocketPyLimits() {
-        assertEquals(276, DpyApiRegistry.allCommands.size)
-        assertEquals(276, DpyApiRegistry.allOps.size)
-        assertEquals(276, DraftRigScriptEngine.SUPPORTED_OPS.size)
+        assertEquals(280, DpyApiRegistry.allCommands.size)
+        assertEquals(280, DpyApiRegistry.allOps.size)
+        assertEquals(280, DraftRigScriptEngine.SUPPORTED_OPS.size)
         assertEquals(DpyApiRegistry.allOps, DraftRigScriptEngine.SUPPORTED_OPS)
         assertTrue(DpyApiRegistry.allOps.containsAll(phase5NewOps))
 
         val cppText = resolveProjectFile("app/src/main/cpp/pocketpy_jni.cpp").readText()
         val bindRegex = Regex("""py_bind\(\s*dpy\s*,\s*"([^"]+)"\s*,""")
         val matches = bindRegex.findAll(cppText).toList()
-        assertEquals("C++ pocketpy_jni.cpp must bind exactly 276 ops", 276, matches.size)
+        assertEquals("C++ pocketpy_jni.cpp must bind exactly 280 ops", 280, matches.size)
 
         val boundOps = mutableSetOf<String>()
         var maxSigLen = 0
@@ -191,7 +191,7 @@ class Phase5TokenEfficiencyAndSkillsTest {
             SkillPackageExporter.buildSkillZipToFile(outFile = zipFile, scene = scene, mode = AiPromptMode.NEW_PROJECT, includeScreenshots = false)
             ZipFile(zipFile).use { zf ->
                 val skillEntries = zf.entries().toList().map { it.name }.filter { it.startsWith("skills/draftrig-") && it.endsWith("/SKILL.md") }
-                assertEquals("Must contain exactly 10 modular sub-skills", 10, skillEntries.size)
+                assertEquals("Must contain exactly 11 modular sub-skills", 11, skillEntries.size)
                 assertNotNull(zf.getEntry("skills/draftrig-touch-sculpt-pro/SKILL.md"))
                 assertNotNull(zf.getEntry("skills/draftrig-motion-graphics-vfx/SKILL.md"))
 
@@ -221,6 +221,6 @@ class Phase5TokenEfficiencyAndSkillsTest {
         assertTrue(pNew.contains("<RECIPE_FIRST_CHEATSHEET>"))
         assertTrue(pNew.contains("<GOLD_STANDARD_BLUEPRINTS>"))
         assertTrue(pNew.contains("spawn_preset_scene") && pNew.contains("add_dialogue_cameras"))
-        assertTrue(pNew.contains("count=\"276\""))
+        assertTrue(pNew.contains("count=\"280\""))
     }
 }

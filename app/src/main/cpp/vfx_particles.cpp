@@ -88,6 +88,10 @@ int32_t simulateEmitters(
             case PRESET_RAIN: defaultLife = 1.25f; break;
             case PRESET_SNOW: defaultLife = 4.60f; break;
             case PRESET_MAGIC: defaultLife = 2.40f; break;
+            case PRESET_STREAKS: defaultLife = 0.65f; break;
+            case PRESET_SHOCKWAVE_RING: defaultLife = 1.05f; break;
+            case PRESET_DEBRIS_ROCKS: defaultLife = 1.85f; break;
+            case PRESET_LOOSE_WISPS: defaultLife = 1.90f; break;
             default: defaultLife = 1.6f; break;
         }
         const float life = std::clamp(
@@ -208,6 +212,61 @@ int32_t simulateEmitters(
                     cg = 0.97f;
                     cb = 1.0f;
                     ca = std::min(1.0f, u * 5.0f) * (1.0f - std::max(0.0f, (u - 0.82f) / 0.18f)) * 0.82f;
+                    break;
+                }
+                case PRESET_STREAKS: {
+                    const float elev = (r2 - 0.42f) * 0.85f;
+                    const float speed = 3.2f + r3 * 3.8f;
+                    const float travel = radius * (0.25f + u * speed * 1.4f);
+                    px += std::cos(angle) * std::cos(elev) * travel;
+                    py += std::sin(elev) * travel;
+                    pz += std::sin(angle) * std::cos(elev) * travel;
+                    pSize = lerpf(0.22f, 0.05f, u) * scale * (0.75f + 0.5f * r4);
+                    cr = 0.88f + 0.12f * r4;
+                    cg = 0.94f;
+                    cb = 1.0f;
+                    ca = (1.0f - u) * (1.0f - u) * 0.96f;
+                    break;
+                }
+                case PRESET_SHOCKWAVE_RING: {
+                    const float ringAng = angle + u * 0.35f;
+                    const float ringRad = radius * (0.2f + u * (2.6f + r2 * 0.55f));
+                    px += std::cos(ringAng) * ringRad;
+                    py += 0.05f + std::sin(u * 3.14159265f) * (0.12f + r3 * 0.18f) * scale;
+                    pz += std::sin(ringAng) * ringRad;
+                    pSize = lerpf(0.26f, 0.10f, u) * scale * (0.8f + 0.4f * r4);
+                    cr = 0.92f;
+                    cg = lerpf(0.96f, 0.71f, u);
+                    cb = 1.0f;
+                    ca = std::sin(u * 3.14159265f) * (1.0f - u * 0.35f) * 0.90f;
+                    break;
+                }
+                case PRESET_DEBRIS_ROCKS: {
+                    const float hSpeed = (1.1f + r2 * 2.4f) * std::max(radius, 0.3f);
+                    const float vSpeed = (2.6f + r3 * 3.4f) * scale;
+                    px += std::cos(angle) * hSpeed * localT;
+                    const float y = em.posY + vSpeed * localT - 4.9f * scale * localT * localT;
+                    py = std::max(em.posY - 0.12f * scale, y);
+                    pz += std::sin(angle) * hSpeed * localT;
+                    pSize = lerpf(0.18f, 0.10f, u) * scale * (0.7f + 0.6f * r4);
+                    const float rockShade = 0.28f + 0.28f * r4;
+                    cr = rockShade * 1.08f;
+                    cg = rockShade * 0.98f;
+                    cb = rockShade * 0.90f;
+                    ca = (1.0f - clamp01((u - 0.72f) / 0.28f)) * 0.96f;
+                    break;
+                }
+                case PRESET_LOOSE_WISPS: {
+                    const float wispAng = angle + localT * (1.2f + r3 * 1.1f);
+                    const float wispRad = radius * (0.35f + 0.85f * r2 + u * 0.4f);
+                    px += std::cos(wispAng) * wispRad + std::sin(localT * 2.7f + r4 * kTwoPi) * 0.18f * scale;
+                    py += localT * (0.85f + r4 * 1.1f) * scale;
+                    pz += std::sin(wispAng) * wispRad + std::cos(localT * 2.3f + r3 * kTwoPi) * 0.18f * scale;
+                    pSize = (0.12f + 0.14f * r3) * scale * std::sin(u * 3.14159265f);
+                    cr = 0.55f + 0.40f * r4;
+                    cg = 0.80f + 0.18f * r3;
+                    cb = 1.0f;
+                    ca = std::sin(u * 3.14159265f) * 0.78f;
                     break;
                 }
                 case PRESET_MAGIC:

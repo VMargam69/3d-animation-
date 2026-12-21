@@ -127,6 +127,10 @@ object NativeVfxBridge {
                 VfxParticlePreset.RAIN -> 1.25f
                 VfxParticlePreset.SNOW -> 4.60f
                 VfxParticlePreset.MAGIC -> 2.40f
+                VfxParticlePreset.STREAKS -> 0.65f
+                VfxParticlePreset.SHOCKWAVE_RING -> 1.05f
+                VfxParticlePreset.DEBRIS_ROCKS -> 1.85f
+                VfxParticlePreset.LOOSE_WISPS -> 1.90f
             }
 
             for (i in 0 until budget) {
@@ -229,6 +233,49 @@ object NativeVfxBridge {
                         cg = lerpf(0.88f, 0.38f, u)
                         cb = lerpf(1.0f, 0.98f, u * 0.5f)
                         ca = sin(u * PI.toFloat()) * 0.90f
+                    }
+                    VfxParticlePreset.STREAKS -> {
+                        val elev = (r2 - 0.42f) * 0.85f
+                        val speed = 3.2f + r3 * 3.8f
+                        val travel = radius * (0.25f + u * speed * 1.4f)
+                        px += cos(angle) * cos(elev) * travel
+                        py += sin(elev) * travel
+                        pz += sin(angle) * cos(elev) * travel
+                        pSize = lerpf(0.22f, 0.05f, u) * scale * (0.75f + 0.5f * r4)
+                        cr = 0.88f + 0.12f * r4; cg = 0.94f; cb = 1.0f
+                        ca = (1f - u) * (1f - u) * 0.96f
+                    }
+                    VfxParticlePreset.SHOCKWAVE_RING -> {
+                        val ringAng = angle + u * 0.35f
+                        val ringRad = radius * (0.2f + u * (2.6f + r2 * 0.55f))
+                        px += cos(ringAng) * ringRad
+                        py += 0.05f + sin(u * PI.toFloat()) * (0.12f + r3 * 0.18f) * scale
+                        pz += sin(ringAng) * ringRad
+                        pSize = lerpf(0.26f, 0.10f, u) * scale * (0.8f + 0.4f * r4)
+                        cr = 0.92f; cg = lerpf(0.96f, 0.71f, u); cb = 1.0f
+                        ca = sin(u * PI.toFloat()) * (1f - u * 0.35f) * 0.90f
+                    }
+                    VfxParticlePreset.DEBRIS_ROCKS -> {
+                        val hSpeed = (1.1f + r2 * 2.4f) * maxOf(radius, 0.3f)
+                        val vSpeed = (2.6f + r3 * 3.4f) * scale
+                        px += cos(angle) * hSpeed * localT
+                        val y = em.position.y + vSpeed * localT - 4.9f * scale * localT * localT
+                        py = maxOf(em.position.y - 0.12f * scale, y)
+                        pz += sin(angle) * hSpeed * localT
+                        pSize = lerpf(0.18f, 0.10f, u) * scale * (0.7f + 0.6f * r4)
+                        val rockShade = 0.28f + 0.28f * r4
+                        cr = rockShade * 1.08f; cg = rockShade * 0.98f; cb = rockShade * 0.90f
+                        ca = (1f - ((u - 0.72f) / 0.28f).coerceIn(0f, 1f)) * 0.96f
+                    }
+                    VfxParticlePreset.LOOSE_WISPS -> {
+                        val wispAng = angle + localT * (1.2f + r3 * 1.1f)
+                        val wispRad = radius * (0.35f + 0.85f * r2 + u * 0.4f)
+                        px += cos(wispAng) * wispRad + sin(localT * 2.7f + r4 * twoPi) * 0.18f * scale
+                        py += localT * (0.85f + r4 * 1.1f) * scale
+                        pz += sin(wispAng) * wispRad + cos(localT * 2.3f + r3 * twoPi) * 0.18f * scale
+                        pSize = (0.12f + 0.14f * r3) * scale * sin(u * PI.toFloat())
+                        cr = 0.55f + 0.40f * r4; cg = 0.80f + 0.18f * r3; cb = 1.0f
+                        ca = sin(u * PI.toFloat()) * 0.78f
                     }
                 }
 

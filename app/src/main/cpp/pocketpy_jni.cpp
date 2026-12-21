@@ -6051,6 +6051,140 @@ static bool dpy_boolean_manifold(int /*argc*/, py_StackRef argv) {
     return true;
 }
 
+static bool dpy_add_aaa_vfx(int /*argc*/, py_StackRef argv) {
+    std::string prefix = "Vfx", kind = "energy_wave", color = "#38BDF8", deepColor = "#0C4A6E";
+    double px = 0.0, py = 1.0, pz = 0.0, tx = 0.0, ty = 1.0, tz = -8.0;
+    double scale = 1.0, erosion = 0.45;
+    int64_t startFrame = 0, endFrame = 60;
+    bool ground = true, impactFrames = false;
+    if (!readStringArg(py_arg(0), &prefix)) return false;
+    if (!readStringArg(py_arg(1), &kind)) return false;
+    if (!readVec3Arg(py_arg(2), &px, &py, &pz)) return false;
+    if (!readVec3Arg(py_arg(3), &tx, &ty, &tz)) return false;
+    if (!readFloatArg(py_arg(4), &scale)) return false;
+    if (!readStringArg(py_arg(5), &color)) return false;
+    if (!readStringArg(py_arg(6), &deepColor)) return false;
+    if (!readIntArg(py_arg(7), &startFrame)) return false;
+    if (!readIntArg(py_arg(8), &endFrame)) return false;
+    if (!readFloatArg(py_arg(9), &erosion)) return false;
+    if (!readBoolArg(py_arg(10), &ground)) return false;
+    if (!readBoolArg(py_arg(11), &impactFrames)) return false;
+    std::ostringstream oss;
+    oss << "{\"op\":\"add_aaa_vfx\",\"prefix\":" << jsonQuoted(prefix)
+        << ",\"kind\":" << jsonQuoted(kind)
+        << ",\"pos\":[" << px << "," << py << "," << pz << "]"
+        << ",\"target\":[" << tx << "," << ty << "," << tz << "]"
+        << ",\"scale\":" << scale
+        << ",\"color\":" << jsonQuoted(color)
+        << ",\"deep_color\":" << jsonQuoted(deepColor)
+        << ",\"start_frame\":" << startFrame
+        << ",\"end_frame\":" << endFrame
+        << ",\"erosion\":" << erosion
+        << ",\"ground\":" << (ground ? "true" : "false")
+        << ",\"impact_frames\":" << (impactFrames ? "true" : "false") << "}";
+    if (!checkGuardsAndPush(activeCtx(), oss.str())) return false;
+    py_newstr(py_retval(), prefix.c_str());
+    return true;
+}
+
+static bool dpy_fuse_aaa_vfx(int /*argc*/, py_StackRef argv) {
+    std::string prefix = "Fusion", kindA = "energy_wave", kindB = "violet_void", mode = "HYBRID_CORE_SHELL";
+    std::string colorA = "#38BDF8", colorB = "#A855F7";
+    double px = 0.0, py = 1.0, pz = 0.0, tx = 0.0, ty = 1.0, tz = -8.0, scale = 1.0;
+    int64_t startFrame = 0, endFrame = 90;
+    bool impactFrames = true;
+    if (!readStringArg(py_arg(0), &prefix)) return false;
+    if (!readStringArg(py_arg(1), &kindA)) return false;
+    if (!readStringArg(py_arg(2), &kindB)) return false;
+    if (!readStringArg(py_arg(3), &mode)) return false;
+    if (!readVec3Arg(py_arg(4), &px, &py, &pz)) return false;
+    if (!readVec3Arg(py_arg(5), &tx, &ty, &tz)) return false;
+    if (!readFloatArg(py_arg(6), &scale)) return false;
+    if (!readStringArg(py_arg(7), &colorA)) return false;
+    if (!readStringArg(py_arg(8), &colorB)) return false;
+    if (!readIntArg(py_arg(9), &startFrame)) return false;
+    if (!readIntArg(py_arg(10), &endFrame)) return false;
+    if (!readBoolArg(py_arg(11), &impactFrames)) return false;
+    std::ostringstream oss;
+    oss << "{\"op\":\"fuse_aaa_vfx\",\"prefix\":" << jsonQuoted(prefix)
+        << ",\"kind_a\":" << jsonQuoted(kindA)
+        << ",\"kind_b\":" << jsonQuoted(kindB)
+        << ",\"mode\":" << jsonQuoted(mode)
+        << ",\"pos\":[" << px << "," << py << "," << pz << "]"
+        << ",\"target\":[" << tx << "," << ty << "," << tz << "]"
+        << ",\"scale\":" << scale
+        << ",\"color_a\":" << jsonQuoted(colorA)
+        << ",\"color_b\":" << jsonQuoted(colorB)
+        << ",\"start_frame\":" << startFrame
+        << ",\"end_frame\":" << endFrame
+        << ",\"impact_frames\":" << (impactFrames ? "true" : "false") << "}";
+    if (!checkGuardsAndPush(activeCtx(), oss.str())) return false;
+    py_newstr(py_retval(), prefix.c_str());
+    return true;
+}
+
+static bool dpy_set_vfx_erosion(int /*argc*/, py_StackRef argv) {
+    std::string name = "", coreColor = "#FFFFFF", midColor = "#38BDF8", deepColor = "#0C4A6E";
+    bool enabled = true;
+    int64_t bands = 3, startFrame = 0, endFrame = 60;
+    double erosion = 0.45, scrollSpeed = 1.8, edgeHardness = 0.85, dissolveStart = 0.65;
+    if (!readStringArg(py_arg(0), &name)) return false;
+    if (!readBoolArg(py_arg(1), &enabled)) return false;
+    if (!readIntArg(py_arg(2), &bands)) return false;
+    if (!readFloatArg(py_arg(3), &erosion)) return false;
+    if (!readFloatArg(py_arg(4), &scrollSpeed)) return false;
+    if (!readFloatArg(py_arg(5), &edgeHardness)) return false;
+    if (!readStringArg(py_arg(6), &coreColor)) return false;
+    if (!readStringArg(py_arg(7), &midColor)) return false;
+    if (!readStringArg(py_arg(8), &deepColor)) return false;
+    if (!readFloatArg(py_arg(9), &dissolveStart)) return false;
+    if (!readIntArg(py_arg(10), &startFrame)) return false;
+    if (!readIntArg(py_arg(11), &endFrame)) return false;
+    std::ostringstream oss;
+    oss << "{\"op\":\"set_vfx_erosion\",\"name\":" << jsonQuoted(name)
+        << ",\"enabled\":" << (enabled ? "true" : "false")
+        << ",\"bands\":" << bands
+        << ",\"erosion\":" << erosion
+        << ",\"scroll_speed\":" << scrollSpeed
+        << ",\"edge_hardness\":" << edgeHardness
+        << ",\"core_color\":" << jsonQuoted(coreColor)
+        << ",\"mid_color\":" << jsonQuoted(midColor)
+        << ",\"deep_color\":" << jsonQuoted(deepColor)
+        << ",\"dissolve_start\":" << dissolveStart
+        << ",\"start_frame\":" << startFrame
+        << ",\"end_frame\":" << endFrame << "}";
+    if (!checkGuardsAndPush(activeCtx(), oss.str())) return false;
+    py_newstr(py_retval(), name.c_str());
+    return true;
+}
+
+static bool dpy_add_impact_frames(int /*argc*/, py_StackRef argv) {
+    int64_t frame = 24, dimFrames = 1, flashFrames = 2;
+    double hitX = 0.5, hitY = 0.5, shakeAmp = 0.18;
+    bool radialLines = true, safeMode = false;
+    if (!readIntArg(py_arg(0), &frame)) return false;
+    if (!readIntArg(py_arg(1), &dimFrames)) return false;
+    if (!readIntArg(py_arg(2), &flashFrames)) return false;
+    if (!readFloatArg(py_arg(3), &hitX)) return false;
+    if (!readFloatArg(py_arg(4), &hitY)) return false;
+    if (!readBoolArg(py_arg(5), &radialLines)) return false;
+    if (!readBoolArg(py_arg(6), &safeMode)) return false;
+    if (!readFloatArg(py_arg(7), &shakeAmp)) return false;
+    std::ostringstream oss;
+    oss << "{\"op\":\"add_impact_frames\",\"frame\":" << frame
+        << ",\"dim_frames\":" << dimFrames
+        << ",\"flash_frames\":" << flashFrames
+        << ",\"hit_x\":" << hitX
+        << ",\"hit_y\":" << hitY
+        << ",\"radial_lines\":" << (radialLines ? "true" : "false")
+        << ",\"safe_mode\":" << (safeMode ? "true" : "false")
+        << ",\"shake_amp\":" << shakeAmp << "}";
+    if (!checkGuardsAndPush(activeCtx(), oss.str())) return false;
+    std::string label = "impact_" + std::to_string(frame);
+    py_newstr(py_retval(), label.c_str());
+    return true;
+}
+
 static int levenshteinDist(const std::string& a, const std::string& b) {
     const size_t n = a.size();
     const size_t m = b.size();
@@ -6514,6 +6648,12 @@ void hardenSandboxAndRegisterDpy() {
     py_bind(dpy, "optimize_mesh_pro(name='', target_tris=0, target_error=0.01, cache_optimize=True, overdraw_optimize=True, weld_eps=0.0001)", dpy_optimize_mesh_pro);
     py_bind(dpy, "unwrap_uv_xatlas(name='', resolution=1024, padding=4, max_chart_area=0.0, normal_seam_weight=4.0)", dpy_unwrap_uv_xatlas);
     py_bind(dpy, "boolean_manifold(target_name='', cutter_name='', mode='DIFFERENCE', delete_cutter=False)", dpy_boolean_manifold);
+
+    // Phase 7A Compositional AAA Stylized VFX & 2-Effect Fusion Engine (4 new; 276 -> 280)
+    py_bind(dpy, "add_aaa_vfx(prefix='Vfx', kind='energy_wave', pos=(0,1,0), target=(0,1,-8), scale=1.0, color='#38BDF8', deep_color='#0C4A6E', start_frame=0, end_frame=60, erosion=0.45, ground=True, impact_frames=False)", dpy_add_aaa_vfx);
+    py_bind(dpy, "fuse_aaa_vfx(prefix='Fusion',kind_a='energy_wave',kind_b='violet_void',mode='HYBRID_CORE_SHELL',pos=(0,1,0),target=(0,1,-8),scale=1.0,color_a='#38BDF8',color_b='#A855F7',start_frame=0,end_frame=90,impact_frames=True)", dpy_fuse_aaa_vfx);
+    py_bind(dpy, "set_vfx_erosion(name='', enabled=True, bands=3, erosion=0.45, scroll_speed=1.8, edge_hardness=0.85, core_color='#FFFFFF', mid_color='#38BDF8', deep_color='#0C4A6E', dissolve_start=0.65, start_frame=0, end_frame=60)", dpy_set_vfx_erosion);
+    py_bind(dpy, "add_impact_frames(frame=24, dim_frames=1, flash_frames=2, hit_x=0.5, hit_y=0.5, radial_lines=True, safe_mode=False, shake_amp=0.18)", dpy_add_impact_frames);
 
     // Attach Pythonic _DpyHandle, dpy.get(name), and dpy.active() helpers inside `dpy`
     if (!py_exec(kDpyPythonHelpers, "<dpy_helpers>", EXEC_MODE, dpy)) {
@@ -7086,6 +7226,7 @@ std::string executeDraftRigPythonUtf8(
                             "add_gear_mechanism", "add_neon_sign", "add_dialogue_cameras",
                             "set_realism_pass", "set_glass_water_material", "set_director_reel_mode",
                             "optimize_mesh_pro", "unwrap_uv_xatlas", "boolean_manifold",
+                            "add_aaa_vfx", "fuse_aaa_vfx", "set_vfx_erosion", "add_impact_frames",
                             "add_water_lake", "add_landscape", "set_weather_preset", "clear_scene"
                         };
                         std::string best = "add_primitive";

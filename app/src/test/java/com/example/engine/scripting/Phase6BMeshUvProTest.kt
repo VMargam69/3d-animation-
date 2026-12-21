@@ -62,15 +62,15 @@ class Phase6BMeshUvProTest {
 
     @Test
     fun verifyStrictFourWaySyncAt276() {
-        assertEquals(276, DpyApiRegistry.allCommands.size)
-        assertEquals(276, DpyApiRegistry.allOps.size)
-        assertEquals(276, DraftRigScriptEngine.SUPPORTED_OPS.size)
+        assertEquals(280, DpyApiRegistry.allCommands.size)
+        assertEquals(280, DpyApiRegistry.allOps.size)
+        assertEquals(280, DraftRigScriptEngine.SUPPORTED_OPS.size)
         assertEquals(DpyApiRegistry.allOps, DraftRigScriptEngine.SUPPORTED_OPS)
 
         val cppText = resolveProjectFile("app/src/main/cpp/pocketpy_jni.cpp").readText()
         val regex = Regex("""py_bind\(\s*dpy\s*,\s*"([^"]+)"\s*,""")
         val matches = regex.findAll(cppText).toList()
-        assertEquals("C++ pocketpy_jni.cpp must bind exactly 276 ops", 276, matches.size)
+        assertEquals("C++ pocketpy_jni.cpp must bind exactly 280 ops", 280, matches.size)
 
         val phase6BOps = setOf("optimize_mesh_pro", "unwrap_uv_xatlas", "boolean_manifold")
         val boundOps = mutableSetOf<String>()
@@ -244,14 +244,14 @@ class Phase6BMeshUvProTest {
     @Test
     fun verifyPromptsSkillsCmakeAndProguard() {
         val prompt = DraftRigAiKnowledgeCore.buildKnowledgeCore(emptyList(), compactForClipboard = true, includePromptFooter = true)
-        assertTrue(prompt.contains("count=\"276\""))
+        assertTrue(prompt.contains("count=\"280\""))
         assertTrue(prompt.contains("optimize_mesh_pro"))
         assertTrue(prompt.contains("unwrap_uv_xatlas"))
         assertTrue(prompt.contains("boolean_manifold"))
-        assertTrue(prompt.contains("48 total, 276 APIs"))
+        assertTrue(prompt.contains("52 total, 280 APIs"))
 
         val skills = ModularSubSkillsBuilder.buildAll()
-        assertEquals(10, skills.size)
+        assertEquals(11, skills.size)
         assertEquals(3, ModularSubSkillsBuilder.buildAllReferences().size)
         val modeling = skills.first { it.zipPath.contains("draftrig-modeling-recipes") }
         val matUv = skills.first { it.zipPath.contains("draftrig-materials-uv") }

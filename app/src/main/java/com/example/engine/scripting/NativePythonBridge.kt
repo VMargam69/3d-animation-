@@ -3777,6 +3777,70 @@ object NativePythonBridge {
                     .put("delete_cutter", boolArg(3, "delete_cutter", false))
                 retVal = targetName.ifBlank { mode }
             }
+            "add_aaa_vfx" -> {
+                val prefix = strArg(0, "prefix", "Vfx")
+                val p = vec3Arg(2, "pos", 0.0, 1.0, 0.0)
+                val t = vec3Arg(3, "target", 0.0, 1.0, -8.0)
+                cmd.put("prefix", prefix)
+                    .put("kind", strArg(1, "kind", "energy_wave"))
+                    .put("pos", JSONArray().put(p.first).put(p.second).put(p.third))
+                    .put("target", JSONArray().put(t.first).put(t.second).put(t.third))
+                    .put("scale", numArg(4, "scale", 1.0))
+                    .put("color", strArg(5, "color", "#38BDF8"))
+                    .put("deep_color", strArg(6, "deep_color", "#0C4A6E"))
+                    .put("start_frame", intArg(7, "start_frame", 0L))
+                    .put("end_frame", intArg(8, "end_frame", 60L))
+                    .put("erosion", numArg(9, "erosion", 0.45))
+                    .put("ground", boolArg(10, "ground", true))
+                    .put("impact_frames", boolArg(11, "impact_frames", false))
+                retVal = prefix
+            }
+            "fuse_aaa_vfx" -> {
+                val prefix = strArg(0, "prefix", "Fusion")
+                val p = vec3Arg(4, "pos", 0.0, 1.0, 0.0)
+                val t = vec3Arg(5, "target", 0.0, 1.0, -8.0)
+                cmd.put("prefix", prefix)
+                    .put("kind_a", strArg(1, "kind_a", "energy_wave"))
+                    .put("kind_b", strArg(2, "kind_b", "violet_void"))
+                    .put("mode", strArg(3, "mode", "HYBRID_CORE_SHELL"))
+                    .put("pos", JSONArray().put(p.first).put(p.second).put(p.third))
+                    .put("target", JSONArray().put(t.first).put(t.second).put(t.third))
+                    .put("scale", numArg(6, "scale", 1.0))
+                    .put("color_a", strArg(7, "color_a", "#38BDF8"))
+                    .put("color_b", strArg(8, "color_b", "#A855F7"))
+                    .put("start_frame", intArg(9, "start_frame", 0L))
+                    .put("end_frame", intArg(10, "end_frame", 90L))
+                    .put("impact_frames", boolArg(11, "impact_frames", true))
+                retVal = prefix
+            }
+            "set_vfx_erosion" -> {
+                val targetName = strArg(0, "name", "")
+                cmd.put("name", targetName)
+                    .put("enabled", boolArg(1, "enabled", true))
+                    .put("bands", intArg(2, "bands", 3L))
+                    .put("erosion", numArg(3, "erosion", 0.45))
+                    .put("scroll_speed", numArg(4, "scroll_speed", 1.8))
+                    .put("edge_hardness", numArg(5, "edge_hardness", 0.85))
+                    .put("core_color", strArg(6, "core_color", "#FFFFFF"))
+                    .put("mid_color", strArg(7, "mid_color", "#38BDF8"))
+                    .put("deep_color", strArg(8, "deep_color", "#0C4A6E"))
+                    .put("dissolve_start", numArg(9, "dissolve_start", 0.65))
+                    .put("start_frame", intArg(10, "start_frame", 0L))
+                    .put("end_frame", intArg(11, "end_frame", 60L))
+                retVal = targetName
+            }
+            "add_impact_frames" -> {
+                val frame = intArg(0, "frame", 24L)
+                cmd.put("frame", frame)
+                    .put("dim_frames", intArg(1, "dim_frames", 1L))
+                    .put("flash_frames", intArg(2, "flash_frames", 2L))
+                    .put("hit_x", numArg(3, "hit_x", 0.5))
+                    .put("hit_y", numArg(4, "hit_y", 0.5))
+                    .put("radial_lines", boolArg(5, "radial_lines", true))
+                    .put("safe_mode", boolArg(6, "safe_mode", false))
+                    .put("shake_amp", numArg(7, "shake_amp", 0.18))
+                retVal = "impact_$frame"
+            }
             else -> {
                 val closest = DraftRigScriptEngine.suggestClosestDpyCommand(op) ?: findClosestDpyOp(op)
                 val hint = if (closest != null) " Did you mean dpy.$closest()?" else ""

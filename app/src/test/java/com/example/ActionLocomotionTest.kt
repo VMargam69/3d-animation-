@@ -328,8 +328,8 @@ class ActionLocomotionTest {
     @Test
     fun dpy155CommandsAre4WaySyncedExecutePhase4CEndToEndAndPassUiHygieneAudit() {
         // 1. Strict 4-way sync at 276 unique ops
-        assertEquals(276, DpyApiRegistry.allCommands.size)
-        assertEquals(276, DpyApiRegistry.allOps.size)
+        assertEquals(280, DpyApiRegistry.allCommands.size)
+        assertEquals(280, DpyApiRegistry.allOps.size)
         assertEquals(DpyApiRegistry.allOps, DraftRigScriptEngine.SUPPORTED_OPS)
 
         val phase4COps = setOf(
