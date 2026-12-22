@@ -103,12 +103,25 @@ object SkyEnvironmentManager {
         // (skyClearColorLinear) while white-balancing diffuse SH irradiance so white, grey,
         // and green albedos never get crushed into orange-red shadows.
         val isNightPreset = preset == SkyEnvironmentPreset.NIGHT_MOON
+        val isVillageSunset = preset == SkyEnvironmentPreset.VILLAGE_SUNSET
+        val chromaKeep = if (isVillageSunset) 0.35f else 0.55f
+        val neutralMix = 1f - chromaKeep
+        val zenithIbl = if (!isNightPreset) {
+            val luma = 0.2126f * zenithLin[0] + 0.7152f * zenithLin[1] + 0.0722f * zenithLin[2]
+            floatArrayOf(
+                zenithLin[0] * 0.50f + luma * 0.50f,
+                zenithLin[1] * 0.50f + luma * 0.50f,
+                zenithLin[2] * 0.50f + luma * 0.50f
+            )
+        } else {
+            zenithLin
+        }
         val horizonIbl = if (!isNightPreset) {
             val luma = 0.2126f * horizonLin[0] + 0.7152f * horizonLin[1] + 0.0722f * horizonLin[2]
             floatArrayOf(
-                horizonLin[0] * 0.55f + luma * 0.45f,
-                horizonLin[1] * 0.55f + luma * 0.45f,
-                horizonLin[2] * 0.55f + luma * 0.45f
+                horizonLin[0] * chromaKeep + luma * neutralMix,
+                horizonLin[1] * chromaKeep + luma * neutralMix,
+                horizonLin[2] * chromaKeep + luma * neutralMix
             )
         } else {
             horizonLin
@@ -116,9 +129,9 @@ object SkyEnvironmentManager {
         val groundIbl = if (!isNightPreset) {
             val luma = 0.2126f * groundLin[0] + 0.7152f * groundLin[1] + 0.0722f * groundLin[2]
             floatArrayOf(
-                groundLin[0] * 0.55f + luma * 0.45f,
-                groundLin[1] * 0.55f + luma * 0.45f,
-                groundLin[2] * 0.55f + luma * 0.45f
+                groundLin[0] * chromaKeep + luma * neutralMix,
+                groundLin[1] * chromaKeep + luma * neutralMix,
+                groundLin[2] * chromaKeep + luma * neutralMix
             )
         } else {
             groundLin
@@ -142,12 +155,12 @@ object SkyEnvironmentManager {
         // Procedural 3-band Spherical Harmonics (27 floats = 9 RGB coefficients)
         val sh = FloatArray(27)
         for (c in 0 until 3) {
-            val rawAvg = zenithLin[c] * 0.35f + horizonIbl[c] * 0.45f + groundIbl[c] * 0.20f
+            val rawAvg = zenithIbl[c] * 0.35f + horizonIbl[c] * 0.45f + groundIbl[c] * 0.20f
             val l00 = (rawAvg * 0.65f + ambientFloor).coerceIn(ambientFloor, 1.35f)
-            val l1m1 = ((zenithLin[c] - groundIbl[c]) * 0.35f).coerceIn(-0.35f, 0.35f) // Y-up gradient
+            val l1m1 = ((zenithIbl[c] - groundIbl[c]) * 0.35f).coerceIn(-0.35f, 0.35f) // Y-up gradient
             val l10 = balancedSunLin[c] * toSun.z * 0.22f    // Z directional fill
             val l11 = balancedSunLin[c] * toSun.x * 0.22f    // X directional fill
-            val l20 = ((horizonIbl[c] - zenithLin[c]) * 0.14f).coerceIn(-0.20f, 0.20f)
+            val l20 = ((horizonIbl[c] - zenithIbl[c]) * 0.14f).coerceIn(-0.20f, 0.20f)
 
             sh[0 * 3 + c] = l00
             sh[1 * 3 + c] = l1m1

@@ -314,9 +314,12 @@ class HighCapacityLimitsAnd32BitMeshTest {
             assertTrue("Shader must clamp bone indices to 127", src.contains("127"))
         }
 
-        // Fragment shader must implement 1-Pass Fresnel Silhouette Rim Glow and preserve #00FF00 Green Screen purity
+        // Fragment shader preserves true interior albedo (no orange Fresnel wash), keeps uIsSelected uniform,
+        // relies on the thin orange silhouette outline pass, and preserves #00FF00 Green Screen purity
         val frag = ShaderLibrary.MESH_FRAGMENT_SHADER
-        assertTrue("Fragment shader must implement Fresnel selection rim glow", frag.contains("selFresnel"))
+        assertTrue("Fragment shader must keep uIsSelected uniform declared", frag.contains("uniform int uIsSelected;"))
+        assertFalse("Interior Fresnel orange wash must stay removed for true-color selection", frag.contains("selFresnel"))
+        assertTrue("Dedicated outline fragment shader must remain present", ShaderLibrary.OUTLINE_FRAGMENT_SHADER.contains("gl_FragColor") || ShaderLibrary.OUTLINE_FRAGMENT_SHADER.contains("fragColor"))
         assertTrue("Export / Green Screen selection bypass must remain intact",
             File(projectRoot(), "app/src/main/java/com/example/engine/gl/GlSceneRenderer.kt").readText()
                 .contains("!forExport && !effectiveSky.greenScreenEnabled")

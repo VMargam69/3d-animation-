@@ -1181,15 +1181,15 @@ vec3 applyAtmosphericFog(vec3 linearColor) {
     vec3 col = linearColor;
     float dist = length(uCameraPos - vWorldPos);
     if (uFogEnabled != 0 && uFogOpacity > 0.005) {
-        float fogStart = uFogDistance * 0.20;
+        float fogStart = uFogDistance * 0.38;
         float d = max(dist - fogStart, 0.0) / max(uFogDistance, 4.0);
-        float fogFactor = clamp((1.0 - exp(-d * d * 2.15)) * clamp(uFogOpacity, 0.0, 0.78), 0.0, 0.82);
+        float fogFactor = clamp((1.0 - exp(-d * d * 1.65)) * clamp(uFogOpacity, 0.0, 0.68), 0.0, 0.68);
         col = mix(col, uFogColor, fogFactor);
     }
     if (uHeightFogDensity > 0.005) {
         float altFactor = exp(-max(vWorldPos.y, 0.0) / max(uHeightFogHeight, 0.35));
-        float distFactor = 1.0 - exp(-max(dist - 4.5, 0.0) * 0.045);
-        float hf = clamp(altFactor * distFactor * uHeightFogDensity * 0.92, 0.0, 0.65);
+        float distFactor = 1.0 - exp(-max(dist - 10.0, 0.0) * 0.025);
+        float hf = clamp(altFactor * distFactor * uHeightFogDensity * 0.65, 0.0, 0.38);
         col = mix(col, uHeightFogColor, hf);
     }
     return col;
@@ -1455,7 +1455,6 @@ void main() {
     vec3 V = normalize(uCameraPos - vWorldPos);
     float NdotV = max(dot(N, V), 0.001);
     float fresnelRim = pow(1.0 - NdotV, 2.8);
-    vec3 selectionOrange = srgbToLinear(SELECTION_ORANGE_SRGB);
 
     // Onion-skinning translucent ghost silhouette pass
     if (uGhostAlpha > 0.001) {
@@ -1540,10 +1539,6 @@ void main() {
     // 1. UNLIT Mode (Material unlit toggle, Media/VFX planes, Distant Horizon Hills)
     if (uUnlit == 1) {
         vec3 unlitLinear = albedo * max(uEmissiveBoost, 1.0) + emissionLinear;
-        if (uIsSelected > 0) {
-            float rimBoost = (uIsSelected == 2) ? (0.14 + pow(1.0 - NdotV, 2.0) * 1.45) : (0.06 + fresnelRim * 0.55);
-            unlitLinear += selectionOrange * rimBoost;
-        }
         unlitLinear = applyAtmosphericFog(applySoftBloomLift(unlitLinear, emissionLinear));
         fragColor = vec4(linearToSrgb(applyFilmicToneMap(unlitLinear * exposure)), alpha);
         return;
@@ -1606,10 +1601,6 @@ void main() {
         vec3 H = normalize(keyL + V);
         float claySpec = pow(max(dot(N, H), 0.0), 28.0) * 0.06;
         vec3 clayLit = clayLinear * (amb + ndl1 * 0.88 * shadowVis + ndl2 * 0.26) * groundContactAo + vec3(claySpec);
-        if (uIsSelected > 0) {
-            float rimBoost = (uIsSelected == 2) ? (0.12 + pow(1.0 - NdotV, 2.0) * 1.50) : (0.04 + fresnelRim * 0.52);
-            clayLit += selectionOrange * rimBoost;
-        }
         clayLit = applyAtmosphericFog(clayLit);
         fragColor = vec4(linearToSrgb(applyFilmicToneMap(clayLit * exposure)), alpha);
         return;
@@ -1715,10 +1706,6 @@ void main() {
             float sunRimMask = 0.45 + 0.55 * max(dot(N, normalize(uShadowLightDir)), 0.0);
             vec3 rimColor = mix(vec3(0.86, 0.92, 1.0), max(uRimWarmColor, vec3(0.75, 0.80, 0.92)), 0.45);
             celCol += rimColor * steppedRim * rimAmt * sunRimMask * 0.62;
-        }
-        if (uIsSelected > 0) {
-            float rimBoost = (uIsSelected == 2) ? (0.12 + pow(1.0 - NdotV, 2.0) * 1.50) : (0.05 + fresnelRim * 0.55);
-            celCol += selectionOrange * rimBoost;
         }
         celCol = applyAtmosphericFog(applySoftBloomLift(celCol, emissionLinear));
         vec3 celSrgb = applyViewportColorGrade(linearToSrgb(applyFilmicToneMap(celCol * exposure)));
@@ -1837,7 +1824,8 @@ void main() {
             float sVis = (i == 0) ? shadowVis : 1.0;
             vec3 radiance = srgbToLinear(uLightColor[i]) * uLightIntensity[i] * atten * sVis;
 
-            Lo += (kD * albedo / PI + specular + coatSpec) * radiance * NdotL * groundContactAo;
+            const float pbrDirectGain = 2.35;
+            Lo += (kD * albedo * (pbrDirectGain / PI) + specular + coatSpec) * radiance * NdotL * groundContactAo;
 
             if (uSubsurface > 0.05) {
                 float wrapNdotL = clamp((rawDot + 0.45) / 1.45, 0.0, 1.0);
@@ -1859,14 +1847,6 @@ void main() {
 
     if (sss > 0.02) {
         lit += sssTint * albedo * fresnelRim * sss * 0.18;
-    }
-
-    // 1-Pass Fresnel Silhouette Rim Glow for selected meshes (zero extra geometry passes,
-    // cleanly bypassed when uIsSelected == 0 during video export or #00FF00 Green Screen)
-    if (uIsSelected > 0) {
-        float selFresnel = pow(clamp(1.0 - NdotV, 0.0, 1.0), 2.35);
-        float rimBoost = (uIsSelected == 2) ? (0.02 + selFresnel * 0.62) : (0.01 + selFresnel * 0.36);
-        lit += selectionOrange * rimBoost;
     }
 
     // Phase 6A: Glass & Water Fresnel + Specular Refraction Tint (active when uGlassParams.w > 0.5 && reflection > 0.005)

@@ -2567,12 +2567,25 @@ class GlSceneRenderer : GLSurfaceView.Renderer {
         val groundLin = if (evalHdri.enabled) evalHdri.groundLinear else SkyEnvironmentManager.hexToLinearRgb(effectiveSky.preset.backdrop.groundHex)
         val isNeutralStudio = !evalHdri.enabled && effectiveSky.preset == SkyEnvironmentPreset.STUDIO_DARK_GRID
         val isNightSky = !evalHdri.enabled && effectiveSky.preset == SkyEnvironmentPreset.NIGHT_MOON
+        val isVillageSunset = !evalHdri.enabled && effectiveSky.preset == SkyEnvironmentPreset.VILLAGE_SUNSET
+        val chromaKeep = if (isVillageSunset) 0.35f else 0.55f
+        val neutralMix = 1f - chromaKeep
+        val zenithIbl = if (!evalHdri.enabled && !isNightSky) {
+            val luma = 0.2126f * zenithLin[0] + 0.7152f * zenithLin[1] + 0.0722f * zenithLin[2]
+            floatArrayOf(
+                zenithLin[0] * 0.50f + luma * 0.50f,
+                zenithLin[1] * 0.50f + luma * 0.50f,
+                zenithLin[2] * 0.50f + luma * 0.50f
+            )
+        } else {
+            zenithLin
+        }
         val horizonIbl = if (!evalHdri.enabled && !isNightSky) {
             val luma = 0.2126f * horizonLin[0] + 0.7152f * horizonLin[1] + 0.0722f * horizonLin[2]
             floatArrayOf(
-                horizonLin[0] * 0.55f + luma * 0.45f,
-                horizonLin[1] * 0.55f + luma * 0.45f,
-                horizonLin[2] * 0.55f + luma * 0.45f
+                horizonLin[0] * chromaKeep + luma * neutralMix,
+                horizonLin[1] * chromaKeep + luma * neutralMix,
+                horizonLin[2] * chromaKeep + luma * neutralMix
             )
         } else {
             horizonLin
@@ -2580,9 +2593,9 @@ class GlSceneRenderer : GLSurfaceView.Renderer {
         val groundIbl = if (!evalHdri.enabled && !isNightSky) {
             val luma = 0.2126f * groundLin[0] + 0.7152f * groundLin[1] + 0.0722f * groundLin[2]
             floatArrayOf(
-                groundLin[0] * 0.55f + luma * 0.45f,
-                groundLin[1] * 0.55f + luma * 0.45f,
-                groundLin[2] * 0.55f + luma * 0.45f
+                groundLin[0] * chromaKeep + luma * neutralMix,
+                groundLin[1] * chromaKeep + luma * neutralMix,
+                groundLin[2] * chromaKeep + luma * neutralMix
             )
         } else {
             groundLin
@@ -2606,9 +2619,9 @@ class GlSceneRenderer : GLSurfaceView.Renderer {
         val horizonFloorB = if (isNightSky) 0.032f else 0.075f
         val groundFloor = if (isNightSky) 0.012f else 0.04f
         val groundFloorB = if (isNightSky) 0.018f else 0.05f
-        val skyZenithR = (zenithLin[0] * 0.48f + zenithFloorR) * iblScale
-        val skyZenithG = (zenithLin[1] * 0.48f + zenithFloorG) * iblScale
-        val skyZenithB = (zenithLin[2] * 0.48f + zenithFloorB) * iblScale
+        val skyZenithR = (zenithIbl[0] * 0.48f + zenithFloorR) * iblScale
+        val skyZenithG = (zenithIbl[1] * 0.48f + zenithFloorG) * iblScale
+        val skyZenithB = (zenithIbl[2] * 0.48f + zenithFloorB) * iblScale
         val skyHorizonR = (horizonIbl[0] * 0.56f + horizonFloor) * iblScale
         val skyHorizonG = (horizonIbl[1] * 0.56f + horizonFloor) * iblScale
         val skyHorizonB = (horizonIbl[2] * 0.56f + horizonFloorB) * iblScale

@@ -71,8 +71,8 @@ android {
       ndk {
         abiFilters += listOf("x86_64")
       }
-      // Use -O1 -g0 for Debug native builds so cold 3-ABI builds (Draco + Jolt + PocketPy)
-      // finish well under the 10-minute build timeout without affecting release -O3 speed.
+      // Use -O1 -g0 for Debug native builds (paired with Unity Build for Jolt & Draco in CMakeLists.txt)
+      // so cold 3-ABI builds finish well under the 10-minute timeout without bloating APK size.
       externalNativeBuild {
         cmake {
           cFlags += listOf("-O1", "-g0")

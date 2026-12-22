@@ -97,6 +97,7 @@ add_subdirectory("${joltphysics_SOURCE_DIR}/Build" "${CMAKE_BINARY_DIR}/_deps/jo
 # Jolt requires strict IEEE-754 float semantics (not -ffast-math), -g0 skips bloated third-party debug symbols
 if(TARGET Jolt)
     target_compile_options(Jolt PRIVATE "-g0" "-fno-fast-math" "-ffunction-sections" "-fdata-sections")
+    set_target_properties(Jolt PROPERTIES UNITY_BUILD ON UNITY_BUILD_BATCH_SIZE 20)
 endif()
 
 # PocketPy v2.2.0 (MIT License) sandboxed static library (no OS/file/network/thread access, native watchdog enabled)
@@ -232,7 +233,7 @@ set_source_files_properties(
     sculpt_engine.cpp
     mesh_uv_pro_engine.cpp
     PROPERTIES
-    COMPILE_OPTIONS "-O3;-Wall;-Wextra;-Werror;-fno-fast-math;-ffunction-sections;-fdata-sections"
+    COMPILE_OPTIONS "$<$<NOT:$<CONFIG:Debug>>:-O3>;-Wall;-Wextra;-Werror;-fno-fast-math;-ffunction-sections;-fdata-sections"
 )
 
 target_include_directories(
@@ -288,6 +289,9 @@ elseif(TARGET draco_compression_decode AND TARGET draco_compression_mesh_dec AND
     foreach(_dt IN LISTS DRAFTRIG_DRACO_DEC_OBJLIBS)
         if(TARGET ${_dt})
             target_compile_options(${_dt} PRIVATE "-g0" "-ffunction-sections" "-fdata-sections" "-w")
+            if(NOT _dt STREQUAL "draco_mesh")
+                set_target_properties(${_dt} PROPERTIES UNITY_BUILD ON UNITY_BUILD_BATCH_SIZE 16)
+            endif()
             list(APPEND DRAFTRIG_DRACO_TARGET ${_dt})
         endif()
     endforeach()
