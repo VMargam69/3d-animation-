@@ -273,7 +273,7 @@ object Phase7AaaVfxAndFusionRecipes {
             impactFrameList += ImpactFrameEvent(
                 triggerFrame = midFrame,
                 dimFrames = 1,
-                flashFrames = 2,
+                flashFrames = 3,
                 hitScreenX = 0.5f,
                 hitScreenY = 0.5f,
                 radialLines = true,
@@ -480,12 +480,12 @@ object Phase7AaaVfxAndFusionRecipes {
                     makeMat("WaveSpiralB", spec.deepHex, 0xFF061020L, spec.primaryHex, 0.80f, max(0.55f, spec.erosion), 2.8f)
                 )
                 val flare = addLayer(
-                    "LaunchFlare", PrimitiveMeshFactory.createSphere(radius = 0.62f * s, slices = 14, stacks = 10),
+                    "LaunchFlare", PrimitiveMeshFactory.createSphere(radius = 0.62f * s, slices = 32, stacks = 22),
                     Vec3(0f, 0f, 0.15f * s), Vec3.ZERO, Vec3.ONE,
                     makeMat("WaveFlare", coreHex, spec.primaryHex, 0xFFFFFFFFL, 0.98f, 0.25f, 4.0f)
                 )
                 val backFold = addLayer(
-                    "ImpactBackFold", PrimitiveMeshFactory.createTorus(majorRadius = 0.85f * s, minorRadius = 0.18f * s, majorSegs = 20, minorSegs = 10),
+                    "ImpactBackFold", PrimitiveMeshFactory.createTorus(majorRadius = 0.85f * s, minorRadius = 0.18f * s, majorSegs = 32, minorSegs = 12),
                     Vec3(0f, 0f, beamLen * 0.95f), Vec3(90f, 0f, 0f), Vec3.ONE,
                     makeMat("WaveImpact", spec.primaryHex, spec.deepHex, 0xFFFFFFFFL, 0.92f, 0.48f, 2.5f)
                 )
@@ -504,17 +504,17 @@ object Phase7AaaVfxAndFusionRecipes {
                 val mid = if (isVoid && spec.primaryHex == 0xFF38BDF8L) 0xFF8B5CF6L else spec.primaryHex
                 val deep = if (isVoid && spec.deepHex == 0xFF0C4A6EL) 0xFF1E0A3CL else spec.deepHex
                 val orbCore = addLayer(
-                    "Core", PrimitiveMeshFactory.createSphere(radius = 1.15f * s, slices = 20, stacks = 14),
+                    "Core", PrimitiveMeshFactory.createSphere(radius = 1.15f * s, slices = 32, stacks = 22),
                     Vec3(0f, 1.2f * s, 0f), Vec3.ZERO, Vec3.ONE,
                     makeMat("OrbCore", if (isVoid) 0xFF090414L else mid, deep, if (isVoid) mid else 0xFFFFFFFFL, 1.0f, 0.28f, 2.0f)
                 )
                 val shell = addLayer(
-                    "OuterFold", PrimitiveMeshFactory.createSphere(radius = 1.65f * s, slices = 16, stacks = 12),
+                    "OuterFold", PrimitiveMeshFactory.createSphere(radius = 1.65f * s, slices = 32, stacks = 22),
                     Vec3(0f, 1.2f * s, 0f), Vec3.ZERO, Vec3.ONE,
                     makeMat("OrbShell", mid, deep, coreHex, 0.85f, max(0.50f, spec.erosion), 3.0f)
                 )
                 val ring = addLayer(
-                    "OrbitRing", PrimitiveMeshFactory.createTorus(majorRadius = 2.0f * s, minorRadius = 0.14f * s, majorSegs = 24, minorSegs = 10),
+                    "OrbitRing", PrimitiveMeshFactory.createTorus(majorRadius = 2.0f * s, minorRadius = 0.14f * s, majorSegs = 32, minorSegs = 12),
                     Vec3(0f, 1.2f * s, 0f), Vec3(32f, 0f, 18f), Vec3.ONE,
                     makeMat("OrbRing", coreHex, mid, 0xFFFFFFFFL, 0.92f, 0.35f, 3.4f)
                 )
@@ -528,12 +528,12 @@ object Phase7AaaVfxAndFusionRecipes {
                 val isNuke = spec.kind == Archetype.NUKE
                 val mul = if (isNuke) 1.55f else 1.0f
                 val dome = addLayer(
-                    "DomeCore", PrimitiveMeshFactory.createSphere(radius = 1.4f * s * mul, slices = 20, stacks = 14),
+                    "DomeCore", PrimitiveMeshFactory.createSphere(radius = 1.4f * s * mul, slices = 32, stacks = 22),
                     Vec3(0f, 0.9f * s * mul, 0f), Vec3.ZERO, Vec3.ONE,
                     makeMat("BlastDome", spec.primaryHex, spec.deepHex, 0xFFFFFFFFL, 0.98f, 0.38f, 2.6f)
                 )
                 val collar = addLayer(
-                    "ShockCollar", PrimitiveMeshFactory.createTorus(majorRadius = 2.0f * s * mul, minorRadius = 0.28f * s * mul, majorSegs = 24, minorSegs = 10),
+                    "ShockCollar", PrimitiveMeshFactory.createTorus(majorRadius = 2.0f * s * mul, minorRadius = 0.28f * s * mul, majorSegs = 32, minorSegs = 12),
                     Vec3(0f, 0.35f * s, 0f), Vec3(90f, 0f, 0f), Vec3.ONE,
                     makeMat("BlastCollar", coreHex, spec.primaryHex, 0xFFFFFFFFL, 0.92f, 0.50f, 2.8f)
                 )
@@ -548,7 +548,12 @@ object Phase7AaaVfxAndFusionRecipes {
                 keyScale5(dome.id, Vec3(0.08f, 0.08f, 0.08f), Vec3(0.95f, 0.95f, 0.95f), Vec3(1.45f, 1.35f, 1.45f), Vec3(1.7f, 1.55f, 1.7f), Vec3(0.05f, 0.05f, 0.05f))
                 keyScale5(collar.id, Vec3(0.15f, 0.15f, 0.15f), Vec3(0.7f, 0.7f, 0.7f), Vec3(1.45f, 1.45f, 1.0f), Vec3(2.2f, 2.2f, 0.7f), Vec3(2.8f, 2.8f, 0.2f))
                 addEmitter(vfxEmitters, "${spec.prefix}_Shock", VfxParticlePreset.SHOCKWAVE_RING, spec.pos, 1.1f * s * mul, 90, s)
-                addEmitter(vfxEmitters, "${spec.prefix}_Debris", VfxParticlePreset.DEBRIS_ROCKS, spec.pos, 1.0f * s * mul, 60, s)
+                if (isNuke) {
+                    addEmitter(vfxEmitters, "${spec.prefix}_Debris", VfxParticlePreset.DEBRIS_ROCKS, spec.pos, 1.0f * s * mul, 60, s)
+                } else {
+                    addEmitter(vfxEmitters, "${spec.prefix}_Streaks", VfxParticlePreset.STREAKS, spec.pos, 1.0f * s * mul, 70, s)
+                    addEmitter(vfxEmitters, "${spec.prefix}_Wisps", VfxParticlePreset.LOOSE_WISPS, spec.pos, 1.2f * s * mul, 55, s)
+                }
             }
             Archetype.SPACE_ROCK_RAIN -> {
                 val shardCount = 5
@@ -608,7 +613,7 @@ object Phase7AaaVfxAndFusionRecipes {
             }
             Archetype.MOON_SLASH -> {
                 val arc = addLayer(
-                    "SlashArc", PrimitiveMeshFactory.createTorus(majorRadius = 1.65f * s, minorRadius = 0.14f * s, majorSegs = 24, minorSegs = 8),
+                    "SlashArc", PrimitiveMeshFactory.createTorus(majorRadius = 1.65f * s, minorRadius = 0.14f * s, majorSegs = 32, minorSegs = 12),
                     Vec3(0f, 0.9f * s, 0.4f * s), Vec3(18f, 0f, 35f), Vec3(1.35f, 0.35f, 1.0f),
                     makeMat("SlashMat", spec.primaryHex, spec.deepHex, 0xFFFFFFFFL, 0.96f, 0.44f, 4.5f)
                 )
@@ -625,7 +630,7 @@ object Phase7AaaVfxAndFusionRecipes {
                     val rad = (0.45f + t * 1.15f) * s
                     val y = (0.35f + i * 0.62f) * s
                     val coil = addLayer(
-                        "Coil_$i", PrimitiveMeshFactory.createTorus(majorRadius = rad, minorRadius = (0.14f + t * 0.04f) * s, majorSegs = 20, minorSegs = 8),
+                        "Coil_$i", PrimitiveMeshFactory.createTorus(majorRadius = rad, minorRadius = (0.14f + t * 0.04f) * s, majorSegs = 32, minorSegs = 12),
                         Vec3(0f, y, 0f), Vec3(90f + (if (i % 2 == 0) 10f else -10f), i * 35f, 0f), Vec3.ONE,
                         makeMat("Vortex_$i", spec.primaryHex, spec.deepHex, coreHex, 0.90f, 0.48f + t * 0.15f, 3.2f + i * 0.3f)
                     )
@@ -640,18 +645,18 @@ object Phase7AaaVfxAndFusionRecipes {
         if (spec.ground) {
             val groundRing = addLayer(
                 "GroundRing",
-                PrimitiveMeshFactory.createTorus(majorRadius = 1.35f * s, minorRadius = 0.08f * s, majorSegs = 24, minorSegs = 8),
-                Vec3(0f, -spec.pos.y + 0.04f, 0f), Vec3(90f, 0f, 0f), Vec3.ONE,
+                PrimitiveMeshFactory.createTorus(majorRadius = 1.35f * s, minorRadius = 0.08f * s, majorSegs = 32, minorSegs = 12),
+                Vec3(0f, -spec.pos.y + 0.04f, 0f), Vec3.ZERO, Vec3.ONE,
                 makeMat("GroundRingMat", spec.primaryHex, spec.deepHex, coreHex, 0.85f, 0.56f, 2.0f)
             )
-            keyScale5(groundRing.id, Vec3(0.2f, 0.2f, 0.4f), Vec3(1.1f, 1.1f, 0.6f), Vec3(1.75f, 1.75f, 0.5f), Vec3(2.2f, 2.2f, 0.3f), Vec3(2.6f, 2.6f, 0.05f))
+            keyScale5(groundRing.id, Vec3(0.25f, 0.35f, 0.25f), Vec3(1.15f, 0.45f, 1.15f), Vec3(1.85f, 0.35f, 1.85f), Vec3(2.35f, 0.20f, 2.35f), Vec3(2.80f, 0.05f, 2.80f))
         }
 
         if (spec.impactFrames) {
             impactFrameList += ImpactFrameEvent(
                 triggerFrame = fHit,
                 dimFrames = 1,
-                flashFrames = 2,
+                flashFrames = 3,
                 hitScreenX = 0.5f,
                 hitScreenY = 0.5f,
                 radialLines = true,

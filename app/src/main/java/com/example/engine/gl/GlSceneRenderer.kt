@@ -5099,7 +5099,11 @@ class GlSceneRenderer : GLSurfaceView.Renderer {
         GLES30.glDepthMask(false)
         GLES30.glDisable(GLES30.GL_CULL_FACE)
         GLES30.glEnable(GLES30.GL_BLEND)
-        GLES30.glBlendFunc(GLES30.GL_SRC_ALPHA, GLES30.GL_ONE_MINUS_SRC_ALPHA)
+        if (greenScreenEnabled) {
+            GLES30.glBlendFunc(GLES30.GL_SRC_ALPHA, GLES30.GL_ONE_MINUS_SRC_ALPHA)
+        } else {
+            GLES30.glBlendFunc(GLES30.GL_SRC_ALPHA, GLES30.GL_ONE)
+        }
 
         for (i in 0 until stylizedVfxDraws.size) {
             val entry = stylizedVfxDraws[i]
@@ -5131,6 +5135,7 @@ class GlSceneRenderer : GLSurfaceView.Renderer {
             GLES30.glDrawElements(GLES30.GL_TRIANGLES, gpuMesh.indexCount, GLES30.GL_UNSIGNED_INT, 0)
         }
         GLES30.glBindVertexArray(0)
+        GLES30.glBlendFunc(GLES30.GL_SRC_ALPHA, GLES30.GL_ONE_MINUS_SRC_ALPHA)
         GLES30.glDepthMask(true)
     }
 

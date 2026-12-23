@@ -2734,6 +2734,9 @@ uniform mat4 uModel;
 uniform mat3 uNormalMatrix;
 uniform mat4 uView;
 uniform mat4 uProjection;
+uniform float uTimeSeconds;
+uniform float uScrollSpeed;
+uniform float uErosion;
 
 out vec3 vWorldPos;
 out vec3 vWorldNormal;
@@ -2741,9 +2744,14 @@ out vec3 vLocalPos;
 out vec2 vUv;
 
 void main() {
-    vec4 worldPos = uModel * vec4(aPosition, 1.0);
+    float t = uTimeSeconds * max(uScrollSpeed, 0.35);
+    float waveA = sin(aPosition.y * 5.2 - t * 3.8 + aPosition.x * 3.1);
+    float waveB = cos(aPosition.z * 4.7 + t * 2.9 - aPosition.y * 2.6);
+    float rippleAmp = clamp(uErosion, 0.05, 0.85) * 0.085;
+    vec3 displacedPos = aPosition + normalize(aNormal + vec3(0.0, 0.0001, 0.0)) * ((waveA * 0.6 + waveB * 0.4) * rippleAmp);
+    vec4 worldPos = uModel * vec4(displacedPos, 1.0);
     vWorldPos = worldPos.xyz;
-    vLocalPos = aPosition;
+    vLocalPos = displacedPos;
     vec3 n = uNormalMatrix * aNormal;
     float nLen = length(n);
     vWorldNormal = (nLen > 0.0001) ? (n / nLen) : vec3(0.0, 1.0, 0.0);
@@ -2837,34 +2845,36 @@ void main() {
         discard;
     }
 
-    // Quantized 2..4 band hard-edge stylized tone ramp (bright core -> saturated mid -> deep ink/shade)
+    // Smooth anti-aliased 2..4 band anime plasma tone ramp (bright core -> saturated mid -> deep shade)
     float bands = float(clamp(uBands, 2, 4));
     float energy = clamp(ndv * 0.72 + (1.0 - fresnel) * 0.18 + dualMask * 0.42 - dProg * 0.35, 0.0, 1.0);
-    float stepped = floor(energy * bands + 0.001) / max(bands - 1.0, 1.0);
+    float scaledEnergy = energy * bands;
+    float bandIdx = floor(scaledEnergy);
+    float smoothStepFrac = smoothstep(0.18, 0.82, fract(scaledEnergy));
+    float stepped = clamp((bandIdx + smoothStepFrac) / max(bands - 1.0, 1.0), 0.0, 1.0);
 
     vec3 col;
-    if (stepped >= 0.78) {
-        col = uCoreColor;
-    } else if (stepped >= 0.36) {
-        col = mix(uMidColor, uCoreColor, smoothstep(0.55, 0.82, stepped) * 0.28);
+    if (stepped >= 0.72) {
+        col = mix(uMidColor, uCoreColor, smoothstep(0.72, 0.94, stepped));
+    } else if (stepped >= 0.34) {
+        col = mix(uDeepColor, uMidColor, smoothstep(0.34, 0.62, stepped));
     } else {
-        col = mix(uDeepColor, uMidColor, smoothstep(0.10, 0.38, stepped) * 0.35);
+        col = uDeepColor;
     }
 
     // 3-channel dissolve transition: Body -> Hot rim heat -> Glowing ember specks
     float edgeBand = smoothstep(erosionThresh + softW * 2.8, erosionThresh, dualMask + fresnel * 0.22);
-    vec3 heatColor = mix(uMidColor, uCoreColor, 0.72);
+    vec3 heatColor = mix(uMidColor, uCoreColor, 0.76);
     vec3 emberColor = mix(uCoreColor, vec3(1.0, 0.62, 0.18), 0.35);
     float emberSpark = step(0.76, maskB) * dProg;
-    col = mix(col, heatColor, clamp(edgeBand * (0.45 + dProg * 0.55), 0.0, 1.0));
+    col = mix(col, heatColor, clamp(edgeBand * (0.50 + dProg * 0.50), 0.0, 1.0));
     col = mix(col, emberColor, clamp(emberSpark * 0.85, 0.0, 1.0));
 
-    // Crisp Fresnel rim boost for silhouette readability from side & behind-character cameras
-    col += mix(uMidColor, uCoreColor, 0.45) * (fresnel * 0.55);
-
-    if (uSelected == 1 && uGreenScreen == 0) {
-        col = mix(col, vec3(1.0, 0.85, 0.25), fresnel * 0.45);
-    }
+    // Incandescent core glow + soft Fresnel plasma corona for radiant additive stacking
+    float corona = pow(clamp(1.0 - ndv, 0.0, 1.0), 2.0);
+    float coreHot = smoothstep(0.55, 0.95, energy);
+    col += uCoreColor * (coreHot * 0.38);
+    col += mix(uMidColor, uCoreColor, 0.60) * (corona * 0.78);
 
     float finalAlpha = clamp(uOpacity * (uErosion > 0.02 ? alphaMask : 1.0), 0.0, 1.0);
     if (uGreenScreen == 1 && finalAlpha < 0.25) {
