@@ -53,7 +53,7 @@ class ProCinemaVisualAndPromptTest {
         assertTrue(fs.contains("shadow /= 9.0;"))
 
         // Ground Contact AO near Y=0
-        assertTrue("Mesh shader must apply ground contact AO near Y=0", fs.contains("smoothstep(0.0, 0.35, max(vWorldPos.y, 0.0))"))
+        assertTrue("Mesh shader must apply ground contact AO near Y=0", fs.contains("smoothstep(0.0, 0.45, max(vWorldPos.y, 0.0))"))
         assertTrue(fs.contains("groundContactAo"))
 
         // Fast world-space triplanar baked PBR sampling (clean untextured primitives + 1:1 baked PBR realism)

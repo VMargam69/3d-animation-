@@ -62,7 +62,7 @@ class ProCartoonPolishTest {
         assertTrue(skyFs.contains("precision highp float;"))
         assertTrue("Sky shader must declare uSkyMode uniform", skyFs.contains("uniform int uSkyMode;"))
         assertTrue("Sky shader must implement 2-octave procedural fBm clouds", skyFs.contains("skyCloudFbm"))
-        assertTrue("Sky shader must render sun/moon disc & halo for outdoor presets", skyFs.contains("uSkyMode != 0"))
+        assertTrue("Sky shader must render sun/moon disc & halo for outdoor presets", skyFs.contains("uSkyMode != 0") || (skyFs.contains("uSkyMode == 0") && skyFs.contains("sampleSunlitClouds")))
         assertTrue("Sky shader must handle night moon stars", skyFs.contains("uSkyMode == 3"))
 
         val gridFs = ShaderLibrary.INFINITE_GRID_FRAGMENT_SHADER

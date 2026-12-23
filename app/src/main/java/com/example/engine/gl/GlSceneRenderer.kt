@@ -3473,11 +3473,14 @@ class GlSceneRenderer : GLSurfaceView.Renderer {
             evalHdri.turbidity,
             evalHdri.ozone
         )
+        val skyToSunX = if (evalHdri.enabled) evalHdri.toSunDir.x else -litSky.sunDirection.x
+        val skyToSunY = if (evalHdri.enabled) evalHdri.toSunDir.y else -litSky.sunDirection.y
+        val skyToSunZ = if (evalHdri.enabled) evalHdri.toSunDir.z else -litSky.sunDirection.z
         GLES30.glUniform4f(
             uSkyHdriSunAndTone,
-            evalHdri.toSunDir.x,
-            evalHdri.toSunDir.y,
-            evalHdri.toSunDir.z,
+            skyToSunX,
+            skyToSunY,
+            skyToSunZ,
             evalHdri.exposure
         )
         GLES30.glUniform1i(uSkyHdriToneMap, evalHdri.toneMapMode.shaderId)

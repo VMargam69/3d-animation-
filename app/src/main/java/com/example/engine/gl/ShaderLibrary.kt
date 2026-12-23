@@ -69,11 +69,56 @@ float skyValueNoise(vec2 p) {
     return mix(mix(a, b, u.x), mix(c, d, u.x), u.y);
 }
 
-// Fast 2-octave fBm for soft layered sky clouds
+// Fast 4-octave rotated domain-warped fBm for organic billowing sky clouds (zero grid artifacts)
 float skyCloudFbm(vec2 p) {
-    float n1 = skyValueNoise(p);
-    float n2 = skyValueNoise(p * 2.15 + vec2(7.3, 13.7));
-    return n1 * 0.65 + n2 * 0.35;
+    const mat2 rot = mat2(0.80, -0.60, 0.60, 0.80);
+    float v = 0.0;
+    float amp = 0.52;
+    vec2 q = p;
+    v += skyValueNoise(q) * amp;
+    q = rot * (q * 2.04) + vec2(7.3, 13.7);
+    amp *= 0.50;
+    v += skyValueNoise(q) * amp;
+    q = rot * (q * 2.07) + vec2(3.1, 19.4);
+    amp *= 0.50;
+    v += skyValueNoise(q) * amp;
+    q = rot * (q * 2.11) + vec2(11.9, 5.2);
+    amp *= 0.48;
+    v += skyValueNoise(q) * amp;
+    return clamp(v, 0.0, 1.0);
+}
+
+// Reusable 3D sky-dome sunlit cumulus + high-altitude cirrus layer with 1-tap directional sun self-shadow
+vec4 sampleSunlitClouds(vec3 dir, vec3 sunDir, float density, vec3 horizonCol, vec3 zenithCol, vec3 sunTint) {
+    float y = clamp(dir.y, 0.0, 1.0);
+    float cloudDens = clamp(density, 0.0, 1.0);
+    if (y <= 0.015 || cloudDens <= 0.005) return vec4(0.0);
+
+    vec2 cUv = dir.xz / (max(dir.y, 0.0) + 0.22);
+    vec2 baseUv = cUv * 0.85 + vec2(1.4, 2.8);
+    float d0 = skyCloudFbm(baseUv);
+    float dSun = skyCloudFbm(baseUv + sunDir.xz * 0.16);
+    float sunLit = clamp((d0 - dSun) * 2.6 + 0.58, 0.18, 1.0);
+    float silverLining = pow(max(dot(dir, sunDir), 0.0), 6.0) * 0.45;
+
+    float coverageBias = mix(0.60, 0.30, cloudDens);
+    float cumulusMask = smoothstep(coverageBias, coverageBias + 0.26, d0);
+    float horizonFade = smoothstep(0.015, 0.16, y);
+    float zenithFade = 1.0 - smoothstep(0.75, 1.0, y) * 0.20;
+    float cumulusAlpha = cumulusMask * horizonFade * zenithFade;
+
+    vec3 shadeCol = mix(zenithCol * 0.55, horizonCol * 0.78, 0.65);
+    vec3 litCol = vec3(0.98, 0.96, 0.94) + sunTint * (0.28 + silverLining);
+    vec3 cumulusCol = mix(shadeCol, litCol, sunLit);
+
+    // Subtle high-altitude cirrus wisp veil smoothly faded near the horizon
+    float cirrusRaw = skyCloudFbm(cUv * vec2(1.9, 3.1) + vec2(-4.2, 6.7));
+    float cirrusMask = smoothstep(0.56, 0.84, cirrusRaw) * smoothstep(0.03, 0.22, dir.y) * 0.32;
+    vec3 cirrusCol = mix(horizonCol, vec3(0.96, 0.96, 0.98) + sunTint * (0.18 + silverLining * 0.5), 0.72);
+
+    float totalAlpha = clamp(cumulusAlpha * clamp(cloudDens * 0.92, 0.0, 0.88) + cirrusMask * cloudDens, 0.0, 0.92);
+    vec3 cloudCol = mix(cirrusCol, cumulusCol, clamp(cumulusAlpha * 1.35, 0.0, 1.0));
+    return vec4(max(cloudCol, vec3(0.0)), totalAlpha);
 }
 
 vec3 skyAces(vec3 x) {
@@ -194,14 +239,11 @@ vec3 evaluatePhysicalHdriSky(vec3 dir, int presetId, vec3 sunDir, float turbidit
         skyCol += sunTint * sunDisc * 4.8;
     }
 
-    // Soft layered clouds modulated by uCloudDensity
+    // Sunlit 4-octave cumulus + cirrus clouds modulated by uCloudDensity
     float cloudDens = (presetId == 4) ? max(uCloudDensity, 0.72) : clamp(uCloudDensity, 0.0, 1.0);
-    if (y > 0.02 && cloudDens > 0.01) {
-        vec2 cUv = dir.xz / (y + 0.24);
-        float cFbm = skyCloudFbm(cUv * 0.95 + vec2(1.4, 2.8)) * 0.65 + skyCloudFbm(cUv * 1.9 + vec2(-3.2, 5.1)) * 0.35;
-        float cMask = smoothstep(mix(0.62, 0.32, cloudDens), mix(0.86, 0.62, cloudDens), cFbm) * smoothstep(0.02, 0.16, y);
-        vec3 cloudBase = mix(rayleighHorizon * 0.72, vec3(0.98, 0.96, 0.94) + sunTint * max(mu, 0.0) * 0.35, 0.62);
-        skyCol = mix(skyCol, cloudBase, cMask * clamp(cloudDens * 0.85, 0.0, 0.85));
+    if (y > 0.015 && cloudDens > 0.01) {
+        vec4 clouds = sampleSunlitClouds(dir, sunDir, cloudDens, rayleighHorizon, rayleighZenith, sunTint);
+        skyCol = mix(skyCol, clouds.rgb, clouds.a);
     }
 
     // Lower hemisphere ground bounce
@@ -244,111 +286,79 @@ void main() {
         return;
     }
 
-    float h = clamp(vUv.y + uHorizonShift, 0.0, 1.0);
-    float horizonLine = 0.44;
-    vec3 col;
-    if (h >= horizonLine) {
-        float t = clamp((h - horizonLine) / (1.0 - horizonLine), 0.0, 1.0);
-        col = mix(uHorizonColor, uZenithColor, pow(t, 0.72));
-    } else {
-        float t = clamp((horizonLine - h) / horizonLine, 0.0, 1.0);
-        col = mix(uHorizonColor, uGroundColor, pow(t, 0.68));
-    }
-
     float sunAmt = clamp(uSunStrength, 0.0, 1.0);
-    if (uSkyMode != 0 && sunAmt > 0.005) {
-        // Warm atmospheric horizon band
-        float band = exp(-pow((h - horizonLine) * 6.2, 2.0));
-        float bandWeight = (uSkyMode == 1) ? 0.30 : ((uSkyMode == 3) ? 0.12 : 0.18);
-        col += uSunColor * band * bandWeight * sunAmt;
-
-        // Crisp Sun / Moon Disc + Warm Golden Mie Scattering Halo
-        vec2 sunUv = vec2(
-            clamp(0.50 + uSunAzimuthShift, 0.10, 0.90),
-            clamp(horizonLine + uSunElevShift - uHorizonShift, 0.14, 0.90)
-        );
-        vec2 aspectVec = vec2(max(uAspect, 0.45), 1.0);
-        vec2 sunDiff = (vUv - sunUv) * aspectVec;
-        float dSun = length(sunDiff);
-
-        // Subtle stars in upper night sky dome before moon/clouds
-        if (uSkyMode == 3 && h > horizonLine + 0.06) {
-            vec2 starGrid = vUv * aspectVec * 68.0;
-            vec2 sCell = floor(starGrid);
-            vec2 sFrac = fract(starGrid) - vec2(0.5);
-            float rnd = skyHash21(sCell);
-            if (rnd > 0.968) {
-                vec2 jitter = vec2(skyHash21(sCell + vec2(11.3, 4.1)), skyHash21(sCell + vec2(2.7, 19.8))) - vec2(0.5);
-                float dStar = length(sFrac - jitter * 0.55);
-                float starVis = smoothstep(0.16, 0.02, dStar) * smoothstep(horizonLine + 0.06, horizonLine + 0.24, h);
-                float moonClear = smoothstep(0.06, 0.16, dSun);
-                col += vec3(0.84, 0.90, 1.0) * starVis * moonClear * (0.45 + 0.55 * fract(rnd * 37.0));
-            }
-        }
-
-        // Mie scattering halo + crisp luminous Sun/Moon disc
-        if (uSkyMode == 3) {
-            float moonHalo = exp(-dSun * 6.5) * 0.28 + exp(-dSun * 18.0) * 0.32;
-            float moonDisc = smoothstep(0.038, 0.029, dSun);
-            float crater = 0.88 + 0.12 * skyValueNoise(sunDiff * 65.0 + vec2(2.1, 4.7));
-            vec3 moonCol = vec3(0.92, 0.95, 1.0) * crater;
-            col += uSunColor * moonHalo * sunAmt;
-            col = mix(col, moonCol, moonDisc * sunAmt);
-        } else {
-            float discRadius = (uSkyMode == 1) ? 0.044 : 0.036;
-            float mieWide = exp(-dSun * 3.4) * ((uSkyMode == 1) ? 0.34 : 0.22);
-            float mieCore = exp(-dSun * 11.5) * ((uSkyMode == 1) ? 0.48 : 0.36);
-            float sunDisc = smoothstep(discRadius, discRadius * 0.68, dSun);
-            vec3 coreCol = (uSkyMode == 1) ? vec3(1.0, 0.92, 0.72) : vec3(1.0, 0.98, 0.92);
-            col += uSunColor * (mieWide + mieCore) * sunAmt;
-            col = mix(col, coreCol, sunDisc * sunAmt);
-        }
-
-        // Soft Layered Procedural Sky Clouds (2-octave fBm projected onto upper dome)
-        float skyElev = h - horizonLine;
-        float cloudDens = clamp(uCloudDensity, 0.0, 1.0);
-        if (skyElev > 0.015 && cloudDens > 0.005) {
-            vec2 domeUv = vec2((vUv.x - 0.5) * max(uAspect, 0.55), 0.72) / (skyElev + 0.18);
-            float cLayerA = skyCloudFbm(domeUv * vec2(0.85, 1.35) + vec2(1.7, 3.2));
-            float cLayerB = skyCloudFbm(domeUv * vec2(1.55, 2.20) + vec2(-4.1, 8.6));
-            float cloudRaw = cLayerA * 0.68 + cLayerB * 0.32;
-            float coverageBias = mix(0.62, 0.34, cloudDens);
-            float cloudMask = smoothstep(coverageBias, coverageBias + 0.28, cloudRaw);
-            float horizonSoft = smoothstep(0.015, 0.14, skyElev);
-            float zenithSoft = 1.0 - smoothstep(0.38, 0.56, skyElev) * 0.35;
-            float cloudAlpha = cloudMask * horizonSoft * zenithSoft;
-
-            float sunBacklight = exp(-dSun * 3.2);
-            vec3 cloudDark;
-            vec3 cloudLit;
-            float maxOpacity;
-            if (uSkyMode == 1) {
-                // VILLAGE_SUNSET: warm golden/peach backlit clouds over rosy-violet undersides
-                cloudDark = vec3(0.54, 0.32, 0.42);
-                cloudLit  = vec3(1.00, 0.74, 0.44);
-                maxOpacity = 0.68;
-            } else if (uSkyMode == 3) {
-                // NIGHT_MOON: soft cool silver wisps
-                cloudDark = vec3(0.08, 0.13, 0.24);
-                cloudLit  = vec3(0.34, 0.44, 0.62);
-                maxOpacity = 0.46;
-            } else {
-                // BRIGHT_DAYLIGHT / OCEAN_HORIZON: crisp sunlit white cumulus wisps
-                cloudDark = vec3(0.76, 0.84, 0.94);
-                cloudLit  = vec3(0.99, 0.99, 1.00);
-                maxOpacity = 0.64;
-            }
-            float litFactor = clamp(smoothstep(0.45, 0.78, cLayerA) * 0.65 + sunBacklight * 0.65, 0.0, 1.0);
-            vec3 cloudCol = mix(cloudDark, cloudLit, litFactor) + uSunColor * sunBacklight * 0.28;
-            float densityOpacity = clamp(cloudDens * 1.65, 0.0, 1.0);
-            col = mix(col, clamp(cloudCol, 0.0, 1.0), cloudAlpha * maxOpacity * densityOpacity * sunAmt);
-        }
-    } else {
-        // Silky pro studio cyclorama soft radial spotlight lift + subtle outer vignette
+    vec3 col;
+    if (uSkyMode == 0) {
+        // Clean dark neutral studio cyclorama (zero clouds, zero sun disc, no horizon crease)
+        float h = clamp(vUv.y + uHorizonShift, 0.0, 1.0);
+        col = mix(uGroundColor, mix(uHorizonColor, uZenithColor, smoothstep(0.32, 0.92, h)), smoothstep(0.02, 0.56, h));
         vec2 centered = (vUv - vec2(0.5, 0.48)) * vec2(max(uAspect, 0.55), 1.0);
         float r2 = dot(centered, centered);
         float studioLift = exp(-r2 * 3.2) * 0.028 - smoothstep(0.18, 0.85, r2) * 0.022;
         col += vec3(studioLift);
+    } else {
+        // True 3D rayDir.y atmospheric sky dome (eliminates 2D V-crease horizon stripe)
+        float y = clamp(rayDir.y, -1.0, 1.0);
+        if (y >= 0.0) {
+            col = mix(uHorizonColor, uZenithColor, pow(clamp(y, 0.0, 1.0), 0.58));
+        } else {
+            col = mix(uHorizonColor * 0.82, uGroundColor, smoothstep(0.0, 0.32, -y));
+        }
+
+        // Soft atmospheric horizon scatter belt (smooth bell across y = 0, zero hard line)
+        float scatterBelt = exp(-abs(y) * 5.2);
+        float bandWeight = (uSkyMode == 1) ? 0.22 : ((uSkyMode == 3) ? 0.08 : 0.14);
+        col += uSunColor * scatterBelt * bandWeight * sunAmt;
+
+        // 3D sun/moon direction synced from uHdriSunAndTone.xyz with safe fallback
+        vec3 rawSunDir = uHdriSunAndTone.xyz;
+        vec3 sunDir = (length(rawSunDir) >= 0.1)
+            ? normalize(rawSunDir)
+            : normalize(vec3(sin(uSunAzimuthShift), max(uSunElevShift, 0.12), -cos(uSunAzimuthShift)));
+        float mu = clamp(dot(rayDir, sunDir), -1.0, 1.0);
+
+        if (sunAmt > 0.005) {
+            // Crisp 3D stars in upper night sky dome before moon/clouds
+            if (uSkyMode == 3 && y > 0.06) {
+                vec2 starUv = rayDir.xz / (y + 0.35) * 34.0;
+                vec2 sCell = floor(starUv);
+                vec2 sFrac = fract(starUv) - vec2(0.5);
+                float rnd = skyHash21(sCell);
+                if (rnd > 0.968) {
+                    vec2 jitter = vec2(skyHash21(sCell + vec2(11.3, 4.1)), skyHash21(sCell + vec2(2.7, 19.8))) - vec2(0.5);
+                    float dStar = length(sFrac - jitter * 0.55);
+                    float starVis = smoothstep(0.16, 0.02, dStar) * smoothstep(0.06, 0.28, y);
+                    float moonClear = smoothstep(0.985, 0.955, mu);
+                    col += vec3(0.84, 0.90, 1.0) * starVis * moonClear * (0.45 + 0.55 * fract(rnd * 37.0));
+                }
+            }
+
+            // Smooth Henyey-Greenstein Mie forward-scattering halo + crisp solar/lunar disc in 3D
+            float g = (uSkyMode == 3) ? 0.72 : 0.78;
+            float g2 = g * g;
+            float miePhase = (1.0 - g2) / max(4.0 * 3.14159265 * pow(max(1.0 + g2 - 2.0 * g * mu, 0.03), 1.5), 0.01);
+            float aboveHor = smoothstep(-0.06, 0.08, y);
+            if (uSkyMode == 3) {
+                float moonHalo = miePhase * 0.14 * aboveHor;
+                float moonDisc = smoothstep(0.9986, 0.9993, mu) * smoothstep(-0.02, 0.03, y);
+                float crater = 0.88 + 0.12 * skyValueNoise(rayDir.xy * 85.0 + vec2(2.1, 4.7));
+                vec3 moonCol = vec3(0.92, 0.95, 1.0) * crater;
+                col += uSunColor * moonHalo * sunAmt;
+                col = mix(col, moonCol, moonDisc * sunAmt);
+            } else {
+                float mieStrength = (uSkyMode == 1) ? 0.24 : 0.16;
+                float sunDisc = smoothstep(0.9988, 0.9995, mu) * smoothstep(-0.02, 0.03, y);
+                vec3 coreCol = (uSkyMode == 1) ? vec3(1.0, 0.93, 0.76) : vec3(1.0, 0.98, 0.93);
+                col += uSunColor * miePhase * mieStrength * aboveHor * sunAmt;
+                col = mix(col, coreCol, sunDisc * sunAmt);
+            }
+
+            // 4-octave sunlit cumulus + cirrus cloud deck in true 3D sky space
+            float cloudDens = max(uCloudDensity, 0.28);
+            vec4 clouds = sampleSunlitClouds(rayDir, sunDir, cloudDens, uHorizonColor, uZenithColor, uSunColor * 0.85);
+            float cloudScale = (uSkyMode == 3) ? 0.35 : 0.88;
+            col = mix(col, clamp(clouds.rgb, 0.0, 1.0), clamp(clouds.a * cloudScale * sunAmt, 0.0, 0.92));
+        }
     }
     // Sub-LSB Interleaved Gradient Noise dither eliminates 8-bit gradient banding on dark studio backdrops
     float ignNoise = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))));
@@ -1569,14 +1579,15 @@ void main() {
         fresnelRim = pow(1.0 - NdotV, 2.8);
     }
 
-    // Ground Contact AO + Baked Cavity AO (untouched clean clay on untextured primitives)
+    // Ground Contact AO + Baked Cavity AO (deep natural grounding near y=0, neutral if aoStrength <= 0.005)
     float aoStrength = clamp(uSkinCoatParams.z, 0.0, 1.0);
-    float worldContact = smoothstep(0.0, 0.35, max(vWorldPos.y, 0.0));
+    float effContactStrength = max(aoStrength, 0.36);
+    float worldContact = smoothstep(0.0, 0.45, max(vWorldPos.y, 0.0));
     float localContact = smoothstep(0.0, 0.36, max(vLocalHeight, 0.0));
     float contactHeight = min(worldContact, mix(localContact, 1.0, 0.35));
-    float downWeight = 0.62 + 0.38 * clamp(-N.y * 0.5 + 0.5, 0.0, 1.0);
+    float downWeight = 0.55 + 0.45 * clamp(-N.y * 0.5 + 0.5, 0.0, 1.0);
     float groundContactAo = (aoStrength > 0.005)
-        ? mix(1.0 - (0.45 * aoStrength) * downWeight, 1.0, contactHeight)
+        ? mix(1.0 - (0.45 * effContactStrength) * downWeight, 1.0, contactHeight)
         : 1.0;
     groundContactAo *= mix(1.0, bakedAo, 0.85);
     if (aoStrength > 0.02 && (isBakedTriplanar || uHighQualityExport == 1)) {
@@ -1714,6 +1725,26 @@ void main() {
     }
 
     // 4. Physically Accurate PBR Metallic-Roughness + Dual-Lobe Clearcoat + Wrap/Backlit SSS (uShadingMode == 1)
+    // Zero-hardcoding world-space procedural micro-detail for untextured matte PBR surfaces (0 MB RAM)
+    if (uHasTexture == 0 && !isBakedTriplanar && uRoughness >= 0.45 && uMetallic < 0.25 && uSubsurface < 0.05 && uGlassParams.w < 0.5) {
+        float camDist = length(uCameraPos - vWorldPos);
+        float detailFade = 1.0 - smoothstep(14.0, 58.0, camDist);
+        if (detailFade > 0.005) {
+            float macroN = valueNoise3D(vWorldPos * 0.32) - 0.5;
+            float microN = valueNoise3D(vWorldPos * 2.65) - 0.5;
+            float upMask = smoothstep(0.55, 0.92, N.y);
+            albedo *= clamp(1.0 + (macroN * 0.13 + microN * 0.07) * mix(0.45, 1.0, upMask) * detailFade, 0.82, 1.18);
+            rough = clamp(rough + (macroN * 0.10 + microN * 0.08) * detailFade, 0.35, 0.98);
+            vec3 microPerturb = vec3(
+                microN * 0.045,
+                0.0,
+                (valueNoise3D(vWorldPos * 2.65 + vec3(17.3, 4.1, 9.2)) - 0.5) * 0.045
+            ) * mix(0.35, 1.0, upMask) * detailFade;
+            N = normalize(N + microPerturb);
+            NdotV = max(dot(N, V), 0.001);
+            fresnelRim = pow(1.0 - NdotV, 2.8);
+        }
+    }
     vec3 F0 = mix(vec3(0.04), albedo, metal);
     vec3 sssTint = (uSssColorAndFlag.w > 0.5) ? srgbToLinear(max(uSssColorAndFlag.rgb, vec3(0.05))) : vec3(1.0, 0.42, 0.28);
     float clearcoat = clamp(uSkinCoatParams.x, 0.0, 1.0);
@@ -1740,7 +1771,8 @@ void main() {
 
     vec3 F_env = fresnelSchlickRoughness(NdotV, F0, rough);
     vec3 kD_env = (vec3(1.0) - F_env) * (1.0 - metal);
-    vec3 ambient = (kD_env * albedo * envDiffuse + F_env * envSpecColor * (1.0 - rough * 0.58)) * groundContactAo;
+    vec3 ambient = (kD_env * albedo * envDiffuse + F_env * envSpecColor * (1.0 - rough * 0.58)) * groundContactAo
+        + albedo * groundIbl * (1.0 - metal) * clamp(-N.y * 0.5 + 0.35, 0.0, 0.85) * 0.16 * groundContactAo;
 
     // Clearcoat IBL secondary glossy reflection lobe (car paint, wet leather, glazed ceramic, glossy eyes)
     if (clearcoat > 0.005) {
