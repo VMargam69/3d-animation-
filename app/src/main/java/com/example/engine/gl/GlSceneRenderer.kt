@@ -217,6 +217,8 @@ private class InstancedMeshUniforms(program: Int) {
     val uSkyHorizonLinear = GLES30.glGetUniformLocation(program, "uSkyHorizonLinear")
     val uGlassParams = GLES30.glGetUniformLocation(program, "uGlassParams")
     val uRefractionTint = GLES30.glGetUniformLocation(program, "uRefractionTint")
+    val uFoliageWind = GLES30.glGetUniformLocation(program, "uFoliageWind")
+    val uFoliageTranslucency = GLES30.glGetUniformLocation(program, "uFoliageTranslucency")
 }
 
 /**
@@ -245,6 +247,33 @@ class GlSceneRenderer : GLSurfaceView.Renderer {
 
     companion object {
         private const val MAX_EXPORT_FBO_DIM = 4096
+
+        private val FOLIAGE_EXCLUDE_KEYWORDS = listOf(
+            "trunk", "bark", "log", "stump", "wood", "branch_base", "ground", "terrain", "floor", "road", "path"
+        )
+        private val FOLIAGE_GRASS_KEYWORDS = listOf(
+            "grass", "tuft", "blade", "fern", "reed", "weed", "flower", "vine", "crop", "wheat", "meadow"
+        )
+        private val FOLIAGE_CANOPY_KEYWORDS = listOf(
+            "canopy", "leaf", "leaves", "foliage", "crown", "bush", "shrub", "hedge", "bough", "frond", "palm", "tree_top", "treetop", "tree_leaf"
+        )
+
+        /**
+         * Classifies whether a scene node should receive procedural wind sway and Ghibli canopy translucency:
+         * `0` = none (merged 3D sets, trunks, rigid/metal/unlit/transparent meshes),
+         * `1` = ground grass/fern/flower sway, `2` = tree canopy/bush/frond sway.
+         */
+        internal fun detectFoliageWindMode(nodeName: String, material: MaterialData): Int {
+            if (nodeName.startsWith("3D Set:", ignoreCase = true)) return 0
+            if (material.metallic >= 0.25f || material.unlit || (material.opacity < 0.99f && !material.alphaCutoutEnabled)) {
+                return 0
+            }
+            val combined = "$nodeName ${material.name}".lowercase()
+            if (FOLIAGE_EXCLUDE_KEYWORDS.any { combined.contains(it) }) return 0
+            if (FOLIAGE_GRASS_KEYWORDS.any { combined.contains(it) }) return 1
+            if (FOLIAGE_CANOPY_KEYWORDS.any { combined.contains(it) }) return 2
+            return 0
+        }
 
         /**
          * Evaluates active Anime Impact Frame mode (`0=off, 1=dim, 2=flash`) at timeline [frame].
@@ -647,6 +676,8 @@ class GlSceneRenderer : GLSurfaceView.Renderer {
     private var uShadowSoftness = -1
     private var uGlassParams = -1
     private var uRefractionTint = -1
+    private var uFoliageWind = -1
+    private var uFoliageTranslucency = -1
     private var uHighQualityExport = -1
     private var uTextureLodBias = -1
     private var uShadingMode = -1
@@ -1089,6 +1120,8 @@ class GlSceneRenderer : GLSurfaceView.Renderer {
         uShadowSoftness = GLES30.glGetUniformLocation(meshProgram, "uShadowSoftness")
         uGlassParams = GLES30.glGetUniformLocation(meshProgram, "uGlassParams")
         uRefractionTint = GLES30.glGetUniformLocation(meshProgram, "uRefractionTint")
+        uFoliageWind = GLES30.glGetUniformLocation(meshProgram, "uFoliageWind")
+        uFoliageTranslucency = GLES30.glGetUniformLocation(meshProgram, "uFoliageTranslucency")
         uHighQualityExport = GLES30.glGetUniformLocation(meshProgram, "uHighQualityExport")
         uTextureLodBias = GLES30.glGetUniformLocation(meshProgram, "uTextureLodBias")
         uShadingMode = GLES30.glGetUniformLocation(meshProgram, "uShadingMode")
@@ -2873,7 +2906,8 @@ class GlSceneRenderer : GLSurfaceView.Renderer {
                     mediaPlane = entry.node.mediaPlane,
                     objectLightMask = entry.node.lightMask,
                     useDualQuaternion = entry.node.useDualQuaternionSkinning,
-                    weightHeatmapBoneIndex = heatmapBoneIdx
+                    weightHeatmapBoneIndex = heatmapBoneIdx,
+                    nodeName = entry.node.name
                 )
             }
             if (shadingInt == 2 || (!forExport && isSelected && cfg.editorMode == EditorMode.EDIT)) {
@@ -3000,7 +3034,8 @@ class GlSceneRenderer : GLSurfaceView.Renderer {
                         mediaPlane = entry.node.mediaPlane,
                         objectLightMask = entry.node.lightMask,
                         useDualQuaternion = entry.node.useDualQuaternionSkinning,
-                        weightHeatmapBoneIndex = heatmapBoneIdx
+                        weightHeatmapBoneIndex = heatmapBoneIdx,
+                        nodeName = entry.node.name
                     )
                 }
                 if (shadingInt == 2 || (!forExport && isSelected && cfg.editorMode == EditorMode.EDIT)) {
@@ -4360,7 +4395,8 @@ class GlSceneRenderer : GLSurfaceView.Renderer {
         mediaPlane: MediaPlaneData? = null,
         objectLightMask: Int = LightMasks.ALL,
         useDualQuaternion: Boolean = true,
-        weightHeatmapBoneIndex: Int = -1
+        weightHeatmapBoneIndex: Int = -1,
+        nodeName: String = ""
     ) {
         GLES30.glUseProgram(meshProgram)
         GLES30.glUniformMatrix4fv(uModel, 1, false, worldMatrix, 0)
@@ -4434,6 +4470,24 @@ class GlSceneRenderer : GLSurfaceView.Renderer {
                 ((rTint shr 16) and 0xFF) / 255f,
                 ((rTint shr 8) and 0xFF) / 255f,
                 (rTint and 0xFF) / 255f
+            )
+        }
+        val foliageMode = detectFoliageWindMode(nodeName, material)
+        if (uFoliageWind >= 0) {
+            when (foliageMode) {
+                1 -> GLES30.glUniform4f(uFoliageWind, currentTimelineTimeSec, 0.11f, 2.2f, 1.0f)
+                2 -> GLES30.glUniform4f(uFoliageWind, currentTimelineTimeSec, 0.065f, 1.65f, 2.0f)
+                else -> GLES30.glUniform4f(uFoliageWind, 0f, 0f, 0f, 0f)
+            }
+        }
+        if (uFoliageTranslucency >= 0) {
+            GLES30.glUniform1f(
+                uFoliageTranslucency,
+                when (foliageMode) {
+                    1 -> 0.55f
+                    2 -> 0.62f
+                    else -> 0f
+                }
             )
         }
         GLES30.glUniform3f(
@@ -5321,6 +5375,24 @@ class GlSceneRenderer : GLSurfaceView.Renderer {
                 ((instRtint shr 16) and 0xFF) / 255f,
                 ((instRtint shr 8) and 0xFF) / 255f,
                 (instRtint and 0xFF) / 255f
+            )
+        }
+        val instFoliageMode = detectFoliageWindMode(rep.node.name, material)
+        if (u.uFoliageWind >= 0) {
+            when (instFoliageMode) {
+                1 -> GLES30.glUniform4f(u.uFoliageWind, currentTimelineTimeSec, 0.11f, 2.2f, 1.0f)
+                2 -> GLES30.glUniform4f(u.uFoliageWind, currentTimelineTimeSec, 0.065f, 1.65f, 2.0f)
+                else -> GLES30.glUniform4f(u.uFoliageWind, 0f, 0f, 0f, 0f)
+            }
+        }
+        if (u.uFoliageTranslucency >= 0) {
+            GLES30.glUniform1f(
+                u.uFoliageTranslucency,
+                when (instFoliageMode) {
+                    1 -> 0.55f
+                    2 -> 0.62f
+                    else -> 0f
+                }
             )
         }
         GLES30.glUniform3f(

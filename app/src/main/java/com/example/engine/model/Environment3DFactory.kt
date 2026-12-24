@@ -107,12 +107,18 @@ object Environment3DFactory {
         addHut(-3.8f, -5.6f, 0xFFD99B66)
         addHut(3.7f, -2.8f, 0xFF60A5FA)
         addHut(3.8f, -6.0f, 0xFFE6BE8A)
-        // Banyan trees with layered emerald canopy
+        // Banyan trees with root-flared tapered trunks, branch stubs & 5-cluster tonal Ghibli canopy
         fun addTree(x: Float, z: Float, scale: Float) {
-            parts += part(PrimitiveMeshFactory.createCylinder(0.24f * scale, 0.34f * scale, 2.2f * scale, 10), Vec3(x, 1.1f * scale, z), 0xFF5C3A21)
-            parts += part(PrimitiveMeshFactory.createSphere(1.25f * scale, 10, 8), Vec3(x, 2.55f * scale, z), 0xFF2F6F28)
-            parts += part(PrimitiveMeshFactory.createSphere(0.95f * scale, 10, 8), Vec3(x + 0.65f * scale, 2.2f * scale, z + 0.25f * scale), 0xFF3E8E35)
-            parts += part(PrimitiveMeshFactory.createSphere(0.90f * scale, 10, 8), Vec3(x - 0.60f * scale, 2.15f * scale, z - 0.2f * scale), 0xFF25591F)
+            parts += part(PrimitiveMeshFactory.createCylinder(0.28f * scale, 0.44f * scale, 0.48f * scale, 12), Vec3(x, 0.24f * scale, z), 0xFF4A2E1A)
+            parts += part(PrimitiveMeshFactory.createCylinder(0.18f * scale, 0.30f * scale, 2.25f * scale, 12), Vec3(x, 1.15f * scale, z), 0xFF5C3A21)
+            parts += part(PrimitiveMeshFactory.createCylinder(0.08f * scale, 0.14f * scale, 0.95f * scale, 8), Vec3(x + 0.38f * scale, 1.92f * scale, z + 0.12f * scale), 0xFF5C3A21, Vec3(10f, 0f, -38f))
+            parts += part(PrimitiveMeshFactory.createCylinder(0.08f * scale, 0.13f * scale, 0.88f * scale, 8), Vec3(x - 0.34f * scale, 1.85f * scale, z - 0.10f * scale), 0xFF4A2E1A, Vec3(-8f, 0f, 34f))
+            // 5 overlapping smooth (16x12) Ghibli leaf clusters with vertical tonal gradient
+            parts += part(PrimitiveMeshFactory.createSphere(0.96f * scale, 16, 12), Vec3(x - 0.58f * scale, 2.12f * scale, z - 0.22f * scale), 0xFF245922)
+            parts += part(PrimitiveMeshFactory.createSphere(0.92f * scale, 16, 12), Vec3(x + 0.56f * scale, 2.16f * scale, z - 0.26f * scale), 0xFF2A6626)
+            parts += part(PrimitiveMeshFactory.createSphere(1.18f * scale, 16, 12), Vec3(x, 2.52f * scale, z), 0xFF2F7A2B)
+            parts += part(PrimitiveMeshFactory.createSphere(0.88f * scale, 16, 12), Vec3(x + 0.52f * scale, 2.48f * scale, z + 0.36f * scale), 0xFF3E8E35)
+            parts += part(PrimitiveMeshFactory.createSphere(0.82f * scale, 16, 12), Vec3(x - 0.18f * scale, 2.98f * scale, z + 0.18f * scale), 0xFF4FA33B)
         }
         addTree(-3.2f, -0.2f, 1.05f)
         addTree(3.6f, -0.4f, 0.92f)
@@ -170,16 +176,33 @@ object Environment3DFactory {
             Triple(-1.8f, -6.8f, 1.15f), Triple(2.0f, -7.0f, 1.2f)
         )
         for ((tx, tz, sc) in treeCoords) {
-            parts += part(PrimitiveMeshFactory.createCylinder(0.16f * sc, 0.24f * sc, 1.3f * sc, 8), Vec3(tx, 0.65f * sc, tz), 0xFF6D4C41)
-            parts += part(PrimitiveMeshFactory.createCone(1.1f * sc, 1.6f * sc, 10), Vec3(tx, 1.85f * sc, tz), 0xFF15803D)
-            parts += part(PrimitiveMeshFactory.createCone(0.85f * sc, 1.35f * sc, 10), Vec3(tx, 2.75f * sc, tz), 0xFF22C55E)
+            parts += part(PrimitiveMeshFactory.createCylinder(0.18f * sc, 0.32f * sc, 0.38f * sc, 10), Vec3(tx, 0.19f * sc, tz), 0xFF553B31)
+            parts += part(PrimitiveMeshFactory.createCylinder(0.13f * sc, 0.22f * sc, 1.45f * sc, 10), Vec3(tx, 0.72f * sc, tz), 0xFF6D4C41)
+            // 3-tier smooth (14-seg) overlapping pine boughs with dark-to-bright vertical gradation
+            parts += part(PrimitiveMeshFactory.createCone(1.18f * sc, 1.55f * sc, 14), Vec3(tx, 1.62f * sc, tz), 0xFF14532D)
+            parts += part(PrimitiveMeshFactory.createCone(0.94f * sc, 1.40f * sc, 14), Vec3(tx, 2.38f * sc, tz), 0xFF15803D)
+            parts += part(PrimitiveMeshFactory.createCone(0.68f * sc, 1.18f * sc, 14), Vec3(tx, 3.06f * sc, tz), 0xFF22A04A)
         }
-        // Colorful wildflower clusters & mossy boulders
+        // Colorful wildflower clusters, fanned multi-blade grass tufts & mossy boulders
         val flowerColors = listOf(0xFFEF4444L, 0xFFFACC15L, 0xFF38BDF8L, 0xFFF472B6L)
         for (i in 0 until 8) {
             val angle = i * 0.78f
             val r = 2.2f + (i % 3) * 0.65f
-            parts += part(PrimitiveMeshFactory.createSphere(0.14f, 8, 6), Vec3(cos(angle) * r, 0.12f, sin(angle) * r - 1.2f), flowerColors[i % flowerColors.size])
+            val gx = cos(angle) * r
+            val gz = sin(angle) * r - 1.2f
+            parts += part(PrimitiveMeshFactory.createSphere(0.14f, 8, 6), Vec3(gx, 0.14f, gz), flowerColors[i % flowerColors.size])
+            // Fanned 5-blade grass tuft around each cluster
+            for (b in 0 until 5) {
+                val ba = b * 72f + i * 23f
+                val br = Math.toRadians(ba.toDouble())
+                val bladeHex = if (b % 2 == 0) 0xFF2E7D32L else 0xFF4CAF50L
+                parts += part(
+                    PrimitiveMeshFactory.createCone(0.055f, 0.42f, 5),
+                    Vec3(gx + (cos(br) * 0.14).toFloat(), 0.17f, gz + (sin(br) * 0.14).toFloat()),
+                    bladeHex,
+                    Vec3(18f, -ba, 0f)
+                )
+            }
         }
         parts += part(PrimitiveMeshFactory.createSphere(0.42f, 8, 6), Vec3(-2.0f, 0.15f, -1.8f), 0xFF64748B)
         parts += part(PrimitiveMeshFactory.createSphere(0.32f, 8, 6), Vec3(2.2f, 0.10f, -2.6f), 0xFF475569)

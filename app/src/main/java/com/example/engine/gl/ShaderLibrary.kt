@@ -889,6 +889,7 @@ uniform mat4 uProjection;
 uniform mat4 uLightSpaceMatrix;
 uniform int uUseSkinning;
 uniform int uWeightHeatmapBone;
+uniform vec4 uFoliageWind; // x=timeSec, y=windStrength, z=windFreq, w=foliageMode(0=off,1=grass,2=canopy)
 layout(std140) uniform BonePalette {
     mat4 uBoneMatrices[128];
 };
@@ -962,6 +963,17 @@ void main() {
     }
 
     vec4 worldPos = uModel * localPos;
+    if (uFoliageWind.y > 0.001) {
+        float localY = max(localPos.y, 0.0);
+        float hWeight = (uFoliageWind.w < 1.5)
+            ? clamp(localY * localY, 0.0, 2.2)
+            : smoothstep(0.15, 1.45, localY + 0.35);
+        float gustPhase = uFoliageWind.x * uFoliageWind.z + worldPos.x * 0.72 + worldPos.z * 0.58;
+        float gust = sin(gustPhase) + 0.42 * sin(gustPhase * 1.93 + 1.15);
+        float sway = gust * uFoliageWind.y * hWeight;
+        worldPos.x += sway;
+        worldPos.z += sway * 0.45;
+    }
     vWorldPos = worldPos.xyz;
     vec3 nWorld = uNormalMatrix * localNorm;
     float nLen = length(nWorld);
@@ -993,6 +1005,7 @@ layout(location = 10) in vec4 aInstCol3;
 uniform mat4 uView;
 uniform mat4 uProjection;
 uniform mat4 uLightSpaceMatrix;
+uniform vec4 uFoliageWind; // x=timeSec, y=windStrength, z=windFreq, w=foliageMode(0=off,1=grass,2=canopy)
 
 out vec3 vWorldPos;
 out vec3 vWorldNormal;
@@ -1006,6 +1019,17 @@ void main() {
     mat4 instModel = mat4(aInstCol0, aInstCol1, aInstCol2, aInstCol3);
     vec4 localPos = vec4(aPosition, 1.0);
     vec4 worldPos = instModel * localPos;
+    if (uFoliageWind.y > 0.001) {
+        float localY = max(localPos.y, 0.0);
+        float hWeight = (uFoliageWind.w < 1.5)
+            ? clamp(localY * localY, 0.0, 2.2)
+            : smoothstep(0.15, 1.45, localY + 0.35);
+        float gustPhase = uFoliageWind.x * uFoliageWind.z + worldPos.x * 0.72 + worldPos.z * 0.58;
+        float gust = sin(gustPhase) + 0.42 * sin(gustPhase * 1.93 + 1.15);
+        float sway = gust * uFoliageWind.y * hWeight;
+        worldPos.x += sway;
+        worldPos.z += sway * 0.45;
+    }
     vWorldPos = worldPos.xyz;
 
     mat3 m3 = mat3(instModel);
@@ -1123,6 +1147,8 @@ uniform vec3 uSkyHorizonLinear;  // Linear RGB horizon radiance for 3-band proce
 // Phase 6A: Glass & Water Fresnel + Specular Refraction Tint uniforms
 uniform vec4 uGlassParams;       // x=ior(1.0..2.5), y=reflectionStrength(0..1), z=ripple(0..1), w=enabled(0/1)
 uniform vec3 uRefractionTint;    // sRGB tint for transmitted/refracted glass & water glow
+// Phase 8B: Living foliage softened canopy normals & backlit leaf translucency
+uniform float uFoliageTranslucency;
 
 uniform int uLightCount;
 uniform vec3 uLightPos[8];
@@ -1745,6 +1771,15 @@ void main() {
             fresnelRim = pow(1.0 - NdotV, 2.8);
         }
     }
+    // Phase 8B: Ghibli-style softened outward canopy normals & root-to-tip sunlit gradient
+    if (uFoliageTranslucency > 0.01 && uMetallic < 0.25) {
+        vec3 canopyNormal = normalize(vec3(N.x, max(N.y, 0.35), N.z));
+        N = normalize(mix(N, canopyNormal, 0.30));
+        NdotV = max(dot(N, V), 0.001);
+        fresnelRim = pow(1.0 - NdotV, 2.8);
+        float foliageTip = smoothstep(0.05, 0.95, clamp(vLocalHeight, 0.0, 1.0));
+        albedo *= mix(0.78, 1.14, foliageTip);
+    }
     vec3 F0 = mix(vec3(0.04), albedo, metal);
     vec3 sssTint = (uSssColorAndFlag.w > 0.5) ? srgbToLinear(max(uSssColorAndFlag.rgb, vec3(0.05))) : vec3(1.0, 0.42, 0.28);
     float clearcoat = clamp(uSkinCoatParams.x, 0.0, 1.0);
@@ -1869,6 +1904,12 @@ void main() {
     }
 
     vec3 lit = ambient + Lo + emissionLinear;
+
+    // Phase 8B: Warm sun-backlit leaf translucency (Ghibli canopy glow)
+    if (uFoliageTranslucency > 0.01 && uMetallic < 0.25) {
+        float backLit = pow(clamp(dot(V, -normalize(sunDirNorm + N * 0.25)), 0.0, 1.0), 2.4);
+        lit += albedo * vec3(1.15, 1.22, 0.55) * backLit * uFoliageTranslucency * 0.34 * (0.45 + 0.55 * shadowVis);
+    }
 
     // View-dependent Fresnel sunset/moonlight rim highlight (pow(1 - NdotV, 3.0))
     if (uRimWarmStrength > 0.005) {

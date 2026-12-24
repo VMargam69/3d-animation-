@@ -132,7 +132,7 @@ class Phase4UltimateRecipesTest {
         assertTrue("choreograph_character must keyframe position & rotation", res.scene.timeline.keyframes.count { it.targetNodeId == actor.id } >= 4)
 
         val pinesRoot = res.scene.nodes.first { it.name == "Pines" && it.nodeType == NodeType.GROUP }
-        assertEquals("4 pines * (trunk + 3 cones) = 16 children", 16, res.scene.nodes.count { it.parentId == pinesRoot.id })
+        assertEquals("4 pines * (root collar + tapered trunk + 3 tonal boughs) = 20 children", 20, res.scene.nodes.count { it.parentId == pinesRoot.id })
     }
 
     @Test

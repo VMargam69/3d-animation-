@@ -580,11 +580,14 @@ object Phase4WorldAndCharacterRecipes {
 
         val root = createGroupRootNode(prefix, Vec3(cx, cy, cz), 0f, nodes, uniqueName, onNodeCreated)
         val rp = root.name
-        val cyl = PrimitiveMeshFactory.createPrimitive(PrimitiveKind.CYLINDER)
+        val taperedTrunk = PrimitiveMeshFactory.createCylinder(0.32f, 0.52f, 1.4f, 14)
+        val rootCollar = PrimitiveMeshFactory.createCylinder(0.45f, 0.72f, 0.35f, 12)
         val cone = PrimitiveMeshFactory.createPrimitive(PrimitiveKind.CONE)
         val sphere = PrimitiveMeshFactory.createPrimitive(PrimitiveKind.SPHERE)
         val trunkMat = MaterialData(name = "${rp}_TrunkMat", baseColor = 0xFF6B4423L, metallic = 0f, roughness = 0.9f)
+        val leafMatDark = MaterialData(name = "${rp}_LeafShadeMat", baseColor = blendColor(leafHex, 0xFF143314L, 0.32f), metallic = 0f, roughness = 0.80f)
         val leafMat = MaterialData(name = "${rp}_LeafMat", baseColor = leafHex, metallic = 0f, roughness = 0.78f)
+        val leafMatSun = MaterialData(name = "${rp}_LeafSunMat", baseColor = blendColor(leafHex, 0xFFA3E635L, 0.28f), metallic = 0f, roughness = 0.74f)
         val rockMat = MaterialData(name = "${rp}_RockMat", baseColor = blendColor(leafHex, 0xFF64748BL, 0.75f), metallic = 0.04f, roughness = 0.88f)
 
         for (i in 0 until count) {
@@ -597,16 +600,22 @@ object Phase4WorldAndCharacterRecipes {
 
             when (kind) {
                 "oak" -> {
-                    addChildMesh(nodes, root.id, "${rp}_Trunk_$i", PrimitiveKind.CYLINDER, cyl, Vec3(lx, 0.85f * sc, lz), Vec3.ZERO, Vec3(0.32f * sc, 1.7f * sc, 0.32f * sc), trunkMat, true, onNodeCreated)
-                    addChildMesh(nodes, root.id, "${rp}_CanopyA_$i", PrimitiveKind.SPHERE, sphere, Vec3(lx, 2.05f * sc, lz), Vec3.ZERO, Vec3(1.5f * sc, 1.25f * sc, 1.5f * sc), leafMat, true, onNodeCreated)
-                    addChildMesh(nodes, root.id, "${rp}_CanopyB_$i", PrimitiveKind.SPHERE, sphere, Vec3(lx + 0.45f * sc, 1.85f * sc, lz + 0.25f * sc), Vec3.ZERO, Vec3(1.0f * sc, 0.9f * sc, 1.0f * sc), leafMat, true, onNodeCreated)
+                    addChildMesh(nodes, root.id, "${rp}_TrunkRoot_$i", PrimitiveKind.CYLINDER, rootCollar, Vec3(lx, 0.14f * sc, lz), Vec3(0f, rotY, 0f), Vec3(0.46f * sc, 0.85f * sc, 0.46f * sc), trunkMat, true, onNodeCreated)
+                    addChildMesh(nodes, root.id, "${rp}_Trunk_$i", PrimitiveKind.CYLINDER, taperedTrunk, Vec3(lx, 0.90f * sc, lz), Vec3(0f, rotY, 0f), Vec3(0.34f * sc, 1.32f * sc, 0.34f * sc), trunkMat, true, onNodeCreated)
+                    // 5-cluster layered Ghibli tonal canopy
+                    addChildMesh(nodes, root.id, "${rp}_CanopyBaseA_$i", PrimitiveKind.SPHERE, sphere, Vec3(lx - 0.56f * sc, 1.82f * sc, lz - 0.22f * sc), Vec3.ZERO, Vec3(1.12f * sc, 0.94f * sc, 1.12f * sc), leafMatDark, true, onNodeCreated)
+                    addChildMesh(nodes, root.id, "${rp}_CanopyBaseB_$i", PrimitiveKind.SPHERE, sphere, Vec3(lx + 0.54f * sc, 1.86f * sc, lz - 0.24f * sc), Vec3.ZERO, Vec3(1.06f * sc, 0.92f * sc, 1.06f * sc), leafMatDark, true, onNodeCreated)
+                    addChildMesh(nodes, root.id, "${rp}_CanopyCore_$i", PrimitiveKind.SPHERE, sphere, Vec3(lx, 2.15f * sc, lz), Vec3.ZERO, Vec3(1.48f * sc, 1.24f * sc, 1.48f * sc), leafMat, true, onNodeCreated)
+                    addChildMesh(nodes, root.id, "${rp}_CanopyMid_$i", PrimitiveKind.SPHERE, sphere, Vec3(lx + 0.48f * sc, 2.12f * sc, lz + 0.34f * sc), Vec3.ZERO, Vec3(1.04f * sc, 0.90f * sc, 1.04f * sc), leafMatSun, true, onNodeCreated)
+                    addChildMesh(nodes, root.id, "${rp}_CanopyTop_$i", PrimitiveKind.SPHERE, sphere, Vec3(lx - 0.14f * sc, 2.62f * sc, lz + 0.14f * sc), Vec3.ZERO, Vec3(0.96f * sc, 0.86f * sc, 0.96f * sc), leafMatSun, true, onNodeCreated)
                 }
                 "palm" -> {
-                    addChildMesh(nodes, root.id, "${rp}_Trunk_$i", PrimitiveKind.CYLINDER, cyl, Vec3(lx, 1.4f * sc, lz), Vec3(6f, rotY, 0f), Vec3(0.24f * sc, 2.8f * sc, 0.24f * sc), trunkMat, true, onNodeCreated)
+                    addChildMesh(nodes, root.id, "${rp}_TrunkRoot_$i", PrimitiveKind.CYLINDER, rootCollar, Vec3(lx, 0.12f * sc, lz), Vec3(0f, rotY, 0f), Vec3(0.36f * sc, 0.8f * sc, 0.36f * sc), trunkMat, true, onNodeCreated)
+                    addChildMesh(nodes, root.id, "${rp}_Trunk_$i", PrimitiveKind.CYLINDER, taperedTrunk, Vec3(lx, 1.4f * sc, lz), Vec3(6f, rotY, 0f), Vec3(0.24f * sc, 2.0f * sc, 0.24f * sc), trunkMat, true, onNodeCreated)
                     for (f in 0 until 5) {
                         val fa = (f * 72f) + rotY
                         val fr = fa * PI / 180.0
-                        addChildMesh(nodes, root.id, "${rp}_Frond_${i}_$f", PrimitiveKind.CONE, cone, Vec3(lx + (sin(fr) * 0.7f * sc).toFloat(), 2.65f * sc, lz + (cos(fr) * 0.7f * sc).toFloat()), Vec3(68f, fa, 0f), Vec3(0.36f * sc, 1.5f * sc, 0.16f * sc), leafMat, true, onNodeCreated)
+                        addChildMesh(nodes, root.id, "${rp}_Frond_${i}_$f", PrimitiveKind.CONE, cone, Vec3(lx + (sin(fr) * 0.7f * sc).toFloat(), 2.65f * sc, lz + (cos(fr) * 0.7f * sc).toFloat()), Vec3(68f, fa, 0f), Vec3(0.36f * sc, 1.5f * sc, 0.16f * sc), if (f % 2 == 0) leafMat else leafMatSun, true, onNodeCreated)
                     }
                 }
                 "boulder_pile" -> {
@@ -615,14 +624,33 @@ object Phase4WorldAndCharacterRecipes {
                     addChildMesh(nodes, root.id, "${rp}_RockB_$i", PrimitiveKind.SPHERE, sphere, Vec3(lx + 0.42f * sc, 0.18f * sc, lz + 0.2f * sc), Vec3(0f, rotY + 45f, 0f), Vec3(0.55f * sc, 0.36f * sc, 0.48f * sc), rockMat, true, onNodeCreated)
                 }
                 "bush_clump" -> {
-                    addChildMesh(nodes, root.id, "${rp}_BushA_$i", PrimitiveKind.SPHERE, sphere, Vec3(lx, 0.38f * sc, lz), Vec3.ZERO, Vec3(1.1f * sc, 0.76f * sc, 1.0f * sc), leafMat, true, onNodeCreated)
-                    addChildMesh(nodes, root.id, "${rp}_BushB_$i", PrimitiveKind.SPHERE, sphere, Vec3(lx - 0.35f * sc, 0.28f * sc, lz + 0.22f * sc), Vec3.ZERO, Vec3(0.72f * sc, 0.56f * sc, 0.7f * sc), leafMat, true, onNodeCreated)
+                    addChildMesh(nodes, root.id, "${rp}_BushBase_$i", PrimitiveKind.SPHERE, sphere, Vec3(lx, 0.36f * sc, lz), Vec3.ZERO, Vec3(1.1f * sc, 0.76f * sc, 1.0f * sc), leafMatDark, true, onNodeCreated)
+                    addChildMesh(nodes, root.id, "${rp}_BushCrownA_$i", PrimitiveKind.SPHERE, sphere, Vec3(lx - 0.35f * sc, 0.32f * sc, lz + 0.22f * sc), Vec3.ZERO, Vec3(0.76f * sc, 0.58f * sc, 0.72f * sc), leafMat, true, onNodeCreated)
+                    addChildMesh(nodes, root.id, "${rp}_BushCrownB_$i", PrimitiveKind.SPHERE, sphere, Vec3(lx + 0.28f * sc, 0.44f * sc, lz - 0.16f * sc), Vec3.ZERO, Vec3(0.68f * sc, 0.54f * sc, 0.64f * sc), leafMatSun, true, onNodeCreated)
                 }
-                else -> { // pine (trunk + 3 stacked cones)
-                    addChildMesh(nodes, root.id, "${rp}_Trunk_$i", PrimitiveKind.CYLINDER, cyl, Vec3(lx, 0.65f * sc, lz), Vec3.ZERO, Vec3(0.24f * sc, 1.3f * sc, 0.24f * sc), trunkMat, true, onNodeCreated)
-                    addChildMesh(nodes, root.id, "${rp}_Tier0_$i", PrimitiveKind.CONE, cone, Vec3(lx, 1.45f * sc, lz), Vec3.ZERO, Vec3(1.65f * sc, 1.25f * sc, 1.65f * sc), leafMat, true, onNodeCreated)
-                    addChildMesh(nodes, root.id, "${rp}_Tier1_$i", PrimitiveKind.CONE, cone, Vec3(lx, 2.2f * sc, lz), Vec3.ZERO, Vec3(1.25f * sc, 1.15f * sc, 1.25f * sc), leafMat, true, onNodeCreated)
-                    addChildMesh(nodes, root.id, "${rp}_Tier2_$i", PrimitiveKind.CONE, cone, Vec3(lx, 2.85f * sc, lz), Vec3.ZERO, Vec3(0.85f * sc, 0.95f * sc, 0.85f * sc), leafMat, true, onNodeCreated)
+                "grass", "meadow", "grass_tuft" -> {
+                    // Fanned multi-blade grass tuft (5 angled tapered blades per tuft for automatic wind sway)
+                    for (b in 0 until 5) {
+                        val ba = b * 72f + rotY
+                        val br = ba * PI / 180.0
+                        val tilt = 16f + (b % 3) * 7f
+                        val bh = (0.44f + (b % 2) * 0.14f) * sc
+                        val bladeMat = if (b % 2 == 0) leafMat else leafMatSun
+                        addChildMesh(
+                            nodes, root.id, "${rp}_GrassBlade_${i}_$b", PrimitiveKind.CONE, cone,
+                            Vec3(lx + (sin(br) * 0.08f * sc).toFloat(), bh * 0.42f, lz + (cos(br) * 0.08f * sc).toFloat()),
+                            Vec3(tilt, ba, 0f),
+                            Vec3(0.085f * sc, bh, 0.045f * sc),
+                            bladeMat, true, onNodeCreated
+                        )
+                    }
+                }
+                else -> { // pine (root-flared tapered trunk + 3 stacked tonal boughs)
+                    addChildMesh(nodes, root.id, "${rp}_TrunkRoot_$i", PrimitiveKind.CYLINDER, rootCollar, Vec3(lx, 0.12f * sc, lz), Vec3(0f, rotY, 0f), Vec3(0.36f * sc, 0.8f * sc, 0.36f * sc), trunkMat, true, onNodeCreated)
+                    addChildMesh(nodes, root.id, "${rp}_Trunk_$i", PrimitiveKind.CYLINDER, taperedTrunk, Vec3(lx, 0.68f * sc, lz), Vec3(0f, rotY, 0f), Vec3(0.24f * sc, 1.0f * sc, 0.24f * sc), trunkMat, true, onNodeCreated)
+                    addChildMesh(nodes, root.id, "${rp}_Bough0_$i", PrimitiveKind.CONE, cone, Vec3(lx, 1.42f * sc, lz), Vec3(0f, rotY, 0f), Vec3(1.68f * sc, 1.25f * sc, 1.68f * sc), leafMatDark, true, onNodeCreated)
+                    addChildMesh(nodes, root.id, "${rp}_Bough1_$i", PrimitiveKind.CONE, cone, Vec3(lx, 2.18f * sc, lz), Vec3(0f, rotY + 22f, 0f), Vec3(1.28f * sc, 1.15f * sc, 1.28f * sc), leafMat, true, onNodeCreated)
+                    addChildMesh(nodes, root.id, "${rp}_Bough2_$i", PrimitiveKind.CONE, cone, Vec3(lx, 2.86f * sc, lz), Vec3(0f, rotY + 44f, 0f), Vec3(0.86f * sc, 0.96f * sc, 0.86f * sc), leafMatSun, true, onNodeCreated)
                 }
             }
         }
