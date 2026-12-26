@@ -82,6 +82,8 @@ object DraftRigAiKnowledgeCore {
         sb.appendLine()
         sb.appendLine(buildGoldStandardBlueprintsBlock())
         sb.appendLine()
+        sb.appendLine(buildCharacterAnatomyAndLayeringBlock())
+        sb.appendLine()
         sb.appendLine(buildFewShotExamplesBlock())
         sb.appendLine()
         sb.appendLine(buildWorkflowRecipesBlock())
@@ -282,6 +284,16 @@ $BLUEPRINT_PRODUCT_EXPLODED_AD_PY
 $BLUEPRINT_AAA_VFX_CLASH_PY
 ```
 </GOLD_STANDARD_BLUEPRINTS>
+    """.trimIndent()
+
+    fun buildCharacterAnatomyAndLayeringBlock(): String = """
+<CHARACTER_ANATOMY_AND_LAYERING_RULES>
+1. **Organic Silhouette First**: For characters and creatures, prefer `dpy.skin_from_bones(...)` (unified organic mesh) or `dpy.add_loft_limb(..., segments=16, smooth=True)` + `dpy.add_limb_between(...)` + `dpy.create_hair_strand(...)` + `dpy.subdivide_smooth(..., levels=1)` instead of detached blocky spheres or cylinders.
+2. **Face Surface-Offset Math (Zero Buried Features)**: Always compute the head's front surface Z as `face_z = head_z + head_size_z * 0.5`. Place eyes slightly proud at `face_z - 0.002` (or `face_z + 0.002` for stylized eyes), brows at `face_z + 0.004`, nose base at `face_z` projecting `+0.025m` forward, and ears at `±(head_size_x * 0.5 + 0.004)`. Never place facial features at `z < head_z + head_size_z * 0.48`.
+3. **Garment Clearance & Layering (Zero Poke-Through)**: Inner body parts (pelvis, torso, upper thighs) MUST be `0.02m–0.04m` smaller in X and Z than outer garments (tunic, coat, jacket, pants). Never let a pelvis sphere exceed the waist depth of an outer tunic or coat.
+4. **Seamless Joint Overlap (Zero Action-Figure Gaps)**: Overlap `add_limb_between` endpoints (`x1,y1,z1` -> `x2,y2,z2`) by `0.02m–0.03m` inside shoulder, elbow, hip, and knee sockets; match upper-arm `r1` smoothly to sleeve/shoulder width; add cuffs/collars to hide seams.
+5. **Grounded Prefix Assembly & Safe QA**: Name all parts of a character or vehicle with one shared prefix (`Hero_*`, `Car_*`), keep shoes/wheels resting at `min.y = 0.0`, call `dpy.verify_assembly(prefix='Hero_')`, and finish with `dpy.audit_scene(ground_tol=0.05, max_lights=8, auto_fix_floating=True, fix_flat_roughness=True)` (assembly-safe and stacked-prop-safe).
+</CHARACTER_ANATOMY_AND_LAYERING_RULES>
     """.trimIndent()
 
     fun buildFewShotExamplesBlock(): String = """

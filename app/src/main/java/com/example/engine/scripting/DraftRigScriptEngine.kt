@@ -534,6 +534,31 @@ object DraftRigScriptEngine {
         "lamp", "lantern", "chandelier", "sign", "hanging", "balloon", "ufo", "sky"
     )
 
+    private val ANATOMY_SUBPART_TAGS: Set<String> = setOf(
+        "head", "neck", "face", "eye", "brow", "nose", "ear", "mouth", "hair",
+        "shoulder", "upperarm", "forearm", "elbow", "wrist", "hand", "finger",
+        "torso", "chest", "waist", "pelvis", "hip", "thigh", "knee", "shin", "calf",
+        "coat", "jacket", "shirt", "tunic", "lapel", "collar", "pocket", "btn",
+        "button", "watch", "belt", "cape", "hat", "helmet", "glasses"
+    )
+
+    private fun isAnatomySubpartName(name: String): Boolean {
+        val rawTokens = name.split('_', '-', ' ', '.')
+            .map { it.trim().lowercase() }
+            .filter { it.isNotEmpty() }
+        val camelTokens = name
+            .replace(Regex("([a-z0-9])([A-Z])"), "$1_$2")
+            .split('_', '-', ' ', '.')
+            .map { it.trim().lowercase() }
+            .filter { it.isNotEmpty() }
+        val allTokens = (rawTokens + camelTokens).toSet()
+        return allTokens.any { tok ->
+            tok in ANATOMY_SUBPART_TAGS || ANATOMY_SUBPART_TAGS.any { tag ->
+                tag.length >= 4 && tok.endsWith(tag)
+            }
+        }
+    }
+
     /**
      * Suggests the closest registered `dpy.*` command for an unknown or mistyped name.
      * Checks verified aliases first, then Levenshtein edit distance (<= 3), then substring match.
@@ -5800,22 +5825,62 @@ object DraftRigScriptEngine {
                 val meshCount = visibleMeshes.size
                 val totalTris = visibleMeshes.sumOf { it.mesh?.triangleCount ?: 0 }
 
+                // Pre-pass bounds snapshot across all visible non-ground meshes before any Y snap
+                val initialBounds = mutableListOf<Pair<SceneNode, com.example.engine.model.Aabb3D>>()
+                for (n in visibleMeshes) {
+                    val b0 = ProjectTelemetryBuilder.computeNodeWorldBounds(n)
+                    val sizeX = kotlin.math.abs(b0.max.x - b0.min.x)
+                    val sizeY = kotlin.math.abs(b0.max.y - b0.min.y)
+                    val sizeZ = kotlin.math.abs(b0.max.z - b0.min.z)
+                    val isGroundPlane = sizeY < 0.05f && (sizeX >= 10f || sizeZ >= 10f)
+                    if (!isGroundPlane) {
+                        initialBounds.add(n to b0)
+                    }
+                }
+
+                // Grounded prefix assembly protection (e.g. unparented Hero_*, Car_* assemblies >= 3 parts with base at Y=0)
+                val prefixGroups = mutableMapOf<String, MutableList<com.example.engine.model.Aabb3D>>()
+                for ((n, b0) in initialBounds) {
+                    if (n.parentId != null) continue
+                    val uIdx = n.name.indexOf('_')
+                    if (uIdx >= 2) {
+                        val prefix = n.name.substring(0, uIdx).lowercase()
+                        prefixGroups.getOrPut(prefix) { mutableListOf() }.add(b0)
+                    }
+                }
+                val groundedPrefixes = prefixGroups.filterValues { group ->
+                    group.size >= 3 && group.minOf { it.min.y } <= groundTol + 0.02f
+                }.keys
+
+                fun isSupportedBelow(node: SceneNode, b: com.example.engine.model.Aabb3D): Boolean {
+                    for ((other, ob) in initialBounds) {
+                        if (other.id == node.id) continue
+                        val overlapX = (b.min.x < ob.max.x + 0.02f) && (ob.min.x < b.max.x + 0.02f)
+                        val overlapZ = (b.min.z < ob.max.z + 0.02f) && (ob.min.z < b.max.z + 0.02f)
+                        if (!overlapX || !overlapZ) continue
+                        val directlyUnder = ob.max.y >= b.min.y - 0.12f && ob.max.y <= b.min.y + 0.15f && ob.min.y < b.min.y
+                        val enclosesFromBelow = ob.min.y < b.min.y - 0.02f && ob.max.y > b.min.y
+                        if (directlyUnder || enclosesFromBelow) return true
+                    }
+                    return false
+                }
+
                 val nonGroundMeshes = mutableListOf<Pair<SceneNode, com.example.engine.model.Aabb3D>>()
                 val floating = mutableListOf<String>()
                 val elevated = mutableListOf<String>()
                 var autoFixedCount = 0
-                for (n in visibleMeshes) {
-                    var nodeRef = n
-                    var b = ProjectTelemetryBuilder.computeNodeWorldBounds(nodeRef)
-                    val sizeX = kotlin.math.abs(b.max.x - b.min.x)
-                    val sizeY = kotlin.math.abs(b.max.y - b.min.y)
-                    val sizeZ = kotlin.math.abs(b.max.z - b.min.z)
-                    val isGroundPlane = sizeY < 0.05f && (sizeX >= 10f || sizeZ >= 10f)
-                    if (isGroundPlane) continue
+                for ((initialNode, initialBox) in initialBounds) {
+                    var nodeRef = initialNode
+                    var b = initialBox
                     if (b.min.y > groundTol) {
                         val lowerName = nodeRef.name.lowercase()
+                        val uIdx = nodeRef.name.indexOf('_')
+                        val prefix = if (uIdx >= 2) nodeRef.name.substring(0, uIdx).lowercase() else null
+                        val isGroundedAssemblyPart = nodeRef.parentId == null && prefix != null && prefix in groundedPrefixes
                         val isAerialOrCeiling = AERIAL_CEILING_TAGS.any { tag -> lowerName.contains(tag) }
-                        if (isAerialOrCeiling) {
+                        val isSupported = isSupportedBelow(nodeRef, b)
+                        val isAnatomySubpart = isAnatomySubpartName(nodeRef.name)
+                        if (isAerialOrCeiling || isGroundedAssemblyPart || isSupported || isAnatomySubpart) {
                             if (elevated.size < 16) elevated.add(nodeRef.name)
                         } else {
                             if (floating.size < 16) floating.add(nodeRef.name)

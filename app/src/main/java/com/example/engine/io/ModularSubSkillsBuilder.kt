@@ -40,7 +40,8 @@ object ModularSubSkillsBuilder {
         quickStartPy: String,
         ops: List<String>,
         mistakesTable: List<Pair<String, String>>,
-        referenceLinks: List<Pair<String, String>> = emptyList()
+        referenceLinks: List<Pair<String, String>> = emptyList(),
+        extraSection: String = ""
     ): SubSkillEntry {
         val md = buildString {
             appendLine("---")
@@ -60,6 +61,10 @@ object ModularSubSkillsBuilder {
                 for ((label, relPath) in referenceLinks) {
                     appendLine("- [$label]($relPath)")
                 }
+            }
+            if (extraSection.isNotBlank()) {
+                appendLine()
+                appendLine(extraSection.trimIndent())
             }
             appendLine()
             appendLine("## Key `dpy` Commands")
@@ -148,7 +153,13 @@ object ModularSubSkillsBuilder {
                 "Setting `y=0.0` on a box of height `sy`" to "Place center at `y = sy * 0.5` so `minY` sits flush at `Y = 0`",
                 "Manually building rooms, cars, stairs, or cables with dozens of boxes" to "Use Auto-Parented 1-line recipes (`add_room_shell`, `add_vehicle`, `add_stairs_or_bridge`, `connect_points_beam`, `add_loft_profile`)"
             ),
-            referenceLinks = listOf("Cozy Interior Room Reveal (31 lines)" to "references/cozy_room_35lines.py")
+            referenceLinks = listOf("Cozy Interior Room Reveal (31 lines)" to "references/cozy_room_35lines.py"),
+            extraSection = """
+                ## Multi-Part Assembly & Layering Checklist
+                - **Shared Prefix Naming**: Name all sub-parts of one hero, garment, or vehicle with the same prefix (`Hero_*`, `Car_*`) and rest the base/shoes/wheels at `min.y = 0.0` so `audit_scene` preserves the whole assembly.
+                - **Concentric Clearance**: Keep inner shells (pelvis, torso, chassis) `0.02m–0.04m` smaller in X/Z than outer layers (coat, tunic, armor, glass) to prevent poke-through clipping.
+                - **Exact Surface-Offset Placement**: Compute surface coordinates explicitly (e.g., `face_z = head_z + head_size_z * 0.5`) before placing details like eyes, buttons, badges, or headlights.
+            """
         ),
         buildSubSkill(
             slug = "draftrig-character-rigging",
@@ -173,7 +184,14 @@ object ModularSubSkillsBuilder {
                 "Exceeding the 128-bone GPU budget" to "Audit bone counts with `dpy.verify_rig(node_name=...)` after adding limbs or fingers",
                 "Confusing persistent expressions with mood clips" to "Use `set_facial_expression` for ongoing look/blink; keep `set_expression` for timed acting clips",
                 "Passing world coords to `dpy.sculpt_stroke`/`dpy.sculpt_path`" to "Pass local mesh-space coordinates relative to the object center (subdivide first for smooth details)"
-            )
+            ),
+            extraSection = """
+                ## Character Anatomy, Surface-Offset & Layering Rules
+                - **Organic Silhouette First**: Prefer `skin_from_bones(...)` (unified organic mesh) or `add_loft_limb(..., segments=16, smooth=True)` + `add_limb_between(...)` + `create_hair_strand(...)` + `subdivide_smooth(..., levels=1)` over detached blocky primitives.
+                - **Face Surface-Offset Math**: Set `face_z = head_z + head_size_z * 0.5`; place eyes at `face_z - 0.002` (or `face_z + 0.002` stylized), brows at `face_z + 0.004`, nose base at `face_z` projecting `+0.025m` forward, and ears at `±(head_size_x * 0.5 + 0.004)`. Never place facial features at `z < head_z + head_size_z * 0.48`.
+                - **Garment Clearance (`0.02m–0.04m`)**: Inner body parts (pelvis, torso, upper thighs) MUST be `0.02m–0.04m` smaller in X and Z than outer garments (tunic, coat, jacket, pants).
+                - **Seamless Joint Overlap (`0.02m–0.03m`)**: Overlap `add_limb_between` endpoints inside shoulder, elbow, hip, and knee sockets; match upper-arm `r1` to sleeve width and hide seams with cuffs or collars.
+            """
         ),
         buildSubSkill(
             slug = "draftrig-animation-camera",
@@ -273,7 +291,12 @@ object ModularSubSkillsBuilder {
                 "Misreading intentional aerial objects as bugs" to "Aerial/ceiling names (`Bird`, `Cloud`, `Lantern`, `Moon`, `Sign`) are listed under `elevated`, not `floating`",
                 "Shipping unoptimized 200K+ tri props on mobile" to "Call `dpy.prepare_game_ready(name=..., target_tris=40000, uv_res=1024)`",
                 "Leaving identical flat roughness=0.5 on plastic parts" to "Pass `fix_flat_roughness=True` to `audit_scene` to add subtle deterministic variation"
-            )
+            ),
+            extraSection = """
+                ## Assembly-Safe & Support-Safe `audit_scene`
+                - Run `dpy.verify_assembly(prefix='Hero_')` before `dpy.audit_scene(...)` to confirm part clearances and contact alignment.
+                - `audit_scene(auto_fix_floating=True)` is **assembly-aware and support-aware**: it protects grounded `Prefix_*` multi-part assemblies (`>= 3` parts with base at `Y = 0`), anatomy/outfit sub-parts (`Head`, `Hand`, `Coat`, `Eye`, etc.), and stacked props resting on tables/bases, while still snapping genuinely isolated floating props (`Crate_Loose`, `Box_Float`) cleanly to `Y = 0`.
+            """
         ),
         buildSubSkill(
             slug = "draftrig-scene-edit",
