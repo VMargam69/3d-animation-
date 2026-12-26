@@ -56,6 +56,8 @@ object PythonJvmTranspilerParity {
                 tl
             } else {
                 var s = tl.text
+                // Rewrite 12: Implicit adjacent string literal concatenation
+                s = rewriteImplicitStringConcatInLine(s)
                 if (s.contains('=') && (s.contains("f\"") || s.contains("f'") || s.contains("F\"") || s.contains("F'"))) {
                     s = rewriteDebugFStrings(s)
                 }
@@ -336,6 +338,189 @@ object PythonJvmTranspilerParity {
             i++
         }
         return sb.toString()
+    }
+
+    private data class StringTokenMatch(
+        val prefixStart: Int,
+        val quotePos: Int,
+        val quoteChar: Char,
+        val isTriple: Boolean,
+        val isBytes: Boolean
+    )
+
+    private fun isStringPrefixChar(c: Char): Boolean {
+        val lc = c.lowercaseChar()
+        return lc == 'r' || lc == 'u' || lc == 'f' || lc == 'b'
+    }
+
+    private fun isValidTwoCharStringPrefix(a: Char, b: Char): Boolean {
+        val la = a.lowercaseChar()
+        val lb = b.lowercaseChar()
+        return (la == 'r' && lb == 'f') || (la == 'f' && lb == 'r') ||
+            (la == 'r' && lb == 'b') || (la == 'b' && lb == 'r')
+    }
+
+    private fun matchStringToken(s: String, pos: Int): StringTokenMatch? {
+        val n = s.length
+        if (pos < 0 || pos >= n) return null
+        val q: Int
+        val isBytes: Boolean
+        val ch = s[pos]
+        if (ch == '\'' || ch == '"') {
+            q = pos
+            isBytes = false
+        } else if (isStringPrefixChar(ch) && (pos == 0 || !isIdentChar(s[pos - 1]))) {
+            if (pos + 1 < n && (s[pos + 1] == '\'' || s[pos + 1] == '"')) {
+                isBytes = ch.lowercaseChar() == 'b'
+                q = pos + 1
+            } else if (pos + 2 < n && isValidTwoCharStringPrefix(ch, s[pos + 1]) &&
+                (s[pos + 2] == '\'' || s[pos + 2] == '"')
+            ) {
+                val la = ch.lowercaseChar()
+                val lb = s[pos + 1].lowercaseChar()
+                isBytes = (la == 'b' || lb == 'b')
+                q = pos + 2
+            } else {
+                return null
+            }
+        } else {
+            return null
+        }
+        val qc = s[q]
+        val triple = q + 2 < n && s[q + 1] == qc && s[q + 2] == qc
+        return StringTokenMatch(
+            prefixStart = pos,
+            quotePos = q,
+            quoteChar = qc,
+            isTriple = triple,
+            isBytes = isBytes
+        )
+    }
+
+    private fun skipMatchedString(s: String, sm: StringTokenMatch): Int {
+        val n = s.length
+        var i = sm.quotePos + if (sm.isTriple) 3 else 1
+        while (i < n) {
+            val c = s[i]
+            if (c == '\\') {
+                i += if (i + 1 < n) 2 else 1
+                continue
+            }
+            if (sm.isTriple) {
+                if (c == sm.quoteChar && i + 2 < n && s[i + 1] == sm.quoteChar && s[i + 2] == sm.quoteChar) {
+                    return i + 3
+                }
+            } else {
+                if (c == sm.quoteChar) return i + 1
+                if (c == '\n') return i
+            }
+            i++
+        }
+        return n
+    }
+
+    private fun isStringLiteralClosed(s: String, sm: StringTokenMatch, endStr: Int): Boolean {
+        if (sm.isTriple) {
+            if (endStr < sm.quotePos + 6) return false
+            if (s[endStr - 1] != sm.quoteChar ||
+                s[endStr - 2] != sm.quoteChar ||
+                s[endStr - 3] != sm.quoteChar
+            ) {
+                return false
+            }
+            var bs = 0
+            var k = endStr - 3
+            while (k > sm.quotePos + 3 && s[k - 1] == '\\') {
+                bs++
+                k--
+            }
+            return bs % 2 == 0
+        }
+        if (endStr < sm.quotePos + 2) return false
+        if (s[endStr - 1] != sm.quoteChar) return false
+        var bs = 0
+        var k = endStr - 1
+        while (k > sm.quotePos + 1 && s[k - 1] == '\\') {
+            bs++
+            k--
+        }
+        return bs % 2 == 0
+    }
+
+    // Rewrite 12: Implicit adjacent string literal concatenation (1:1 parity with draftrig_py_transpiler.cpp)
+    private fun rewriteImplicitStringConcatInLine(line: String): String {
+        if (!line.contains('\'') && !line.contains('"')) return line
+
+        val n = line.length
+        val out = StringBuilder(n + 16)
+        var changed = false
+        var i = 0
+
+        while (i < n) {
+            if (line[i] == '#') {
+                out.append(line, i, n)
+                break
+            }
+
+            val sm0 = matchStringToken(line, i)
+            if (sm0 == null) {
+                out.append(line[i])
+                i++
+                continue
+            }
+
+            val end0 = skipMatchedString(line, sm0)
+            if (!isStringLiteralClosed(line, sm0, end0)) {
+                out.append(line, i, n)
+                break
+            }
+
+            val run = ArrayList<Pair<Int, Int>>(4)
+            run.add(i to end0)
+            val baseIsBytes = sm0.isBytes
+            var cur = end0
+            var hitUnclosedNext = false
+            var unclosedStart = 0
+
+            while (cur < n) {
+                var peek = cur
+                while (peek < n && (line[peek] == ' ' || line[peek] == '\t')) {
+                    peek++
+                }
+                if (peek >= n || line[peek] == '#') break
+                val smK = matchStringToken(line, peek) ?: break
+                if (smK.isBytes != baseIsBytes) break
+                val endK = skipMatchedString(line, smK)
+                if (!isStringLiteralClosed(line, smK, endK)) {
+                    hitUnclosedNext = true
+                    unclosedStart = peek
+                    break
+                }
+                run.add(peek to endK)
+                cur = endK
+            }
+
+            if (run.size >= 2) {
+                changed = true
+                out.append('(')
+                for (r in run.indices) {
+                    if (r > 0) out.append(" + ")
+                    out.append(line, run[r].first, run[r].second)
+                }
+                out.append(')')
+            } else {
+                out.append(line, run[0].first, run[0].second)
+            }
+
+            if (hitUnclosedNext) {
+                out.append(line, cur, unclosedStart)
+                out.append(line, unclosedStart, n)
+                break
+            }
+            i = cur
+        }
+
+        return if (changed) out.toString() else line
     }
 
     private fun rewriteDebugFStrings(line: String): String {

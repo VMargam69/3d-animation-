@@ -607,6 +607,125 @@ inline std::vector<TrackedLine> passNormalizeIndentRawAndContinuations(const std
     return joined;
 }
 
+// ---------- Rewrite 12: Implicit adjacent string literal concatenation ----------
+// Converts CPython-style adjacent string literals (`'a' 'b'`, `f"{x}" 'y'`, `b'a' b'b'`,
+// and Pass-0-joined multi-line parenthesized strings) into `('a' + 'b')` so PocketPy v2.2.0
+// evaluates them with exact CPython precedence (tighter than `*`, `+`, etc.).
+
+inline bool isStringLiteralClosed(const std::string& s, const StringMatch& sm, size_t endStr) {
+    if (sm.isTriple) {
+        if (endStr < sm.quotePos + 6) return false;
+        if (s[endStr - 1] != sm.quoteChar ||
+            s[endStr - 2] != sm.quoteChar ||
+            s[endStr - 3] != sm.quoteChar) {
+            return false;
+        }
+        size_t bs = 0;
+        size_t k = endStr - 3;
+        while (k > sm.quotePos + 3 && s[k - 1] == '\\') {
+            ++bs;
+            --k;
+        }
+        return (bs % 2 == 0);
+    }
+    if (endStr < sm.quotePos + 2) return false;
+    if (s[endStr - 1] != sm.quoteChar) return false;
+    size_t bs = 0;
+    size_t k = endStr - 1;
+    while (k > sm.quotePos + 1 && s[k - 1] == '\\') {
+        ++bs;
+        --k;
+    }
+    return (bs % 2 == 0);
+}
+
+inline std::string rewriteImplicitStringConcatInLine(const std::string& line) {
+    if (line.find('\'') == std::string::npos && line.find('"') == std::string::npos) {
+        return line;
+    }
+
+    const size_t n = line.size();
+    std::string out;
+    out.reserve(n + 16);
+    bool changed = false;
+
+    size_t i = 0;
+    while (i < n) {
+        if (line[i] == '#') {
+            out.append(line, i, n - i);
+            break;
+        }
+
+        StringMatch sm0;
+        if (!matchStringStart(line, i, sm0)) {
+            out.push_back(line[i]);
+            ++i;
+            continue;
+        }
+
+        const size_t end0 = skipStringLiteral(line, sm0);
+        if (!isStringLiteralClosed(line, sm0, end0)) {
+            out.append(line, i, n - i);
+            break;
+        }
+
+        std::vector<std::pair<size_t, size_t>> run;
+        run.emplace_back(i, end0);
+        const bool baseIsBytes = sm0.isBytes;
+        size_t cur = end0;
+        bool hitUnclosedNext = false;
+        size_t unclosedStart = 0;
+
+        while (cur < n) {
+            size_t peek = cur;
+            while (peek < n && (line[peek] == ' ' || line[peek] == '\t')) {
+                ++peek;
+            }
+            if (peek >= n || line[peek] == '#') {
+                break;
+            }
+            StringMatch smK;
+            if (!matchStringStart(line, peek, smK)) {
+                break;
+            }
+            if (smK.isBytes != baseIsBytes) {
+                break;
+            }
+            const size_t endK = skipStringLiteral(line, smK);
+            if (!isStringLiteralClosed(line, smK, endK)) {
+                hitUnclosedNext = true;
+                unclosedStart = peek;
+                break;
+            }
+            run.emplace_back(peek, endK);
+            cur = endK;
+        }
+
+        if (run.size() >= 2) {
+            changed = true;
+            out.push_back('(');
+            for (size_t r = 0; r < run.size(); ++r) {
+                if (r > 0) {
+                    out += " + ";
+                }
+                out.append(line, run[r].first, run[r].second - run[r].first);
+            }
+            out.push_back(')');
+        } else {
+            out.append(line, run[0].first, run[0].second - run[0].first);
+        }
+
+        if (hitUnclosedNext) {
+            out.append(line, cur, unclosedStart - cur);
+            out.append(line, unclosedStart, n - unclosedStart);
+            break;
+        }
+        i = cur;
+    }
+
+    return changed ? out : line;
+}
+
 // ---------- Rewrite 9: Debug f-strings `f"{x=}"`, `f"{val=:.3f}"` ----------
 
 inline std::string rewriteDebugFStringsInText(const std::string& text, int depth = 0) {
@@ -2901,6 +3020,8 @@ TranspileResult transpile(const std::string& rawSource) {
                 advanceTripleQuoteState(tl.text, tq);
                 continue;
             }
+            // Rewrite 12: Implicit adjacent string literal concatenation
+            tl.text = rewriteImplicitStringConcatInLine(tl.text);
             // Rewrite 9: Debug f-strings `f"{x=}"`
             if (tl.text.find('=') != std::string::npos &&
                 (tl.text.find("f\"") != std::string::npos || tl.text.find("f'") != std::string::npos ||
