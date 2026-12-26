@@ -84,6 +84,8 @@ object DraftRigAiKnowledgeCore {
         sb.appendLine()
         sb.appendLine(buildCharacterAnatomyAndLayeringBlock())
         sb.appendLine()
+        sb.appendLine(buildRealWorldDimensionsBlock())
+        sb.appendLine()
         sb.appendLine(buildFewShotExamplesBlock())
         sb.appendLine()
         sb.appendLine(buildWorkflowRecipesBlock())
@@ -294,7 +296,15 @@ $BLUEPRINT_AAA_VFX_CLASH_PY
 4. **Seamless Joint Overlap (Zero Action-Figure Gaps)**: Overlap `add_limb_between` endpoints (`x1,y1,z1` -> `x2,y2,z2`) by `0.02m–0.03m` inside shoulder, elbow, hip, and knee sockets; match upper-arm `r1` smoothly to sleeve/shoulder width; add cuffs/collars to hide seams.
 5. **Grounded Prefix Assembly & Safe QA**: Name all parts of a character or vehicle with one shared prefix (`Hero_*`, `Car_*`), keep shoes/wheels resting at `min.y = 0.0`, call `dpy.verify_assembly(prefix='Hero_')`, and finish with `dpy.audit_scene(ground_tol=0.05, max_lights=8, auto_fix_floating=True, fix_flat_roughness=True)` (assembly-safe and stacked-prop-safe).
 6. **Thin Curve-Tube Smiles, Brows & Helmet Ridges (Zero Vertical Capsule Bumps)**: `dpy.add_curve_tube(...)` accepts 4-value `x,y,z,r` per point (and auto-scales small curves proportionally when `r` is omitted). Use `add_curve_tube` with `r = 0.004–0.006` for smiles and arched brows, and `r = 0.010–0.014` hugging the dome contour for helmet ridges/ribs. WARNING: `kind='capsule'` is **vertical along Y** — NEVER use vertical `capsule` primitives for horizontal eyebrows or front-to-back helmet ridges (it creates protruding alien bumps).
+7. **Stylized Face, Eyelid & Hand Polish**: Add a thin dark upper eyelid arc (`add_curve_tube` with `r=0.0035`) hugging the top rim of `EyeWhite` for lifelike expression; avoid pinched ball-joint shoulder spheres (use a smooth `add_loft_limb` shoulder flare or `dpy.boolean_remesh(..., mode='UNION', smooth_k=0.025)`); build 4 separated tapered fingers + thumb via `add_limb_between` (`r1=0.011`, `r2=0.008`) instead of a single mitten paddle; keep undershirt/V-neck flush inside chest `z` so it never protrudes in side view.
+8. **Visual Self-Audit Loop**: When editing an existing scene, inspect `assets/views/00_quad_contact_sheet.jpg` (Front / Side / Back / 3/4 Hero) alongside the Compact Spatial Audit to fix side-view protrusions, seam gaps, and scale errors in one pass.
 </CHARACTER_ANATOMY_AND_LAYERING_RULES>
+    """.trimIndent()
+
+    fun buildRealWorldDimensionsBlock(): String = """
+<REAL_WORLD_DIMENSIONS_REF>
+Adult Human: 1.75m tall | Stylized Feature-Film Character: 1.25–1.35m tall | Door: 2.10m H × 0.90m W | Table/Desk: 0.75m H | Chair Seat: 0.45m H | Sedan Car: 4.30m L × 1.80m W × 1.45m H | Street Lamp: 4.50m H
+</REAL_WORLD_DIMENSIONS_REF>
     """.trimIndent()
 
     fun buildFewShotExamplesBlock(): String = """

@@ -159,6 +159,7 @@ object ModularSubSkillsBuilder {
                 - **Shared Prefix Naming**: Name all sub-parts of one hero, garment, or vehicle with the same prefix (`Hero_*`, `Car_*`) and rest the base/shoes/wheels at `min.y = 0.0` so `audit_scene` preserves the whole assembly.
                 - **Concentric Clearance**: Keep inner shells (pelvis, torso, chassis) `0.02m–0.04m` smaller in X/Z than outer layers (coat, tunic, armor, glass) to prevent poke-through clipping.
                 - **Exact Surface-Offset Placement**: Compute surface coordinates explicitly (e.g., `face_z = head_z + head_size_z * 0.5`) before placing details like eyes, buttons, badges, or headlights.
+                - **Real-World Dimensions Quick-Reference**: Adult Human `1.75m` tall | Stylized Character `1.30m` tall | Door `2.10m` H × `0.90m` W | Table/Desk `0.75m` H | Chair Seat `0.45m` H | Sedan Car `4.30m` L × `1.80m` W × `1.45m` H | Street Lamp `4.50m` H.
             """
         ),
         buildSubSkill(
@@ -192,6 +193,7 @@ object ModularSubSkillsBuilder {
                 - **Delicate Curve-Tube Features & No Vertical Capsule Ridges**: Use `add_curve_tube` with 4-value `x,y,z,r` points (`r=0.005` smile, `r=0.006` arched brows, `r=0.012` helmet ridge hugging the dome); never use vertical `kind='capsule'` for horizontal brows or helmet ribs.
                 - **Garment Clearance (`0.02m–0.04m`)**: Inner body parts (pelvis, torso, upper thighs) MUST be `0.02m–0.04m` smaller in X and Z than outer garments (tunic, coat, jacket, pants).
                 - **Seamless Joint Overlap (`0.02m–0.03m`)**: Overlap `add_limb_between` endpoints inside shoulder, elbow, hip, and knee sockets; match upper-arm `r1` to sleeve width and hide seams with cuffs or collars.
+                - **Stylized Polish (Eyelid, Shoulder, Fingers & Collar)**: Add a dark upper eyelid arc (`add_curve_tube`, `r=0.0035`) hugging the top rim of `EyeWhite`; use smooth shoulder blend via `add_loft_limb` flare or `dpy.boolean_remesh(..., mode='UNION', smooth_k=0.025)`; build 4 separated fingers + thumb via `add_limb_between` (`r1=0.011`, `r2=0.008`); keep undershirt/collar flush inside chest `z`.
             """
         ),
         buildSubSkill(

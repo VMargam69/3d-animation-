@@ -300,10 +300,11 @@ class AiSkillAndAssemblyTest {
             vaultAssets = vault
         )
         assertTrue("Character Skill ZIP export must succeed: ${charRes.error}", charRes.ok)
-        assertEquals("Character turnaround must capture 6 shots", 6, charRes.capturedViews.size)
+        assertEquals("Character turnaround must capture 6 shots + 1 quad contact sheet", 7, charRes.capturedViews.size)
         val charEntries = readZipEntries(charRes.zipFile!!)
         assertTrue("Must contain references/anatomy_proportions.md", charEntries.containsKey("references/anatomy_proportions.md"))
         assertTrue("Must contain references/assembly_rules.md", charEntries.containsKey("references/assembly_rules.md"))
+        assertTrue("Must contain 2x2 quad contact sheet", charEntries.containsKey("assets/views/00_quad_contact_sheet.jpg"))
         assertTrue("Must contain turnaround face closeup", charEntries.containsKey("assets/views/05_face_closeup.jpg"))
     }
 

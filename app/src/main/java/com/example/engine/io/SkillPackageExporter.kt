@@ -213,7 +213,7 @@ object SkillPackageExporter {
             AiPromptMode.EXISTING_PROJECT -> {
                 sb.appendLine("## Mode 2 — Existing Project Edit Workflow")
                 sb.appendLine("CRITICAL: This is an EXISTING 3D project. DO NOT call dpy.clear_scene(). Modify, animate, or improve using the EXACT object names below.")
-                sb.appendLine("- Inspect `assets/views/` multi-angle callout-annotated screenshots (`01_persp_hero.jpg`..`06_active_cam.jpg` + any close-up focus views) before moving objects.")
+                sb.appendLine("- **Inspect `assets/views/00_quad_contact_sheet.jpg` FIRST** (2×2 Front / Side / Back / 3/4 Hero overview), then drill into individual callout-annotated screenshots (`01_persp_hero.jpg`..`06_active_cam.jpg` + focus views), and cross-check with the Compact Spatial & Grounding Audit below.")
                 sb.appendLine("- Read `references/scene_manifest.json` for exact coordinates, rig hierarchy, materials, timeline keyframes, lighting, and `★ SELECTED` object.")
                 sb.appendLine()
                 sb.appendLine("<SCENE_TELEMETRY>")
@@ -231,7 +231,7 @@ object SkillPackageExporter {
             AiPromptMode.CHARACTER_BUILDER -> {
                 sb.appendLine("## Mode 3 — Modular 3D Character & Prop Builder")
                 sb.appendLine("- Follow the Anatomy Proportions & Assembly Rules below (also in `references/anatomy_proportions.md` and `references/assembly_rules.md`).")
-                sb.appendLine("- Inspect `assets/views/` turnaround shots (Front, Side, Back, 3/4 Hero, Face Close-up) with vertical Height Ruler.")
+                sb.appendLine("- **Inspect `assets/views/00_quad_contact_sheet.jpg` FIRST** (2×2 Front / Side / Back / 3/4 Hero turnaround overview), then drill into individual turnaround shots + Face Close-up with vertical Height Ruler, and cross-check with the Compact Spatial & Grounding Audit.")
                 sb.appendLine("- Build assembly-by-assembly using `dpy.add_loft_limb`, `dpy.add_limb_between`, `dpy.mirror_part`, and validate with `dpy.verify_assembly(prefix='...')`.")
                 sb.appendLine()
                 sb.appendLine(ProjectTelemetryBuilder.ANATOMY_PROPORTIONS_MD)

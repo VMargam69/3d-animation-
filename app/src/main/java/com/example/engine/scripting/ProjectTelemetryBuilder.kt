@@ -158,6 +158,106 @@ object ProjectTelemetryBuilder {
         )
     }
 
+    /**
+     * Compact, token-efficient spatial & grounding audit paired with `00_quad_contact_sheet.jpg`
+     * so Vision AIs can spot floating gaps, scale mismatches, and non-parent clipping in one pass.
+     */
+    fun buildCompactSpatialAudit(scene: SceneDocument): String {
+        val meshNodes = scene.nodes.filter { node ->
+            if (!node.visible || node.nodeType == NodeType.CAMERA || node.nodeType == NodeType.LIGHT) return@filter false
+            if (node.mesh == null) return@filter false
+            val b = computeNodeWorldBounds(node)
+            val sx = (b.max.x - b.min.x).coerceAtLeast(0f)
+            val sy = (b.max.y - b.min.y).coerceAtLeast(0f)
+            val sz = (b.max.z - b.min.z).coerceAtLeast(0f)
+            // Skip wide flat ground planes so scene bounds and grounding focus on actual props/characters
+            !(sy < 0.05f && (sx >= 10f || sz >= 10f))
+        }
+
+        val sb = StringBuilder(1024)
+        sb.appendLine("=== COMPACT SPATIAL & GROUNDING AUDIT ===")
+        if (meshNodes.isEmpty()) {
+            sb.appendLine("Meshes: 0 | Tris: 0 | Grounding: EMPTY")
+            return sb.toString().trimEnd()
+        }
+
+        var totalTris = 0
+        var minX = Float.POSITIVE_INFINITY
+        var minY = Float.POSITIVE_INFINITY
+        var minZ = Float.POSITIVE_INFINITY
+        var maxX = Float.NEGATIVE_INFINITY
+        var maxY = Float.NEGATIVE_INFINITY
+        var maxZ = Float.NEGATIVE_INFINITY
+        val boundsByNode = ArrayList<Pair<SceneNode, Aabb3D>>(meshNodes.size)
+
+        for (n in meshNodes) {
+            val b = computeNodeWorldBounds(n)
+            boundsByNode.add(n to b)
+            totalTris += n.mesh?.triangleCount ?: 0
+            minX = min(minX, b.min.x)
+            minY = min(minY, b.min.y)
+            minZ = min(minZ, b.min.z)
+            maxX = max(maxX, b.max.x)
+            maxY = max(maxY, b.max.y)
+            maxZ = max(maxZ, b.max.z)
+        }
+
+        val width = (maxX - minX).coerceAtLeast(0f)
+        val height = (maxY - minY).coerceAtLeast(0f)
+        val depth = (maxZ - minZ).coerceAtLeast(0f)
+        val grounding = if (minY in -0.05f..0.06f) "GROUNDED" else "ELEVATED (minY=${fmt(minY)}m)"
+
+        sb.appendLine(
+            "Meshes: ${meshNodes.size} | Tris: $totalTris | " +
+                "Overall: ${fmt(width)}x${fmt(height)}x${fmt(depth)}m | " +
+                "Y=[${fmt(minY)}..${fmt(maxY)}] | Status: $grounding"
+        )
+
+        val keyNodes = boundsByNode
+            .sortedByDescending { (node, b) ->
+                val vol = ((b.max.x - b.min.x) * (b.max.y - b.min.y) * (b.max.z - b.min.z)).coerceAtLeast(0f)
+                vol + (node.mesh?.triangleCount ?: 0) * 1e-4f
+            }
+            .take(8)
+        sb.appendLine("Key Mesh Bounds (${keyNodes.size}/${meshNodes.size}):")
+        for ((node, b) in keyNodes) {
+            val w = (b.max.x - b.min.x).coerceAtLeast(0f)
+            val h = (b.max.y - b.min.y).coerceAtLeast(0f)
+            val d = (b.max.z - b.min.z).coerceAtLeast(0f)
+            sb.appendLine(
+                "- ${node.name}: size=(${fmt(w)},${fmt(h)},${fmt(d)})m " +
+                    "y=[${fmt(b.min.y)}..${fmt(b.max.y)}] z=[${fmt(b.min.z)}..${fmt(b.max.z)}]"
+            )
+        }
+
+        val overlapMargin = 0.02f
+        val overlaps = ArrayList<String>(6)
+        outer@ for (i in 0 until boundsByNode.size) {
+            val (na, ba) = boundsByNode[i]
+            for (j in i + 1 until boundsByNode.size) {
+                val (nb, bb) = boundsByNode[j]
+                if (na.parentId == nb.id || nb.parentId == na.id) continue
+                val ox = min(ba.max.x, bb.max.x) - max(ba.min.x, bb.min.x)
+                val oy = min(ba.max.y, bb.max.y) - max(ba.min.y, bb.min.y)
+                val oz = min(ba.max.z, bb.max.z) - max(ba.min.z, bb.min.z)
+                if (ox > overlapMargin && oy > overlapMargin && oz > overlapMargin) {
+                    overlaps.add("${na.name} <-> ${nb.name} (d=${fmt(min(ox, min(oy, oz)))}m)")
+                    if (overlaps.size >= 6) break@outer
+                }
+            }
+        }
+        if (overlaps.isNotEmpty()) {
+            sb.appendLine("Overlap/Protrusion Alerts (${overlaps.size}):")
+            for (alert in overlaps) {
+                sb.appendLine("  ! $alert")
+            }
+        } else {
+            sb.appendLine("Overlap/Protrusion Alerts: NONE")
+        }
+
+        return sb.toString().trimEnd()
+    }
+
     private val instanceSuffixRegex = Regex("""^(.+?)[_\-\s]#?(\d+)$""")
 
     private val coreEnvironmentKeywords = listOf(
@@ -742,6 +842,12 @@ object ProjectTelemetryBuilder {
             for (a in vaultAssets.take(30)) {
                 sb.appendLine("- '${a.name}' (${a.sourceFormat}, ${a.assetCategory}, ${a.vertexCount}v, ${a.boneCount}b)")
             }
+        }
+
+        val spatialAudit = buildCompactSpatialAudit(scene)
+        if (sb.length + spatialAudit.length + 2 <= maxChars) {
+            sb.appendLine()
+            sb.appendLine(spatialAudit)
         }
 
         return sb.toString()

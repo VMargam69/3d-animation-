@@ -5,6 +5,7 @@ import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.Path
+import android.graphics.Rect
 import android.graphics.RectF
 import android.opengl.EGL14
 import android.opengl.EGLConfig
@@ -103,6 +104,99 @@ object MultiAngleSnapshotRenderer {
     const val EDGE_PADDING_PX: Float = 16f
     const val CALLOUT_BOX_HEIGHT_PX: Float = 28f
     const val CALLOUT_VERTICAL_GAP_PX: Float = 8f
+    const val QUAD_CONTACT_SHEET_FILE: String = "00_quad_contact_sheet.jpg"
+    const val QUAD_JPEG_QUALITY: Int = 85
+
+    /**
+     * Composites up to 4 angle tiles into a crisp 2x2 AI Vision contact sheet
+     * (`FRONT | SIDE | BACK | 3/4 HERO`) with a `#334155` center crosshair and corner pill badges.
+     */
+    fun composeQuadContactSheet(
+        tiles: List<Pair<String, Bitmap>>,
+        width: Int = CAPTURE_WIDTH,
+        height: Int = CAPTURE_HEIGHT
+    ): Bitmap {
+        val safeW = width.coerceAtLeast(64)
+        val safeH = height.coerceAtLeast(64)
+        val sheet = Bitmap.createBitmap(safeW, safeH, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(sheet)
+        canvas.drawColor(0xFF0F172A.toInt())
+
+        val halfW = safeW / 2
+        val halfH = safeH / 2
+        val bitmapPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+
+        val dstRect = Rect()
+        tiles.take(4).forEachIndexed { slot, (label, tile) ->
+            if (!tile.isRecycled) {
+                setQuadDstRect(slot, safeW, safeH, halfW, halfH, dstRect)
+                canvas.drawBitmap(tile, null, dstRect, bitmapPaint)
+                drawQuadCornerBadge(canvas, label, dstRect)
+            }
+        }
+        drawQuadCrosshair(canvas, safeW.toFloat(), safeH.toFloat(), halfW.toFloat(), halfH.toFloat())
+        return sheet
+    }
+
+    private fun setQuadDstRect(slot: Int, w: Int, h: Int, halfW: Int, halfH: Int, out: Rect) {
+        when (slot) {
+            0 -> out.set(0, 0, halfW, halfH)
+            1 -> out.set(halfW, 0, w, halfH)
+            2 -> out.set(0, halfH, halfW, h)
+            else -> out.set(halfW, halfH, w, h)
+        }
+    }
+
+    private fun drawQuadCrosshair(canvas: Canvas, w: Float, h: Float, halfW: Float, halfH: Float) {
+        val divider = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = 0xFF334155.toInt()
+            strokeWidth = 2f
+            style = Paint.Style.STROKE
+        }
+        canvas.drawLine(halfW, 0f, halfW, h, divider)
+        canvas.drawLine(0f, halfH, w, halfH, divider)
+    }
+
+    private fun drawQuadCornerBadge(canvas: Canvas, label: String, dst: Rect) {
+        val text = label.trim().ifBlank { "VIEW" }
+        val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.WHITE
+            textSize = 18f
+            isFakeBoldText = true
+        }
+        val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = 0xCC0F172A.toInt()
+            style = Paint.Style.FILL
+        }
+        val padX = 10f
+        val pillH = 28f
+        val textW = textPaint.measureText(text)
+        val left = dst.left + 10f
+        val top = dst.top + 10f
+        val rect = RectF(left, top, (left + textW + padX * 2f).coerceAtMost(dst.right - 8f), top + pillH)
+        canvas.drawRoundRect(rect, 6f, 6f, bgPaint)
+        canvas.drawText(text, rect.left + padX, rect.top + 20f, textPaint)
+    }
+
+    private fun classifyQuadSlot(shot: MultiAngleShotSpec): Pair<Int, String>? {
+        val f = shot.fileName.lowercase(Locale.US)
+        val b = shot.badgeLabel.lowercase(Locale.US)
+        return when {
+            f.contains("persp_hero") || f.contains("3quarter") || (b.contains("3/4") && b.contains("hero")) -> 3 to "3/4 HERO"
+            f.contains("back") || b.contains("back") || b.contains("rear") -> 2 to "BACK"
+            f.contains("side") || b.contains("side") || b.contains("right") -> 1 to "SIDE"
+            f.contains("front") || b.contains("front") -> 0 to "FRONT"
+            else -> null
+        }
+    }
+
+    private fun defaultQuadLabel(slot: Int, fallback: String): String = when (slot) {
+        0 -> "FRONT"
+        1 -> "SIDE"
+        2 -> "BACK"
+        3 -> "3/4 HERO"
+        else -> fallback.take(12).uppercase(Locale.US)
+    }
 
     /**
      * Pure deterministic architectural callout layout solver (100% JVM-testable).
@@ -691,6 +785,13 @@ object MultiAngleSnapshotRenderer {
         val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
         val jpgStream = ByteArrayOutputStream(width * height / 4)
 
+        var quadBitmap: Bitmap? = null
+        var quadCanvas: Canvas? = null
+        val quadSlotUsed = BooleanArray(4)
+        var quadSlotCount = 0
+        val quadDstRect = Rect()
+        val quadDrawPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+
         var eglDisplay: EGLDisplay? = null
         var eglContext: EGLContext? = null
         var eglSurface: EGLSurface? = null
@@ -780,6 +881,30 @@ object MultiAngleSnapshotRenderer {
                 // Draw crisp architectural callout HUD overlay directly on reused bitmap
                 drawAnnotatedHudOverlay(bitmap, scene, shot, selectedNodeId)
 
+                // Lazily composite up to 4 distinct angle slots into the single 2x2 quad contact sheet
+                if (quadSlotCount < 4) {
+                    val preferred = classifyQuadSlot(shot)
+                    val targetSlot: Int? = when {
+                        preferred != null && !quadSlotUsed[preferred.first] -> preferred.first
+                        else -> (0..3).firstOrNull { !quadSlotUsed[it] }
+                    }
+                    if (targetSlot != null) {
+                        val qBmp = quadBitmap ?: Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888).also {
+                            it.eraseColor(0xFF0F172A.toInt())
+                            quadBitmap = it
+                            quadCanvas = Canvas(it)
+                        }
+                        val qCvs = quadCanvas ?: Canvas(qBmp).also { quadCanvas = it }
+                        val label = preferred?.takeIf { it.first == targetSlot }?.second
+                            ?: defaultQuadLabel(targetSlot, shot.badgeLabel)
+                        setQuadDstRect(targetSlot, width, height, width / 2, height / 2, quadDstRect)
+                        qCvs.drawBitmap(bitmap, null, quadDstRect, quadDrawPaint)
+                        drawQuadCornerBadge(qCvs, label, quadDstRect)
+                        quadSlotUsed[targetSlot] = true
+                        quadSlotCount++
+                    }
+                }
+
                 jpgStream.reset()
                 bitmap.compress(Bitmap.CompressFormat.JPEG, JPEG_QUALITY, jpgStream)
                 val bytes = jpgStream.toByteArray()
@@ -793,7 +918,32 @@ object MultiAngleSnapshotRenderer {
                     )
                 )
             }
+
+            val finalQuad = quadBitmap
+            val finalQuadCanvas = quadCanvas
+            if (quadSlotCount >= 2 && finalQuad != null && finalQuadCanvas != null) {
+                drawQuadCrosshair(
+                    finalQuadCanvas,
+                    width.toFloat(),
+                    height.toFloat(),
+                    (width / 2).toFloat(),
+                    (height / 2).toFloat()
+                )
+                jpgStream.reset()
+                finalQuad.compress(Bitmap.CompressFormat.JPEG, QUAD_JPEG_QUALITY, jpgStream)
+                val quadBytes = jpgStream.toByteArray()
+                onShotEncoded(QUAD_CONTACT_SHEET_FILE, quadBytes)
+                results.add(
+                    CapturedShotSummary(
+                        fileName = QUAD_CONTACT_SHEET_FILE,
+                        badgeLabel = "2x2 Quad Contact Sheet",
+                        byteSize = quadBytes.size,
+                        usedHardwareGl = glReady
+                    )
+                )
+            }
         } finally {
+            quadBitmap?.recycle()
             bitmap.recycle()
             runCatching { renderer?.releaseGl() }
             val disp = eglDisplay
