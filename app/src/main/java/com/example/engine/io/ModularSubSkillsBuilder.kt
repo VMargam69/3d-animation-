@@ -188,7 +188,8 @@ object ModularSubSkillsBuilder {
             extraSection = """
                 ## Character Anatomy, Surface-Offset & Layering Rules
                 - **Organic Silhouette First**: Prefer `skin_from_bones(...)` (unified organic mesh) or `add_loft_limb(..., segments=16, smooth=True)` + `add_limb_between(...)` + `create_hair_strand(...)` + `subdivide_smooth(..., levels=1)` over detached blocky primitives.
-                - **Face Surface-Offset Math**: Set `face_z = head_z + head_size_z * 0.5`; place eyes at `face_z - 0.002` (or `face_z + 0.002` stylized), brows at `face_z + 0.004`, nose base at `face_z` projecting `+0.025m` forward, and ears at `±(head_size_x * 0.5 + 0.004)`. Never place facial features at `z < head_z + head_size_z * 0.48`.
+                - **Face Surface-Offset Math & Stylized Embedded Eyes**: Set `face_z = head_z + head_size_z * 0.5`; half-embed `EyeWhite` at `face_z - eye_size_z * 0.35` (`size_z ≈ 0.020m–0.024m`) and use thin flattened `Iris`/`Pupil` discs (`size_z <= 0.008m`) to avoid frog-eye side bulge. Place brows at `face_z + 0.004`, nose base at `face_z` projecting `+0.025m` forward, and ears at `±(head_size_x * 0.5 + 0.004)`. Never place facial features at `z < head_z + head_size_z * 0.48`.
+                - **Delicate Curve-Tube Features & No Vertical Capsule Ridges**: Use `add_curve_tube` with 4-value `x,y,z,r` points (`r=0.005` smile, `r=0.006` arched brows, `r=0.012` helmet ridge hugging the dome); never use vertical `kind='capsule'` for horizontal brows or helmet ribs.
                 - **Garment Clearance (`0.02m–0.04m`)**: Inner body parts (pelvis, torso, upper thighs) MUST be `0.02m–0.04m` smaller in X and Z than outer garments (tunic, coat, jacket, pants).
                 - **Seamless Joint Overlap (`0.02m–0.03m`)**: Overlap `add_limb_between` endpoints inside shoulder, elbow, hip, and knee sockets; match upper-arm `r1` to sleeve width and hide seams with cuffs or collars.
             """

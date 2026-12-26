@@ -7399,19 +7399,51 @@ object DraftRigScriptEngine {
                 val radialSides = j.optInt("radial_sides", 10).coerceIn(4, 24)
                 val taper = j.optBoolean("taper", true)
                 val profile = com.example.engine.model.CurveTubeProfile.fromString(j.optString("profile", "ROUND"))
-                val pts = com.example.engine.model.NativeModelingBridge.parsePointsCsv(pointsCsv, defaultRadius = 0.06f)
+
+                val previewPts = com.example.engine.model.NativeModelingBridge.parsePointsCsv(pointsCsv, defaultRadius = 0.06f)
+                var arcLength = 0f
+                val pointCount = previewPts.size / 4
+                for (pIdx in 1 until pointCount) {
+                    val dx = previewPts[pIdx * 4] - previewPts[(pIdx - 1) * 4]
+                    val dy = previewPts[pIdx * 4 + 1] - previewPts[(pIdx - 1) * 4 + 1]
+                    val dz = previewPts[pIdx * 4 + 2] - previewPts[(pIdx - 1) * 4 + 2]
+                    arcLength += kotlin.math.sqrt(dx * dx + dy * dy + dz * dz)
+                }
+
+                val explicitRadius = if (j.has("radius") && !j.isNull("radius")) {
+                    j.optDouble("radius", Double.NaN).toFloat()
+                } else {
+                    Float.NaN
+                }
+                val resolvedDefaultRadius = when {
+                    explicitRadius.isFinite() && explicitRadius > 0.002f -> explicitRadius
+                    arcLength > 0.001f && arcLength < 0.80f -> (arcLength * 0.075f).coerceIn(0.004f, 0.06f)
+                    else -> 0.06f
+                }
+
+                val pts = com.example.engine.model.NativeModelingBridge.parsePointsCsv(
+                    pointsCsv,
+                    defaultRadius = resolvedDefaultRadius
+                )
                 val mesh = com.example.engine.model.NativeModelingBridge.buildCurveTube(pts, segments, radialSides, taper, profile)
+                val rawColor = if (j.has("color") && !j.isNull("color")) j.optString("color", "").trim() else ""
+                val baseColor = if (rawColor.isNotEmpty()) parseColorHex(rawColor) else 0xFF3B2F2FL
+                val roughness = if (j.has("roughness") && !j.isNull("roughness")) {
+                    j.optDouble("roughness", 0.48).toFloat().let { if (it.isFinite()) it.coerceIn(0.04f, 1.0f) else 0.48f }
+                } else {
+                    0.48f
+                }
                 val node = SceneNode(
                     id = "curve_${java.util.UUID.randomUUID().toString().take(8)}",
                     name = name,
                     nodeType = NodeType.MESH,
                     mesh = mesh,
-                    material = MaterialData(baseColor = 0xFF3B2F2FL, roughness = 0.48f),
+                    material = MaterialData(baseColor = baseColor, roughness = roughness),
                     layerName = "Character"
                 )
                 val existingIdx = findNodeIndex(name)
                 if (existingIdx >= 0) nodes[existingIdx] = node.copy(id = nodes[existingIdx].id) else nodes.add(node)
-                commandLogs.add("ADD_CURVE_TUBE[$name]: segs=$segments sides=$radialSides taper=$taper profile=${profile.name} tris=${mesh.triangleCount}")
+                commandLogs.add("ADD_CURVE_TUBE[$name]: segs=$segments sides=$radialSides taper=$taper profile=${profile.name} tris=${mesh.triangleCount} r=${"%.4f".format(java.util.Locale.US, resolvedDefaultRadius)}")
             }
 
             "boolean_remesh" -> {
