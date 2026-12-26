@@ -263,11 +263,25 @@ object NativePythonBridge {
 
     private class ScriptAbortException(message: String) : RuntimeException(message)
 
+    private data class PipePrimMeta(
+        val kind: String,
+        val size: Triple<Double, Double, Double>,
+        val rot: Triple<Double, Double, Double>,
+        val color: String,
+        val metallic: Double,
+        val roughness: Double,
+        val emission: Double
+    )
+
     private class FallbackNodeHandle(
         val name: String,
         var loc: Triple<Double, Double, Double> = Triple(0.0, 0.0, 0.0),
         var rot: Triple<Double, Double, Double> = Triple(0.0, 0.0, 0.0),
-        var scl: Triple<Double, Double, Double> = Triple(1.0, 1.0, 1.0)
+        var scl: Triple<Double, Double, Double> = Triple(1.0, 1.0, 1.0),
+        var half: Triple<Double, Double, Double> = Triple(0.5, 0.5, 0.5),
+        var segments: Int? = null,
+        var smoothLevels: Int = 0,
+        var meta: PipePrimMeta? = null
     )
 
     private class DpyPipeOp(
@@ -288,6 +302,18 @@ object NativePythonBridge {
         val logs = ArrayList<String>()
         val commands = ArrayList<JSONObject>()
         var steps = 0
+        var pipeSeq = 0
+        var pipeTmpSeq = 0
+
+        fun nextPipeName(): String {
+            pipeSeq++
+            return "_pipe_$pipeSeq"
+        }
+
+        fun nextPipeTmpName(): String {
+            pipeTmpSeq++
+            return "_pipe_tmp_$pipeTmpSeq"
+        }
 
         fun tick() {
             steps++
@@ -765,6 +791,21 @@ object NativePythonBridge {
             return unescapeString(s.substring(1, s.length - 1))
         }
 
+        // Boolean logic (lowest precedence, exact Python short-circuit semantics)
+        val orPos = findTopLevelOperator(s, " or ", rightToLeft = false)
+        if (orPos > 0) {
+            val l = evalExpr(s.substring(0, orPos), env, lineNo)
+            return if (toBool(l)) l else evalExpr(s.substring(orPos + 4), env, lineNo)
+        }
+        val andPos = findTopLevelOperator(s, " and ", rightToLeft = false)
+        if (andPos > 0) {
+            val l = evalExpr(s.substring(0, andPos), env, lineNo)
+            return if (!toBool(l)) l else evalExpr(s.substring(andPos + 5), env, lineNo)
+        }
+        if (s.startsWith("not ")) {
+            return !toBool(evalExpr(s.substring(4), env, lineNo))
+        }
+
         // Identity comparison (`is` / `is not`) for `_DPY_REQ` / `_DPY_DEF` / `None`
         val isNotPos = findTopLevelOperator(s, " is not ", rightToLeft = false)
         if (isNotPos > 0) {
@@ -814,6 +855,9 @@ object NativePythonBridge {
             }
             if (l is Set<*> && r is Set<*>) {
                 return l union r
+            }
+            if (l is Map<*, *> && r is Map<*, *>) {
+                return l + r
             }
             throw ScriptAbortException("TypeError at line $lineNo: unsupported operand types for |")
         }
@@ -892,6 +936,14 @@ object NativePythonBridge {
         when (s) {
             "math.pi", "pi" -> return PI
             "math.tau", "tau" -> return PI * 2.0
+            "dpy.TOP" -> return "top"
+            "dpy.BOTTOM" -> return "bottom"
+            "dpy.SIDES" -> return "sides"
+            "dpy.VERTICAL" -> return "vertical"
+            "dpy.RIM" -> return "rim"
+            "dpy.MIN" -> return "min"
+            "dpy.CENTER" -> return "center"
+            "dpy.MAX" -> return "max"
         }
         if (env.vars.containsKey(s)) return env.vars[s]
 
@@ -911,6 +963,8 @@ object NativePythonBridge {
                     "location", "pos", "position" -> listOf(handle.loc.first, handle.loc.second, handle.loc.third)
                     "rotation", "rot" -> listOf(handle.rot.first, handle.rot.second, handle.rot.third)
                     "scale" -> listOf(handle.scl.first, handle.scl.second, handle.scl.third)
+                    "_segments" -> handle.segments?.toLong()
+                    "_smooth_levels" -> handle.smoothLevels.toLong()
                     else -> throw ScriptAbortException("AttributeError at line $lineNo: handle '${handle.name}' has no attribute '$attr'")
                 }
             }
@@ -1011,6 +1065,141 @@ object NativePythonBridge {
         return out.toString()
     }
 
+    private fun clampPipeSegments(raw: Long): Int = raw.toInt().coerceIn(6, 48)
+
+    private fun clampSmoothLevels(raw: Long): Int = raw.toInt().coerceIn(1, 3)
+
+    private fun formatCurvePointsWithRadius(pointsCsv: String, radius: Double?): String {
+        val raw = pointsCsv.trim()
+        if (radius == null || raw.isEmpty()) return raw
+        val rStr = radius.toString()
+        return raw.split(';').mapNotNull { seg ->
+            val st = seg.trim()
+            if (st.isEmpty()) return@mapNotNull null
+            val cols = st.split(',')
+            if (cols.size == 3) {
+                "${cols[0].trim()},${cols[1].trim()},${cols[2].trim()},$rStr"
+            } else st
+        }.joinToString(";")
+    }
+
+    private fun pushAddPartCommand(
+        env: FallbackEnv,
+        name: String,
+        kind: String,
+        pos: Triple<Double, Double, Double>,
+        size: Triple<Double, Double, Double>,
+        rot: Triple<Double, Double, Double>,
+        color: String,
+        metallic: Double,
+        roughness: Double,
+        emission: Double,
+        parent: String = "",
+        ground: Boolean = false
+    ) {
+        env.pushCommand(
+            JSONObject()
+                .put("op", "add_part")
+                .put("name", name)
+                .put("kind", kind)
+                .put("px", pos.first).put("py", pos.second).put("pz", pos.third)
+                .put("sx", size.first).put("sy", size.second).put("sz", size.third)
+                .put("rx", rot.first).put("ry", rot.second).put("rz", rot.third)
+                .put("color", color)
+                .put("metallic", metallic)
+                .put("roughness", roughness)
+                .put("emission", emission)
+                .put("emission_color", "")
+                .put("facet", 0.0)
+                .put("mirror_x", false)
+                .put("parent", parent)
+                .put("ground", ground)
+        )
+    }
+
+    private fun execPipeBoolean(
+        target: FallbackNodeHandle,
+        toolObj: Any?,
+        mode: String,
+        atOffsets: List<*>?,
+        keepTool: Boolean,
+        smoothK: Double,
+        resolution: Int,
+        env: FallbackEnv,
+        lineNo: Int
+    ): FallbackNodeHandle {
+        val dc = !keepTool
+        val toolHandle = toolObj as? FallbackNodeHandle
+        val toolName = when (toolObj) {
+            is FallbackNodeHandle -> toolObj.name
+            null -> ""
+            else -> formatPythonValue(toolObj)
+        }
+        fun applyOne(cutterName: String, deleteNow: Boolean) {
+            if (smoothK > 0.0) {
+                env.pushCommand(
+                    JSONObject()
+                        .put("op", "boolean_remesh")
+                        .put("target_name", target.name)
+                        .put("cutter_name", cutterName)
+                        .put("mode", mode)
+                        .put("smooth_k", smoothK)
+                        .put("resolution", resolution)
+                )
+                if (deleteNow && cutterName.isNotEmpty()) {
+                    env.pushCommand(JSONObject().put("op", "delete").put("name", cutterName))
+                }
+            } else {
+                env.pushCommand(
+                    JSONObject()
+                        .put("op", "boolean_manifold")
+                        .put("target_name", target.name)
+                        .put("cutter_name", cutterName)
+                        .put("mode", mode)
+                        .put("delete_cutter", deleteNow)
+                )
+            }
+        }
+        if (atOffsets != null && atOffsets.isNotEmpty()) {
+            val meta = toolHandle?.meta
+            atOffsets.forEachIndexed { idx, off ->
+                val p = parseVec3OrScalar(off, lineNo)
+                if (meta != null) {
+                    val tmpName = env.nextPipeTmpName()
+                    pushAddPartCommand(
+                        env = env,
+                        name = tmpName,
+                        kind = meta.kind,
+                        pos = p,
+                        size = meta.size,
+                        rot = meta.rot,
+                        color = meta.color,
+                        metallic = meta.metallic,
+                        roughness = meta.roughness,
+                        emission = meta.emission
+                    )
+                    applyOne(tmpName, dc)
+                } else {
+                    env.pushCommand(
+                        JSONObject()
+                            .put("op", "move")
+                            .put("name", toolName)
+                            .put("x", p.first)
+                            .put("y", p.second)
+                            .put("z", p.third)
+                    )
+                    applyOne(toolName, dc && idx == atOffsets.lastIndex)
+                }
+            }
+            if (meta != null && dc && toolName.isNotEmpty()) {
+                env.pushCommand(JSONObject().put("op", "delete").put("name", toolName))
+            }
+        } else {
+            applyOne(toolName, dc)
+        }
+        return target
+    }
+
     private fun applyPipeOp(
         handle: FallbackNodeHandle,
         pipeOp: DpyPipeOp,
@@ -1024,65 +1213,119 @@ object NativePythonBridge {
             else -> formatPythonValue(v)
         }
         when (pipeOp.op) {
-            "cut" -> {
-                env.pushCommand(
-                    JSONObject()
-                        .put("op", "boolean_manifold")
-                        .put("target_name", handle.name)
-                        .put("cutter_name", nodeName(a["cutter"]))
-                        .put("mode", "DIFFERENCE")
-                        .put("delete_cutter", a["delete_cutter"] as? Boolean ?: true)
-                )
-            }
-            "join" -> {
-                val otherName = nodeName(a["other"])
-                val smoothK = (a["smooth_k"] as? Double) ?: 0.0
-                val deleteCutter = (a["delete_cutter"] as? Boolean) ?: true
-                if (smoothK > 0.0) {
+            "cut" -> execPipeBoolean(
+                target = handle,
+                toolObj = a["tool"],
+                mode = "DIFFERENCE",
+                atOffsets = a["at"] as? List<*>,
+                keepTool = a["keep_tool"] as? Boolean ?: false,
+                smoothK = (a["smooth_k"] as? Double) ?: 0.0,
+                resolution = (a["resolution"] as? Long)?.toInt() ?: 40,
+                env = env,
+                lineNo = lineNo
+            )
+            "join" -> execPipeBoolean(
+                target = handle,
+                toolObj = a["tool"],
+                mode = "UNION",
+                atOffsets = a["at"] as? List<*>,
+                keepTool = a["keep_tool"] as? Boolean ?: false,
+                smoothK = (a["smooth_k"] as? Double) ?: 0.0,
+                resolution = (a["resolution"] as? Long)?.toInt() ?: 40,
+                env = env,
+                lineNo = lineNo
+            )
+            "intersect" -> execPipeBoolean(
+                target = handle,
+                toolObj = a["tool"],
+                mode = "INTERSECTION",
+                atOffsets = null,
+                keepTool = a["keep_tool"] as? Boolean ?: false,
+                smoothK = (a["smooth_k"] as? Double) ?: 0.0,
+                resolution = (a["resolution"] as? Long)?.toInt() ?: 40,
+                env = env,
+                lineNo = lineNo
+            )
+            "on" -> {
+                val base = a["base"]
+                val gap = (a["gap"] as? Double) ?: 0.0
+                if (base == null || nodeName(base).isEmpty()) {
+                    val ny = gap + (handle.half.second * handle.scl.second)
+                    handle.loc = Triple(handle.loc.first, ny, handle.loc.third)
                     env.pushCommand(
                         JSONObject()
-                            .put("op", "boolean_remesh")
-                            .put("target_name", handle.name)
-                            .put("cutter_name", otherName)
-                            .put("mode", "UNION")
-                            .put("smooth_k", smoothK)
-                            .put("resolution", (a["resolution"] as? Long)?.toInt() ?: 40)
+                            .put("op", "move")
+                            .put("name", handle.name)
+                            .put("x", handle.loc.first)
+                            .put("y", ny)
+                            .put("z", handle.loc.third)
                     )
-                    if (deleteCutter && otherName.isNotEmpty()) {
-                        env.pushCommand(JSONObject().put("op", "delete").put("name", otherName))
-                    }
                 } else {
+                    val offX = (a["offset_x"] as? Double) ?: 0.0
+                    val offZ = (a["offset_z"] as? Double) ?: 0.0
                     env.pushCommand(
                         JSONObject()
-                            .put("op", "boolean_manifold")
-                            .put("target_name", handle.name)
-                            .put("cutter_name", otherName)
-                            .put("mode", "UNION")
-                            .put("delete_cutter", deleteCutter)
+                            .put("op", "place_relative")
+                            .put("child", handle.name)
+                            .put("target", nodeName(base))
+                            .put("relation", (a["relation"] as? String) ?: "on_top")
+                            .put("gap", gap)
+                            .put("offset_x", offX)
+                            .put("offset_z", offZ)
+                            .put("face_target", (a["face_target"] as? Boolean) ?: false)
                     )
+                    if (base is FallbackNodeHandle) {
+                        val baseTop = base.loc.second + (base.half.second * base.scl.second)
+                        val childHy = handle.half.second * handle.scl.second
+                        handle.loc = Triple(
+                            base.loc.first + offX,
+                            baseTop + gap + childHy,
+                            base.loc.third + offZ
+                        )
+                    }
                 }
             }
-            "intersect" -> {
+            "align" -> {
+                val axis = ((a["axis"] as? String) ?: "y").trim().lowercase()
+                val anchor = ((a["anchor"] as? String) ?: "center").trim().lowercase()
+                val value = (a["value"] as? Double) ?: 0.0
+                val (nx, ny, nz) = when (axis) {
+                    "x" -> {
+                        val hx = handle.half.first * handle.scl.first
+                        val cx = when (anchor) {
+                            "min", "bottom" -> value + hx
+                            "max", "top" -> value - hx
+                            else -> value
+                        }
+                        Triple(cx, handle.loc.second, handle.loc.third)
+                    }
+                    "z" -> {
+                        val hz = handle.half.third * handle.scl.third
+                        val cz = when (anchor) {
+                            "min", "bottom" -> value + hz
+                            "max", "top" -> value - hz
+                            else -> value
+                        }
+                        Triple(handle.loc.first, handle.loc.second, cz)
+                    }
+                    else -> {
+                        val hy = handle.half.second * handle.scl.second
+                        val cy = when (anchor) {
+                            "min", "bottom" -> value + hy
+                            "max", "top" -> value - hy
+                            else -> value
+                        }
+                        Triple(handle.loc.first, cy, handle.loc.third)
+                    }
+                }
+                handle.loc = Triple(nx, ny, nz)
                 env.pushCommand(
                     JSONObject()
-                        .put("op", "boolean_manifold")
-                        .put("target_name", handle.name)
-                        .put("cutter_name", nodeName(a["other"]))
-                        .put("mode", "INTERSECTION")
-                        .put("delete_cutter", a["delete_cutter"] as? Boolean ?: true)
-                )
-            }
-            "on" -> {
-                env.pushCommand(
-                    JSONObject()
-                        .put("op", "place_relative")
-                        .put("child", handle.name)
-                        .put("target", nodeName(a["target"]))
-                        .put("relation", (a["relation"] as? String) ?: "on_top")
-                        .put("gap", (a["gap"] as? Double) ?: 0.0)
-                        .put("offset_x", (a["offset_x"] as? Double) ?: 0.0)
-                        .put("offset_z", (a["offset_z"] as? Double) ?: 0.0)
-                        .put("face_target", (a["face_target"] as? Boolean) ?: false)
+                        .put("op", "move")
+                        .put("name", handle.name)
+                        .put("x", nx)
+                        .put("y", ny)
+                        .put("z", nz)
                 )
             }
             "mat" -> {
@@ -1107,22 +1350,43 @@ object NativePythonBridge {
                 }
             }
             "mirror" -> {
+                val axis = ((a["axis"] as? String) ?: "X").uppercase()
                 val newNameRaw = (a["new_name"] as? String).orEmpty()
-                val newName = newNameRaw.ifBlank { "${handle.name}_Mirror" }
-                env.pushCommand(
-                    JSONObject()
-                        .put("op", "mirror_part")
-                        .put("source_name", handle.name)
-                        .put("new_name", newName)
-                        .put("axis", (a["axis"] as? String) ?: "X")
-                )
+                val weld = a["weld"] as? Boolean ?: true
+                if (newNameRaw.isNotBlank()) {
+                    env.pushCommand(
+                        JSONObject()
+                            .put("op", "mirror_part")
+                            .put("source_name", handle.name)
+                            .put("new_name", newNameRaw)
+                            .put("axis", axis)
+                    )
+                } else if (weld) {
+                    env.pushCommand(
+                        JSONObject()
+                            .put("op", "apply_mirror_weld")
+                            .put("object_name", handle.name)
+                            .put("axis", axis)
+                            .put("merge_threshold", 0.002)
+                    )
+                } else {
+                    env.pushCommand(
+                        JSONObject()
+                            .put("op", "mirror_part")
+                            .put("source_name", handle.name)
+                            .put("new_name", "${handle.name}_Mirror")
+                            .put("axis", axis)
+                    )
+                }
             }
             "smooth" -> {
+                val lvl = clampSmoothLevels((a["levels"] as? Long) ?: 1L)
+                handle.smoothLevels = lvl
                 env.pushCommand(
                     JSONObject()
                         .put("op", "subdivide_smooth")
                         .put("object_name", handle.name)
-                        .put("levels", (a["levels"] as? Long)?.toInt() ?: 1)
+                        .put("levels", lvl)
                 )
             }
             "shift" -> {
@@ -1412,10 +1676,47 @@ object NativePythonBridge {
                 return FallbackNodeHandle(env.activeNodeName)
             }
             if (op == "pipe") {
-                val targetName = kwArgs["name"]?.let { formatPythonValue(it) }
-                    ?: posArgs.firstOrNull()?.let { formatPythonValue(it) }
-                    ?: ""
-                return FallbackNodeHandle(targetName)
+                val first = kwArgs["points_csv"] ?: kwArgs["name"] ?: posArgs.getOrNull(0)
+                if (first is FallbackNodeHandle) return first
+                val raw = first?.let { formatPythonValue(it) }.orEmpty()
+                val radiusVal = kwArgs["radius"] ?: posArgs.getOrNull(1)
+                val segVal = kwArgs["segments"] ?: posArgs.getOrNull(2)
+                val colorVal = kwArgs["color"] ?: posArgs.getOrNull(4)
+                val roughVal = kwArgs["roughness"] ?: posArgs.getOrNull(5)
+                if (radiusVal == null && colorVal == null && roughVal == null && !raw.contains(',') && !raw.contains(';')) {
+                    return FallbackNodeHandle(raw)
+                }
+                val nm = (kwArgs["name"] ?: posArgs.getOrNull(3))?.let { formatPythonValue(it) }?.takeIf { it.isNotBlank() }
+                    ?: env.nextPipeName()
+                val seg = clampPipeSegments(segVal?.let { toLong(it, lineNo) } ?: 16L)
+                val radius = radiusVal?.let { toDouble(it, lineNo) }
+                val pts = formatCurvePointsWithRadius(raw, radius)
+                val radialSides = (kwArgs["radial_sides"] ?: posArgs.getOrNull(6))?.let { toLong(it, lineNo) } ?: 10L
+                val taper = (kwArgs["taper"] ?: posArgs.getOrNull(7))?.let { toBool(it) } ?: false
+                val profile = (kwArgs["profile"] ?: posArgs.getOrNull(8))?.let { formatPythonValue(it) } ?: "ROUND"
+                env.pushCommand(
+                    JSONObject()
+                        .put("op", "add_curve_tube")
+                        .put("name", nm)
+                        .put("points_csv", pts)
+                        .put("segments", seg)
+                        .put("radial_sides", radialSides)
+                        .put("taper", taper)
+                        .put("profile", profile)
+                )
+                if (colorVal != null || roughVal != null) {
+                    env.pushCommand(
+                        JSONObject()
+                            .put("op", "set_material")
+                            .put("name", nm)
+                            .put("color", colorVal?.let { formatPythonValue(it) } ?: "#94A3B8")
+                            .put("metallic", 0.0)
+                            .put("roughness", roughVal?.let { toDouble(it, lineNo) } ?: 0.5)
+                    )
+                }
+                env.activeNodeName = nm
+                val r = radius ?: 0.1
+                return FallbackNodeHandle(nm, half = Triple(r, r, r), segments = seg)
             }
             if (op == "box" || op == "sphere" || op == "cyl" || op == "cone" || op == "torus") {
                 val kind = when (op) {
@@ -1423,104 +1724,194 @@ object NativePythonBridge {
                     "cyl" -> "cylinder"
                     else -> op
                 }
-                val nm = kwArgs["name"]?.let { formatPythonValue(it) }
-                    ?: posArgs.getOrNull(0)?.let { formatPythonValue(it) }
-                    ?: ""
-                val sizeVal = kwArgs["size"] ?: posArgs.getOrNull(1)
-                val posVal = kwArgs["pos"] ?: kwArgs["position"] ?: kwArgs["location"] ?: posArgs.getOrNull(2)
-                val rotVal = kwArgs["rot"] ?: kwArgs["rotation"] ?: posArgs.getOrNull(3)
-                val s = if (sizeVal != null) parseVec3OrScalar(sizeVal, lineNo) else Triple(1.0, 1.0, 1.0)
-                val p = if (posVal != null) parseVec3OrScalar(posVal, lineNo) else Triple(0.0, 0.5, 0.0)
+                val first = posArgs.getOrNull(0)
+                val isLegacyNameFirst = first is String
+                val nm = kwArgs["name"]?.let { formatPythonValue(it) }?.takeIf { it.isNotBlank() }
+                    ?: (if (isLegacyNameFirst) first as String else "").takeIf { it.isNotBlank() }
+                    ?: env.nextPipeName()
+                val seg: Int? = if (op == "box") {
+                    null
+                } else {
+                    val segRaw = kwArgs["segments"] ?: when {
+                        isLegacyNameFirst -> null
+                        op == "sphere" -> posArgs.getOrNull(1)
+                        else -> posArgs.getOrNull(2)
+                    }
+                    clampPipeSegments(segRaw?.let { toLong(it, lineNo) } ?: 24L)
+                }
+                val sizeVal = kwArgs["size"] ?: if (isLegacyNameFirst) posArgs.getOrNull(1) else null
+                val s = if (sizeVal != null) {
+                    parseVec3OrScalar(sizeVal, lineNo)
+                } else if (isLegacyNameFirst) {
+                    if (op == "torus") Triple(1.0, 0.3, 1.0) else Triple(1.0, 1.0, 1.0)
+                } else {
+                    when (op) {
+                        "box" -> {
+                            val w = (kwArgs["w"] ?: posArgs.getOrNull(0))?.let { toDouble(it, lineNo) } ?: 1.0
+                            val h = (kwArgs["h"] ?: posArgs.getOrNull(1))?.let { toDouble(it, lineNo) } ?: 1.0
+                            val d = (kwArgs["d"] ?: posArgs.getOrNull(2))?.let { toDouble(it, lineNo) } ?: 1.0
+                            Triple(w, h, d)
+                        }
+                        "sphere" -> {
+                            val r = (kwArgs["r"] ?: posArgs.getOrNull(0))?.let { toDouble(it, lineNo) } ?: 0.5
+                            Triple(r * 2.0, r * 2.0, r * 2.0)
+                        }
+                        "cyl", "cone" -> {
+                            val r = (kwArgs["r"] ?: posArgs.getOrNull(0))?.let { toDouble(it, lineNo) } ?: 0.5
+                            val h = (kwArgs["h"] ?: posArgs.getOrNull(1))?.let { toDouble(it, lineNo) } ?: 1.0
+                            Triple(r * 2.0, h, r * 2.0)
+                        }
+                        "torus" -> {
+                            val r = (kwArgs["r"] ?: posArgs.getOrNull(0))?.let { toDouble(it, lineNo) } ?: 0.5
+                            val tube = (kwArgs["tube"] ?: posArgs.getOrNull(1))?.let { toDouble(it, lineNo) } ?: 0.15
+                            val outer = (r + tube) * 2.0
+                            Triple(outer, tube * 2.0, outer)
+                        }
+                        else -> Triple(1.0, 1.0, 1.0)
+                    }
+                }
+                val posVal = kwArgs["pos"] ?: kwArgs["position"] ?: kwArgs["location"] ?: if (isLegacyNameFirst) posArgs.getOrNull(2) else null
+                val rotVal = kwArgs["rot"] ?: kwArgs["rotation"] ?: if (isLegacyNameFirst) posArgs.getOrNull(3) else null
+                val p = if (posVal != null) parseVec3OrScalar(posVal, lineNo) else Triple(0.0, 0.0, 0.0)
                 val r = if (rotVal != null) parseVec3OrScalar(rotVal, lineNo) else Triple(0.0, 0.0, 0.0)
                 val col = kwArgs["color"]?.let { formatPythonValue(it) }
-                    ?: posArgs.getOrNull(4)?.let { formatPythonValue(it) }
+                    ?: (if (isLegacyNameFirst) posArgs.getOrNull(4)?.let { formatPythonValue(it) } else null)
                     ?: "#94A3B8"
-                val met = (kwArgs["metallic"] ?: kwArgs["metalness"] ?: posArgs.getOrNull(5))?.let { toDouble(it, lineNo) } ?: 0.0
-                val rgh = (kwArgs["roughness"] ?: posArgs.getOrNull(6))?.let { toDouble(it, lineNo) } ?: 0.5
+                val met = (kwArgs["metallic"] ?: kwArgs["metalness"] ?: if (isLegacyNameFirst) posArgs.getOrNull(5) else null)?.let { toDouble(it, lineNo) } ?: 0.0
+                val rgh = (kwArgs["roughness"] ?: if (isLegacyNameFirst) posArgs.getOrNull(6) else null)?.let { toDouble(it, lineNo) } ?: 0.5
                 val em = maxOf(
-                    (kwArgs["emission"] ?: posArgs.getOrNull(7))?.let { toDouble(it, lineNo) } ?: 0.0,
+                    (kwArgs["emission"] ?: if (isLegacyNameFirst) posArgs.getOrNull(7) else null)?.let { toDouble(it, lineNo) } ?: 0.0,
                     kwArgs["emissive"]?.let { toDouble(it, lineNo) } ?: 0.0
                 )
                 val parent = kwArgs["parent"]?.let { formatPythonValue(it) }
-                    ?: posArgs.getOrNull(8)?.let { formatPythonValue(it) }
+                    ?: (if (isLegacyNameFirst) posArgs.getOrNull(8)?.let { formatPythonValue(it) } else null)
                     ?: ""
-                val ground = (kwArgs["ground"] ?: posArgs.getOrNull(9))?.let { toBool(it) } ?: false
-                env.pushCommand(
-                    JSONObject()
-                        .put("op", "add_part")
-                        .put("name", nm)
-                        .put("kind", kind)
-                        .put("px", p.first).put("py", p.second).put("pz", p.third)
-                        .put("sx", s.first).put("sy", s.second).put("sz", s.third)
-                        .put("rx", r.first).put("ry", r.second).put("rz", r.third)
-                        .put("color", col)
-                        .put("metallic", met)
-                        .put("roughness", rgh)
-                        .put("emission", em)
-                        .put("emission_color", "")
-                        .put("facet", 0.0)
-                        .put("mirror_x", false)
-                        .put("parent", parent)
-                        .put("ground", ground)
-                )
+                val ground = (kwArgs["ground"] ?: if (isLegacyNameFirst) posArgs.getOrNull(9) else null)?.let { toBool(it) } ?: false
+                pushAddPartCommand(env, nm, kind, p, s, r, col, met, rgh, em, parent, ground)
                 env.activeNodeName = nm
-                return FallbackNodeHandle(nm, loc = p, rot = r, scl = Triple(1.0, 1.0, 1.0))
-            }
-            if (op == "cut") {
-                val cutter = kwArgs["cutter"] ?: posArgs.getOrNull(0) ?: ""
-                val deleteCutter = (kwArgs["delete_cutter"] ?: posArgs.getOrNull(1))?.let { toBool(it) } ?: true
-                return DpyPipeOp("cut", mapOf("cutter" to cutter, "delete_cutter" to deleteCutter))
-            }
-            if (op == "join") {
-                val other = kwArgs["other"] ?: posArgs.getOrNull(0) ?: ""
-                val smoothK = (kwArgs["smooth_k"] ?: posArgs.getOrNull(1))?.let { toDouble(it, lineNo) } ?: 0.0
-                val resolution = (kwArgs["resolution"] ?: posArgs.getOrNull(2))?.let { toLong(it, lineNo) } ?: 40L
-                val deleteCutter = (kwArgs["delete_cutter"] ?: posArgs.getOrNull(3))?.let { toBool(it) } ?: true
-                return DpyPipeOp(
-                    "join",
-                    mapOf("other" to other, "smooth_k" to smoothK, "resolution" to resolution, "delete_cutter" to deleteCutter)
+                val meta = PipePrimMeta(kind, s, r, col, met, rgh, em)
+                return FallbackNodeHandle(
+                    name = nm,
+                    loc = p,
+                    rot = r,
+                    scl = Triple(1.0, 1.0, 1.0),
+                    half = Triple(s.first * 0.5, s.second * 0.5, s.third * 0.5),
+                    segments = seg,
+                    meta = meta
                 )
             }
-            if (op == "intersect") {
-                val other = kwArgs["other"] ?: posArgs.getOrNull(0) ?: ""
-                val deleteCutter = (kwArgs["delete_cutter"] ?: posArgs.getOrNull(1))?.let { toBool(it) } ?: true
-                return DpyPipeOp("intersect", mapOf("other" to other, "delete_cutter" to deleteCutter))
-            }
-            if (op == "on") {
-                val target = kwArgs["target"] ?: posArgs.getOrNull(0) ?: ""
-                val relation = (kwArgs["relation"] ?: posArgs.getOrNull(1))?.let { formatPythonValue(it) } ?: "on_top"
-                val gap = (kwArgs["gap"] ?: posArgs.getOrNull(2))?.let { toDouble(it, lineNo) } ?: 0.0
-                val offX = (kwArgs["offset_x"] ?: posArgs.getOrNull(3))?.let { toDouble(it, lineNo) } ?: 0.0
-                val offZ = (kwArgs["offset_z"] ?: posArgs.getOrNull(4))?.let { toDouble(it, lineNo) } ?: 0.0
-                val faceTarget = (kwArgs["face_target"] ?: posArgs.getOrNull(5))?.let { toBool(it) } ?: false
+            if (op == "cut" || op == "join" || op == "intersect") {
+                val first = kwArgs["tool_or_target"] ?: kwArgs["target"] ?: posArgs.getOrNull(0)
+                val second = kwArgs["tool"] ?: kwArgs["other"] ?: kwArgs["cutter"] ?: if (first != null && posArgs.size >= 2) posArgs.getOrNull(1) else null
+                val atList = kwArgs["at"] as? List<*>
+                val deleteCutterRaw = kwArgs["delete_cutter"]
+                val keepTool = if (deleteCutterRaw != null) !toBool(deleteCutterRaw) else (kwArgs["keep_tool"]?.let { toBool(it) } ?: false)
+                val smoothK = (kwArgs["smooth_k"])?.let { toDouble(it, lineNo) } ?: 0.0
+                val resolution = (kwArgs["resolution"])?.let { toLong(it, lineNo) } ?: 40L
+                val isFunctional = second != null
+                if (isFunctional) {
+                    val targetH = first as? FallbackNodeHandle ?: FallbackNodeHandle(first?.let { formatPythonValue(it) }.orEmpty())
+                    val mode = when (op) {
+                        "cut" -> "DIFFERENCE"
+                        "join" -> "UNION"
+                        else -> "INTERSECTION"
+                    }
+                    return execPipeBoolean(targetH, second, mode, atList, keepTool, smoothK, resolution.toInt(), env, lineNo)
+                }
+                val toolObj = kwArgs["cutter"] ?: kwArgs["other"] ?: kwArgs["tool"] ?: first ?: ""
                 return DpyPipeOp(
-                    "on",
+                    op,
                     mapOf(
-                        "target" to target,
-                        "relation" to relation,
-                        "gap" to gap,
-                        "offset_x" to offX,
-                        "offset_z" to offZ,
-                        "face_target" to faceTarget
+                        "tool" to toolObj,
+                        "at" to atList,
+                        "keep_tool" to keepTool,
+                        "smooth_k" to smoothK,
+                        "resolution" to resolution
                     )
                 )
             }
+            if (op == "on") {
+                val baseExplicit = kwArgs["base"] ?: kwArgs["target"]
+                val first = kwArgs["base_or_target"] ?: posArgs.getOrNull(0)
+                val isFunctional = (baseExplicit != null && posArgs.isNotEmpty() && !kwArgs.containsKey("target")) || posArgs.size >= 2
+                val gap = (kwArgs["gap"])?.let { toDouble(it, lineNo) } ?: 0.0
+                val relation = (kwArgs["relation"])?.let { formatPythonValue(it) } ?: "on_top"
+                val offX = (kwArgs["offset_x"])?.let { toDouble(it, lineNo) } ?: 0.0
+                val offZ = (kwArgs["offset_z"])?.let { toDouble(it, lineNo) } ?: 0.0
+                val faceTarget = (kwArgs["face_target"])?.let { toBool(it) } ?: false
+                if (isFunctional) {
+                    val targetH = first as? FallbackNodeHandle ?: FallbackNodeHandle(first?.let { formatPythonValue(it) }.orEmpty())
+                    val baseObj = baseExplicit ?: posArgs.getOrNull(1)
+                    return applyPipeOp(
+                        targetH,
+                        DpyPipeOp("on", mapOf("base" to baseObj, "gap" to gap, "relation" to relation, "offset_x" to offX, "offset_z" to offZ, "face_target" to faceTarget)),
+                        env,
+                        lineNo
+                    )
+                }
+                val baseObj = baseExplicit ?: first
+                return DpyPipeOp("on", mapOf("base" to baseObj, "gap" to gap, "relation" to relation, "offset_x" to offX, "offset_z" to offZ, "face_target" to faceTarget))
+            }
+            if (op == "align") {
+                val first = posArgs.getOrNull(0)
+                val isFunctional = first is FallbackNodeHandle || posArgs.size >= 4
+                if (isFunctional) {
+                    val targetH = first as? FallbackNodeHandle ?: FallbackNodeHandle(first?.let { formatPythonValue(it) }.orEmpty())
+                    val axis = (kwArgs["axis"] ?: posArgs.getOrNull(1))?.let { formatPythonValue(it) } ?: "y"
+                    val anchor = (kwArgs["anchor"] ?: posArgs.getOrNull(2))?.let { formatPythonValue(it) } ?: "center"
+                    val value = (kwArgs["value"] ?: posArgs.getOrNull(3))?.let { toDouble(it, lineNo) } ?: 0.0
+                    return applyPipeOp(targetH, DpyPipeOp("align", mapOf("axis" to axis, "anchor" to anchor, "value" to value)), env, lineNo)
+                }
+                val axis = (kwArgs["axis"] ?: first)?.let { formatPythonValue(it) } ?: "y"
+                val anchor = (kwArgs["anchor"] ?: posArgs.getOrNull(1))?.let { formatPythonValue(it) } ?: "center"
+                val value = (kwArgs["value"] ?: posArgs.getOrNull(2))?.let { toDouble(it, lineNo) } ?: 0.0
+                return DpyPipeOp("align", mapOf("axis" to axis, "anchor" to anchor, "value" to value))
+            }
             if (op == "mat") {
-                val col = (kwArgs["color"] ?: posArgs.getOrNull(0))?.let { formatPythonValue(it) } ?: "#38BDF8"
-                val met = (kwArgs["metallic"] ?: kwArgs["metalness"] ?: posArgs.getOrNull(1))?.let { toDouble(it, lineNo) } ?: 0.1
-                val rgh = (kwArgs["roughness"] ?: posArgs.getOrNull(2))?.let { toDouble(it, lineNo) } ?: 0.45
+                val first = posArgs.getOrNull(0)
                 val em = maxOf(
-                    (kwArgs["emission"] ?: posArgs.getOrNull(3))?.let { toDouble(it, lineNo) } ?: 0.0,
-                    (kwArgs["emissive"] ?: posArgs.getOrNull(4))?.let { toDouble(it, lineNo) } ?: 0.0
+                    (kwArgs["emission"])?.let { toDouble(it, lineNo) } ?: 0.0,
+                    (kwArgs["emissive"])?.let { toDouble(it, lineNo) } ?: 0.0
                 )
+                val isFunctionalHandle = first is FallbackNodeHandle
+                val isFunctionalName = first is String && !first.startsWith("#") && (kwArgs.containsKey("color") || (posArgs.getOrNull(1) is String))
+                if (isFunctionalHandle || isFunctionalName) {
+                    val targetH = first as? FallbackNodeHandle ?: FallbackNodeHandle(first.toString())
+                    val col = (kwArgs["color"] ?: posArgs.getOrNull(1))?.let { formatPythonValue(it) } ?: "#38BDF8"
+                    val rgh = (kwArgs["roughness"])?.let { toDouble(it, lineNo) } ?: 0.45
+                    val met = (kwArgs["metallic"] ?: kwArgs["metalness"])?.let { toDouble(it, lineNo) } ?: 0.1
+                    return applyPipeOp(targetH, DpyPipeOp("mat", mapOf("color" to col, "metallic" to met, "roughness" to rgh, "emission" to em)), env, lineNo)
+                }
+                val col = (kwArgs["color"] ?: first)?.let { formatPythonValue(it) } ?: "#38BDF8"
+                val met = (kwArgs["metallic"] ?: kwArgs["metalness"])?.let { toDouble(it, lineNo) } ?: 0.1
+                val rgh = (kwArgs["roughness"])?.let { toDouble(it, lineNo) } ?: 0.45
                 return DpyPipeOp("mat", mapOf("color" to col, "metallic" to met, "roughness" to rgh, "emission" to em))
             }
             if (op == "smooth") {
-                val levels = (kwArgs["levels"] ?: posArgs.getOrNull(0))?.let { toLong(it, lineNo) } ?: 1L
-                return DpyPipeOp("smooth", mapOf("levels" to levels))
+                val first = posArgs.getOrNull(0)
+                if (first is FallbackNodeHandle || (first is String && (posArgs.size >= 2 || kwArgs.containsKey("levels")))) {
+                    val targetH = first as? FallbackNodeHandle ?: FallbackNodeHandle(first.toString())
+                    val lvl = clampSmoothLevels((kwArgs["levels"] ?: posArgs.getOrNull(1))?.let { toLong(it, lineNo) } ?: 1L).toLong()
+                    return applyPipeOp(targetH, DpyPipeOp("smooth", mapOf("levels" to lvl)), env, lineNo)
+                }
+                val lvl = clampSmoothLevels((kwArgs["levels"] ?: first)?.let { toLong(it, lineNo) } ?: 1L).toLong()
+                return DpyPipeOp("smooth", mapOf("levels" to lvl))
             }
             if (op == "shift") {
                 val first = kwArgs["x"] ?: posArgs.getOrNull(0)
+                if (first is FallbackNodeHandle) {
+                    val second = posArgs.getOrNull(1)
+                    val (dx, dy, dz) = if (second is List<*>) {
+                        parseVec3OrScalar(second, lineNo)
+                    } else {
+                        Triple(
+                            second?.let { toDouble(it, lineNo) } ?: 0.0,
+                            posArgs.getOrNull(2)?.let { toDouble(it, lineNo) } ?: 0.0,
+                            posArgs.getOrNull(3)?.let { toDouble(it, lineNo) } ?: 0.0
+                        )
+                    }
+                    return applyPipeOp(first, DpyPipeOp("shift", mapOf("x" to dx, "y" to dy, "z" to dz)), env, lineNo)
+                }
                 val (dx, dy, dz) = if (first is List<*>) {
                     parseVec3OrScalar(first, lineNo)
                 } else {
@@ -1534,6 +1925,19 @@ object NativePythonBridge {
             }
             if (op == "turn") {
                 val first = kwArgs["rx"] ?: posArgs.getOrNull(0)
+                if (first is FallbackNodeHandle) {
+                    val second = posArgs.getOrNull(1)
+                    val (drx, dry, drz) = if (second is List<*>) {
+                        parseVec3OrScalar(second, lineNo)
+                    } else {
+                        Triple(
+                            second?.let { toDouble(it, lineNo) } ?: 0.0,
+                            posArgs.getOrNull(2)?.let { toDouble(it, lineNo) } ?: 0.0,
+                            posArgs.getOrNull(3)?.let { toDouble(it, lineNo) } ?: 0.0
+                        )
+                    }
+                    return applyPipeOp(first, DpyPipeOp("turn", mapOf("rx" to drx, "ry" to dry, "rz" to drz)), env, lineNo)
+                }
                 val (drx, dry, drz) = if (first is List<*>) {
                     parseVec3OrScalar(first, lineNo)
                 } else {
@@ -1547,6 +1951,18 @@ object NativePythonBridge {
             }
             if (op == "resize") {
                 val first = kwArgs["sx"] ?: posArgs.getOrNull(0)
+                if (first is FallbackNodeHandle) {
+                    val second = posArgs.getOrNull(1)
+                    val (dsx, dsy, dsz) = if (second is List<*>) {
+                        parseVec3OrScalar(second, lineNo)
+                    } else {
+                        val sx = second?.let { toDouble(it, lineNo) } ?: 1.0
+                        val sy = posArgs.getOrNull(2)?.let { toDouble(it, lineNo) } ?: sx
+                        val sz = posArgs.getOrNull(3)?.let { toDouble(it, lineNo) } ?: sx
+                        Triple(sx, sy, sz)
+                    }
+                    return applyPipeOp(first, DpyPipeOp("resize", mapOf("sx" to dsx, "sy" to dsy, "sz" to dsz)), env, lineNo)
+                }
                 val (dsx, dsy, dsz) = if (first is List<*>) {
                     parseVec3OrScalar(first, lineNo)
                 } else {
@@ -1557,13 +1973,23 @@ object NativePythonBridge {
                 }
                 return DpyPipeOp("resize", mapOf("sx" to dsx, "sy" to dsy, "sz" to dsz))
             }
-            if (op == "mirror" && (pipeRhs || kwArgs.containsKey("new_name"))) {
-                val newName = kwArgs["new_name"]?.let { formatPythonValue(it) }
-                    ?: kwArgs["name"]?.let { formatPythonValue(it) }
-                    ?: posArgs.getOrNull(0)?.let { formatPythonValue(it) }
-                    ?: ""
-                val axis = (kwArgs["axis"] ?: posArgs.getOrNull(1))?.let { formatPythonValue(it) } ?: "X"
-                return DpyPipeOp("mirror", mapOf("new_name" to newName, "axis" to axis))
+            if (op == "mirror") {
+                val first = posArgs.getOrNull(0)
+                val weld = kwArgs["weld"]?.let { toBool(it) } ?: true
+                if (first is FallbackNodeHandle) {
+                    val axis = (kwArgs["axis"] ?: posArgs.getOrNull(1))?.let { formatPythonValue(it) } ?: "x"
+                    val newName = kwArgs["new_name"]?.let { formatPythonValue(it) }.orEmpty()
+                    return applyPipeOp(first, DpyPipeOp("mirror", mapOf("axis" to axis, "weld" to weld, "new_name" to newName)), env, lineNo)
+                }
+                if (pipeRhs || kwArgs.containsKey("new_name")) {
+                    val firstStr = first?.let { formatPythonValue(it) }.orEmpty()
+                    val isAxisFirst = firstStr.lowercase() in listOf("x", "y", "z")
+                    val axis = (kwArgs["axis"] ?: if (isAxisFirst) firstStr else posArgs.getOrNull(1)?.let { formatPythonValue(it) } ?: "x")
+                    val newName = kwArgs["new_name"]?.let { formatPythonValue(it) }
+                        ?: kwArgs["name"]?.let { formatPythonValue(it) }
+                        ?: if (!isAxisFirst) firstStr else ""
+                    return DpyPipeOp("mirror", mapOf("axis" to axis, "weld" to weld, "new_name" to newName))
+                }
             }
             return evalDpyCommand(op, posArgs, kwArgs, env, lineNo)
         }
