@@ -86,6 +86,8 @@ object DraftRigAiKnowledgeCore {
         sb.appendLine()
         sb.appendLine(buildRealWorldDimensionsBlock())
         sb.appendLine()
+        sb.appendLine(buildFluentPipeDslBlock())
+        sb.appendLine()
         sb.appendLine(buildFewShotExamplesBlock())
         sb.appendLine()
         sb.appendLine(buildWorkflowRecipesBlock())
@@ -305,6 +307,15 @@ $BLUEPRINT_AAA_VFX_CLASH_PY
 <REAL_WORLD_DIMENSIONS_REF>
 Adult Human: 1.75m tall | Stylized Feature-Film Character: 1.25–1.35m tall | Door: 2.10m H × 0.90m W | Table/Desk: 0.75m H | Chair Seat: 0.45m H | Sedan Car: 4.30m L × 1.80m W × 1.45m H | Street Lamp: 4.50m H
 </REAL_WORLD_DIMENSIONS_REF>
+    """.trimIndent()
+
+    fun buildFluentPipeDslBlock(): String = """
+<FLUENT_PIPE_DSL>
+Chain watertight modeling, materials, placement, symmetry, and transforms in 5–8× fewer tokens using the `|` pipe operator (runs identically on device and JVM):
+- **Chainable Constructors**: `dpy.box`, `dpy.sphere`, `dpy.cyl`, `dpy.cone`, `dpy.torus`, `dpy.pipe(name)` (also `dpy.get(name)` / `dpy.active()`).
+- **Pipe Operators**: `| dpy.cut(cutter, delete_cutter=True)` (manifold difference), `| dpy.join(other, smooth_k=0.0, resolution=40, delete_cutter=True)` (manifold union or smooth voxel blend when `smooth_k > 0`), `| dpy.intersect(other, delete_cutter=True)`, `| dpy.mat(color, metallic=0.1, roughness=0.45, emission=0.0)`, `| dpy.on(target, relation='on_top', gap=0.0)`, `| dpy.mirror(new_name='Copy', axis='X')` (prefer keyword `new_name=` inside pipes so standalone `dpy.mirror(name, axis)` remains unambiguous), `| dpy.smooth(levels=1)`, `| dpy.shift(x, y, z)`, `| dpy.turn(rx, ry, rz)`, `| dpy.resize(sx, sy=None, sz=None)`.
+- **Example**: `plate = dpy.box('Plate', size=(2.0, 0.2, 1.5), pos=(0, 0.1, 0)) | dpy.cut(dpy.cyl('Hole', size=(0.4, 0.5, 0.4), pos=(0, 0.1, 0))) | dpy.mat('#38BDF8', metallic=0.6, roughness=0.25) | dpy.on('Workbench')`
+</FLUENT_PIPE_DSL>
     """.trimIndent()
 
     fun buildFewShotExamplesBlock(): String = """

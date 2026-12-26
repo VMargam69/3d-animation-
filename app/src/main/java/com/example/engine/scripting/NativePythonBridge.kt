@@ -270,10 +270,15 @@ object NativePythonBridge {
         var scl: Triple<Double, Double, Double> = Triple(1.0, 1.0, 1.0)
     )
 
+    private class DpyPipeOp(
+        val op: String,
+        val args: Map<String, Any?>
+    )
+
     private class FallbackEnv(
         val maxCommands: Int,
         val deadlineNs: Long,
-        val activeNodeName: String = ""
+        var activeNodeName: String = ""
     ) {
         val vars = LinkedHashMap<String, Any?>().apply {
             put("_DPY_REQ", DPY_REQ_SENTINEL)
@@ -784,6 +789,35 @@ object NativePythonBridge {
             }
         }
 
+        // Bitwise OR / Fluent Pipe | (left-associative => split right-to-left)
+        val pipePos = findTopLevelOperator(s, "|", rightToLeft = true)
+        if (pipePos > 0) {
+            val l = evalExpr(s.substring(0, pipePos), env, lineNo)
+            val rhsRaw = s.substring(pipePos + 1).trim()
+            val rhsParen = rhsRaw.indexOf('(')
+            val r = if (
+                rhsParen > 0 && rhsRaw.endsWith(")") && matchingClose(rhsRaw, rhsParen) == rhsRaw.length - 1 &&
+                rhsRaw.substring(0, rhsParen).trim() == "dpy.mirror"
+            ) {
+                evalCall("dpy.mirror", rhsRaw.substring(rhsParen + 1, rhsRaw.length - 1).trim(), env, lineNo, pipeRhs = true)
+            } else {
+                evalExpr(rhsRaw, env, lineNo)
+            }
+            if (l is FallbackNodeHandle && r is DpyPipeOp) {
+                return applyPipeOp(l, r, env, lineNo)
+            }
+            if (l is Number && r is Number && l !is Double && l !is Float && r !is Double && r !is Float) {
+                return l.toLong() or r.toLong()
+            }
+            if (l is Boolean && r is Boolean) {
+                return l || r
+            }
+            if (l is Set<*> && r is Set<*>) {
+                return l union r
+            }
+            throw ScriptAbortException("TypeError at line $lineNo: unsupported operand types for |")
+        }
+
         // Addition / Subtraction
         val addSub = findTopLevelAddSub(s)
         if (addSub != null) {
@@ -977,7 +1011,174 @@ object NativePythonBridge {
         return out.toString()
     }
 
-    private fun evalCall(fnName: String, argText: String, env: FallbackEnv, lineNo: Int): Any? {
+    private fun applyPipeOp(
+        handle: FallbackNodeHandle,
+        pipeOp: DpyPipeOp,
+        env: FallbackEnv,
+        lineNo: Int
+    ): FallbackNodeHandle {
+        val a = pipeOp.args
+        fun nodeName(v: Any?): String = when (v) {
+            is FallbackNodeHandle -> v.name
+            null -> ""
+            else -> formatPythonValue(v)
+        }
+        when (pipeOp.op) {
+            "cut" -> {
+                env.pushCommand(
+                    JSONObject()
+                        .put("op", "boolean_manifold")
+                        .put("target_name", handle.name)
+                        .put("cutter_name", nodeName(a["cutter"]))
+                        .put("mode", "DIFFERENCE")
+                        .put("delete_cutter", a["delete_cutter"] as? Boolean ?: true)
+                )
+            }
+            "join" -> {
+                val otherName = nodeName(a["other"])
+                val smoothK = (a["smooth_k"] as? Double) ?: 0.0
+                val deleteCutter = (a["delete_cutter"] as? Boolean) ?: true
+                if (smoothK > 0.0) {
+                    env.pushCommand(
+                        JSONObject()
+                            .put("op", "boolean_remesh")
+                            .put("target_name", handle.name)
+                            .put("cutter_name", otherName)
+                            .put("mode", "UNION")
+                            .put("smooth_k", smoothK)
+                            .put("resolution", (a["resolution"] as? Long)?.toInt() ?: 40)
+                    )
+                    if (deleteCutter && otherName.isNotEmpty()) {
+                        env.pushCommand(JSONObject().put("op", "delete").put("name", otherName))
+                    }
+                } else {
+                    env.pushCommand(
+                        JSONObject()
+                            .put("op", "boolean_manifold")
+                            .put("target_name", handle.name)
+                            .put("cutter_name", otherName)
+                            .put("mode", "UNION")
+                            .put("delete_cutter", deleteCutter)
+                    )
+                }
+            }
+            "intersect" -> {
+                env.pushCommand(
+                    JSONObject()
+                        .put("op", "boolean_manifold")
+                        .put("target_name", handle.name)
+                        .put("cutter_name", nodeName(a["other"]))
+                        .put("mode", "INTERSECTION")
+                        .put("delete_cutter", a["delete_cutter"] as? Boolean ?: true)
+                )
+            }
+            "on" -> {
+                env.pushCommand(
+                    JSONObject()
+                        .put("op", "place_relative")
+                        .put("child", handle.name)
+                        .put("target", nodeName(a["target"]))
+                        .put("relation", (a["relation"] as? String) ?: "on_top")
+                        .put("gap", (a["gap"] as? Double) ?: 0.0)
+                        .put("offset_x", (a["offset_x"] as? Double) ?: 0.0)
+                        .put("offset_z", (a["offset_z"] as? Double) ?: 0.0)
+                        .put("face_target", (a["face_target"] as? Boolean) ?: false)
+                )
+            }
+            "mat" -> {
+                val colHex = (a["color"] as? String) ?: "#38BDF8"
+                env.pushCommand(
+                    JSONObject()
+                        .put("op", "set_material")
+                        .put("name", handle.name)
+                        .put("color", colHex)
+                        .put("metallic", (a["metallic"] as? Double) ?: 0.1)
+                        .put("roughness", (a["roughness"] as? Double) ?: 0.45)
+                )
+                val emVal = (a["emission"] as? Double) ?: 0.0
+                if (emVal > 0.0) {
+                    env.pushCommand(
+                        JSONObject()
+                            .put("op", "set_emission")
+                            .put("name", handle.name)
+                            .put("strength", emVal)
+                            .put("color_hex", colHex)
+                    )
+                }
+            }
+            "mirror" -> {
+                val newNameRaw = (a["new_name"] as? String).orEmpty()
+                val newName = newNameRaw.ifBlank { "${handle.name}_Mirror" }
+                env.pushCommand(
+                    JSONObject()
+                        .put("op", "mirror_part")
+                        .put("source_name", handle.name)
+                        .put("new_name", newName)
+                        .put("axis", (a["axis"] as? String) ?: "X")
+                )
+            }
+            "smooth" -> {
+                env.pushCommand(
+                    JSONObject()
+                        .put("op", "subdivide_smooth")
+                        .put("object_name", handle.name)
+                        .put("levels", (a["levels"] as? Long)?.toInt() ?: 1)
+                )
+            }
+            "shift" -> {
+                val nx = handle.loc.first + ((a["x"] as? Double) ?: 0.0)
+                val ny = handle.loc.second + ((a["y"] as? Double) ?: 0.0)
+                val nz = handle.loc.third + ((a["z"] as? Double) ?: 0.0)
+                handle.loc = Triple(nx, ny, nz)
+                env.pushCommand(
+                    JSONObject()
+                        .put("op", "move")
+                        .put("name", handle.name)
+                        .put("x", nx)
+                        .put("y", ny)
+                        .put("z", nz)
+                )
+            }
+            "turn" -> {
+                val rx = handle.rot.first + ((a["rx"] as? Double) ?: 0.0)
+                val ry = handle.rot.second + ((a["ry"] as? Double) ?: 0.0)
+                val rz = handle.rot.third + ((a["rz"] as? Double) ?: 0.0)
+                handle.rot = Triple(rx, ry, rz)
+                env.pushCommand(
+                    JSONObject()
+                        .put("op", "rotate")
+                        .put("name", handle.name)
+                        .put("rx", rx)
+                        .put("ry", ry)
+                        .put("rz", rz)
+                )
+            }
+            "resize" -> {
+                val sx = handle.scl.first * ((a["sx"] as? Double) ?: 1.0)
+                val sy = handle.scl.second * ((a["sy"] as? Double) ?: 1.0)
+                val sz = handle.scl.third * ((a["sz"] as? Double) ?: 1.0)
+                handle.scl = Triple(sx, sy, sz)
+                env.pushCommand(
+                    JSONObject()
+                        .put("op", "scale")
+                        .put("name", handle.name)
+                        .put("sx", sx)
+                        .put("sy", sy)
+                        .put("sz", sz)
+                )
+            }
+            else -> throw ScriptAbortException("ValueError at line $lineNo: unknown dpy pipe op '${pipeOp.op}'")
+        }
+        return handle
+    }
+
+    private fun evalCall(
+        fnName: String,
+        argText: String,
+        env: FallbackEnv,
+        lineNo: Int,
+        pipeRhs: Boolean = false
+    ): Any? {
         val rawArgs = if (argText.isBlank()) emptyList() else splitTopLevel(argText, ',').filter { it.isNotBlank() }
         val posArgs = ArrayList<Any?>()
         val kwArgs = LinkedHashMap<String, Any?>()
@@ -1209,6 +1410,160 @@ object NativePythonBridge {
             }
             if (op == "active") {
                 return FallbackNodeHandle(env.activeNodeName)
+            }
+            if (op == "pipe") {
+                val targetName = kwArgs["name"]?.let { formatPythonValue(it) }
+                    ?: posArgs.firstOrNull()?.let { formatPythonValue(it) }
+                    ?: ""
+                return FallbackNodeHandle(targetName)
+            }
+            if (op == "box" || op == "sphere" || op == "cyl" || op == "cone" || op == "torus") {
+                val kind = when (op) {
+                    "box" -> "cube"
+                    "cyl" -> "cylinder"
+                    else -> op
+                }
+                val nm = kwArgs["name"]?.let { formatPythonValue(it) }
+                    ?: posArgs.getOrNull(0)?.let { formatPythonValue(it) }
+                    ?: ""
+                val sizeVal = kwArgs["size"] ?: posArgs.getOrNull(1)
+                val posVal = kwArgs["pos"] ?: kwArgs["position"] ?: kwArgs["location"] ?: posArgs.getOrNull(2)
+                val rotVal = kwArgs["rot"] ?: kwArgs["rotation"] ?: posArgs.getOrNull(3)
+                val s = if (sizeVal != null) parseVec3OrScalar(sizeVal, lineNo) else Triple(1.0, 1.0, 1.0)
+                val p = if (posVal != null) parseVec3OrScalar(posVal, lineNo) else Triple(0.0, 0.5, 0.0)
+                val r = if (rotVal != null) parseVec3OrScalar(rotVal, lineNo) else Triple(0.0, 0.0, 0.0)
+                val col = kwArgs["color"]?.let { formatPythonValue(it) }
+                    ?: posArgs.getOrNull(4)?.let { formatPythonValue(it) }
+                    ?: "#94A3B8"
+                val met = (kwArgs["metallic"] ?: kwArgs["metalness"] ?: posArgs.getOrNull(5))?.let { toDouble(it, lineNo) } ?: 0.0
+                val rgh = (kwArgs["roughness"] ?: posArgs.getOrNull(6))?.let { toDouble(it, lineNo) } ?: 0.5
+                val em = maxOf(
+                    (kwArgs["emission"] ?: posArgs.getOrNull(7))?.let { toDouble(it, lineNo) } ?: 0.0,
+                    kwArgs["emissive"]?.let { toDouble(it, lineNo) } ?: 0.0
+                )
+                val parent = kwArgs["parent"]?.let { formatPythonValue(it) }
+                    ?: posArgs.getOrNull(8)?.let { formatPythonValue(it) }
+                    ?: ""
+                val ground = (kwArgs["ground"] ?: posArgs.getOrNull(9))?.let { toBool(it) } ?: false
+                env.pushCommand(
+                    JSONObject()
+                        .put("op", "add_part")
+                        .put("name", nm)
+                        .put("kind", kind)
+                        .put("px", p.first).put("py", p.second).put("pz", p.third)
+                        .put("sx", s.first).put("sy", s.second).put("sz", s.third)
+                        .put("rx", r.first).put("ry", r.second).put("rz", r.third)
+                        .put("color", col)
+                        .put("metallic", met)
+                        .put("roughness", rgh)
+                        .put("emission", em)
+                        .put("emission_color", "")
+                        .put("facet", 0.0)
+                        .put("mirror_x", false)
+                        .put("parent", parent)
+                        .put("ground", ground)
+                )
+                env.activeNodeName = nm
+                return FallbackNodeHandle(nm, loc = p, rot = r, scl = Triple(1.0, 1.0, 1.0))
+            }
+            if (op == "cut") {
+                val cutter = kwArgs["cutter"] ?: posArgs.getOrNull(0) ?: ""
+                val deleteCutter = (kwArgs["delete_cutter"] ?: posArgs.getOrNull(1))?.let { toBool(it) } ?: true
+                return DpyPipeOp("cut", mapOf("cutter" to cutter, "delete_cutter" to deleteCutter))
+            }
+            if (op == "join") {
+                val other = kwArgs["other"] ?: posArgs.getOrNull(0) ?: ""
+                val smoothK = (kwArgs["smooth_k"] ?: posArgs.getOrNull(1))?.let { toDouble(it, lineNo) } ?: 0.0
+                val resolution = (kwArgs["resolution"] ?: posArgs.getOrNull(2))?.let { toLong(it, lineNo) } ?: 40L
+                val deleteCutter = (kwArgs["delete_cutter"] ?: posArgs.getOrNull(3))?.let { toBool(it) } ?: true
+                return DpyPipeOp(
+                    "join",
+                    mapOf("other" to other, "smooth_k" to smoothK, "resolution" to resolution, "delete_cutter" to deleteCutter)
+                )
+            }
+            if (op == "intersect") {
+                val other = kwArgs["other"] ?: posArgs.getOrNull(0) ?: ""
+                val deleteCutter = (kwArgs["delete_cutter"] ?: posArgs.getOrNull(1))?.let { toBool(it) } ?: true
+                return DpyPipeOp("intersect", mapOf("other" to other, "delete_cutter" to deleteCutter))
+            }
+            if (op == "on") {
+                val target = kwArgs["target"] ?: posArgs.getOrNull(0) ?: ""
+                val relation = (kwArgs["relation"] ?: posArgs.getOrNull(1))?.let { formatPythonValue(it) } ?: "on_top"
+                val gap = (kwArgs["gap"] ?: posArgs.getOrNull(2))?.let { toDouble(it, lineNo) } ?: 0.0
+                val offX = (kwArgs["offset_x"] ?: posArgs.getOrNull(3))?.let { toDouble(it, lineNo) } ?: 0.0
+                val offZ = (kwArgs["offset_z"] ?: posArgs.getOrNull(4))?.let { toDouble(it, lineNo) } ?: 0.0
+                val faceTarget = (kwArgs["face_target"] ?: posArgs.getOrNull(5))?.let { toBool(it) } ?: false
+                return DpyPipeOp(
+                    "on",
+                    mapOf(
+                        "target" to target,
+                        "relation" to relation,
+                        "gap" to gap,
+                        "offset_x" to offX,
+                        "offset_z" to offZ,
+                        "face_target" to faceTarget
+                    )
+                )
+            }
+            if (op == "mat") {
+                val col = (kwArgs["color"] ?: posArgs.getOrNull(0))?.let { formatPythonValue(it) } ?: "#38BDF8"
+                val met = (kwArgs["metallic"] ?: kwArgs["metalness"] ?: posArgs.getOrNull(1))?.let { toDouble(it, lineNo) } ?: 0.1
+                val rgh = (kwArgs["roughness"] ?: posArgs.getOrNull(2))?.let { toDouble(it, lineNo) } ?: 0.45
+                val em = maxOf(
+                    (kwArgs["emission"] ?: posArgs.getOrNull(3))?.let { toDouble(it, lineNo) } ?: 0.0,
+                    (kwArgs["emissive"] ?: posArgs.getOrNull(4))?.let { toDouble(it, lineNo) } ?: 0.0
+                )
+                return DpyPipeOp("mat", mapOf("color" to col, "metallic" to met, "roughness" to rgh, "emission" to em))
+            }
+            if (op == "smooth") {
+                val levels = (kwArgs["levels"] ?: posArgs.getOrNull(0))?.let { toLong(it, lineNo) } ?: 1L
+                return DpyPipeOp("smooth", mapOf("levels" to levels))
+            }
+            if (op == "shift") {
+                val first = kwArgs["x"] ?: posArgs.getOrNull(0)
+                val (dx, dy, dz) = if (first is List<*>) {
+                    parseVec3OrScalar(first, lineNo)
+                } else {
+                    Triple(
+                        first?.let { toDouble(it, lineNo) } ?: 0.0,
+                        (kwArgs["y"] ?: posArgs.getOrNull(1))?.let { toDouble(it, lineNo) } ?: 0.0,
+                        (kwArgs["z"] ?: posArgs.getOrNull(2))?.let { toDouble(it, lineNo) } ?: 0.0
+                    )
+                }
+                return DpyPipeOp("shift", mapOf("x" to dx, "y" to dy, "z" to dz))
+            }
+            if (op == "turn") {
+                val first = kwArgs["rx"] ?: posArgs.getOrNull(0)
+                val (drx, dry, drz) = if (first is List<*>) {
+                    parseVec3OrScalar(first, lineNo)
+                } else {
+                    Triple(
+                        first?.let { toDouble(it, lineNo) } ?: 0.0,
+                        (kwArgs["ry"] ?: posArgs.getOrNull(1))?.let { toDouble(it, lineNo) } ?: 0.0,
+                        (kwArgs["rz"] ?: posArgs.getOrNull(2))?.let { toDouble(it, lineNo) } ?: 0.0
+                    )
+                }
+                return DpyPipeOp("turn", mapOf("rx" to drx, "ry" to dry, "rz" to drz))
+            }
+            if (op == "resize") {
+                val first = kwArgs["sx"] ?: posArgs.getOrNull(0)
+                val (dsx, dsy, dsz) = if (first is List<*>) {
+                    parseVec3OrScalar(first, lineNo)
+                } else {
+                    val sx = first?.let { toDouble(it, lineNo) } ?: 1.0
+                    val sy = (kwArgs["sy"] ?: posArgs.getOrNull(1))?.let { toDouble(it, lineNo) } ?: sx
+                    val sz = (kwArgs["sz"] ?: posArgs.getOrNull(2))?.let { toDouble(it, lineNo) } ?: sx
+                    Triple(sx, sy, sz)
+                }
+                return DpyPipeOp("resize", mapOf("sx" to dsx, "sy" to dsy, "sz" to dsz))
+            }
+            if (op == "mirror" && (pipeRhs || kwArgs.containsKey("new_name"))) {
+                val newName = kwArgs["new_name"]?.let { formatPythonValue(it) }
+                    ?: kwArgs["name"]?.let { formatPythonValue(it) }
+                    ?: posArgs.getOrNull(0)?.let { formatPythonValue(it) }
+                    ?: ""
+                val axis = (kwArgs["axis"] ?: posArgs.getOrNull(1))?.let { formatPythonValue(it) } ?: "X"
+                return DpyPipeOp("mirror", mapOf("new_name" to newName, "axis" to axis))
             }
             return evalDpyCommand(op, posArgs, kwArgs, env, lineNo)
         }
@@ -4075,7 +4430,8 @@ object NativePythonBridge {
                     val prev = if (i > 0) s[i - 1] else ' '
                     val after = if (i + op.length < s.length) s[i + op.length] else ' '
                     val isPartOfLonger = (op == "<" || op == ">") && after == '=' ||
-                        (op == "*" && (prev == '*' || after == '*'))
+                        (op == "*" && (prev == '*' || after == '*')) ||
+                        (op == "|" && (prev == '|' || after == '|' || after == '='))
                     if (!isPartOfLonger) {
                         found = i
                         if (!rightToLeft) return found
@@ -4209,6 +4565,7 @@ object NativePythonBridge {
 
     private fun formatPythonValue(v: Any?): String = when (v) {
         null -> "None"
+        is FallbackNodeHandle -> v.name
         is Boolean -> if (v) "True" else "False"
         is Double -> if (v == floor(v) && abs(v) < 1e12) v.toLong().toString() else "%.4f".format(v).trimEnd('0').trimEnd('.')
         else -> v.toString()

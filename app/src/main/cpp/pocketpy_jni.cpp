@@ -6222,12 +6222,103 @@ static int levenshteinDist(const std::string& a, const std::string& b) {
 static const char* kDpyPythonHelpers = R"PY(
 _active_name = ''
 
+def _dpy_node_name(x):
+    if isinstance(x, _DpyHandle):
+        return x.name
+    return str(x)
+
+def _dpy_vec3(val, default_x=0.0, default_y=0.0, default_z=0.0):
+    if val is None:
+        return (float(default_x), float(default_y), float(default_z))
+    if isinstance(val, (int, float)):
+        v = float(val)
+        return (v, v, v)
+    return (float(val[0]), float(val[1]), float(val[2]))
+
+class _DpyPipeOp:
+    def __init__(self, op, args=None):
+        self.op = str(op)
+        self.args = args if args is not None else {}
+
 class _DpyHandle:
-    def __init__(self, name=''):
+    def __init__(self, name='', loc=None, rot=None, scl=None):
         self.name = str(name)
-        self._loc = (0.0, 0.0, 0.0)
-        self._rot = (0.0, 0.0, 0.0)
-        self._scl = (1.0, 1.0, 1.0)
+        self._loc = _dpy_vec3(loc, 0.0, 0.0, 0.0)
+        self._rot = _dpy_vec3(rot, 0.0, 0.0, 0.0)
+        self._scl = _dpy_vec3(scl, 1.0, 1.0, 1.0)
+
+    def __str__(self):
+        return self.name
+
+    def __or__(self, other):
+        if not isinstance(other, _DpyPipeOp):
+            raise TypeError('Expected a dpy pipe op on right side of |')
+        op = other.op
+        a = other.args
+        if op == 'cut':
+            _cn = _dpy_node_name(a['cutter'])
+            boolean_manifold(target_name=self.name, cutter_name=_cn, mode='DIFFERENCE', delete_cutter=bool(a['delete_cutter']))
+        elif op == 'join':
+            _on = _dpy_node_name(a['other'])
+            _sk = float(a['smooth_k'])
+            _dc = bool(a['delete_cutter'])
+            if _sk > 0.0:
+                boolean_remesh(target_name=self.name, cutter_name=_on, mode='UNION', smooth_k=_sk, resolution=int(a['resolution']))
+                if _dc and _on:
+                    delete(name=_on)
+            else:
+                boolean_manifold(target_name=self.name, cutter_name=_on, mode='UNION', delete_cutter=_dc)
+        elif op == 'intersect':
+            _on = _dpy_node_name(a['other'])
+            boolean_manifold(target_name=self.name, cutter_name=_on, mode='INTERSECTION', delete_cutter=bool(a['delete_cutter']))
+        elif op == 'on':
+            _tn = _dpy_node_name(a['target'])
+            place_relative(
+                child=self.name,
+                target=_tn,
+                relation=str(a['relation']),
+                gap=float(a['gap']),
+                offset_x=float(a['offset_x']),
+                offset_z=float(a['offset_z']),
+                face_target=bool(a['face_target'])
+            )
+        elif op == 'mat':
+            _col = str(a['color'])
+            _met = float(a['metallic'])
+            _rgh = float(a['roughness'])
+            _em = float(a['emission'])
+            if _em > 0.0:
+                set_material(name=self.name, color=_col, metallic=_met, roughness=_rgh, emission=_em)
+            else:
+                set_material(name=self.name, color=_col, metallic=_met, roughness=_rgh)
+        elif op == 'mirror':
+            _nn = str(a['new_name'])
+            if not _nn:
+                _nn = self.name + '_Mirror'
+            mirror_part(source_name=self.name, new_name=_nn, axis=str(a['axis']))
+        elif op == 'smooth':
+            subdivide_smooth(object_name=self.name, levels=int(a['levels']))
+        elif op == 'shift':
+            _nx = self._loc[0] + float(a['x'])
+            _ny = self._loc[1] + float(a['y'])
+            _nz = self._loc[2] + float(a['z'])
+            self._loc = (_nx, _ny, _nz)
+            move(self.name, _nx, _ny, _nz)
+        elif op == 'turn':
+            _rx = self._rot[0] + float(a['rx'])
+            _ry = self._rot[1] + float(a['ry'])
+            _rz = self._rot[2] + float(a['rz'])
+            self._rot = (_rx, _ry, _rz)
+            rotate(self.name, _rx, _ry, _rz)
+        elif op == 'resize':
+            _sx = self._scl[0] * float(a['sx'])
+            _sy = self._scl[1] * float(a['sy'])
+            _sz = self._scl[2] * float(a['sz'])
+            self._scl = (_sx, _sy, _sz)
+            scale(self.name, _sx, _sy, _sz)
+        else:
+            raise ValueError('Unknown dpy pipe op: ' + op)
+        return self
 
     @property
     def location(self):
@@ -6307,6 +6398,9 @@ def get(name=''):
 def active():
     return _DpyHandle(_active_name)
 
+def pipe(name=''):
+    return _DpyHandle(_dpy_node_name(name))
+
 def _dpy_norm_kw(kw, rules):
     for src, dst in rules:
         if src in kw:
@@ -6330,6 +6424,97 @@ def add_part(*args, **kwargs):
         else:
             kwargs['emissive'] = _ev
     return _orig_add_part(*args, **kwargs)
+
+def _dpy_spawn_pipe(name, kind, size=(1.0, 1.0, 1.0), pos=(0.0, 0.5, 0.0), rot=(0.0, 0.0, 0.0), color='#94A3B8', metallic=0.0, roughness=0.5, emission=0.0, parent='', ground=False):
+    _nm = str(name)
+    _p = _dpy_vec3(pos, 0.0, 0.5, 0.0)
+    _s = _dpy_vec3(size, 1.0, 1.0, 1.0)
+    _r = _dpy_vec3(rot, 0.0, 0.0, 0.0)
+    _res = add_part(
+        name=_nm,
+        kind=kind,
+        pos=_p,
+        size=_s,
+        rot=_r,
+        color=str(color),
+        metallic=float(metallic),
+        roughness=float(roughness),
+        emission=float(emission),
+        parent=str(parent),
+        ground=bool(ground)
+    )
+    _out_name = str(_res) if _res is not None and str(_res) else _nm
+    return _DpyHandle(_out_name, loc=_p, rot=_r, scl=(1.0, 1.0, 1.0))
+
+def box(name='', size=(1.0, 1.0, 1.0), pos=(0.0, 0.5, 0.0), rot=(0.0, 0.0, 0.0), color='#94A3B8', metallic=0.0, roughness=0.5, emission=0.0, parent='', ground=False):
+    return _dpy_spawn_pipe(name, 'cube', size=size, pos=pos, rot=rot, color=color, metallic=metallic, roughness=roughness, emission=emission, parent=parent, ground=ground)
+
+def sphere(name='', size=(1.0, 1.0, 1.0), pos=(0.0, 0.5, 0.0), rot=(0.0, 0.0, 0.0), color='#94A3B8', metallic=0.0, roughness=0.5, emission=0.0, parent='', ground=False):
+    return _dpy_spawn_pipe(name, 'sphere', size=size, pos=pos, rot=rot, color=color, metallic=metallic, roughness=roughness, emission=emission, parent=parent, ground=ground)
+
+def cyl(name='', size=(1.0, 1.0, 1.0), pos=(0.0, 0.5, 0.0), rot=(0.0, 0.0, 0.0), color='#94A3B8', metallic=0.0, roughness=0.5, emission=0.0, parent='', ground=False):
+    return _dpy_spawn_pipe(name, 'cylinder', size=size, pos=pos, rot=rot, color=color, metallic=metallic, roughness=roughness, emission=emission, parent=parent, ground=ground)
+
+def cone(name='', size=(1.0, 1.0, 1.0), pos=(0.0, 0.5, 0.0), rot=(0.0, 0.0, 0.0), color='#94A3B8', metallic=0.0, roughness=0.5, emission=0.0, parent='', ground=False):
+    return _dpy_spawn_pipe(name, 'cone', size=size, pos=pos, rot=rot, color=color, metallic=metallic, roughness=roughness, emission=emission, parent=parent, ground=ground)
+
+def torus(name='', size=(1.0, 1.0, 1.0), pos=(0.0, 0.5, 0.0), rot=(0.0, 0.0, 0.0), color='#94A3B8', metallic=0.0, roughness=0.5, emission=0.0, parent='', ground=False):
+    return _dpy_spawn_pipe(name, 'torus', size=size, pos=pos, rot=rot, color=color, metallic=metallic, roughness=roughness, emission=emission, parent=parent, ground=ground)
+
+def cut(cutter='', delete_cutter=True):
+    return _DpyPipeOp('cut', {'cutter': cutter, 'delete_cutter': bool(delete_cutter)})
+
+def join(other='', smooth_k=0.0, resolution=40, delete_cutter=True):
+    return _DpyPipeOp('join', {'other': other, 'smooth_k': float(smooth_k), 'resolution': int(resolution), 'delete_cutter': bool(delete_cutter)})
+
+def intersect(other='', delete_cutter=True):
+    return _DpyPipeOp('intersect', {'other': other, 'delete_cutter': bool(delete_cutter)})
+
+def on(target='', relation='on_top', gap=0.0, offset_x=0.0, offset_z=0.0, face_target=False):
+    return _DpyPipeOp('on', {'target': target, 'relation': str(relation), 'gap': float(gap), 'offset_x': float(offset_x), 'offset_z': float(offset_z), 'face_target': bool(face_target)})
+
+def mat(color='#38BDF8', metallic=0.1, roughness=0.45, emission=0.0, emissive=0.0):
+    _em = float(emission)
+    _ev = float(emissive)
+    if _ev > _em:
+        _em = _ev
+    return _DpyPipeOp('mat', {'color': str(color), 'metallic': float(metallic), 'roughness': float(roughness), 'emission': _em})
+
+def smooth(levels=1):
+    return _DpyPipeOp('smooth', {'levels': int(levels)})
+
+def shift(x=0.0, y=0.0, z=0.0):
+    if isinstance(x, (tuple, list)):
+        _dx, _dy, _dz = _dpy_vec3(x, 0.0, 0.0, 0.0)
+    else:
+        _dx, _dy, _dz = (float(x), float(y), float(z))
+    return _DpyPipeOp('shift', {'x': _dx, 'y': _dy, 'z': _dz})
+
+def turn(rx=0.0, ry=0.0, rz=0.0):
+    if isinstance(rx, (tuple, list)):
+        _drx, _dry, _drz = _dpy_vec3(rx, 0.0, 0.0, 0.0)
+    else:
+        _drx, _dry, _drz = (float(rx), float(ry), float(rz))
+    return _DpyPipeOp('turn', {'rx': _drx, 'ry': _dry, 'rz': _drz})
+
+def resize(sx=1.0, sy=None, sz=None):
+    if isinstance(sx, (tuple, list)):
+        _dsx, _dsy, _dsz = _dpy_vec3(sx, 1.0, 1.0, 1.0)
+    else:
+        _dsx = float(sx)
+        _dsy = _dsx if sy is None else float(sy)
+        _dsz = _dsx if sz is None else float(sz)
+    return _DpyPipeOp('resize', {'sx': _dsx, 'sy': _dsy, 'sz': _dsz})
+
+_orig_mirror = mirror
+def mirror(name='', axis='X', new_name=''):
+    _ax = str(axis)
+    if new_name:
+        return _DpyPipeOp('mirror', {'new_name': str(new_name), 'axis': _ax})
+    _nm = str(name)
+    if _nm:
+        _orig_mirror(_nm, _ax)
+    return _DpyPipeOp('mirror', {'new_name': _nm, 'axis': _ax})
 
 _orig_add_loft_limb = add_loft_limb
 def add_loft_limb(*args, **kwargs):
