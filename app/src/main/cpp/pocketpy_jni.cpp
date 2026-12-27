@@ -6606,6 +6606,46 @@ def _dpy_exec_pipe_op(target_h, op, a):
             'fps': int(a['fps']),
             'start_frame': int(a['start_frame'])
         })
+    elif op == 'squash_stretch':
+        _p12a_emit({
+            'k': 'squash_stretch',
+            'name': target_h.name,
+            'seconds': float(a['seconds']),
+            'squash': float(a['squash']),
+            'stretch': float(a['stretch']),
+            'anticipation': float(a['anticipation']),
+            'cycles': int(a['cycles']),
+            'fps': int(a['fps']),
+            'start_frame': int(a['start_frame']),
+            'ground_lock': bool(a['ground_lock'])
+        })
+    elif op == 'animate_arc':
+        _p12a_emit({
+            'k': 'animate_arc',
+            'name': target_h.name,
+            'to': a['to'],
+            'delta': a['delta'],
+            'seconds': float(a['seconds']),
+            'arc_height': float(a['arc_height']),
+            'anticipation': float(a['anticipation']),
+            'overshoot': float(a['overshoot']),
+            'bank_deg': float(a['bank_deg']),
+            'auto_squash': bool(a['auto_squash']),
+            'fps': int(a['fps']),
+            'start_frame': int(a['start_frame'])
+        })
+    elif op == 'living_idle':
+        _p12a_emit({
+            'k': 'living_idle',
+            'name': target_h.name,
+            'seconds': float(a['seconds']),
+            'breath_amp': float(a['breath_amp']),
+            'sway_deg': float(a['sway_deg']),
+            'cycle_sec': float(a['cycle_sec']),
+            'seed': int(a['seed']),
+            'fps': int(a['fps']),
+            'start_frame': int(a['start_frame'])
+        })
     elif op == 'mirror':
         _ax = str(a['axis']).upper()
         _nn = str(a['new_name'])
@@ -7671,6 +7711,89 @@ def spring_follow(leader, follower, stiffness=18.0, damping=4.5, seconds=4.0, fp
         'start_frame': _sf
     })
     return _DpyHandle(_fl)
+
+def _p12a_emit(payload):
+    return audit_scene(directive='p12a:' + _p9e_json(payload))
+
+def _p12a_vec3_opt(v):
+    if v is None:
+        return None
+    return [float(v[0]), float(v[1]), float(v[2])]
+
+def shot_list(shots, fps=24, start_frame=0, clear_existing=True):
+    _norm = []
+    if shots is not None:
+        for _s in shots:
+            if not isinstance(_s, dict):
+                continue
+            _item = {}
+            for _k in _s:
+                _v = _s[_k]
+                if _k == 'target' and _v is not None:
+                    _item[_k] = _dpy_node_name(_v)
+                elif (_k == 'cam_start' or _k == 'cam_end' or _k == 'look_start' or _k == 'look_end') and _v is not None:
+                    _item[_k] = [float(_v[0]), float(_v[1]), float(_v[2])]
+                else:
+                    _item[_k] = _v
+            _norm.append(_item)
+    _fps = int(_p9e_clamp_float(fps, 12.0, 60.0))
+    _sf = int(start_frame) if int(start_frame) >= 0 else 0
+    return _p12a_emit({
+        'k': 'shot_list',
+        'shots': _norm,
+        'fps': _fps,
+        'start_frame': _sf,
+        'clear_existing': bool(clear_existing)
+    })
+
+def squash_stretch(obj=None, seconds=1.0, squash=0.75, stretch=1.28, anticipation=0.18, cycles=1, fps=24, start_frame=0, ground_lock=True):
+    _args = {
+        'seconds': _p9e_clamp_float(seconds, 0.2, 20.0),
+        'squash': _p9e_clamp_float(squash, 0.45, 0.98),
+        'stretch': _p9e_clamp_float(stretch, 1.02, 1.85),
+        'anticipation': _p9e_clamp_float(anticipation, 0.0, 0.35),
+        'cycles': int(_p9e_clamp_float(cycles, 1.0, 10.0)),
+        'fps': int(_p9e_clamp_float(fps, 12.0, 60.0)),
+        'start_frame': int(start_frame) if int(start_frame) >= 0 else 0,
+        'ground_lock': bool(ground_lock)
+    }
+    if obj is None:
+        return _DpyPipeOp('squash_stretch', _args)
+    _tgt = obj if isinstance(obj, _DpyHandle) else _DpyHandle(_dpy_node_name(obj))
+    return _dpy_exec_pipe_op(_tgt, 'squash_stretch', _args)
+
+def animate_arc(obj=None, to=None, delta=None, seconds=1.5, arc_height=1.2, anticipation=0.15, overshoot=0.12, bank_deg=10.0, auto_squash=True, fps=24, start_frame=0):
+    _args = {
+        'to': _p12a_vec3_opt(to),
+        'delta': _p12a_vec3_opt(delta),
+        'seconds': _p9e_clamp_float(seconds, 0.25, 20.0),
+        'arc_height': _p9e_clamp_float(arc_height, -10.0, 25.0),
+        'anticipation': _p9e_clamp_float(anticipation, 0.0, 0.35),
+        'overshoot': _p9e_clamp_float(overshoot, 0.0, 0.30),
+        'bank_deg': _p9e_clamp_float(bank_deg, -45.0, 45.0),
+        'auto_squash': bool(auto_squash),
+        'fps': int(_p9e_clamp_float(fps, 12.0, 60.0)),
+        'start_frame': int(start_frame) if int(start_frame) >= 0 else 0
+    }
+    if obj is None:
+        return _DpyPipeOp('animate_arc', _args)
+    _tgt = obj if isinstance(obj, _DpyHandle) else _DpyHandle(_dpy_node_name(obj))
+    return _dpy_exec_pipe_op(_tgt, 'animate_arc', _args)
+
+def living_idle(obj=None, seconds=4.0, breath_amp=0.025, sway_deg=2.5, cycle_sec=2.6, seed=1, fps=24, start_frame=0):
+    _args = {
+        'seconds': _p9e_clamp_float(seconds, 0.5, 30.0),
+        'breath_amp': _p9e_clamp_float(breath_amp, 0.002, 0.15),
+        'sway_deg': _p9e_clamp_float(sway_deg, 0.0, 20.0),
+        'cycle_sec': _p9e_clamp_float(cycle_sec, 0.6, 10.0),
+        'seed': int(seed),
+        'fps': int(_p9e_clamp_float(fps, 12.0, 60.0)),
+        'start_frame': int(start_frame) if int(start_frame) >= 0 else 0
+    }
+    if obj is None:
+        return _DpyPipeOp('living_idle', _args)
+    _tgt = obj if isinstance(obj, _DpyHandle) else _DpyHandle(_dpy_node_name(obj))
+    return _dpy_exec_pipe_op(_tgt, 'living_idle', _args)
 )PY";
 
 void hardenSandboxAndRegisterDpy() {

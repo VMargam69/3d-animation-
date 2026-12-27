@@ -778,6 +778,24 @@ object NativePythonBridge {
             return splitTopLevel(inner, ',').filter { it.isNotEmpty() }.map { evalExpr(it, env, lineNo) }
         }
 
+        // Dict literal
+        if (s.startsWith("{") && s.endsWith("}") && matchingClose(s, 0) == s.length - 1) {
+            val inner = s.substring(1, s.length - 1).trim()
+            if (inner.isEmpty()) return emptyMap<Any?, Any?>()
+            val map = LinkedHashMap<Any?, Any?>()
+            for (entry in splitTopLevel(inner, ',')) {
+                val trimmed = entry.trim()
+                if (trimmed.isEmpty()) continue
+                val colonParts = splitTopLevel(trimmed, ':')
+                if (colonParts.size >= 2) {
+                    val kExpr = colonParts[0].trim()
+                    val vExpr = trimmed.substring(trimmed.indexOf(':') + 1).trim()
+                    map[evalExpr(kExpr, env, lineNo)] = evalExpr(vExpr, env, lineNo)
+                }
+            }
+            return map
+        }
+
         // f-string literal
         if ((s.startsWith("f\"") && s.endsWith("\"")) || (s.startsWith("f'") && s.endsWith("'"))) {
             val body = s.substring(2, s.length - 1)
@@ -1612,6 +1630,73 @@ object NativePythonBridge {
                         .put("auto_fix_floating", false)
                         .put("fix_flat_roughness", false)
                         .put("directive", "p11b:$p")
+                )
+            }
+            "squash_stretch" -> {
+                val p = JSONObject()
+                    .put("k", "squash_stretch")
+                    .put("name", handle.name)
+                    .put("seconds", ((a["seconds"] as? Double) ?: 1.0).coerceIn(0.2, 20.0))
+                    .put("squash", ((a["squash"] as? Double) ?: 0.75).coerceIn(0.45, 0.98))
+                    .put("stretch", ((a["stretch"] as? Double) ?: 1.28).coerceIn(1.02, 1.85))
+                    .put("anticipation", ((a["anticipation"] as? Double) ?: 0.18).coerceIn(0.0, 0.35))
+                    .put("cycles", ((a["cycles"] as? Long) ?: 1L).coerceIn(1L, 10L).toInt())
+                    .put("fps", ((a["fps"] as? Long) ?: 24L).coerceIn(12L, 60L).toInt())
+                    .put("start_frame", ((a["start_frame"] as? Long) ?: 0L).coerceAtLeast(0L).toInt())
+                    .put("ground_lock", (a["ground_lock"] as? Boolean) ?: true)
+                env.pushCommand(
+                    JSONObject()
+                        .put("op", "audit_scene")
+                        .put("ground_tol", 0.05)
+                        .put("max_lights", 8L)
+                        .put("auto_fix_floating", false)
+                        .put("fix_flat_roughness", false)
+                        .put("directive", "p12a:$p")
+                )
+            }
+            "animate_arc" -> {
+                val p = JSONObject()
+                    .put("k", "animate_arc")
+                    .put("name", handle.name)
+                    .put("seconds", ((a["seconds"] as? Double) ?: 1.5).coerceIn(0.25, 20.0))
+                    .put("arc_height", ((a["arc_height"] as? Double) ?: 1.2).coerceIn(-10.0, 25.0))
+                    .put("anticipation", ((a["anticipation"] as? Double) ?: 0.15).coerceIn(0.0, 0.35))
+                    .put("overshoot", ((a["overshoot"] as? Double) ?: 0.12).coerceIn(0.0, 0.30))
+                    .put("bank_deg", ((a["bank_deg"] as? Double) ?: 10.0).coerceIn(-45.0, 45.0))
+                    .put("auto_squash", (a["auto_squash"] as? Boolean) ?: true)
+                    .put("fps", ((a["fps"] as? Long) ?: 24L).coerceIn(12L, 60L).toInt())
+                    .put("start_frame", ((a["start_frame"] as? Long) ?: 0L).coerceAtLeast(0L).toInt())
+                (a["to"] as? List<*>)?.let { p.put("to", org.json.JSONArray(it)) }
+                (a["delta"] as? List<*>)?.let { p.put("delta", org.json.JSONArray(it)) }
+                env.pushCommand(
+                    JSONObject()
+                        .put("op", "audit_scene")
+                        .put("ground_tol", 0.05)
+                        .put("max_lights", 8L)
+                        .put("auto_fix_floating", false)
+                        .put("fix_flat_roughness", false)
+                        .put("directive", "p12a:$p")
+                )
+            }
+            "living_idle" -> {
+                val p = JSONObject()
+                    .put("k", "living_idle")
+                    .put("name", handle.name)
+                    .put("seconds", ((a["seconds"] as? Double) ?: 4.0).coerceIn(0.5, 30.0))
+                    .put("breath_amp", ((a["breath_amp"] as? Double) ?: 0.025).coerceIn(0.002, 0.15))
+                    .put("sway_deg", ((a["sway_deg"] as? Double) ?: 2.5).coerceIn(0.0, 20.0))
+                    .put("cycle_sec", ((a["cycle_sec"] as? Double) ?: 2.6).coerceIn(0.6, 10.0))
+                    .put("seed", ((a["seed"] as? Long) ?: 1L).toInt())
+                    .put("fps", ((a["fps"] as? Long) ?: 24L).coerceIn(12L, 60L).toInt())
+                    .put("start_frame", ((a["start_frame"] as? Long) ?: 0L).coerceAtLeast(0L).toInt())
+                env.pushCommand(
+                    JSONObject()
+                        .put("op", "audit_scene")
+                        .put("ground_tol", 0.05)
+                        .put("max_lights", 8L)
+                        .put("auto_fix_floating", false)
+                        .put("fix_flat_roughness", false)
+                        .put("directive", "p12a:$p")
                 )
             }
             "mirror" -> {
@@ -2945,6 +3030,112 @@ object NativePythonBridge {
                         .put("directive", "p11b:$payload")
                 )
                 return FallbackNodeHandle(flName)
+            }
+            if (op == "shot_list") {
+                val shotsRaw = (kwArgs["shots"] ?: posArgs.getOrNull(0)) as? List<*>
+                val fps = ((kwArgs["fps"] ?: posArgs.getOrNull(1))?.let { toDouble(it, lineNo) } ?: 24.0).coerceIn(12.0, 60.0).toInt()
+                val sf = ((kwArgs["start_frame"] ?: posArgs.getOrNull(2))?.let { toDouble(it, lineNo) } ?: 0.0).coerceAtLeast(0.0).toInt()
+                val clearExisting = (kwArgs["clear_existing"] ?: posArgs.getOrNull(3))?.let { toBool(it) } ?: true
+                val shotsArr = org.json.JSONArray()
+                shotsRaw?.forEach { entry ->
+                    val map = entry as? Map<*, *> ?: return@forEach
+                    val sObj = JSONObject()
+                    map.forEach { (kAny, vAny) ->
+                        val key = kAny?.toString() ?: return@forEach
+                        when {
+                            vAny == null -> {}
+                            key == "target" -> sObj.put(key, if (vAny is FallbackNodeHandle) vAny.name else formatPythonValue(vAny))
+                            key == "cam_start" || key == "cam_end" || key == "look_start" || key == "look_end" -> {
+                                val t = parseVec3OrScalar(vAny, lineNo)
+                                sObj.put(key, org.json.JSONArray(listOf(t.first, t.second, t.third)))
+                            }
+                            vAny is Boolean -> sObj.put(key, vAny)
+                            vAny is Number -> sObj.put(key, vAny.toDouble())
+                            else -> sObj.put(key, formatPythonValue(vAny))
+                        }
+                    }
+                    shotsArr.put(sObj)
+                }
+                val payload = JSONObject()
+                    .put("k", "shot_list")
+                    .put("shots", shotsArr)
+                    .put("fps", fps)
+                    .put("start_frame", sf)
+                    .put("clear_existing", clearExisting)
+                env.pushCommand(
+                    JSONObject()
+                        .put("op", "audit_scene")
+                        .put("ground_tol", 0.05)
+                        .put("max_lights", 8L)
+                        .put("auto_fix_floating", false)
+                        .put("fix_flat_roughness", false)
+                        .put("directive", "p12a:$payload")
+                )
+                return "SHOT_LIST_QUEUED"
+            }
+            if (op == "squash_stretch") {
+                val objRaw = kwArgs["obj"] ?: posArgs.getOrNull(0)
+                val sec = ((kwArgs["seconds"] ?: posArgs.getOrNull(1))?.let { toDouble(it, lineNo) } ?: 1.0).coerceIn(0.2, 20.0)
+                val sq = ((kwArgs["squash"] ?: posArgs.getOrNull(2))?.let { toDouble(it, lineNo) } ?: 0.75).coerceIn(0.45, 0.98)
+                val st = ((kwArgs["stretch"] ?: posArgs.getOrNull(3))?.let { toDouble(it, lineNo) } ?: 1.28).coerceIn(1.02, 1.85)
+                val ant = ((kwArgs["anticipation"] ?: posArgs.getOrNull(4))?.let { toDouble(it, lineNo) } ?: 0.18).coerceIn(0.0, 0.35)
+                val cyc = ((kwArgs["cycles"] ?: posArgs.getOrNull(5))?.let { toDouble(it, lineNo) } ?: 1.0).coerceIn(1.0, 10.0).toLong()
+                val fps = ((kwArgs["fps"] ?: posArgs.getOrNull(6))?.let { toDouble(it, lineNo) } ?: 24.0).coerceIn(12.0, 60.0).toLong()
+                val sf = ((kwArgs["start_frame"] ?: posArgs.getOrNull(7))?.let { toDouble(it, lineNo) } ?: 0.0).coerceAtLeast(0.0).toLong()
+                val gl = (kwArgs["ground_lock"] ?: posArgs.getOrNull(8))?.let { toBool(it) } ?: true
+                val pipeOp = DpyPipeOp(
+                    "squash_stretch",
+                    mapOf("seconds" to sec, "squash" to sq, "stretch" to st, "anticipation" to ant, "cycles" to cyc, "fps" to fps, "start_frame" to sf, "ground_lock" to gl)
+                )
+                if (objRaw != null) {
+                    val h = objRaw as? FallbackNodeHandle ?: FallbackNodeHandle(formatPythonValue(objRaw))
+                    return applyPipeOp(h, pipeOp, env, lineNo)
+                }
+                return pipeOp
+            }
+            if (op == "animate_arc") {
+                val objRaw = kwArgs["obj"] ?: posArgs.getOrNull(0)
+                val toList = (kwArgs["to"] ?: posArgs.getOrNull(1))?.let { parseVec3OrScalar(it, lineNo) }?.let { listOf(it.first, it.second, it.third) }
+                val deltaList = (kwArgs["delta"] ?: posArgs.getOrNull(2))?.let { parseVec3OrScalar(it, lineNo) }?.let { listOf(it.first, it.second, it.third) }
+                val sec = ((kwArgs["seconds"] ?: posArgs.getOrNull(3))?.let { toDouble(it, lineNo) } ?: 1.5).coerceIn(0.25, 20.0)
+                val arcH = ((kwArgs["arc_height"] ?: posArgs.getOrNull(4))?.let { toDouble(it, lineNo) } ?: 1.2).coerceIn(-10.0, 25.0)
+                val ant = ((kwArgs["anticipation"] ?: posArgs.getOrNull(5))?.let { toDouble(it, lineNo) } ?: 0.15).coerceIn(0.0, 0.35)
+                val over = ((kwArgs["overshoot"] ?: posArgs.getOrNull(6))?.let { toDouble(it, lineNo) } ?: 0.12).coerceIn(0.0, 0.30)
+                val bank = ((kwArgs["bank_deg"] ?: posArgs.getOrNull(7))?.let { toDouble(it, lineNo) } ?: 10.0).coerceIn(-45.0, 45.0)
+                val autoSq = (kwArgs["auto_squash"] ?: posArgs.getOrNull(8))?.let { toBool(it) } ?: true
+                val fps = ((kwArgs["fps"] ?: posArgs.getOrNull(9))?.let { toDouble(it, lineNo) } ?: 24.0).coerceIn(12.0, 60.0).toLong()
+                val sf = ((kwArgs["start_frame"] ?: posArgs.getOrNull(10))?.let { toDouble(it, lineNo) } ?: 0.0).coerceAtLeast(0.0).toLong()
+                val argsMap = mutableMapOf<String, Any?>(
+                    "seconds" to sec, "arc_height" to arcH, "anticipation" to ant, "overshoot" to over,
+                    "bank_deg" to bank, "auto_squash" to autoSq, "fps" to fps, "start_frame" to sf
+                )
+                if (toList != null) argsMap["to"] = toList
+                if (deltaList != null) argsMap["delta"] = deltaList
+                val pipeOp = DpyPipeOp("animate_arc", argsMap)
+                if (objRaw != null) {
+                    val h = objRaw as? FallbackNodeHandle ?: FallbackNodeHandle(formatPythonValue(objRaw))
+                    return applyPipeOp(h, pipeOp, env, lineNo)
+                }
+                return pipeOp
+            }
+            if (op == "living_idle") {
+                val objRaw = kwArgs["obj"] ?: posArgs.getOrNull(0)
+                val sec = ((kwArgs["seconds"] ?: posArgs.getOrNull(1))?.let { toDouble(it, lineNo) } ?: 4.0).coerceIn(0.5, 30.0)
+                val amp = ((kwArgs["breath_amp"] ?: posArgs.getOrNull(2))?.let { toDouble(it, lineNo) } ?: 0.025).coerceIn(0.002, 0.15)
+                val sway = ((kwArgs["sway_deg"] ?: posArgs.getOrNull(3))?.let { toDouble(it, lineNo) } ?: 2.5).coerceIn(0.0, 20.0)
+                val cyc = ((kwArgs["cycle_sec"] ?: posArgs.getOrNull(4))?.let { toDouble(it, lineNo) } ?: 2.6).coerceIn(0.6, 10.0)
+                val seed = ((kwArgs["seed"] ?: posArgs.getOrNull(5))?.let { toDouble(it, lineNo) } ?: 1.0).toLong()
+                val fps = ((kwArgs["fps"] ?: posArgs.getOrNull(6))?.let { toDouble(it, lineNo) } ?: 24.0).coerceIn(12.0, 60.0).toLong()
+                val sf = ((kwArgs["start_frame"] ?: posArgs.getOrNull(7))?.let { toDouble(it, lineNo) } ?: 0.0).coerceAtLeast(0.0).toLong()
+                val pipeOp = DpyPipeOp(
+                    "living_idle",
+                    mapOf("seconds" to sec, "breath_amp" to amp, "sway_deg" to sway, "cycle_sec" to cyc, "seed" to seed, "fps" to fps, "start_frame" to sf)
+                )
+                if (objRaw != null) {
+                    val h = objRaw as? FallbackNodeHandle ?: FallbackNodeHandle(formatPythonValue(objRaw))
+                    return applyPipeOp(h, pipeOp, env, lineNo)
+                }
+                return pipeOp
             }
             if (op == "lint_scene") {
                 val profileRaw = (kwArgs["profile"] ?: posArgs.getOrNull(0))?.let { formatPythonValue(it) } ?: "visual"

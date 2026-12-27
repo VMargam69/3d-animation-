@@ -8604,11 +8604,186 @@ object DraftRigScriptEngine {
                     commandLogs = commandLogs
                 )
             }
+            directive.startsWith("p12a:") -> {
+                handlePhase12APixarDirectorDirective(
+                    payload = directive.removePrefix("p12a:"),
+                    nodes = nodes,
+                    keyframes = keyframes,
+                    cameraCuts = cameraCuts,
+                    getScalarState = getScalarState,
+                    setScalarState = setScalarState,
+                    commandLogs = commandLogs
+                )
+            }
             else -> {
                 commandLogs.add("AUDIT_SCENE: warning - unknown directive '$directive'.")
             }
         }
         return null
+    }
+
+    private fun handlePhase12APixarDirectorDirective(
+        payload: String,
+        nodes: MutableList<SceneNode>,
+        keyframes: MutableList<Keyframe>,
+        cameraCuts: MutableList<CameraCutMarker>,
+        getScalarState: () -> DirectiveScalarState,
+        setScalarState: (DirectiveScalarState) -> Unit,
+        commandLogs: MutableList<String>
+    ) {
+        val j = try {
+            JSONObject(payload)
+        } catch (t: Throwable) {
+            commandLogs.add("P12A: invalid JSON payload (${t.message})")
+            return
+        }
+        val st = getScalarState()
+        fun parseOptVec3(obj: JSONObject, key: String): Vec3? {
+            val arr = obj.optJSONArray(key) ?: return null
+            if (arr.length() < 3) return null
+            return Vec3(
+                arr.optDouble(0, 0.0).toFloat(),
+                arr.optDouble(1, 0.0).toFloat(),
+                arr.optDouble(2, 0.0).toFloat()
+            )
+        }
+        when (val kind = j.optString("k", "").trim().lowercase()) {
+            "shot_list" -> {
+                val arr = j.optJSONArray("shots")
+                val specs = ArrayList<com.example.engine.animation.PixarFilmDirector.ShotSpec>()
+                val fps = j.optInt("fps", st.fps).coerceIn(12, 60)
+                if (arr != null) {
+                    for (i in 0 until arr.length()) {
+                        val sObj = arr.optJSONObject(i) ?: continue
+                        val frames = if (sObj.has("frames")) {
+                            sObj.optInt("frames", 48)
+                        } else if (sObj.has("seconds")) {
+                            kotlin.math.round(sObj.optDouble("seconds", 2.0) * fps).toInt()
+                        } else {
+                            48
+                        }
+                        val tgt = sObj.optString("target", "").trim().ifEmpty { null }
+                        specs.add(
+                            com.example.engine.animation.PixarFilmDirector.ShotSpec(
+                                name = sObj.optString("name", "Shot_${i + 1}"),
+                                frames = frames,
+                                lensMm = sObj.optDouble("lens_mm", 50.0).toFloat(),
+                                rollDeg = sObj.optDouble("roll_deg", 0.0).toFloat(),
+                                camStart = parseOptVec3(sObj, "cam_start"),
+                                camEnd = parseOptVec3(sObj, "cam_end"),
+                                lookStart = parseOptVec3(sObj, "look_start"),
+                                lookEnd = parseOptVec3(sObj, "look_end"),
+                                targetName = tgt,
+                                angleDeg = sObj.optDouble("angle_deg", 32.0).toFloat(),
+                                elevationDeg = sObj.optDouble("elevation_deg", 16.0).toFloat(),
+                                dolly = sObj.optDouble("dolly", 1.0).toFloat(),
+                                blendFrames = sObj.optInt("blend_frames", 0),
+                                ease = sObj.optString("ease", "ease_in_out")
+                            )
+                        )
+                    }
+                }
+                val res = com.example.engine.animation.PixarFilmDirector.bakeShotList(
+                    shots = specs,
+                    nodes = nodes,
+                    keyframes = keyframes,
+                    cameraCuts = cameraCuts,
+                    fps = fps,
+                    startFrame = j.optInt("start_frame", 0),
+                    clearExisting = j.optBoolean("clear_existing", true)
+                )
+                if (res.ok && res.endFrame + 1 > st.totalFrames) {
+                    setScalarState(st.copy(totalFrames = res.endFrame + 1, fps = fps))
+                }
+                commandLogs.add(res.summary)
+            }
+            "squash_stretch" -> {
+                val objName = j.optString("name", "").trim()
+                val node = if (objName.isNotEmpty()) {
+                    nodes.lastOrNull { it.name == objName }
+                } else {
+                    nodes.lastOrNull { it.nodeType == NodeType.MESH }
+                }
+                if (node == null) {
+                    commandLogs.add("SQUASH_STRETCH[FAIL]: node '$objName' not found")
+                    return
+                }
+                val res = com.example.engine.animation.PixarFilmDirector.bakeSquashStretch(
+                    node = node,
+                    keyframes = keyframes,
+                    seconds = j.optDouble("seconds", 1.0).toFloat(),
+                    squash = j.optDouble("squash", 0.75).toFloat(),
+                    stretch = j.optDouble("stretch", 1.28).toFloat(),
+                    anticipation = j.optDouble("anticipation", 0.18).toFloat(),
+                    cycles = j.optInt("cycles", 1),
+                    fps = j.optInt("fps", 24),
+                    startFrame = j.optInt("start_frame", 0),
+                    groundLock = j.optBoolean("ground_lock", true)
+                )
+                if (res.ok && res.endFrame + 1 > st.totalFrames) {
+                    setScalarState(st.copy(totalFrames = res.endFrame + 1))
+                }
+                commandLogs.add(res.summary)
+            }
+            "animate_arc" -> {
+                val objName = j.optString("name", "").trim()
+                val node = if (objName.isNotEmpty()) {
+                    nodes.lastOrNull { it.name == objName }
+                } else {
+                    nodes.lastOrNull { it.nodeType == NodeType.MESH }
+                }
+                if (node == null) {
+                    commandLogs.add("ANIMATE_ARC[FAIL]: node '$objName' not found")
+                    return
+                }
+                val res = com.example.engine.animation.PixarFilmDirector.bakeAnimateArc(
+                    node = node,
+                    keyframes = keyframes,
+                    to = parseOptVec3(j, "to"),
+                    delta = parseOptVec3(j, "delta"),
+                    seconds = j.optDouble("seconds", 1.5).toFloat(),
+                    arcHeight = j.optDouble("arc_height", 1.2).toFloat(),
+                    anticipation = j.optDouble("anticipation", 0.15).toFloat(),
+                    overshoot = j.optDouble("overshoot", 0.12).toFloat(),
+                    bankDeg = j.optDouble("bank_deg", 10.0).toFloat(),
+                    autoSquash = j.optBoolean("auto_squash", true),
+                    fps = j.optInt("fps", 24),
+                    startFrame = j.optInt("start_frame", 0)
+                )
+                if (res.ok && res.endFrame + 1 > st.totalFrames) {
+                    setScalarState(st.copy(totalFrames = res.endFrame + 1))
+                }
+                commandLogs.add(res.summary)
+            }
+            "living_idle" -> {
+                val objName = j.optString("name", "").trim()
+                val node = if (objName.isNotEmpty()) {
+                    nodes.lastOrNull { it.name == objName }
+                } else {
+                    nodes.lastOrNull { it.nodeType == NodeType.MESH }
+                }
+                if (node == null) {
+                    commandLogs.add("LIVING_IDLE[FAIL]: node '$objName' not found")
+                    return
+                }
+                val res = com.example.engine.animation.PixarFilmDirector.bakeLivingIdle(
+                    node = node,
+                    keyframes = keyframes,
+                    seconds = j.optDouble("seconds", 4.0).toFloat(),
+                    breathAmp = j.optDouble("breath_amp", 0.025).toFloat(),
+                    swayDeg = j.optDouble("sway_deg", 2.5).toFloat(),
+                    cycleSec = j.optDouble("cycle_sec", 2.6).toFloat(),
+                    seed = j.optInt("seed", 1),
+                    fps = j.optInt("fps", 24),
+                    startFrame = j.optInt("start_frame", 0)
+                )
+                if (res.ok && res.endFrame + 1 > st.totalFrames) {
+                    setScalarState(st.copy(totalFrames = res.endFrame + 1))
+                }
+                commandLogs.add(res.summary)
+            }
+            else -> commandLogs.add("P12A: unknown kind '$kind'")
+        }
     }
 
     private fun handlePhase11BAnimationDirective(

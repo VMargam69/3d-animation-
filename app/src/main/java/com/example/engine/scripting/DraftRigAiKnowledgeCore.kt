@@ -102,6 +102,8 @@ object DraftRigAiKnowledgeCore {
         sb.appendLine()
         sb.appendLine(buildStudioAnimationBlock())
         sb.appendLine()
+        sb.appendLine(buildFilmDirectorBlock())
+        sb.appendLine()
         sb.appendLine(buildTwoModeWorkflowAndContractsBlock())
         sb.appendLine()
         sb.appendLine(buildFewShotExamplesBlock())
@@ -426,6 +428,21 @@ Universal 1-line animation rigs for looping showcases, orbital cameras, and phys
 - **Secondary Spring Follow-Through**: `dpy.spring_follow(leader, follower, stiffness=18.0, damping=4.5, seconds=4.0, fps=24, start_frame=0)` — runs a 4x sub-stepped semi-implicit 2nd-order spring-damper solver preserving the follower's rest offset while baking natural lag and overshoot.
 - **Safe Clamps**: `seconds` in `[0.5, 30.0]`, `fps` in `[12, 60]`, `turns` in `[-10.0, 10.0]`, `stiffness` in `[1.0, 200.0]`, `damping` in `[0.2, 50.0]`, max `360` baked frames per call.
 </STUDIO_ANIMATION_AND_SECONDARY_MOTION>
+    """.trimIndent()
+
+    fun buildFilmDirectorBlock(): String = """
+<PIXAR_FILM_DIRECTOR_AND_12_PRINCIPLES>
+Universal multi-shot film sequencer and 12-principles character animation pipeline (pipe or functional):
+- **Multi-Shot Film Sequencer**: `dpy.shot_list(shots, fps=24, start_frame=0, clear_existing=True)` — up to `24` cuts. Each dict accepts `name`, `frames` (or `seconds`), `lens_mm` (36mm gate -> vertical FOV), `roll_deg`, `cam_start`/`cam_end`, `look_start`/`look_end`, `target`, `angle_deg`, `elevation_deg`, `dolly`, `blend_frames`, `ease`.
+- **Volume-Preserving Squash & Stretch**: `obj | dpy.squash_stretch(seconds=1.0, squash=0.75, stretch=1.28, anticipation=0.18, cycles=1, ground_lock=True)` — maintains exact unit volume (`sx = sz = 1/sqrt(sy)`) with floor contact compensation.
+- **Anticipation -> Arc -> Overshoot -> Settle**: `obj | dpy.animate_arc(to=(x, y, z), seconds=1.5, arc_height=1.2, anticipation=0.15, overshoot=0.12, bank_deg=10.0, auto_squash=True)` (or `delta=(dx, dy, dz)`).
+- **Seeded Living Idle**: `obj | dpy.living_idle(seconds=4.0, breath_amp=0.025, sway_deg=2.5, cycle_sec=2.6, seed=1)` — continuous breathing scale, vertical bob, and deterministic harmonic sway.
+- **6-Line Short Film Recipe**:
+  `hero = dpy.sphere(0.4, 24, name='Hero') | dpy.subdiv_crease(levels=1, crease=0.6) | dpy.align('y', dpy.MIN, 0.0)`
+  `hero | dpy.living_idle(seconds=2.0, seed=7) | dpy.animate_arc(delta=(2.2, 0.0, 0.0), seconds=1.6, arc_height=1.4)`
+  `dpy.studio_lighting('three_point')`
+  `dpy.shot_list([{'name':'Wide','target':hero,'lens_mm':24,'frames':36},{'name':'Med','target':hero,'lens_mm':50,'frames':36},{'name':'CU','target':hero,'lens_mm':85,'roll_deg':6,'frames':24}], fps=24)`
+</PIXAR_FILM_DIRECTOR_AND_12_PRINCIPLES>
     """.trimIndent()
 
     fun buildFewShotExamplesBlock(): String = """
