@@ -90,6 +90,8 @@ object DraftRigAiKnowledgeCore {
         sb.appendLine()
         sb.appendLine(buildProcedural2DTo3DAndRegionsBlock())
         sb.appendLine()
+        sb.appendLine(buildStudioLookdevAndVerificationDirectorBlock())
+        sb.appendLine()
         sb.appendLine(buildTwoModeWorkflowAndContractsBlock())
         sb.appendLine()
         sb.appendLine(buildFewShotExamplesBlock())
@@ -348,6 +350,18 @@ Universal 2D Sketch -> Watertight 3D Builders & Semantic Region Modifiers (zero 
 - **Semantic Region Modifiers** (pipe `|` AND functional): `| dpy.bevel_region(dpy.TOP, 0.03)` (`dpy.TOP`/`dpy.BOTTOM`/`dpy.SIDES`/`dpy.RIM`), `| dpy.inset_region(dpy.TOP, 0.08, depth=-0.04)`.
 - **Example**: `dpy.gear(16, 0.05, 0.12, bore=0.1) | dpy.mat('#94A3B8', surface='brushed_metal') | dpy.align('y', dpy.MIN, 0.0) | dpy.repair()`
 </PROCEDURAL_2D_TO_3D_AND_REGIONS>
+    """.trimIndent()
+
+    fun buildStudioLookdevAndVerificationDirectorBlock(): String = """
+<STUDIO_LOOKDEV_AND_VERIFICATION_DIRECTOR>
+Universal 4-Step Studio Pipeline for High Pass@1 Quality (zero hardcoding; scales from miniature props to architecture):
+1. **Proportion Blueprint**: Establish overall world bounds and ground contact plane (`y = 0`) before spawning parts.
+2. **Build + Material + Repair**: Chain Fluent Pipe `|` DSL, 2D->3D builders (`extrude2d`, `revolve`, `sweep`, `gear`, `thread`), OpenPBR `surface=` presets, semantic modifiers (`bevel_region`, `inset_region`), and `dpy.repair()`.
+3. **1-Line Studio Lookdev & Auto Framing**:
+   - `dpy.studio_lighting(preset='product_softbox', intensity=1.0, replace_all=False)` — 6 auto-scaled rigs: `'three_point'`, `'product_softbox'`, `'dramatic_rim'`, `'outdoor_sun'`, `'architectural'`, `'clay_inspect'`. Scales distance and range dynamically to the scene's world bounding radius (max 8 lights).
+   - `dpy.auto_frame(target=None, angle='three_quarter', lens_mm=50.0, fill=0.72)` — frames target (or full scene) with 35mm full-frame focal-length FOV conversion (`18..135mm`) across 6 angles: `'three_quarter'`, `'front'`, `'side'`, `'back'`, `'top_iso'`, `'low_hero'`. Activates `Studio_Hero_Cam`.
+4. **Verification Gate**: Wrap edits with `dpy.checkpoint('safe')`, then run `dpy.lint_scene('strict')` and `dpy.lookdev_audit()` (verifies `1..8` lights, active camera, and clip planes) before finishing.
+</STUDIO_LOOKDEV_AND_VERIFICATION_DIRECTOR>
     """.trimIndent()
 
     fun buildFewShotExamplesBlock(): String = """

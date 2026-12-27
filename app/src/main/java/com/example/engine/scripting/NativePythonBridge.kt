@@ -2379,38 +2379,102 @@ object NativePythonBridge {
             }
             if (op == "bevel_region") {
                 val first = posArgs.getOrNull(0)
+                val second = posArgs.getOrNull(1)
                 if (first is FallbackNodeHandle) {
-                    val reg = (kwArgs["region"] ?: posArgs.getOrNull(1))?.let { formatPythonValue(it) } ?: "top"
+                    val reg = (kwArgs["region"] ?: second)?.let { formatPythonValue(it) } ?: "top"
                     val amt = ((kwArgs["amount"] ?: posArgs.getOrNull(2))?.let { toDouble(it, lineNo) } ?: 0.02).coerceIn(0.002, 0.45)
                     return applyPipeOp(first, DpyPipeOp("bevel_region", mapOf("region" to reg, "amount" to amt)), env, lineNo)
                 }
-                if (first is String && posArgs.size >= 2 && (posArgs[1] is String)) {
-                    val reg = (kwArgs["region"] ?: posArgs[1]).let { formatPythonValue(it) }
+                if (first is String && second is String) {
+                    val reg = (kwArgs["region"] ?: second).let { formatPythonValue(it) }
                     val amt = ((kwArgs["amount"] ?: posArgs.getOrNull(2))?.let { toDouble(it, lineNo) } ?: 0.02).coerceIn(0.002, 0.45)
                     return applyPipeOp(FallbackNodeHandle(first), DpyPipeOp("bevel_region", mapOf("region" to reg, "amount" to amt)), env, lineNo)
                 }
                 val reg = (kwArgs["region"] ?: first)?.let { formatPythonValue(it) } ?: "top"
-                val amt = ((kwArgs["amount"] ?: posArgs.getOrNull(1))?.let { toDouble(it, lineNo) } ?: 0.02).coerceIn(0.002, 0.45)
+                val amt = ((kwArgs["amount"] ?: second)?.let { toDouble(it, lineNo) } ?: 0.02).coerceIn(0.002, 0.45)
                 return DpyPipeOp("bevel_region", mapOf("region" to reg, "amount" to amt))
             }
             if (op == "inset_region") {
                 val first = posArgs.getOrNull(0)
+                val second = posArgs.getOrNull(1)
                 if (first is FallbackNodeHandle) {
-                    val reg = (kwArgs["region"] ?: posArgs.getOrNull(1))?.let { formatPythonValue(it) } ?: "top"
+                    val reg = (kwArgs["region"] ?: second)?.let { formatPythonValue(it) } ?: "top"
                     val amt = ((kwArgs["amount"] ?: posArgs.getOrNull(2))?.let { toDouble(it, lineNo) } ?: 0.05).coerceIn(0.002, 0.45)
                     val dep = ((kwArgs["depth"] ?: posArgs.getOrNull(3))?.let { toDouble(it, lineNo) } ?: 0.0).coerceIn(-0.5, 0.5)
                     return applyPipeOp(first, DpyPipeOp("inset_region", mapOf("region" to reg, "amount" to amt, "depth" to dep)), env, lineNo)
                 }
-                if (first is String && posArgs.size >= 2 && (posArgs[1] is String)) {
-                    val reg = (kwArgs["region"] ?: posArgs[1]).let { formatPythonValue(it) }
-                    val amt = ((kwArgs["amount"] ?: posArgs.getOrNull(2))?.let { toDouble(it, lineNo) } ?: 0.05).coerceIn(0.002, 0.45)
+                if (first is String && second is String) {
+                    val reg = (kwArgs["region"] ?: second).let { formatPythonValue(it) }
+                    val amtRaw = kwArgs["amount"] ?: posArgs.getOrNull(2)
+                    val amt = (amtRaw?.let { toDouble(it, lineNo) }?.takeIf { it > 0.0 } ?: 0.05).coerceIn(0.002, 0.45)
                     val dep = ((kwArgs["depth"] ?: posArgs.getOrNull(3))?.let { toDouble(it, lineNo) } ?: 0.0).coerceIn(-0.5, 0.5)
                     return applyPipeOp(FallbackNodeHandle(first), DpyPipeOp("inset_region", mapOf("region" to reg, "amount" to amt, "depth" to dep)), env, lineNo)
                 }
                 val reg = (kwArgs["region"] ?: first)?.let { formatPythonValue(it) } ?: "top"
-                val amt = ((kwArgs["amount"] ?: posArgs.getOrNull(1))?.let { toDouble(it, lineNo) } ?: 0.05).coerceIn(0.002, 0.45)
+                val amt = ((kwArgs["amount"] ?: second)?.let { toDouble(it, lineNo) } ?: 0.05).coerceIn(0.002, 0.45)
                 val dep = ((kwArgs["depth"] ?: posArgs.getOrNull(2))?.let { toDouble(it, lineNo) } ?: 0.0).coerceIn(-0.5, 0.5)
                 return DpyPipeOp("inset_region", mapOf("region" to reg, "amount" to amt, "depth" to dep))
+            }
+            if (op == "studio_lighting") {
+                val preset = (kwArgs["preset"] ?: posArgs.getOrNull(0))?.let { formatPythonValue(it) }?.ifBlank { "three_point" } ?: "three_point"
+                val intensity = ((kwArgs["intensity"] ?: posArgs.getOrNull(1))?.let { toDouble(it, lineNo) } ?: 1.0).coerceIn(0.2, 3.0)
+                val replaceAll = (kwArgs["replace_all"] ?: posArgs.getOrNull(2))?.let { toBool(it) } ?: false
+                val payload = JSONObject()
+                    .put("k", "studio_lighting")
+                    .put("preset", preset)
+                    .put("intensity", intensity)
+                    .put("replace_all", replaceAll)
+                env.pushCommand(
+                    JSONObject()
+                        .put("op", "audit_scene")
+                        .put("ground_tol", 0.05)
+                        .put("max_lights", 8L)
+                        .put("auto_fix_floating", false)
+                        .put("fix_flat_roughness", false)
+                        .put("directive", "p9f:$payload")
+                )
+                return ""
+            }
+            if (op == "auto_frame") {
+                val targetRaw = kwArgs["target"] ?: posArgs.getOrNull(0)
+                val target = when (targetRaw) {
+                    is FallbackNodeHandle -> targetRaw.name
+                    is String -> targetRaw
+                    null -> ""
+                    else -> formatPythonValue(targetRaw)
+                }
+                val angle = (kwArgs["angle"] ?: posArgs.getOrNull(1))?.let { formatPythonValue(it) }?.ifBlank { "three_quarter" } ?: "three_quarter"
+                val lensMm = ((kwArgs["lens_mm"] ?: posArgs.getOrNull(2))?.let { toDouble(it, lineNo) } ?: 50.0).coerceIn(18.0, 135.0)
+                val fill = ((kwArgs["fill"] ?: posArgs.getOrNull(3))?.let { toDouble(it, lineNo) } ?: 0.72).coerceIn(0.45, 0.90)
+                val payload = JSONObject()
+                    .put("k", "auto_frame")
+                    .put("target", target)
+                    .put("angle", angle)
+                    .put("lens_mm", lensMm)
+                    .put("fill", fill)
+                env.pushCommand(
+                    JSONObject()
+                        .put("op", "audit_scene")
+                        .put("ground_tol", 0.05)
+                        .put("max_lights", 8L)
+                        .put("auto_fix_floating", false)
+                        .put("fix_flat_roughness", false)
+                        .put("directive", "p9f:$payload")
+                )
+                return ""
+            }
+            if (op == "lookdev_audit") {
+                val payload = JSONObject().put("k", "lookdev_audit")
+                env.pushCommand(
+                    JSONObject()
+                        .put("op", "audit_scene")
+                        .put("ground_tol", 0.05)
+                        .put("max_lights", 8L)
+                        .put("auto_fix_floating", false)
+                        .put("fix_flat_roughness", false)
+                        .put("directive", "p9f:$payload")
+                )
+                return ""
             }
             if (op == "lint_scene") {
                 val profileRaw = (kwArgs["profile"] ?: posArgs.getOrNull(0))?.let { formatPythonValue(it) } ?: "visual"

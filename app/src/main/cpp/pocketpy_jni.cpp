@@ -7275,6 +7275,10 @@ def thread(r_minor=0.08, r_major=0.10, pitch=0.04, turns=6, segments=24, name=No
     return _DpyHandle(_nm, loc=(_px, _py, _pz), half=(_rmaj, _hy, _rmaj))
 
 def bevel_region(region_or_target='top', amount=0.02, region=None):
+    if isinstance(amount, str):
+        _tgt = region_or_target if isinstance(region_or_target, _DpyHandle) else _DpyHandle(str(region_or_target))
+        _amt = float(region) if isinstance(region, (int, float)) else 0.02
+        return _dpy_exec_pipe_op(_tgt, 'bevel_region', {'region': str(amount), 'amount': _p9e_clamp_float(_amt, 0.002, 0.45)})
     if isinstance(region_or_target, _DpyHandle):
         _reg = str(region if region is not None else 'top')
         return _dpy_exec_pipe_op(region_or_target, 'bevel_region', {'region': _reg, 'amount': _p9e_clamp_float(amount, 0.002, 0.45)})
@@ -7283,12 +7287,39 @@ def bevel_region(region_or_target='top', amount=0.02, region=None):
     return _DpyPipeOp('bevel_region', {'region': str(region_or_target), 'amount': _p9e_clamp_float(amount, 0.002, 0.45)})
 
 def inset_region(region_or_target='top', amount=0.05, depth=0.0, region=None):
+    if isinstance(amount, str):
+        _tgt = region_or_target if isinstance(region_or_target, _DpyHandle) else _DpyHandle(str(region_or_target))
+        _amt = float(depth) if (isinstance(depth, (int, float)) and float(depth) > 0.0) else 0.05
+        _dep = float(region) if isinstance(region, (int, float)) else 0.0
+        return _dpy_exec_pipe_op(_tgt, 'inset_region', {'region': str(amount), 'amount': _p9e_clamp_float(_amt, 0.002, 0.45), 'depth': _p9e_clamp_float(_dep, -0.5, 0.5)})
     if isinstance(region_or_target, _DpyHandle):
         _reg = str(region if region is not None else 'top')
         return _dpy_exec_pipe_op(region_or_target, 'inset_region', {'region': _reg, 'amount': _p9e_clamp_float(amount, 0.002, 0.45), 'depth': _p9e_clamp_float(depth, -0.5, 0.5)})
     if region is not None and isinstance(region_or_target, str):
         return _dpy_exec_pipe_op(_DpyHandle(region_or_target), 'inset_region', {'region': str(region), 'amount': _p9e_clamp_float(amount, 0.002, 0.45), 'depth': _p9e_clamp_float(depth, -0.5, 0.5)})
     return _DpyPipeOp('inset_region', {'region': str(region_or_target), 'amount': _p9e_clamp_float(amount, 0.002, 0.45), 'depth': _p9e_clamp_float(depth, -0.5, 0.5)})
+
+def _p9f_emit(payload):
+    return audit_scene(directive='p9f:' + _p9e_json(payload))
+
+def studio_lighting(preset='three_point', intensity=1.0, replace_all=False):
+    _p = str(preset) if preset is not None and str(preset) else 'three_point'
+    _s = _p9e_clamp_float(intensity, 0.2, 3.0)
+    return _p9f_emit({'k': 'studio_lighting', 'preset': _p, 'intensity': _s, 'replace_all': bool(replace_all)})
+
+def auto_frame(target=None, angle='three_quarter', lens_mm=50.0, fill=0.72):
+    _tgt = ''
+    if isinstance(target, _DpyHandle):
+        _tgt = target.name
+    elif isinstance(target, str):
+        _tgt = target
+    _ang = str(angle) if angle is not None and str(angle) else 'three_quarter'
+    _lens = _p9e_clamp_float(lens_mm, 18.0, 135.0)
+    _fill = _p9e_clamp_float(fill, 0.45, 0.90)
+    return _p9f_emit({'k': 'auto_frame', 'target': _tgt, 'angle': _ang, 'lens_mm': _lens, 'fill': _fill})
+
+def lookdev_audit():
+    return _p9f_emit({'k': 'lookdev_audit'})
 )PY";
 
 void hardenSandboxAndRegisterDpy() {

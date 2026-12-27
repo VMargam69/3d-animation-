@@ -8559,11 +8559,64 @@ object DraftRigScriptEngine {
                     commandLogs = commandLogs
                 )
             }
+            directive.startsWith("p9f:") -> {
+                handlePhase9FLookdevDirective(
+                    payload = directive.removePrefix("p9f:"),
+                    nodes = nodes,
+                    commandLogs = commandLogs
+                )
+            }
             else -> {
                 commandLogs.add("AUDIT_SCENE: warning - unknown directive '$directive'.")
             }
         }
         return null
+    }
+
+    private fun handlePhase9FLookdevDirective(
+        payload: String,
+        nodes: MutableList<SceneNode>,
+        commandLogs: MutableList<String>
+    ) {
+        val j = try {
+            JSONObject(payload)
+        } catch (t: Throwable) {
+            commandLogs.add("P9F: invalid JSON payload (${t.message})")
+            return
+        }
+        when (val kind = j.optString("k", "").trim().lowercase()) {
+            "studio_lighting" -> {
+                val preset = j.optString("preset", "three_point")
+                val intensity = j.optDouble("intensity", 1.0).toFloat()
+                val replaceAll = j.optBoolean("replace_all", false)
+                val res = StudioLookdevDirector.applyStudioLighting(
+                    preset = preset,
+                    nodes = nodes,
+                    intensityScale = intensity,
+                    replaceAllLights = replaceAll
+                )
+                commandLogs.add(res.summary)
+            }
+            "auto_frame" -> {
+                val target = j.optString("target", "").takeIf { it.isNotBlank() }
+                val angle = j.optString("angle", "three_quarter")
+                val lensMm = j.optDouble("lens_mm", 50.0).toFloat()
+                val fill = j.optDouble("fill", 0.72).toFloat()
+                val res = StudioLookdevDirector.applyAutoFrame(
+                    targetName = target,
+                    angle = angle,
+                    lensMm = lensMm,
+                    fillRatio = fill,
+                    nodes = nodes
+                )
+                commandLogs.add(res.summary)
+            }
+            "lookdev_audit" -> {
+                val report = StudioLookdevDirector.buildLookdevAuditSummary(nodes)
+                commandLogs.add(report.summary)
+            }
+            else -> commandLogs.add("P9F: unknown kind '$kind'")
+        }
     }
 
     private fun handlePhase9EGeometryDirective(

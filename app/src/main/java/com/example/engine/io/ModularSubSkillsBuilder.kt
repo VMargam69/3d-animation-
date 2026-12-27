@@ -123,7 +123,12 @@ object ModularSubSkillsBuilder {
                 "Adding more than 8 lights" to "Keep total `LIGHT` nodes `<= 8` (verify with `dpy.audit_scene(max_lights=8)`)",
                 "Setting high `bloom` on night scenes" to "Default to `bloom=0.0` for 1:1 Viewport == MP4 Export parity",
                 "Using `clear_scene()` inside Existing Project edits" to "Only pass `clear=True` when starting a fresh scene"
-            )
+            ),
+            extraSection = """
+                ## 1-Line Auto-Scaled Studio Lookdev & Framing
+                - `dpy.studio_lighting(preset='product_softbox', intensity=1.0, replace_all=False)` — scales `'three_point'`, `'product_softbox'`, `'dramatic_rim'`, `'outdoor_sun'`, `'architectural'`, or `'clay_inspect'` dynamically to world bounding radius (max 8 lights).
+                - `dpy.auto_frame(target=None, angle='three_quarter', lens_mm=50.0, fill=0.72)` — frames subject or full scene using 35mm lens FOV (`'three_quarter'`, `'front'`, `'side'`, `'back'`, `'top_iso'`, `'low_hero'`) and activates `Studio_Hero_Cam`.
+            """
         ),
         buildSubSkill(
             slug = "draftrig-modeling-recipes",
@@ -314,6 +319,7 @@ object ModularSubSkillsBuilder {
                 ## Two-Mode Workflow, Layer-A Lint & Transactional Contracts
                 - **Mode A (Exact-Spec Parametric)**: Wrap edits in `dpy.checkpoint('safe')` and enforce `dpy.assert_grounded(part, tol=0.05, rollback_tag='safe')`, `dpy.assert_clearance(a, b, min_gap=0.02, rollback_tag='safe')`, `dpy.assert_connected(rollback_tag='safe')`, or `dpy.lint_scene('strict', fail_on_error=True)`. Failed contracts automatically call `dpy.rollback(tag)` with exact delta telemetry.
                 - **Mode B (Creative / Multi-Part / Scene)**: Inspect `00_quad_contact_sheet.jpg` alongside `dpy.lint_scene('visual')` (produces zero extra text when clean) and resolve the top 2–3 silhouette, grounding, or overlap defects in a focused pass.
+                - **Lookdev QA Gate**: Call `dpy.lookdev_audit()` after `dpy.studio_lighting(...)` and `dpy.auto_frame(...)` to verify `1..8` lights, active camera presence, and valid near/far clip planes.
             """
         ),
         buildSubSkill(
