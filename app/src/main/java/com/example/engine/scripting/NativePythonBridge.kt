@@ -2504,6 +2504,60 @@ object NativePythonBridge {
                 )
                 return ""
             }
+            if (op == "import_fbx") {
+                val path = (kwArgs["path"] ?: posArgs.getOrNull(0))?.let { formatPythonValue(it) }.orEmpty()
+                val scale = ((kwArgs["scale"] ?: posArgs.getOrNull(1))?.let { toDouble(it, lineNo) } ?: 1.0).coerceIn(0.0001, 1000.0)
+                val prefix = (kwArgs["name_prefix"] ?: posArgs.getOrNull(2))?.let { formatPythonValue(it) }.orEmpty()
+                val payload = JSONObject()
+                    .put("k", "import_fbx")
+                    .put("path", path)
+                    .put("scale", scale)
+                    .put("name_prefix", prefix)
+                env.pushCommand(
+                    JSONObject()
+                        .put("op", "audit_scene")
+                        .put("ground_tol", 0.05)
+                        .put("max_lights", 8L)
+                        .put("auto_fix_floating", false)
+                        .put("fix_flat_roughness", false)
+                        .put("directive", "p10b:$payload")
+                )
+                return ""
+            }
+            if (op == "export_usdz") {
+                val path = (kwArgs["path"] ?: posArgs.getOrNull(0))?.let { formatPythonValue(it) }.orEmpty()
+                val payload = JSONObject()
+                    .put("k", "export_usdz")
+                    .put("path", path)
+                env.pushCommand(
+                    JSONObject()
+                        .put("op", "audit_scene")
+                        .put("ground_tol", 0.05)
+                        .put("max_lights", 8L)
+                        .put("auto_fix_floating", false)
+                        .put("fix_flat_roughness", false)
+                        .put("directive", "p10b:$payload")
+                )
+                return ""
+            }
+            if (op == "export_3mf") {
+                val path = (kwArgs["path"] ?: posArgs.getOrNull(0))?.let { formatPythonValue(it) }.orEmpty()
+                val unit = (kwArgs["unit"] ?: posArgs.getOrNull(1))?.let { formatPythonValue(it) }?.ifBlank { "millimeter" } ?: "millimeter"
+                val payload = JSONObject()
+                    .put("k", "export_3mf")
+                    .put("path", path)
+                    .put("unit", unit)
+                env.pushCommand(
+                    JSONObject()
+                        .put("op", "audit_scene")
+                        .put("ground_tol", 0.05)
+                        .put("max_lights", 8L)
+                        .put("auto_fix_floating", false)
+                        .put("fix_flat_roughness", false)
+                        .put("directive", "p10b:$payload")
+                )
+                return ""
+            }
             if (op == "lint_scene") {
                 val profileRaw = (kwArgs["profile"] ?: posArgs.getOrNull(0))?.let { formatPythonValue(it) } ?: "visual"
                 val p = if (profileRaw.lowercase() == "strict") "strict" else "visual"

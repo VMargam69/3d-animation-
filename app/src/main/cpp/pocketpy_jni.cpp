@@ -7341,6 +7341,32 @@ def render_pathtrace(width=640, height=360, samples=24, bounces=4, denoise=True,
         'exposure': _exp,
         'out': _out
     })
+
+def _p10b_emit(payload):
+    return audit_scene(directive='p10b:' + _p9e_json(payload))
+
+def import_fbx(path='', scale=1.0, name_prefix=''):
+    _s = _p9e_clamp_float(scale, 0.0001, 1000.0)
+    return _p10b_emit({
+        'k': 'import_fbx',
+        'path': str(path) if path is not None else '',
+        'scale': _s,
+        'name_prefix': str(name_prefix) if name_prefix is not None else ''
+    })
+
+def export_usdz(path=''):
+    return _p10b_emit({
+        'k': 'export_usdz',
+        'path': str(path) if path is not None else ''
+    })
+
+def export_3mf(path='', unit='millimeter'):
+    _u = str(unit) if unit is not None and str(unit) else 'millimeter'
+    return _p10b_emit({
+        'k': 'export_3mf',
+        'path': str(path) if path is not None else '',
+        'unit': _u
+    })
 )PY";
 
 void hardenSandboxAndRegisterDpy() {

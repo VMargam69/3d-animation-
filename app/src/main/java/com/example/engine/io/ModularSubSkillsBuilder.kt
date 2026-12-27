@@ -321,6 +321,7 @@ object ModularSubSkillsBuilder {
                 - **Mode A (Exact-Spec Parametric)**: Wrap edits in `dpy.checkpoint('safe')` and enforce `dpy.assert_grounded(part, tol=0.05, rollback_tag='safe')`, `dpy.assert_clearance(a, b, min_gap=0.02, rollback_tag='safe')`, `dpy.assert_connected(rollback_tag='safe')`, or `dpy.lint_scene('strict', fail_on_error=True)`. Failed contracts automatically call `dpy.rollback(tag)` with exact delta telemetry.
                 - **Mode B (Creative / Multi-Part / Scene)**: Inspect `00_quad_contact_sheet.jpg` alongside `dpy.lint_scene('visual')` (produces zero extra text when clean) and resolve the top 2–3 silhouette, grounding, or overlap defects in a focused pass.
                 - **Lookdev QA Gate**: Call `dpy.lookdev_audit()` after `dpy.studio_lighting(...)` and `dpy.auto_frame(...)` to verify `1..8` lights, active camera presence, and valid near/far clip planes.
+                - **Industry Formats**: Use `dpy.import_fbx(path, scale=1.0, name_prefix='')`, `dpy.export_usdz(path)` (64-byte aligned AR), and `dpy.export_3mf(path, unit='millimeter')` (3D print).
             """
         ),
         buildSubSkill(

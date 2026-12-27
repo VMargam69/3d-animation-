@@ -94,6 +94,8 @@ object DraftRigAiKnowledgeCore {
         sb.appendLine()
         sb.appendLine(buildOfflinePathTraceStudioRenderBlock())
         sb.appendLine()
+        sb.appendLine(buildUniversalIndustryFormatsBlock())
+        sb.appendLine()
         sb.appendLine(buildTwoModeWorkflowAndContractsBlock())
         sb.appendLine()
         sb.appendLine(buildFewShotExamplesBlock())
@@ -377,6 +379,15 @@ Offline multi-threaded CPU PBR path tracer for physically based studio stills (g
   `dpy.auto_frame(angle='three_quarter', lens_mm=50)`
   `dpy.render_pathtrace(width=640, height=360, samples=24, bounces=4, denoise=True)`
 </OFFLINE_PATHTRACE_STUDIO_RENDER>
+    """.trimIndent()
+
+    fun buildUniversalIndustryFormatsBlock(): String = """
+<UNIVERSAL_INDUSTRY_FORMATS>
+Offline 3D interoperability for importing external assets and exporting AR / 3D-printing packages:
+- `dpy.import_fbx(path, scale=1.0, name_prefix='')` — imports Binary & ASCII `.fbx` meshes converted to right-handed Y-up meters with triangulated faces, smooth normals, UVs, and PBR surface factors (`baseColor`, `roughness`, `metallic`).
+- `dpy.export_usdz(path)` — exports uncompressed (`STORED`), 64-byte aligned `.usdz` AR archive containing `scene.usda` (`upAxis = "Y"`, `metersPerUnit = 1.0`) and `UsdPreviewSurface` PBR materials.
+- `dpy.export_3mf(path, unit='millimeter')` — exports multi-object ISO/IEC 25422 `.3mf` 3D-printing package (`'millimeter'`, `'centimeter'`, `'meter'`, `'inch'`) with sRGB `<basematerials>` ready for any slicer.
+</UNIVERSAL_INDUSTRY_FORMATS>
     """.trimIndent()
 
     fun buildFewShotExamplesBlock(): String = """

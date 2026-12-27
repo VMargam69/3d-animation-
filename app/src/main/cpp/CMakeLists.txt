@@ -183,6 +183,18 @@ if(TARGET manifold)
     target_compile_options(manifold PRIVATE "-g0" "-fno-fast-math" "-ffunction-sections" "-fdata-sections" "-w" "$<$<NOT:$<CONFIG:Debug>>:-O3>")
 endif()
 
+# ufbx v0.25.0 (MIT License) — single-file Binary & ASCII FBX importer
+draftrig_fetch_shared_archive(
+    ufbx
+    "https://github.com/ufbx/ufbx/archive/refs/tags/v0.25.0.tar.gz"
+    "ufbx-0.25.0"
+    "ufbx.c"
+    ufbx_SOURCE_DIR
+)
+add_library(ufbx STATIC "${ufbx_SOURCE_DIR}/ufbx.c")
+target_include_directories(ufbx PUBLIC "${ufbx_SOURCE_DIR}")
+target_compile_options(ufbx PRIVATE "-g0" "-ffunction-sections" "-fdata-sections" "-w" "$<$<NOT:$<CONFIG:Debug>>:-O3>")
+
 add_library(
     draftrig_native
     SHARED
@@ -207,6 +219,7 @@ add_library(
     sculpt_engine.cpp
     mesh_uv_pro_engine.cpp
     pathtracer_engine.cpp
+    fbx_importer.cpp
 )
 
 set_source_files_properties(
@@ -234,6 +247,7 @@ set_source_files_properties(
     sculpt_engine.cpp
     mesh_uv_pro_engine.cpp
     pathtracer_engine.cpp
+    fbx_importer.cpp
     PROPERTIES
     COMPILE_OPTIONS "$<$<NOT:$<CONFIG:Debug>>:-O3>;-Wall;-Wextra;-Werror;-fno-fast-math;-ffunction-sections;-fdata-sections"
 )
@@ -248,6 +262,7 @@ target_include_directories(
     ${meshoptimizer_SOURCE_DIR}/src
     ${xatlas_SOURCE_DIR}/source
     ${manifold_SOURCE_DIR}/include
+    ${ufbx_SOURCE_DIR}
     ${CMAKE_BINARY_DIR}
 )
 
@@ -322,6 +337,7 @@ target_link_libraries(
     meshoptimizer
     xatlas
     manifold
+    ufbx
     ${jnigraphics-lib}
     ${log-lib}
     m

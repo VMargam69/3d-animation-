@@ -8573,11 +8573,69 @@ object DraftRigScriptEngine {
                     commandLogs = commandLogs
                 )
             }
+            directive.startsWith("p10b:") -> {
+                handlePhase10BFormatsDirective(
+                    payload = directive.removePrefix("p10b:"),
+                    nodes = nodes,
+                    commandLogs = commandLogs
+                )
+            }
             else -> {
                 commandLogs.add("AUDIT_SCENE: warning - unknown directive '$directive'.")
             }
         }
         return null
+    }
+
+    private fun handlePhase10BFormatsDirective(
+        payload: String,
+        nodes: MutableList<SceneNode>,
+        commandLogs: MutableList<String>
+    ) {
+        val j = try {
+            JSONObject(payload)
+        } catch (t: Throwable) {
+            commandLogs.add("P10B: invalid JSON payload (${t.message})")
+            return
+        }
+        when (val kind = j.optString("k", "").trim().lowercase()) {
+            "import_fbx" -> {
+                val path = j.optString("path", "").trim()
+                val scale = j.optDouble("scale", 1.0).toFloat()
+                val prefix = j.optString("name_prefix", "").trim()
+                val res = com.example.engine.io.NativeFbxImportBridge.importFbxFile(
+                    file = java.io.File(path),
+                    scale = scale,
+                    namePrefix = prefix
+                )
+                if (res.ok) {
+                    nodes.addAll(res.nodes)
+                    commandLogs.add("IMPORT_FBX[OK]: meshes=${res.meshCount} tris=${res.triangleCount} native=${res.usedNative}")
+                } else {
+                    commandLogs.add("IMPORT_FBX[FAIL]: ${res.error ?: "unknown error"}")
+                }
+            }
+            "export_usdz" -> {
+                val path = j.optString("path", "").trim()
+                val res = com.example.engine.io.UsdzAnd3mfExporter.exportUsdz(nodes, java.io.File(path))
+                if (res.ok) {
+                    commandLogs.add("EXPORT_USDZ[OK]: meshes=${res.meshCount} tris=${res.triangleCount} aligned64=${res.aligned64} bytes=${res.byteSize}")
+                } else {
+                    commandLogs.add("EXPORT_USDZ[FAIL]: ${res.error ?: "unknown error"}")
+                }
+            }
+            "export_3mf" -> {
+                val path = j.optString("path", "").trim()
+                val unit = j.optString("unit", "millimeter").trim().ifEmpty { "millimeter" }
+                val res = com.example.engine.io.UsdzAnd3mfExporter.export3mf(nodes, java.io.File(path), unit)
+                if (res.ok) {
+                    commandLogs.add("EXPORT_3MF[OK]: meshes=${res.meshCount} tris=${res.triangleCount} unit=${res.unit} bytes=${res.byteSize}")
+                } else {
+                    commandLogs.add("EXPORT_3MF[FAIL]: ${res.error ?: "unknown error"}")
+                }
+            }
+            else -> commandLogs.add("P10B: unknown kind '$kind'")
+        }
     }
 
     private fun handlePhase10APathTraceDirective(
