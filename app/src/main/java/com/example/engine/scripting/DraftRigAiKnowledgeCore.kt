@@ -98,6 +98,8 @@ object DraftRigAiKnowledgeCore {
         sb.appendLine()
         sb.appendLine(buildCreasedSubdivisionBlock())
         sb.appendLine()
+        sb.appendLine(buildProceduralArraysScatterBlock())
+        sb.appendLine()
         sb.appendLine(buildTwoModeWorkflowAndContractsBlock())
         sb.appendLine()
         sb.appendLine(buildFewShotExamplesBlock())
@@ -401,6 +403,17 @@ Offline C++17 creased Catmull-Clark subdivision engine (OpenSubdiv 3.8 Chaikin s
 - **Topology Tip**: Always chain `| dpy.repair()` before `| dpy.subdiv_crease(...)` on complex boolean meshes so edges are welded and outward-wound.
 - **Safe Clamps**: `levels` in `[1, 3]`, `crease` in `[0.0, 1.0]`, `angle_deg` in `[5.0, 175.0]`, max `120,000` output triangles.
 </CREASED_SUBDIVISION_SURFACES>
+    """.trimIndent()
+
+    fun buildProceduralArraysScatterBlock(): String = """
+<PROCEDURAL_ARRAYS_SCATTER_AND_DEFORM>
+Offline universal procedural instancing, Poisson-disk surface scattering, and 1-line deform pipe operators:
+- **Linear / Spiral Array**: `part | dpy.array_linear(count=6, offset=(1.2, 0.3, 0.0), rot_step=(0.0, 20.0, 0.0), scale_step=(1.0, 1.0, 1.0), merge=True)` — repeats any mesh (cap `200` instances, `150,000` merged tris). Pass `merge=False` for separate sibling nodes.
+- **Radial / Polar Array**: `part | dpy.array_radial(count=8, radius=1.0, axis='y', sweep_deg=360.0, align_radial=True, merge=True)` — distributes evenly around `x`, `y`, or `z` for spokes, bolts, columns, or arches.
+- **3D Grid Array**: `part | dpy.array_grid(nx=3, ny=2, nz=3, spacing=(1.0, 1.0, 1.0), centered=True, merge=True)` — populates a centered or origin-anchored lattice (capped at `200` instances).
+- **Poisson-Disk Surface Scatter**: `dpy.scatter_surface(host, instance, count=24, min_dist=0.25, max_slope_deg=45.0, align_normal=True, scale_range=(0.8, 1.2), seed=42, merge=True)` — area-weighted triangle sampling with minimum-distance rejection, slope filter from `+Y`, normal alignment, random yaw, and deterministic seeding; returns a handle for further piping (`| dpy.mat(...)`).
+- **Simple Deform Pipe Ops**: `part | dpy.bend(45.0, axis='y')`, `part | dpy.taper(0.3, axis='y')`, `part | dpy.twist(90.0, axis='y')` (also work functionally as `dpy.bend(part, 45.0, axis='y')`).
+</PROCEDURAL_ARRAYS_SCATTER_AND_DEFORM>
     """.trimIndent()
 
     fun buildFewShotExamplesBlock(): String = """

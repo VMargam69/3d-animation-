@@ -1514,6 +1514,86 @@ object NativePythonBridge {
                         .put("directive", "p10c:$p")
                 )
             }
+            "array_linear" -> {
+                val off = (a["offset"] as? List<*>) ?: listOf(1.0, 0.0, 0.0)
+                val rot = (a["rot_step"] as? List<*>) ?: listOf(0.0, 0.0, 0.0)
+                val scl = (a["scale_step"] as? List<*>) ?: listOf(1.0, 1.0, 1.0)
+                val p = JSONObject()
+                    .put("k", "array_linear")
+                    .put("name", handle.name)
+                    .put("count", ((a["count"] as? Long) ?: 4L).coerceIn(1L, 200L).toInt())
+                    .put("offset", org.json.JSONArray(off))
+                    .put("rot_step", org.json.JSONArray(rot))
+                    .put("scale_step", org.json.JSONArray(scl))
+                    .put("merge", (a["merge"] as? Boolean) ?: true)
+                env.pushCommand(
+                    JSONObject()
+                        .put("op", "audit_scene")
+                        .put("ground_tol", 0.05)
+                        .put("max_lights", 8L)
+                        .put("auto_fix_floating", false)
+                        .put("fix_flat_roughness", false)
+                        .put("directive", "p11a:$p")
+                )
+            }
+            "array_radial" -> {
+                val p = JSONObject()
+                    .put("k", "array_radial")
+                    .put("name", handle.name)
+                    .put("count", ((a["count"] as? Long) ?: 6L).coerceIn(1L, 200L).toInt())
+                    .put("radius", ((a["radius"] as? Double) ?: 0.5).coerceIn(0.0, 100.0))
+                    .put("axis", (a["axis"] as? String) ?: "y")
+                    .put("sweep_deg", ((a["sweep_deg"] as? Double) ?: 360.0).coerceIn(1.0, 360.0))
+                    .put("align_radial", (a["align_radial"] as? Boolean) ?: true)
+                    .put("merge", (a["merge"] as? Boolean) ?: true)
+                env.pushCommand(
+                    JSONObject()
+                        .put("op", "audit_scene")
+                        .put("ground_tol", 0.05)
+                        .put("max_lights", 8L)
+                        .put("auto_fix_floating", false)
+                        .put("fix_flat_roughness", false)
+                        .put("directive", "p11a:$p")
+                )
+            }
+            "array_grid" -> {
+                val spc = (a["spacing"] as? List<*>) ?: listOf(1.0, 1.0, 1.0)
+                val p = JSONObject()
+                    .put("k", "array_grid")
+                    .put("name", handle.name)
+                    .put("nx", ((a["nx"] as? Long) ?: 2L).coerceIn(1L, 20L).toInt())
+                    .put("ny", ((a["ny"] as? Long) ?: 1L).coerceIn(1L, 20L).toInt())
+                    .put("nz", ((a["nz"] as? Long) ?: 2L).coerceIn(1L, 20L).toInt())
+                    .put("spacing", org.json.JSONArray(spc))
+                    .put("centered", (a["centered"] as? Boolean) ?: true)
+                    .put("merge", (a["merge"] as? Boolean) ?: true)
+                env.pushCommand(
+                    JSONObject()
+                        .put("op", "audit_scene")
+                        .put("ground_tol", 0.05)
+                        .put("max_lights", 8L)
+                        .put("auto_fix_floating", false)
+                        .put("fix_flat_roughness", false)
+                        .put("directive", "p11a:$p")
+                )
+            }
+            "bend", "taper", "twist" -> {
+                val p = JSONObject()
+                    .put("k", "deform")
+                    .put("name", handle.name)
+                    .put("mode", pipeOp.op)
+                    .put("amount", (a["amount"] as? Double) ?: 0.0)
+                    .put("axis", (a["axis"] as? String) ?: "y")
+                env.pushCommand(
+                    JSONObject()
+                        .put("op", "audit_scene")
+                        .put("ground_tol", 0.05)
+                        .put("max_lights", 8L)
+                        .put("auto_fix_floating", false)
+                        .put("fix_flat_roughness", false)
+                        .put("directive", "p11a:$p")
+                )
+            }
             "mirror" -> {
                 val axis = ((a["axis"] as? String) ?: "X").uppercase()
                 val newNameRaw = (a["new_name"] as? String).orEmpty()
@@ -2632,6 +2712,133 @@ object NativePythonBridge {
                     "subdiv_crease",
                     mapOf("levels" to lvl, "crease" to crs, "angle_deg" to ang, "region" to reg, "limit_surface" to lim)
                 )
+            }
+            if (op == "array_linear") {
+                val legacyKinds = setOf("cube", "sphere", "uv_sphere", "cylinder", "cone", "pyramid", "plane", "torus", "capsule", "circle")
+                val first = posArgs.getOrNull(0)
+                val isLegacy = listOf("kind", "prefix", "startX", "startY", "startZ", "stepX", "stepY", "stepZ", "rotStepY", "sx", "sy", "sz", "color").any { kwArgs.containsKey(it) } ||
+                    (first is String && first.trim().lowercase() in legacyKinds)
+                if (!isLegacy) {
+                    val isTarget = first is FallbackNodeHandle || first is String
+                    val offT = (kwArgs["offset"] ?: posArgs.getOrNull(if (isTarget) 2 else 1))?.let { parseVec3OrScalar(it, lineNo) } ?: Triple(1.0, 0.0, 0.0)
+                    val rotT = (kwArgs["rot_step"] ?: posArgs.getOrNull(if (isTarget) 3 else 2))?.let { parseVec3OrScalar(it, lineNo) } ?: Triple(0.0, 0.0, 0.0)
+                    val sclT = (kwArgs["scale_step"] ?: posArgs.getOrNull(if (isTarget) 4 else 3))?.let { parseVec3OrScalar(it, lineNo) } ?: Triple(1.0, 1.0, 1.0)
+                    val merge = (kwArgs["merge"] ?: posArgs.getOrNull(if (isTarget) 5 else 4))?.let { toBool(it) } ?: true
+                    val cnt = ((kwArgs["count"] ?: posArgs.getOrNull(if (isTarget) 1 else 0))?.let { toDouble(it, lineNo) } ?: 4.0).coerceIn(1.0, 200.0).toLong()
+                    val pipeOp = DpyPipeOp(
+                        "array_linear",
+                        mapOf(
+                            "count" to cnt,
+                            "offset" to listOf(offT.first, offT.second, offT.third),
+                            "rot_step" to listOf(rotT.first, rotT.second, rotT.third),
+                            "scale_step" to listOf(sclT.first, sclT.second, sclT.third),
+                            "merge" to merge
+                        )
+                    )
+                    if (isTarget) {
+                        val h = first as? FallbackNodeHandle ?: FallbackNodeHandle(formatPythonValue(first))
+                        return applyPipeOp(h, pipeOp, env, lineNo)
+                    }
+                    return pipeOp
+                }
+            }
+            if (op == "array_radial") {
+                val legacyKinds = setOf("cube", "sphere", "uv_sphere", "cylinder", "cone", "pyramid", "plane", "torus", "capsule", "circle")
+                val first = posArgs.getOrNull(0)
+                val isLegacy = listOf("kind", "prefix", "centerX", "centerY", "centerZ", "sx", "sy", "sz", "color").any { kwArgs.containsKey(it) } ||
+                    (first is String && first.trim().lowercase() in legacyKinds)
+                if (!isLegacy) {
+                    val isTarget = first is FallbackNodeHandle || first is String
+                    val cnt = ((kwArgs["count"] ?: posArgs.getOrNull(if (isTarget) 1 else 0))?.let { toDouble(it, lineNo) } ?: 6.0).coerceIn(1.0, 200.0).toLong()
+                    val rad = ((kwArgs["radius"] ?: posArgs.getOrNull(if (isTarget) 2 else 1))?.let { toDouble(it, lineNo) } ?: 0.5).coerceIn(0.0, 100.0)
+                    val ax = ((kwArgs["axis"] ?: posArgs.getOrNull(if (isTarget) 3 else 2))?.let { formatPythonValue(it) } ?: "y").trim().lowercase()
+                    val swp = ((kwArgs["sweep_deg"] ?: posArgs.getOrNull(if (isTarget) 4 else 3))?.let { toDouble(it, lineNo) } ?: 360.0).coerceIn(1.0, 360.0)
+                    val align = (kwArgs["align_radial"] ?: posArgs.getOrNull(if (isTarget) 5 else 4))?.let { toBool(it) } ?: true
+                    val merge = (kwArgs["merge"] ?: posArgs.getOrNull(if (isTarget) 6 else 5))?.let { toBool(it) } ?: true
+                    val pipeOp = DpyPipeOp(
+                        "array_radial",
+                        mapOf("count" to cnt, "radius" to rad, "axis" to ax, "sweep_deg" to swp, "align_radial" to align, "merge" to merge)
+                    )
+                    if (isTarget) {
+                        val h = first as? FallbackNodeHandle ?: FallbackNodeHandle(formatPythonValue(first))
+                        return applyPipeOp(h, pipeOp, env, lineNo)
+                    }
+                    return pipeOp
+                }
+            }
+            if (op == "array_grid") {
+                val first = posArgs.getOrNull(0)
+                val isTarget = first is FallbackNodeHandle || first is String
+                val baseIdx = if (isTarget) 1 else 0
+                val nx = ((kwArgs["nx"] ?: posArgs.getOrNull(baseIdx))?.let { toDouble(it, lineNo) } ?: 2.0).coerceIn(1.0, 20.0).toLong()
+                val ny = ((kwArgs["ny"] ?: posArgs.getOrNull(baseIdx + 1))?.let { toDouble(it, lineNo) } ?: 1.0).coerceIn(1.0, 20.0).toLong()
+                val nz = ((kwArgs["nz"] ?: posArgs.getOrNull(baseIdx + 2))?.let { toDouble(it, lineNo) } ?: 2.0).coerceIn(1.0, 20.0).toLong()
+                val spcT = (kwArgs["spacing"] ?: posArgs.getOrNull(baseIdx + 3))?.let { parseVec3OrScalar(it, lineNo) } ?: Triple(1.0, 1.0, 1.0)
+                val centered = (kwArgs["centered"] ?: posArgs.getOrNull(baseIdx + 4))?.let { toBool(it) } ?: true
+                val merge = (kwArgs["merge"] ?: posArgs.getOrNull(baseIdx + 5))?.let { toBool(it) } ?: true
+                val pipeOp = DpyPipeOp(
+                    "array_grid",
+                    mapOf("nx" to nx, "ny" to ny, "nz" to nz, "spacing" to listOf(spcT.first, spcT.second, spcT.third), "centered" to centered, "merge" to merge)
+                )
+                if (isTarget) {
+                    val h = first as? FallbackNodeHandle ?: FallbackNodeHandle(formatPythonValue(first))
+                    return applyPipeOp(h, pipeOp, env, lineNo)
+                }
+                return pipeOp
+            }
+            if (op == "scatter_surface") {
+                val hostRaw = kwArgs["host"] ?: posArgs.getOrNull(0)
+                val instRaw = kwArgs["instance"] ?: posArgs.getOrNull(1)
+                val hn = if (hostRaw is FallbackNodeHandle) hostRaw.name else formatPythonValue(hostRaw ?: "")
+                val instName = if (instRaw is FallbackNodeHandle) instRaw.name else formatPythonValue(instRaw ?: "")
+                val count = ((kwArgs["count"] ?: posArgs.getOrNull(2))?.let { toDouble(it, lineNo) } ?: 24.0).coerceIn(1.0, 250.0).toInt()
+                val minDist = ((kwArgs["min_dist"] ?: posArgs.getOrNull(3))?.let { toDouble(it, lineNo) } ?: 0.0).coerceIn(0.0, 100.0)
+                val maxSlope = ((kwArgs["max_slope_deg"] ?: posArgs.getOrNull(4))?.let { toDouble(it, lineNo) } ?: 90.0).coerceIn(0.0, 180.0)
+                val alignNormal = (kwArgs["align_normal"] ?: posArgs.getOrNull(5))?.let { toBool(it) } ?: true
+                val srRaw = kwArgs["scale_range"] ?: posArgs.getOrNull(6)
+                val srList = when (srRaw) {
+                    is List<*> -> listOf(srRaw.getOrNull(0)?.let { toDouble(it, lineNo) } ?: 1.0, srRaw.getOrNull(1)?.let { toDouble(it, lineNo) } ?: 1.0)
+                    null -> listOf(1.0, 1.0)
+                    else -> { val v = toDouble(srRaw, lineNo); listOf(v, v) }
+                }
+                val seed = ((kwArgs["seed"] ?: posArgs.getOrNull(7))?.let { toDouble(it, lineNo) } ?: 42.0).toInt()
+                val merge = (kwArgs["merge"] ?: posArgs.getOrNull(8))?.let { toBool(it) } ?: true
+                val outName = ((kwArgs["name"] ?: posArgs.getOrNull(9))?.let { formatPythonValue(it) }).orEmpty().ifBlank { "${instName}_Scatter" }
+                val payload = JSONObject()
+                    .put("k", "scatter_surface")
+                    .put("host", hn)
+                    .put("instance", instName)
+                    .put("count", count)
+                    .put("min_dist", minDist)
+                    .put("max_slope_deg", maxSlope)
+                    .put("align_normal", alignNormal)
+                    .put("scale_range", org.json.JSONArray(srList))
+                    .put("seed", seed)
+                    .put("merge", merge)
+                    .put("name", outName)
+                env.pushCommand(
+                    JSONObject()
+                        .put("op", "audit_scene")
+                        .put("ground_tol", 0.05)
+                        .put("max_lights", 8L)
+                        .put("auto_fix_floating", false)
+                        .put("fix_flat_roughness", false)
+                        .put("directive", "p11a:$payload")
+                )
+                return FallbackNodeHandle(outName)
+            }
+            if (op == "bend" || op == "taper" || op == "twist") {
+                val defaultAmt = when (op) { "bend" -> 45.0; "taper" -> 0.3; else -> 90.0 }
+                val first = posArgs.getOrNull(0)
+                val isTarget = first is FallbackNodeHandle || first is String
+                val amt = ((kwArgs["amount"] ?: posArgs.getOrNull(if (isTarget) 1 else 0))?.let { toDouble(it, lineNo) } ?: defaultAmt)
+                val ax = ((kwArgs["axis"] ?: posArgs.getOrNull(if (isTarget) 2 else 1))?.let { formatPythonValue(it) } ?: "y").trim().lowercase()
+                val pipeOp = DpyPipeOp(op, mapOf("amount" to amt, "axis" to ax))
+                if (isTarget) {
+                    val h = first as? FallbackNodeHandle ?: FallbackNodeHandle(formatPythonValue(first))
+                    return applyPipeOp(h, pipeOp, env, lineNo)
+                }
+                return pipeOp
             }
             if (op == "lint_scene") {
                 val profileRaw = (kwArgs["profile"] ?: posArgs.getOrNull(0))?.let { formatPythonValue(it) } ?: "visual"

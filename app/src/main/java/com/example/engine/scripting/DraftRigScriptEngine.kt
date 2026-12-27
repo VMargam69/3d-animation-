@@ -8587,11 +8587,207 @@ object DraftRigScriptEngine {
                     commandLogs = commandLogs
                 )
             }
+            directive.startsWith("p11a:") -> {
+                handlePhase11AModifiersDirective(
+                    payload = directive.removePrefix("p11a:"),
+                    nodes = nodes,
+                    commandLogs = commandLogs
+                )
+            }
             else -> {
                 commandLogs.add("AUDIT_SCENE: warning - unknown directive '$directive'.")
             }
         }
         return null
+    }
+
+    private fun handlePhase11AModifiersDirective(
+        payload: String,
+        nodes: MutableList<SceneNode>,
+        commandLogs: MutableList<String>
+    ) {
+        val j = try {
+            JSONObject(payload)
+        } catch (t: Throwable) {
+            commandLogs.add("P11A: invalid JSON payload (${t.message})")
+            return
+        }
+        fun parseVec3Field(key: String, defX: Float, defY: Float, defZ: Float): Vec3 {
+            val arr = j.optJSONArray(key) ?: return Vec3(defX, defY, defZ)
+            return Vec3(
+                arr.optDouble(0, defX.toDouble()).toFloat(),
+                arr.optDouble(1, defY.toDouble()).toFloat(),
+                arr.optDouble(2, defZ.toDouble()).toFloat()
+            )
+        }
+        when (val kind = j.optString("k", "").trim().lowercase()) {
+            "array_linear" -> {
+                val objName = j.optString("name", "").trim()
+                val idx = if (objName.isNotEmpty()) nodes.indexOfLast { it.name == objName && it.mesh != null } else nodes.indexOfLast { it.mesh != null }
+                if (idx < 0) { commandLogs.add("ARRAY_LINEAR[FAIL]: mesh node '$objName' not found"); return }
+                val cur = nodes[idx]
+                val mesh = cur.mesh ?: return
+                val count = j.optInt("count", 4)
+                val offset = parseVec3Field("offset", 1f, 0f, 0f)
+                val rotStep = parseVec3Field("rot_step", 0f, 0f, 0f)
+                val scaleStep = parseVec3Field("scale_step", 1f, 1f, 1f)
+                val merge = j.optBoolean("merge", true)
+                val res = com.example.engine.model.UniversalProceduralModifiers.buildLinearArray(mesh, count, offset, rotStep, scaleStep, merge)
+                if (merge && res.mergedMesh != null) {
+                    nodes[idx] = cur.copy(mesh = res.mergedMesh)
+                } else {
+                    for (ci in 1 until res.instances.size) {
+                        val tr = res.instances[ci]
+                        nodes.add(
+                            cur.copy(
+                                id = java.util.UUID.randomUUID().toString(),
+                                name = "${cur.name}_$ci",
+                                transform = Transform3D(
+                                    position = cur.transform.position + tr.position,
+                                    rotation = cur.transform.rotation + tr.rotation,
+                                    scale = Vec3(cur.transform.scale.x * tr.scale.x, cur.transform.scale.y * tr.scale.y, cur.transform.scale.z * tr.scale.z)
+                                )
+                            )
+                        )
+                    }
+                }
+                commandLogs.add("ARRAY_LINEAR[OK][${cur.name}]: count=${res.instanceCount} merge=$merge tris=${res.triangleCount}")
+            }
+            "array_radial" -> {
+                val objName = j.optString("name", "").trim()
+                val idx = if (objName.isNotEmpty()) nodes.indexOfLast { it.name == objName && it.mesh != null } else nodes.indexOfLast { it.mesh != null }
+                if (idx < 0) { commandLogs.add("ARRAY_RADIAL[FAIL]: mesh node '$objName' not found"); return }
+                val cur = nodes[idx]
+                val mesh = cur.mesh ?: return
+                val count = j.optInt("count", 6)
+                val radius = j.optDouble("radius", 0.5).toFloat()
+                val axis = j.optString("axis", "y").trim().lowercase()
+                val sweepDeg = j.optDouble("sweep_deg", 360.0).toFloat()
+                val alignRadial = j.optBoolean("align_radial", true)
+                val merge = j.optBoolean("merge", true)
+                val res = com.example.engine.model.UniversalProceduralModifiers.buildRadialArray(mesh, count, radius, axis, sweepDeg, alignRadial, merge)
+                if (merge && res.mergedMesh != null) {
+                    nodes[idx] = cur.copy(mesh = res.mergedMesh)
+                } else {
+                    if (res.instances.isNotEmpty()) {
+                        val t0 = res.instances[0]
+                        nodes[idx] = cur.copy(transform = Transform3D(cur.transform.position + t0.position, cur.transform.rotation + t0.rotation, cur.transform.scale))
+                    }
+                    for (ci in 1 until res.instances.size) {
+                        val tr = res.instances[ci]
+                        nodes.add(
+                            cur.copy(
+                                id = java.util.UUID.randomUUID().toString(),
+                                name = "${cur.name}_$ci",
+                                transform = Transform3D(cur.transform.position + tr.position, cur.transform.rotation + tr.rotation, cur.transform.scale)
+                            )
+                        )
+                    }
+                }
+                commandLogs.add("ARRAY_RADIAL[OK][${cur.name}]: count=${res.instanceCount} r=$radius axis=$axis merge=$merge tris=${res.triangleCount}")
+            }
+            "array_grid" -> {
+                val objName = j.optString("name", "").trim()
+                val idx = if (objName.isNotEmpty()) nodes.indexOfLast { it.name == objName && it.mesh != null } else nodes.indexOfLast { it.mesh != null }
+                if (idx < 0) { commandLogs.add("ARRAY_GRID[FAIL]: mesh node '$objName' not found"); return }
+                val cur = nodes[idx]
+                val mesh = cur.mesh ?: return
+                val nx = j.optInt("nx", 2)
+                val ny = j.optInt("ny", 1)
+                val nz = j.optInt("nz", 2)
+                val spacing = parseVec3Field("spacing", 1f, 1f, 1f)
+                val centered = j.optBoolean("centered", true)
+                val merge = j.optBoolean("merge", true)
+                val res = com.example.engine.model.UniversalProceduralModifiers.buildGridArray(mesh, nx, ny, nz, spacing, centered, merge)
+                if (merge && res.mergedMesh != null) {
+                    nodes[idx] = cur.copy(mesh = res.mergedMesh)
+                } else {
+                    if (res.instances.isNotEmpty()) {
+                        nodes[idx] = cur.copy(transform = cur.transform.copy(position = cur.transform.position + res.instances[0].position))
+                    }
+                    for (ci in 1 until res.instances.size) {
+                        nodes.add(
+                            cur.copy(
+                                id = java.util.UUID.randomUUID().toString(),
+                                name = "${cur.name}_$ci",
+                                transform = cur.transform.copy(position = cur.transform.position + res.instances[ci].position)
+                            )
+                        )
+                    }
+                }
+                commandLogs.add("ARRAY_GRID[OK][${cur.name}]: grid=${nx}x${ny}x${nz} count=${res.instanceCount} merge=$merge tris=${res.triangleCount}")
+            }
+            "scatter_surface" -> {
+                val hostName = j.optString("host", "").trim()
+                val instName = j.optString("instance", "").trim()
+                val hostNode = nodes.lastOrNull { it.name == hostName && it.mesh != null }
+                val instNode = nodes.lastOrNull { it.name == instName && it.mesh != null }
+                if (hostNode?.mesh == null || instNode?.mesh == null) {
+                    commandLogs.add("SCATTER_SURFACE[FAIL]: host='$hostName' or instance='$instName' not found")
+                    return
+                }
+                val count = j.optInt("count", 24)
+                val minDist = j.optDouble("min_dist", 0.0).toFloat()
+                val maxSlopeDeg = j.optDouble("max_slope_deg", 90.0).toFloat()
+                val alignNormal = j.optBoolean("align_normal", true)
+                val sr = j.optJSONArray("scale_range")
+                val sMin = sr?.optDouble(0, 1.0)?.toFloat() ?: 1f
+                val sMax = sr?.optDouble(1, sMin.toDouble())?.toFloat() ?: sMin
+                val seed = j.optInt("seed", 42)
+                val merge = j.optBoolean("merge", true)
+                val outName = j.optString("name", "").trim().ifEmpty { "${instNode.name}_Scatter" }
+
+                val res = com.example.engine.model.UniversalProceduralModifiers.buildSurfaceScatter(
+                    hostMesh = hostNode.mesh,
+                    hostTransform = hostNode.transform,
+                    instanceMesh = instNode.mesh,
+                    count = count,
+                    minDist = minDist,
+                    maxSlopeDeg = maxSlopeDeg,
+                    alignNormal = alignNormal,
+                    scaleMin = sMin,
+                    scaleMax = sMax,
+                    seed = seed,
+                    merge = merge
+                )
+                if (merge && res.mergedMesh != null) {
+                    nodes.add(
+                        SceneNode(
+                            name = outName,
+                            nodeType = NodeType.MESH,
+                            transform = Transform3D(),
+                            mesh = res.mergedMesh,
+                            material = instNode.material
+                        )
+                    )
+                } else {
+                    for (ci in res.instances.indices) {
+                        nodes.add(
+                            instNode.copy(
+                                id = java.util.UUID.randomUUID().toString(),
+                                name = "${outName}_${ci + 1}",
+                                transform = res.instances[ci]
+                            )
+                        )
+                    }
+                }
+                commandLogs.add("SCATTER_SURFACE[OK][$outName]: count=${res.instanceCount} minDist=$minDist slope<=$maxSlopeDeg seed=$seed merge=$merge tris=${res.triangleCount}")
+            }
+            "deform" -> {
+                val objName = j.optString("name", "").trim()
+                val mode = j.optString("mode", "bend").trim().lowercase()
+                val amount = j.optDouble("amount", 0.0).toFloat()
+                val axis = j.optString("axis", "y").trim().lowercase()
+                val idx = if (objName.isNotEmpty()) nodes.indexOfLast { it.name == objName && it.mesh != null } else nodes.indexOfLast { it.mesh != null }
+                if (idx < 0) { commandLogs.add("PIPE_DEFORM[FAIL]: mesh node '$objName' not found"); return }
+                val cur = nodes[idx]
+                val mesh = cur.mesh ?: return
+                val outMesh = com.example.engine.model.UniversalProceduralModifiers.applyPipeDeform(mesh, mode, amount, axis)
+                nodes[idx] = cur.copy(mesh = outMesh)
+                commandLogs.add("PIPE_DEFORM[OK][${cur.name}]: mode=$mode amount=$amount axis=$axis tris=${outMesh.triangleCount}")
+            }
+            else -> commandLogs.add("P11A: unknown kind '$kind'")
+        }
     }
 
     private fun handlePhase10CSubdivDirective(

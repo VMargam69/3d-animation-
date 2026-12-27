@@ -6555,6 +6555,46 @@ def _dpy_exec_pipe_op(target_h, op, a):
             'region': str(a['region']),
             'limit_surface': bool(a['limit_surface'])
         })
+    elif op == 'array_linear':
+        _p11a_emit({
+            'k': 'array_linear',
+            'name': target_h.name,
+            'count': int(a['count']),
+            'offset': [float(a['offset'][0]), float(a['offset'][1]), float(a['offset'][2])],
+            'rot_step': [float(a['rot_step'][0]), float(a['rot_step'][1]), float(a['rot_step'][2])],
+            'scale_step': [float(a['scale_step'][0]), float(a['scale_step'][1]), float(a['scale_step'][2])],
+            'merge': bool(a['merge'])
+        })
+    elif op == 'array_radial':
+        _p11a_emit({
+            'k': 'array_radial',
+            'name': target_h.name,
+            'count': int(a['count']),
+            'radius': float(a['radius']),
+            'axis': str(a['axis']),
+            'sweep_deg': float(a['sweep_deg']),
+            'align_radial': bool(a['align_radial']),
+            'merge': bool(a['merge'])
+        })
+    elif op == 'array_grid':
+        _p11a_emit({
+            'k': 'array_grid',
+            'name': target_h.name,
+            'nx': int(a['nx']),
+            'ny': int(a['ny']),
+            'nz': int(a['nz']),
+            'spacing': [float(a['spacing'][0]), float(a['spacing'][1]), float(a['spacing'][2])],
+            'centered': bool(a['centered']),
+            'merge': bool(a['merge'])
+        })
+    elif op == 'bend' or op == 'taper' or op == 'twist':
+        _p11a_emit({
+            'k': 'deform',
+            'name': target_h.name,
+            'mode': str(op),
+            'amount': float(a['amount']),
+            'axis': str(a['axis'])
+        })
     elif op == 'mirror':
         _ax = str(a['axis']).upper()
         _nn = str(a['new_name'])
@@ -7416,6 +7456,136 @@ def subdiv_crease(target_or_levels=None, levels=None, crease=None, angle_deg=Non
         'region': _reg,
         'limit_surface': _lim
     })
+
+def _p11a_emit(payload):
+    return audit_scene(directive='p11a:' + _p9e_json(payload))
+
+def _p11a_vec3(v, dx=0.0, dy=0.0, dz=0.0):
+    if v is None:
+        return (float(dx), float(dy), float(dz))
+    if isinstance(v, (int, float)):
+        _f = float(v)
+        return (_f, _f, _f)
+    return (float(v[0]), float(v[1]), float(v[2]))
+
+_p11a_orig_array_linear = array_linear
+_p11a_orig_array_radial = array_radial
+_p11a_legacy_kinds = ('cube', 'sphere', 'uv_sphere', 'cylinder', 'cone', 'pyramid', 'plane', 'torus', 'capsule', 'circle')
+
+def array_linear(target_or_count=None, count=None, offset=None, rot_step=None, scale_step=None, merge=True, kind=None, prefix=None, startX=None, startY=None, startZ=None, stepX=None, stepY=None, stepZ=None, rotStepY=None, sx=None, sy=None, sz=None, color=None):
+    _is_legacy = (kind is not None or prefix is not None or startX is not None or startY is not None or startZ is not None or stepX is not None or stepY is not None or stepZ is not None or rotStepY is not None or sx is not None or sy is not None or sz is not None or color is not None)
+    if not _is_legacy and isinstance(target_or_count, str) and target_or_count.strip().lower() in _p11a_legacy_kinds:
+        _is_legacy = True
+    if _is_legacy:
+        return _p11a_orig_array_linear(
+            kind=kind if kind is not None else (target_or_count if isinstance(target_or_count, str) else 'cube'),
+            prefix=prefix if prefix is not None else 'Item',
+            count=int(count if count is not None else 5),
+            startX=float(startX if startX is not None else 0.0),
+            startY=float(startY if startY is not None else 0.5),
+            startZ=float(startZ if startZ is not None else 0.0),
+            stepX=float(stepX if stepX is not None else 1.5),
+            stepY=float(stepY if stepY is not None else 0.0),
+            stepZ=float(stepZ if stepZ is not None else 0.0),
+            rotStepY=float(rotStepY if rotStepY is not None else 0.0),
+            sx=float(sx if sx is not None else 1.0),
+            sy=float(sy if sy is not None else 1.0),
+            sz=float(sz if sz is not None else 1.0),
+            color=color if color is not None else '#38BDF8'
+        )
+    _off = _p11a_vec3(offset, 1.0, 0.0, 0.0)
+    _rot = _p11a_vec3(rot_step, 0.0, 0.0, 0.0)
+    _scl = _p11a_vec3(scale_step, 1.0, 1.0, 1.0)
+    if isinstance(target_or_count, _DpyHandle) or isinstance(target_or_count, str):
+        _tgt = target_or_count if isinstance(target_or_count, _DpyHandle) else _DpyHandle(str(target_or_count))
+        _cnt = int(_p9e_clamp_float(count if count is not None else 4, 1.0, 200.0))
+        return _dpy_exec_pipe_op(_tgt, 'array_linear', {'count': _cnt, 'offset': _off, 'rot_step': _rot, 'scale_step': _scl, 'merge': bool(merge)})
+    _cnt = int(_p9e_clamp_float(count if count is not None else (target_or_count if target_or_count is not None else 4), 1.0, 200.0))
+    return _DpyPipeOp('array_linear', {'count': _cnt, 'offset': _off, 'rot_step': _rot, 'scale_step': _scl, 'merge': bool(merge)})
+
+def array_radial(target_or_count=None, count=None, radius=0.5, axis='y', sweep_deg=360.0, align_radial=True, merge=True, kind=None, prefix=None, centerX=None, centerY=None, centerZ=None, sx=None, sy=None, sz=None, color=None):
+    _is_legacy = (kind is not None or prefix is not None or centerX is not None or centerY is not None or centerZ is not None or sx is not None or sy is not None or sz is not None or color is not None)
+    if not _is_legacy and isinstance(target_or_count, str) and target_or_count.strip().lower() in _p11a_legacy_kinds:
+        _is_legacy = True
+    if _is_legacy:
+        return _p11a_orig_array_radial(
+            kind=kind if kind is not None else (target_or_count if isinstance(target_or_count, str) else 'cylinder'),
+            prefix=prefix if prefix is not None else 'Pillar',
+            count=int(count if count is not None else 8),
+            radius=float(radius),
+            centerX=float(centerX if centerX is not None else 0.0),
+            centerY=float(centerY if centerY is not None else 0.0),
+            centerZ=float(centerZ if centerZ is not None else 0.0),
+            sx=float(sx if sx is not None else 0.5),
+            sy=float(sy if sy is not None else 2.5),
+            sz=float(sz if sz is not None else 0.5),
+            color=color if color is not None else '#D4AF37'
+        )
+    _rad = _p9e_clamp_float(radius, 0.0, 100.0)
+    _ax = str(axis).strip().lower() if axis is not None else 'y'
+    _swp = _p9e_clamp_float(sweep_deg, 1.0, 360.0)
+    if isinstance(target_or_count, _DpyHandle) or isinstance(target_or_count, str):
+        _tgt = target_or_count if isinstance(target_or_count, _DpyHandle) else _DpyHandle(str(target_or_count))
+        _cnt = int(_p9e_clamp_float(count if count is not None else 6, 1.0, 200.0))
+        return _dpy_exec_pipe_op(_tgt, 'array_radial', {'count': _cnt, 'radius': _rad, 'axis': _ax, 'sweep_deg': _swp, 'align_radial': bool(align_radial), 'merge': bool(merge)})
+    _cnt = int(_p9e_clamp_float(count if count is not None else (target_or_count if target_or_count is not None else 6), 1.0, 200.0))
+    return _DpyPipeOp('array_radial', {'count': _cnt, 'radius': _rad, 'axis': _ax, 'sweep_deg': _swp, 'align_radial': bool(align_radial), 'merge': bool(merge)})
+
+def array_grid(target_or_nx=None, nx=None, ny=None, nz=None, spacing=(1.0, 1.0, 1.0), centered=True, merge=True):
+    _spc = _p11a_vec3(spacing, 1.0, 1.0, 1.0)
+    if isinstance(target_or_nx, _DpyHandle) or isinstance(target_or_nx, str):
+        _tgt = target_or_nx if isinstance(target_or_nx, _DpyHandle) else _DpyHandle(str(target_or_nx))
+        _nx = int(_p9e_clamp_float(nx if nx is not None else 2, 1.0, 20.0))
+        _ny = int(_p9e_clamp_float(ny if ny is not None else 1, 1.0, 20.0))
+        _nz = int(_p9e_clamp_float(nz if nz is not None else 2, 1.0, 20.0))
+        return _dpy_exec_pipe_op(_tgt, 'array_grid', {'nx': _nx, 'ny': _ny, 'nz': _nz, 'spacing': _spc, 'centered': bool(centered), 'merge': bool(merge)})
+    if target_or_nx is not None and nx is not None and nz is None:
+        _nx = int(_p9e_clamp_float(target_or_nx, 1.0, 20.0))
+        _ny = int(_p9e_clamp_float(nx, 1.0, 20.0))
+        _nz = int(_p9e_clamp_float(ny if ny is not None else 1, 1.0, 20.0))
+    else:
+        _nx = int(_p9e_clamp_float(nx if nx is not None else (target_or_nx if target_or_nx is not None else 2), 1.0, 20.0))
+        _ny = int(_p9e_clamp_float(ny if ny is not None else 1, 1.0, 20.0))
+        _nz = int(_p9e_clamp_float(nz if nz is not None else 2, 1.0, 20.0))
+    return _DpyPipeOp('array_grid', {'nx': _nx, 'ny': _ny, 'nz': _nz, 'spacing': _spc, 'centered': bool(centered), 'merge': bool(merge)})
+
+def scatter_surface(host, instance, count=24, min_dist=0.0, max_slope_deg=90.0, align_normal=True, scale_range=(1.0, 1.0), seed=42, merge=True, name=''):
+    _hn = _dpy_node_name(host)
+    _in = _dpy_node_name(instance)
+    _sr = (float(scale_range[0]), float(scale_range[1])) if isinstance(scale_range, (list, tuple)) and len(scale_range) >= 2 else (float(scale_range), float(scale_range))
+    _nm = str(name) if name is not None and str(name) else (_in + '_Scatter')
+    _p11a_emit({
+        'k': 'scatter_surface',
+        'host': _hn,
+        'instance': _in,
+        'count': int(_p9e_clamp_float(count, 1.0, 250.0)),
+        'min_dist': _p9e_clamp_float(min_dist, 0.0, 100.0),
+        'max_slope_deg': _p9e_clamp_float(max_slope_deg, 0.0, 180.0),
+        'align_normal': bool(align_normal),
+        'scale_range': [_sr[0], _sr[1]],
+        'seed': int(seed),
+        'merge': bool(merge),
+        'name': _nm
+    })
+    return _DpyHandle(_nm)
+
+def _p11a_deform(op, target_or_amount, amount, axis, default_amt):
+    _ax = str(axis).strip().lower() if axis is not None else 'y'
+    if isinstance(target_or_amount, _DpyHandle) or isinstance(target_or_amount, str):
+        _tgt = target_or_amount if isinstance(target_or_amount, _DpyHandle) else _DpyHandle(str(target_or_amount))
+        _amt = float(amount if amount is not None else default_amt)
+        return _dpy_exec_pipe_op(_tgt, op, {'amount': _amt, 'axis': _ax})
+    _amt = float(amount if amount is not None else (target_or_amount if target_or_amount is not None else default_amt))
+    return _DpyPipeOp(op, {'amount': _amt, 'axis': _ax})
+
+def bend(target_or_amount=None, amount=None, axis='y'):
+    return _p11a_deform('bend', target_or_amount, amount, axis, 45.0)
+
+def taper(target_or_amount=None, amount=None, axis='y'):
+    return _p11a_deform('taper', target_or_amount, amount, axis, 0.3)
+
+def twist(target_or_amount=None, amount=None, axis='y'):
+    return _p11a_deform('twist', target_or_amount, amount, axis, 90.0)
 )PY";
 
 void hardenSandboxAndRegisterDpy() {
