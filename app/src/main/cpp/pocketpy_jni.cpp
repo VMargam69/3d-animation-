@@ -7320,6 +7320,27 @@ def auto_frame(target=None, angle='three_quarter', lens_mm=50.0, fill=0.72):
 
 def lookdev_audit():
     return _p9f_emit({'k': 'lookdev_audit'})
+
+def _p10a_emit(payload):
+    return audit_scene(directive='p10a:' + _p9e_json(payload))
+
+def render_pathtrace(width=640, height=360, samples=24, bounces=4, denoise=True, exposure=1.0, out=''):
+    _w = int(_p9e_clamp_float(width, 64.0, 1280.0))
+    _h = int(_p9e_clamp_float(height, 64.0, 1280.0))
+    _spp = int(_p9e_clamp_float(samples, 4.0, 64.0))
+    _bnc = int(_p9e_clamp_float(bounces, 1.0, 6.0))
+    _exp = _p9e_clamp_float(exposure, 0.1, 8.0)
+    _out = str(out) if out is not None else ''
+    return _p10a_emit({
+        'k': 'render_pathtrace',
+        'width': _w,
+        'height': _h,
+        'samples': _spp,
+        'bounces': _bnc,
+        'denoise': bool(denoise),
+        'exposure': _exp,
+        'out': _out
+    })
 )PY";
 
 void hardenSandboxAndRegisterDpy() {

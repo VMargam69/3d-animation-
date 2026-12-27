@@ -128,6 +128,7 @@ object ModularSubSkillsBuilder {
                 ## 1-Line Auto-Scaled Studio Lookdev & Framing
                 - `dpy.studio_lighting(preset='product_softbox', intensity=1.0, replace_all=False)` — scales `'three_point'`, `'product_softbox'`, `'dramatic_rim'`, `'outdoor_sun'`, `'architectural'`, or `'clay_inspect'` dynamically to world bounding radius (max 8 lights).
                 - `dpy.auto_frame(target=None, angle='three_quarter', lens_mm=50.0, fill=0.72)` — frames subject or full scene using 35mm lens FOV (`'three_quarter'`, `'front'`, `'side'`, `'back'`, `'top_iso'`, `'low_hero'`) and activates `Studio_Hero_Cam`.
+                - `dpy.render_pathtrace(width=640, height=360, samples=24, bounces=4, denoise=True, exposure=1.0, out='')` — offline multi-threaded CPU PBR path tracer with soft shadows, reflections, glass refraction, and 3-pass denoiser.
             """
         ),
         buildSubSkill(

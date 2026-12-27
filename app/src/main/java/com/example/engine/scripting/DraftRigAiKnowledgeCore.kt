@@ -92,6 +92,8 @@ object DraftRigAiKnowledgeCore {
         sb.appendLine()
         sb.appendLine(buildStudioLookdevAndVerificationDirectorBlock())
         sb.appendLine()
+        sb.appendLine(buildOfflinePathTraceStudioRenderBlock())
+        sb.appendLine()
         sb.appendLine(buildTwoModeWorkflowAndContractsBlock())
         sb.appendLine()
         sb.appendLine(buildFewShotExamplesBlock())
@@ -362,6 +364,19 @@ Universal 4-Step Studio Pipeline for High Pass@1 Quality (zero hardcoding; scale
    - `dpy.auto_frame(target=None, angle='three_quarter', lens_mm=50.0, fill=0.72)` — frames target (or full scene) with 35mm full-frame focal-length FOV conversion (`18..135mm`) across 6 angles: `'three_quarter'`, `'front'`, `'side'`, `'back'`, `'top_iso'`, `'low_hero'`. Activates `Studio_Hero_Cam`.
 4. **Verification Gate**: Wrap edits with `dpy.checkpoint('safe')`, then run `dpy.lint_scene('strict')` and `dpy.lookdev_audit()` (verifies `1..8` lights, active camera, and clip planes) before finishing.
 </STUDIO_LOOKDEV_AND_VERIFICATION_DIRECTOR>
+    """.trimIndent()
+
+    fun buildOfflinePathTraceStudioRenderBlock(): String = """
+<OFFLINE_PATHTRACE_STUDIO_RENDER>
+Offline multi-threaded CPU PBR path tracer for physically based studio stills (global illumination, soft area-light shadows, metallic/clearcoat GGX reflections, glass refraction, 3-pass edge-preserving denoiser, AgX tone mapping):
+- **API**: `dpy.render_pathtrace(width=640, height=360, samples=24, bounces=4, denoise=True, exposure=1.0, out='')`
+- **Safe Clamps**: `width`/`height` in `[64, 1280]`, `samples` in `[4, 64]`, `bounces` in `[1, 6]`, `exposure` in `[0.1, 8.0]`.
+- **Glass Tip**: Any mesh using `surface='glass'` (`roughness <= 0.08`, `clearcoat >= 0.85`, `metallic <= 0.05`) or `opacity < 0.95` automatically enables dielectric transmission and refraction.
+- **Studio Finishing Recipe**:
+  `dpy.studio_lighting('product_softbox')`
+  `dpy.auto_frame(angle='three_quarter', lens_mm=50)`
+  `dpy.render_pathtrace(width=640, height=360, samples=24, bounces=4, denoise=True)`
+</OFFLINE_PATHTRACE_STUDIO_RENDER>
     """.trimIndent()
 
     fun buildFewShotExamplesBlock(): String = """

@@ -206,6 +206,7 @@ add_library(
     vfx_particles.cpp
     sculpt_engine.cpp
     mesh_uv_pro_engine.cpp
+    pathtracer_engine.cpp
 )
 
 set_source_files_properties(
@@ -232,6 +233,7 @@ set_source_files_properties(
     vfx_particles.cpp
     sculpt_engine.cpp
     mesh_uv_pro_engine.cpp
+    pathtracer_engine.cpp
     PROPERTIES
     COMPILE_OPTIONS "$<$<NOT:$<CONFIG:Debug>>:-O3>;-Wall;-Wextra;-Werror;-fno-fast-math;-ffunction-sections;-fdata-sections"
 )

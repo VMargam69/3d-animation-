@@ -2476,6 +2476,34 @@ object NativePythonBridge {
                 )
                 return ""
             }
+            if (op == "render_pathtrace") {
+                val w = ((kwArgs["width"] ?: posArgs.getOrNull(0))?.let { toDouble(it, lineNo) } ?: 640.0).toInt().coerceIn(64, 1280)
+                val h = ((kwArgs["height"] ?: posArgs.getOrNull(1))?.let { toDouble(it, lineNo) } ?: 360.0).toInt().coerceIn(64, 1280)
+                val spp = ((kwArgs["samples"] ?: posArgs.getOrNull(2))?.let { toDouble(it, lineNo) } ?: 24.0).toInt().coerceIn(4, 64)
+                val bnc = ((kwArgs["bounces"] ?: posArgs.getOrNull(3))?.let { toDouble(it, lineNo) } ?: 4.0).toInt().coerceIn(1, 6)
+                val denoise = (kwArgs["denoise"] ?: posArgs.getOrNull(4))?.let { toBool(it) } ?: true
+                val exposure = ((kwArgs["exposure"] ?: posArgs.getOrNull(5))?.let { toDouble(it, lineNo) } ?: 1.0).coerceIn(0.1, 8.0)
+                val out = (kwArgs["out"] ?: posArgs.getOrNull(6))?.let { formatPythonValue(it) }.orEmpty()
+                val payload = JSONObject()
+                    .put("k", "render_pathtrace")
+                    .put("width", w)
+                    .put("height", h)
+                    .put("samples", spp)
+                    .put("bounces", bnc)
+                    .put("denoise", denoise)
+                    .put("exposure", exposure)
+                    .put("out", out)
+                env.pushCommand(
+                    JSONObject()
+                        .put("op", "audit_scene")
+                        .put("ground_tol", 0.05)
+                        .put("max_lights", 8L)
+                        .put("auto_fix_floating", false)
+                        .put("fix_flat_roughness", false)
+                        .put("directive", "p10a:$payload")
+                )
+                return ""
+            }
             if (op == "lint_scene") {
                 val profileRaw = (kwArgs["profile"] ?: posArgs.getOrNull(0))?.let { formatPythonValue(it) } ?: "visual"
                 val p = if (profileRaw.lowercase() == "strict") "strict" else "visual"

@@ -8566,11 +8566,56 @@ object DraftRigScriptEngine {
                     commandLogs = commandLogs
                 )
             }
+            directive.startsWith("p10a:") -> {
+                handlePhase10APathTraceDirective(
+                    payload = directive.removePrefix("p10a:"),
+                    nodes = nodes,
+                    commandLogs = commandLogs
+                )
+            }
             else -> {
                 commandLogs.add("AUDIT_SCENE: warning - unknown directive '$directive'.")
             }
         }
         return null
+    }
+
+    private fun handlePhase10APathTraceDirective(
+        payload: String,
+        nodes: List<SceneNode>,
+        commandLogs: MutableList<String>
+    ) {
+        val j = try {
+            JSONObject(payload)
+        } catch (t: Throwable) {
+            commandLogs.add("P10A: invalid JSON payload (${t.message})")
+            return
+        }
+        when (val kind = j.optString("k", "").trim().lowercase()) {
+            "render_pathtrace" -> {
+                val width = j.optInt("width", 640).coerceIn(64, 1280)
+                val height = j.optInt("height", 360).coerceIn(64, 1280)
+                val samples = j.optInt("samples", 24).coerceIn(1, 64)
+                val bounces = j.optInt("bounces", 4).coerceIn(1, 6)
+                val denoise = j.optBoolean("denoise", true)
+                val exposure = j.optDouble("exposure", 1.0).toFloat().coerceIn(0.1f, 8.0f)
+                val outPath = j.optString("out", "").trim().takeIf { it.isNotEmpty() }
+                val res = com.example.engine.render.NativePathTracerBridge.renderScene(
+                    nodes = nodes,
+                    width = width,
+                    height = height,
+                    samples = samples,
+                    bounces = bounces,
+                    denoise = denoise,
+                    exposure = exposure,
+                    outputFile = outPath?.let { java.io.File(it) }
+                )
+                commandLogs.add(
+                    "PATHTRACE_RENDER[OK]: ${res.width}x${res.height} spp=${res.samples} bounces=${res.bounces} tris=${res.triangleCount} native=${res.usedNative} luma=${"%.3f".format(res.meanLuminance)} ms=${res.elapsedMs}"
+                )
+            }
+            else -> commandLogs.add("P10A: unknown kind '$kind'")
+        }
     }
 
     private fun handlePhase9FLookdevDirective(
