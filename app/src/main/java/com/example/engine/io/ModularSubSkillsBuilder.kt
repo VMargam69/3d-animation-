@@ -163,6 +163,7 @@ object ModularSubSkillsBuilder {
                 - **Fluent Pipe `|` Modeling (Universal)**: Chain `dpy.box(w, h, d)`, `dpy.sphere(r, segments)`, `dpy.cyl(r, h, segments)`, `dpy.cone(r, h, segments)`, `dpy.torus(r, tube, segments)`, `dpy.pipe(points_csv, radius, segments)` (auto-named, `segments` clamped `[6, 48]`) with `| dpy.cut(tool, at=...)`, `| dpy.join(tool, at=..., smooth_k=...)`, `| dpy.intersect(tool)`, `| dpy.on(base, gap=0.0)`, `| dpy.align('y', dpy.MIN, 0.0)`, `| dpy.mat(color, roughness, metallic)`, `| dpy.mirror('x', weld=True)`, `| dpy.smooth(levels=1)` (clamped `[1, 3]`), `| dpy.shift(...)`, `| dpy.turn(...)`, `| dpy.resize(...)`.
                 - **Functional Fallback & Bare Constants**: Every pipe op works functionally (`dpy.cut(base, tool)`, `dpy.mat(base, '#3B82F6')`, `dpy.align(base, 'y', dpy.MIN, 0.0)`) and accepts bare constants (`dpy.TOP`, `dpy.BOTTOM`, `dpy.SIDES`, `dpy.VERTICAL`, `dpy.RIM`, `dpy.MIN`, `dpy.CENTER`, `dpy.MAX`).
                 - **Universal Batch Example**: `dpy.box(2.0, 0.4, 1.2) | dpy.cut(dpy.cyl(0.2, 0.8), at=[(-0.5, 0.0, 0.0), (0.5, 0.0, 0.0)]) | dpy.mat('#3B82F6', roughness=0.35, metallic=0.5) | dpy.align('y', dpy.MIN, 0.0)`
+                - **Mode A Parametric Guard**: Wrap speculative edits with `dpy.checkpoint('safe')` and finish with `dpy.assert_grounded(part, tol=0.05, rollback_tag='safe')` / `dpy.assert_clearance(a, b, min_gap=0.02, rollback_tag='safe')` / `dpy.lint_scene('strict', fail_on_error=True)`.
             """
         ),
         buildSubSkill(
@@ -303,6 +304,9 @@ object ModularSubSkillsBuilder {
                 ## Assembly-Safe & Support-Safe `audit_scene`
                 - Run `dpy.verify_assembly(prefix='Hero_')` before `dpy.audit_scene(...)` to confirm part clearances and contact alignment.
                 - `audit_scene(auto_fix_floating=True)` is **assembly-aware and support-aware**: it protects grounded `Prefix_*` multi-part assemblies (`>= 3` parts with base at `Y = 0`), anatomy/outfit sub-parts (`Head`, `Hand`, `Coat`, `Eye`, etc.), and stacked props resting on tables/bases, while still snapping genuinely isolated floating props (`Crate_Loose`, `Box_Float`) cleanly to `Y = 0`.
+                ## Two-Mode Workflow, Layer-A Lint & Transactional Contracts
+                - **Mode A (Exact-Spec Parametric)**: Wrap edits in `dpy.checkpoint('safe')` and enforce `dpy.assert_grounded(part, tol=0.05, rollback_tag='safe')`, `dpy.assert_clearance(a, b, min_gap=0.02, rollback_tag='safe')`, `dpy.assert_connected(rollback_tag='safe')`, or `dpy.lint_scene('strict', fail_on_error=True)`. Failed contracts automatically call `dpy.rollback(tag)` with exact delta telemetry.
+                - **Mode B (Creative / Multi-Part / Scene)**: Inspect `00_quad_contact_sheet.jpg` alongside `dpy.lint_scene('visual')` (produces zero extra text when clean) and resolve the top 2–3 silhouette, grounding, or overlap defects in a focused pass.
             """
         ),
         buildSubSkill(

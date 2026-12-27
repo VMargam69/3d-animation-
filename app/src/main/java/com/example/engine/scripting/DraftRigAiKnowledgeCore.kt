@@ -88,6 +88,8 @@ object DraftRigAiKnowledgeCore {
         sb.appendLine()
         sb.appendLine(buildFluentPipeDslBlock())
         sb.appendLine()
+        sb.appendLine(buildTwoModeWorkflowAndContractsBlock())
+        sb.appendLine()
         sb.appendLine(buildFewShotExamplesBlock())
         sb.appendLine()
         sb.appendLine(buildWorkflowRecipesBlock())
@@ -319,6 +321,15 @@ Universal, clean-room Fluent Pipe `|` Modeling DSL (exact 1:1 parity on device a
 - **Standard Python Safety**: Integer bitwise OR (`3 | 4 == 7`), set OR, and dict OR remain unchanged; pipe `|` triggers only on `_DpyHandle | _DpyPipeOp`.
 - **Universal Example**: `part = dpy.box(2.0, 0.4, 1.2) | dpy.cut(dpy.cyl(0.2, 0.8), at=[(-0.5, 0.0, 0.0), (0.5, 0.0, 0.0)]) | dpy.mat('#3B82F6', roughness=0.35, metallic=0.5) | dpy.align('y', dpy.MIN, 0.0)`
 </FLUENT_PIPE_DSL>
+    """.trimIndent()
+
+    fun buildTwoModeWorkflowAndContractsBlock(): String = """
+<TWO_MODE_WORKFLOW_AND_CONTRACTS>
+Universal Two-Mode AI Workflow + Transactional Safety Contracts (works for ANY 3D subject):
+- **Mode A (Exact-Spec Parametric Part/Assembly)**: Build parametrically with Fluent Pipe `|`, wrap risky edits in `dpy.checkpoint('safe')`, and verify with `dpy.assert_grounded(part, tol=0.05, rollback_tag='safe')`, `dpy.assert_clearance(a, b, min_gap=0.02, rollback_tag='safe')`, `dpy.assert_connected(rollback_tag='safe')`, and `dpy.lint_scene('strict', fail_on_error=True)`. Any failed contract auto-rolls back to the named checkpoint with exact metric delta.
+- **Mode B (Creative / Multi-Part / Character / Scene)**: Build in clean layered passes, inspect `00_quad_contact_sheet.jpg` plus `dpy.lint_scene('visual')` (silent 0-token output when clean), then fix the top 2–3 silhouette, grounding, or clearance defects in one focused refinement pass.
+- **Manual Recovery**: Call `dpy.rollback('safe')` at any point to discard speculative geometry and restore the exact prior snapshot.
+</TWO_MODE_WORKFLOW_AND_CONTRACTS>
     """.trimIndent()
 
     fun buildFewShotExamplesBlock(): String = """

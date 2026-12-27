@@ -1991,6 +1991,95 @@ object NativePythonBridge {
                     return DpyPipeOp("mirror", mapOf("axis" to axis, "weld" to weld, "new_name" to newName))
                 }
             }
+            if (op == "checkpoint") {
+                val tag = (kwArgs["tag"] ?: posArgs.getOrNull(0))?.let { formatPythonValue(it) }?.ifBlank { "default" } ?: "default"
+                env.pushCommand(
+                    JSONObject()
+                        .put("op", "audit_scene")
+                        .put("ground_tol", 0.05)
+                        .put("max_lights", 8L)
+                        .put("auto_fix_floating", false)
+                        .put("fix_flat_roughness", false)
+                        .put("directive", "checkpoint:$tag")
+                )
+                return tag
+            }
+            if (op == "rollback") {
+                val tag = (kwArgs["tag"] ?: posArgs.getOrNull(0))?.let { formatPythonValue(it) }?.ifBlank { "default" } ?: "default"
+                env.pushCommand(
+                    JSONObject()
+                        .put("op", "audit_scene")
+                        .put("ground_tol", 0.05)
+                        .put("max_lights", 8L)
+                        .put("auto_fix_floating", false)
+                        .put("fix_flat_roughness", false)
+                        .put("directive", "rollback:$tag")
+                )
+                return tag
+            }
+            if (op == "lint_scene") {
+                val profileRaw = (kwArgs["profile"] ?: posArgs.getOrNull(0))?.let { formatPythonValue(it) } ?: "visual"
+                val p = if (profileRaw.lowercase() == "strict") "strict" else "visual"
+                val failOnErr = (kwArgs["fail_on_error"] ?: posArgs.getOrNull(1))?.let { toBool(it) } ?: false
+                val f = if (failOnErr) "1" else "0"
+                env.pushCommand(
+                    JSONObject()
+                        .put("op", "audit_scene")
+                        .put("ground_tol", 0.05)
+                        .put("max_lights", 8L)
+                        .put("auto_fix_floating", false)
+                        .put("fix_flat_roughness", false)
+                        .put("directive", "lint:$p:$f")
+                )
+                return "{\"meshes\":0,\"tris\":0,\"lights\":0,\"light_overflow\":false,\"floating\":[],\"elevated\":[],\"overlaps\":[],\"z_fighting\":[],\"auto_fixed\":0,\"roughness_fixed\":0}"
+            }
+            if (op == "assert_grounded") {
+                val nmRaw = kwArgs["name"] ?: posArgs.getOrNull(0)
+                val nm = if (nmRaw is FallbackNodeHandle) nmRaw.name else nmRaw?.let { formatPythonValue(it) }.orEmpty()
+                val tol = (kwArgs["tol"] ?: posArgs.getOrNull(1))?.let { toDouble(it, lineNo) } ?: 0.05
+                val rb = (kwArgs["rollback_tag"] ?: posArgs.getOrNull(2))?.let { formatPythonValue(it) }?.ifBlank { "default" } ?: "default"
+                env.pushCommand(
+                    JSONObject()
+                        .put("op", "audit_scene")
+                        .put("ground_tol", tol)
+                        .put("max_lights", 8L)
+                        .put("auto_fix_floating", false)
+                        .put("fix_flat_roughness", false)
+                        .put("directive", "assert_grounded:$nm:$rb")
+                )
+                return "{\"meshes\":0,\"tris\":0,\"lights\":0,\"light_overflow\":false,\"floating\":[],\"elevated\":[],\"overlaps\":[],\"z_fighting\":[],\"auto_fixed\":0,\"roughness_fixed\":0}"
+            }
+            if (op == "assert_clearance") {
+                val aRaw = kwArgs["a"] ?: posArgs.getOrNull(0)
+                val bRaw = kwArgs["b"] ?: posArgs.getOrNull(1)
+                val aName = if (aRaw is FallbackNodeHandle) aRaw.name else aRaw?.let { formatPythonValue(it) }.orEmpty()
+                val bName = if (bRaw is FallbackNodeHandle) bRaw.name else bRaw?.let { formatPythonValue(it) }.orEmpty()
+                val minGap = (kwArgs["min_gap"] ?: posArgs.getOrNull(2))?.let { toDouble(it, lineNo) } ?: 0.0
+                val rb = (kwArgs["rollback_tag"] ?: posArgs.getOrNull(3))?.let { formatPythonValue(it) }?.ifBlank { "default" } ?: "default"
+                env.pushCommand(
+                    JSONObject()
+                        .put("op", "audit_scene")
+                        .put("ground_tol", minGap)
+                        .put("max_lights", 8L)
+                        .put("auto_fix_floating", false)
+                        .put("fix_flat_roughness", false)
+                        .put("directive", "assert_clearance:$aName|$bName|$rb")
+                )
+                return "{\"meshes\":0,\"tris\":0,\"lights\":0,\"light_overflow\":false,\"floating\":[],\"elevated\":[],\"overlaps\":[],\"z_fighting\":[],\"auto_fixed\":0,\"roughness_fixed\":0}"
+            }
+            if (op == "assert_connected") {
+                val rb = (kwArgs["rollback_tag"] ?: posArgs.getOrNull(0))?.let { formatPythonValue(it) }?.ifBlank { "default" } ?: "default"
+                env.pushCommand(
+                    JSONObject()
+                        .put("op", "audit_scene")
+                        .put("ground_tol", 0.05)
+                        .put("max_lights", 8L)
+                        .put("auto_fix_floating", false)
+                        .put("fix_flat_roughness", false)
+                        .put("directive", "assert_connected:$rb")
+                )
+                return "{\"meshes\":0,\"tris\":0,\"lights\":0,\"light_overflow\":false,\"floating\":[],\"elevated\":[],\"overlaps\":[],\"z_fighting\":[],\"auto_fixed\":0,\"roughness_fixed\":0}"
+            }
             return evalDpyCommand(op, posArgs, kwArgs, env, lineNo)
         }
 
@@ -4096,10 +4185,14 @@ object NativePythonBridge {
                 retVal = name
             }
             "audit_scene" -> {
+                val directive = strArg(4, "directive", "")
                 cmd.put("ground_tol", numArg(0, "ground_tol", 0.05))
                     .put("max_lights", intArg(1, "max_lights", 8L))
                     .put("auto_fix_floating", boolArg(2, "auto_fix_floating", false))
                     .put("fix_flat_roughness", boolArg(3, "fix_flat_roughness", false))
+                if (directive.isNotEmpty()) {
+                    cmd.put("directive", directive)
+                }
                 retVal = "{\"meshes\":0,\"tris\":0,\"lights\":0,\"light_overflow\":false,\"floating\":[],\"elevated\":[],\"overlaps\":[],\"z_fighting\":[],\"auto_fixed\":0,\"roughness_fixed\":0}"
             }
             "animate_prop_loop" -> {

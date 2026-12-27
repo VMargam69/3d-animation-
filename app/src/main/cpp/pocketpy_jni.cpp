@@ -4938,16 +4938,22 @@ static bool dpy_audit_scene(int /*argc*/, py_StackRef argv) {
     int64_t maxLights = 8;
     bool autoFixFloating = false;
     bool fixFlatRoughness = false;
+    std::string directive;
     if (!readFloatArg(py_arg(0), &groundTol)) return false;
     if (!readIntArg(py_arg(1), &maxLights)) return false;
     if (!readBoolArg(py_arg(2), &autoFixFloating)) return false;
     if (!readBoolArg(py_arg(3), &fixFlatRoughness)) return false;
+    if (!readStringArg(py_arg(4), &directive)) return false;
 
     std::ostringstream oss;
     oss << "{\"op\":\"audit_scene\",\"ground_tol\":" << jsonNum(groundTol)
         << ",\"max_lights\":" << maxLights
         << ",\"auto_fix_floating\":" << (autoFixFloating ? "true" : "false")
-        << ",\"fix_flat_roughness\":" << (fixFlatRoughness ? "true" : "false") << "}";
+        << ",\"fix_flat_roughness\":" << (fixFlatRoughness ? "true" : "false");
+    if (!directive.empty()) {
+        oss << ",\"directive\":\"" << jsonEscape(directive) << "\"";
+    }
+    oss << "}";
     if (!checkGuardsAndPush(activeCtx(), oss.str())) return false;
     py_newstr(py_retval(), "{\"meshes\":0,\"tris\":0,\"lights\":0,\"light_overflow\":false,\"floating\":[],\"elevated\":[],\"overlaps\":[],\"z_fighting\":[],\"auto_fixed\":0,\"roughness_fixed\":0}");
     return true;
@@ -6848,6 +6854,36 @@ def set_material(*args, **kwargs):
         _col = args[1] if len(args) > 1 else (kwargs['color'] if 'color' in kwargs else '#FFFFFF')
         set_emission(name=_nm, strength=_em, color_hex=_col)
     return _res
+
+def checkpoint(tag='default'):
+    _t = str(tag) if tag is not None and str(tag) else 'default'
+    audit_scene(directive='checkpoint:' + _t)
+    return _t
+
+def rollback(tag='default'):
+    _t = str(tag) if tag is not None and str(tag) else 'default'
+    audit_scene(directive='rollback:' + _t)
+    return _t
+
+def lint_scene(profile='visual', fail_on_error=False):
+    _p = 'strict' if str(profile).lower() == 'strict' else 'visual'
+    _f = '1' if bool(fail_on_error) else '0'
+    return audit_scene(directive='lint:' + _p + ':' + _f)
+
+def assert_grounded(name='', tol=0.05, rollback_tag='default'):
+    _nm = _dpy_node_name(name)
+    _rb = str(rollback_tag) if rollback_tag is not None and str(rollback_tag) else 'default'
+    return audit_scene(ground_tol=float(tol), directive='assert_grounded:' + _nm + ':' + _rb)
+
+def assert_clearance(a='', b='', min_gap=0.0, rollback_tag='default'):
+    _an = _dpy_node_name(a)
+    _bn = _dpy_node_name(b)
+    _rb = str(rollback_tag) if rollback_tag is not None and str(rollback_tag) else 'default'
+    return audit_scene(ground_tol=float(min_gap), directive='assert_clearance:' + _an + '|' + _bn + '|' + _rb)
+
+def assert_connected(rollback_tag='default'):
+    _rb = str(rollback_tag) if rollback_tag is not None and str(rollback_tag) else 'default'
+    return audit_scene(directive='assert_connected:' + _rb)
 )PY";
 
 void hardenSandboxAndRegisterDpy() {
@@ -7173,7 +7209,7 @@ void hardenSandboxAndRegisterDpy() {
     py_bind(dpy, "add_camera_move(name='Shot_Cam', start_pos=(0,2.2,7), end_pos=(0,2.2,5.5), target='', start_frame=0, end_frame=90, fov=44.0, easing='EASE_IN_OUT', blend_frames=0, make_active=True)", dpy_add_camera_move);
 
     // Phase 2 AI Skills & High-Level Automation Helpers (4 new; 231 -> 235)
-    py_bind(dpy, "audit_scene(ground_tol=0.05, max_lights=8, auto_fix_floating=False, fix_flat_roughness=False)", dpy_audit_scene);
+    py_bind(dpy, "audit_scene(ground_tol=0.05, max_lights=8, auto_fix_floating=False, fix_flat_roughness=False, directive='')", dpy_audit_scene);
     py_bind(dpy, "animate_prop_loop(name='', mode='spin', axis='y', amplitude=0.35, speed=1.0, start_frame=0, end_frame=120, cycles=2.0)", dpy_animate_prop_loop);
     py_bind(dpy, "setup_turntable(name='Turntable_Cam', target='', radius=6.0, height=2.2, start_frame=0, end_frame=120, start_angle_deg=0.0, sweep_deg=360.0, fov=44.0, make_active=True)", dpy_setup_turntable);
     py_bind(dpy, "prepare_game_ready(name='', target_tris=40000, uv_res=1024, target_height=0.0)", dpy_prepare_game_ready);

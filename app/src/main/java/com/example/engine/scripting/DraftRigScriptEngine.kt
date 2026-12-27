@@ -860,11 +860,70 @@ object DraftRigScriptEngine {
             return false
         }
 
+        val checkpoints = LinkedHashMap<String, SceneDocument>()
+        checkpoints["__initial__"] = scene
+
         return try {
             for (cmd in commands) {
                 val j = cmd.json
                 val prevNodeCount = nodes.size
                 when (cmd.op) {
+                    "audit_scene" -> {
+                        val directive = j.optString("directive", "").trim()
+                        if (directive.isNotEmpty()) {
+                            val failResult = handleAuditSceneDirective(
+                                directive = directive,
+                                groundTol = j.optDouble("ground_tol", 0.05).toFloat().coerceAtLeast(0f),
+                                baseScene = scene,
+                                checkpoints = checkpoints,
+                                nodes = nodes,
+                                keyframes = keyframes,
+                                clips = clips,
+                                cameraCuts = cameraCuts,
+                                hiddenLayers = hiddenLayers,
+                                renderDisabledLayers = renderDisabledLayers,
+                                vfxEmitters = vfxEmitters,
+                                impactFramesList = impactFramesList,
+                                getScalarState = {
+                                    DirectiveScalarState(
+                                        fps, totalFrames, backdropPreset, skyConfig, audioTrack,
+                                        proportionalEdit, aspectRatioPreset, realismPass,
+                                        sceneLodDistance, sceneFarCullDistance, onionSkin
+                                    )
+                                },
+                                setScalarState = { st ->
+                                    fps = st.fps
+                                    totalFrames = st.totalFrames
+                                    backdropPreset = st.backdropPreset
+                                    skyConfig = st.skyConfig
+                                    audioTrack = st.audioTrack
+                                    proportionalEdit = st.proportionalEdit
+                                    aspectRatioPreset = st.aspectRatioPreset
+                                    realismPass = st.realismPass
+                                    sceneLodDistance = st.sceneLodDistance
+                                    sceneFarCullDistance = st.sceneFarCullDistance
+                                    onionSkin = st.onionSkin
+                                },
+                                findNodeIndex = ::findNodeIndex,
+                                commandLogs = commandLogs
+                            )
+                            if (failResult != null) return failResult
+                        } else {
+                            handlePhase2AutomationCommand(
+                                op = cmd.op,
+                                j = j,
+                                nodes = nodes,
+                                keyframes = keyframes,
+                                cameraCuts = cameraCuts,
+                                onUpdateTotalFrames = { nextTotal -> totalFrames = max(totalFrames, nextTotal) },
+                                onNodeCreated = { createdNodes++ },
+                                findNodeIndex = ::findNodeIndex,
+                                uniqueName = ::uniqueName,
+                                upsertVec3Keyframe = ::upsertVec3Keyframe,
+                                commandLogs = commandLogs
+                            )
+                        }
+                    }
                     "add_primitive" -> {
                         val kind = parsePrimitiveKind(j.optString("kind", "cube"))
                         val rawName = j.optString("name", "")
@@ -4551,69 +4610,17 @@ object DraftRigScriptEngine {
                         )
                         commandLogs.add("IMPORT_AUDIO_AND_LIPSYNC[char=${if (charIdx >= 0) nodes[charIdx].name else "none"}]: startFrame=$startFrame sens=${"%.2f".format(sensitivity)} uri=${audioUri.take(48)}")
                     }
-                    "set_keyframe_curve" -> {
-                        val objName = j.optString("object_name", "").trim()
-                        val frame = j.optInt("frame", 0)
-                        val preset = com.example.engine.model.KeyframeEasingPreset.fromString(
-                            j.optString("easing", "ease_in_out")
+                    "set_keyframe_curve", "set_onion_skinning", "add_vfx_particle_emitter" -> {
+                        onionSkin = handlePhaseFQuickOps(
+                            op = cmd.op,
+                            j = j,
+                            nodes = nodes,
+                            keyframes = keyframes,
+                            vfxEmitters = vfxEmitters,
+                            currentOnionSkin = onionSkin,
+                            findNodeIndex = ::findNodeIndex,
+                            commandLogs = commandLogs
                         )
-                        val outX = j.optDouble("out_x", preset.outX.toDouble()).toFloat().coerceIn(0f, 1f)
-                        val outY = j.optDouble("out_y", preset.outY.toDouble()).toFloat().coerceIn(-0.6f, 1.6f)
-                        val inX = j.optDouble("in_x", preset.inX.toDouble()).toFloat().coerceIn(0f, 1f)
-                        val inY = j.optDouble("in_y", preset.inY.toDouble()).toFloat().coerceIn(-0.6f, 1.6f)
-                        val objIdx = if (objName.isNotEmpty()) findNodeIndex(objName) else -1
-                        val targetId = if (objIdx >= 0) nodes[objIdx].id else null
-                        var updated = 0
-                        for (i in keyframes.indices) {
-                            val kf = keyframes[i]
-                            val matchObj = targetId == null || kf.targetNodeId == targetId
-                            if (matchObj && kf.frame == frame) {
-                                keyframes[i] = kf.copy(
-                                    easingPreset = preset,
-                                    outX = outX,
-                                    outY = outY,
-                                    inX = inX,
-                                    inY = inY
-                                )
-                                updated++
-                            }
-                        }
-                        commandLogs.add("SET_KEYFRAME_CURVE[${objName.ifBlank { "all" }}@${frame}f]: preset=${preset.name} updated=$updated")
-                    }
-                    "set_onion_skinning" -> {
-                        val enabled = j.optBoolean("enabled", true)
-                        val prevFrames = j.optInt("prev_frames", 2).coerceIn(0, 5)
-                        val nextFrames = j.optInt("next_frames", 2).coerceIn(0, 5)
-                        val opacity = j.optDouble("opacity", 0.3).toFloat().coerceIn(0.05f, 0.85f)
-                        onionSkin = com.example.engine.model.OnionSkinConfig(
-                            enabled = enabled,
-                            prevFrames = prevFrames,
-                            nextFrames = nextFrames,
-                            opacity = opacity
-                        ).clamped()
-                        commandLogs.add("SET_ONION_SKINNING: enabled=$enabled prev=$prevFrames next=$nextFrames opacity=${"%.2f".format(opacity)}")
-                    }
-                    "add_vfx_particle_emitter" -> {
-                        val emName = j.optString("name", "").trim().ifBlank { "VFX Emitter" }
-                        val preset = com.example.engine.model.VfxParticlePreset.fromString(
-                            j.optString("preset", "fire")
-                        )
-                        val px = j.optDouble("x", 0.0).toFloat()
-                        val py = j.optDouble("y", 0.0).toFloat()
-                        val pz = j.optDouble("z", 0.0).toFloat()
-                        val count = j.optInt("count", 400).coerceIn(1, com.example.engine.model.VfxEmitterConfig.MAX_PARTICLES)
-                        val scale = j.optDouble("scale", 1.0).toFloat().coerceIn(0.1f, 8.0f)
-                        val emitter = com.example.engine.model.VfxEmitterConfig(
-                            id = "vfx_${emName.lowercase().replace(' ', '_')}_${vfxEmitters.size}",
-                            name = emName,
-                            preset = preset,
-                            position = Vec3(px, py, pz),
-                            count = count,
-                            scale = scale
-                        ).clamped()
-                        val existingIdx = vfxEmitters.indexOfFirst { it.name.equals(emName, ignoreCase = true) }
-                        if (existingIdx >= 0) vfxEmitters[existingIdx] = emitter else vfxEmitters.add(emitter)
-                        commandLogs.add("ADD_VFX_PARTICLE_EMITTER[$emName]: preset=${preset.name} count=$count scale=${"%.2f".format(scale)}")
                     }
 
                     // ---------- Compact High-Level Recipe Helpers (5 new; 226 -> 231) ----------
@@ -8355,5 +8362,279 @@ object DraftRigScriptEngine {
     private fun JSONObject.optFloat(key: String, default: Float): Float {
         val d = optDouble(key, default.toDouble())
         return if (d.isFinite()) d.toFloat() else default
+    }
+
+    private data class DirectiveScalarState(
+        val fps: Int,
+        val totalFrames: Int,
+        val backdropPreset: com.example.engine.model.BackdropPreset,
+        val skyConfig: SkyEnvironmentConfig,
+        val audioTrack: AudioTrackData?,
+        val proportionalEdit: com.example.engine.model.ProportionalEditConfig,
+        val aspectRatioPreset: AspectRatioPreset,
+        val realismPass: RealismPassConfig,
+        val sceneLodDistance: Float,
+        val sceneFarCullDistance: Float,
+        val onionSkin: com.example.engine.model.OnionSkinConfig
+    )
+
+    private fun handleAuditSceneDirective(
+        directive: String,
+        groundTol: Float,
+        baseScene: SceneDocument,
+        checkpoints: LinkedHashMap<String, SceneDocument>,
+        nodes: MutableList<SceneNode>,
+        keyframes: MutableList<Keyframe>,
+        clips: MutableList<com.example.engine.model.AnimationClipTrack>,
+        cameraCuts: MutableList<CameraCutMarker>,
+        hiddenLayers: MutableSet<String>,
+        renderDisabledLayers: MutableSet<String>,
+        vfxEmitters: MutableList<com.example.engine.model.VfxEmitterConfig>,
+        impactFramesList: MutableList<com.example.engine.model.ImpactFrameEvent>,
+        getScalarState: () -> DirectiveScalarState,
+        setScalarState: (DirectiveScalarState) -> Unit,
+        findNodeIndex: (String) -> Int,
+        commandLogs: MutableList<String>
+    ): ScriptApplyResult? {
+        fun snapshot(): SceneDocument {
+            val st = getScalarState()
+            return baseScene.copy(
+                nodes = nodes.toList(),
+                timeline = baseScene.timeline.copy(
+                    fps = st.fps,
+                    totalFrames = st.totalFrames,
+                    keyframes = keyframes.toList(),
+                    clips = clips.toList(),
+                    cameraCuts = cameraCuts.toList()
+                ),
+                backdropPreset = st.backdropPreset,
+                skyConfig = st.skyConfig,
+                audioTrack = st.audioTrack,
+                hiddenLayers = hiddenLayers.toSet(),
+                renderDisabledLayers = renderDisabledLayers.toSet(),
+                proportionalEdit = st.proportionalEdit,
+                aspectRatioPreset = st.aspectRatioPreset,
+                realismPass = st.realismPass,
+                sceneLodDistance = st.sceneLodDistance,
+                sceneFarCullDistance = st.sceneFarCullDistance,
+                onionSkin = st.onionSkin,
+                vfxEmitters = vfxEmitters.toList(),
+                impactFrames = impactFramesList.toList(),
+                updatedAt = System.currentTimeMillis()
+            )
+        }
+
+        fun restore(snap: SceneDocument) {
+            nodes.clear(); nodes.addAll(snap.nodes)
+            keyframes.clear(); keyframes.addAll(snap.timeline.keyframes)
+            clips.clear(); clips.addAll(snap.timeline.clips)
+            cameraCuts.clear(); cameraCuts.addAll(snap.timeline.cameraCuts)
+            hiddenLayers.clear(); hiddenLayers.addAll(snap.hiddenLayers)
+            renderDisabledLayers.clear(); renderDisabledLayers.addAll(snap.renderDisabledLayers)
+            vfxEmitters.clear(); vfxEmitters.addAll(snap.vfxEmitters)
+            impactFramesList.clear(); impactFramesList.addAll(snap.impactFrames)
+            setScalarState(
+                DirectiveScalarState(
+                    fps = snap.timeline.fps,
+                    totalFrames = snap.timeline.totalFrames,
+                    backdropPreset = snap.backdropPreset,
+                    skyConfig = snap.skyConfig,
+                    audioTrack = snap.audioTrack,
+                    proportionalEdit = snap.proportionalEdit,
+                    aspectRatioPreset = snap.aspectRatioPreset,
+                    realismPass = snap.realismPass,
+                    sceneLodDistance = snap.sceneLodDistance,
+                    sceneFarCullDistance = snap.sceneFarCullDistance,
+                    onionSkin = snap.onionSkin
+                )
+            )
+        }
+
+        fun failWithRollback(rollbackTag: String, errorMsg: String): ScriptApplyResult {
+            val tag = rollbackTag.ifBlank { "default" }
+            val snap = checkpoints[tag] ?: checkpoints["__initial__"]!!
+            restore(snap)
+            commandLogs.add(errorMsg)
+            return ScriptApplyResult(
+                ok = false,
+                scene = snap,
+                appliedOps = 0,
+                createdNodes = 0,
+                logs = commandLogs,
+                error = errorMsg
+            )
+        }
+
+        when {
+            directive.startsWith("checkpoint:") -> {
+                val tag = directive.removePrefix("checkpoint:").trim().ifBlank { "default" }
+                checkpoints[tag] = snapshot()
+                commandLogs.add("CHECKPOINT saved: $tag")
+            }
+            directive.startsWith("rollback:") -> {
+                val tag = directive.removePrefix("rollback:").trim().ifBlank { "default" }
+                val snap = checkpoints[tag] ?: checkpoints["__initial__"]!!
+                restore(snap)
+                commandLogs.add("ROLLBACK restored: $tag")
+            }
+            directive.startsWith("lint:") -> {
+                val parts = directive.removePrefix("lint:").split(":")
+                val profile = if (parts.getOrNull(0).equals("strict", ignoreCase = true)) {
+                    LintProfile.STRICT
+                } else {
+                    LintProfile.VISUAL
+                }
+                val failOnError = parts.getOrNull(1) == "1"
+                val report = SceneCraftsmanshipLinter.lint(snapshot(), profile, groundTol)
+                val critique = report.critiqueText()
+                if (critique.isNotEmpty()) {
+                    commandLogs.add(critique)
+                }
+                if (failOnError && report.hasErrors) {
+                    val firstErr = report.findings.firstOrNull { it.severity == "ERROR" }
+                    val deltaMsg = if (firstErr != null) {
+                        "LINT_SCENE FAILED (${profile.name}): [${firstErr.code}] ${firstErr.target}: ${firstErr.message}. Rolled back to 'default'."
+                    } else {
+                        "LINT_SCENE FAILED (${profile.name}). Rolled back to 'default'."
+                    }
+                    return failWithRollback("default", deltaMsg)
+                }
+            }
+            directive.startsWith("assert_grounded:") -> {
+                val rest = directive.removePrefix("assert_grounded:")
+                val sepIdx = rest.lastIndexOf(':')
+                val targetName = (if (sepIdx >= 0) rest.substring(0, sepIdx) else rest).trim()
+                val rbTag = (if (sepIdx >= 0) rest.substring(sepIdx + 1) else "default").trim().ifBlank { "default" }
+                val idx = findNodeIndex(targetName)
+                if (idx < 0) {
+                    return failWithRollback(
+                        rbTag,
+                        "ASSERT_GROUNDED FAILED: node '$targetName' not found. Rolled back to '$rbTag'."
+                    )
+                }
+                val minY = ProjectTelemetryBuilder.computeNodeWorldBounds(nodes[idx]).min.y
+                if (minY > groundTol || minY < -groundTol) {
+                    val msg = "ASSERT_GROUNDED FAILED: '$targetName' min.y=${ProjectTelemetryBuilder.fmt(minY)}m (tol=${ProjectTelemetryBuilder.fmt(groundTol)}m, delta=${ProjectTelemetryBuilder.fmt(minY)}m). Rolled back to '$rbTag'."
+                    return failWithRollback(rbTag, msg)
+                }
+                commandLogs.add("ASSERT_GROUNDED PASS: '$targetName' min.y=${ProjectTelemetryBuilder.fmt(minY)}m")
+            }
+            directive.startsWith("assert_clearance:") -> {
+                val parts = directive.removePrefix("assert_clearance:").split("|")
+                val aName = parts.getOrNull(0)?.trim().orEmpty()
+                val bName = parts.getOrNull(1)?.trim().orEmpty()
+                val rbTag = parts.getOrNull(2)?.trim()?.ifBlank { "default" } ?: "default"
+                val aIdx = findNodeIndex(aName)
+                val bIdx = findNodeIndex(bName)
+                if (aIdx < 0 || bIdx < 0) {
+                    return failWithRollback(
+                        rbTag,
+                        "ASSERT_CLEARANCE FAILED: missing node(s) '$aName' / '$bName'. Rolled back to '$rbTag'."
+                    )
+                }
+                val ba = ProjectTelemetryBuilder.computeNodeWorldBounds(nodes[aIdx])
+                val bb = ProjectTelemetryBuilder.computeNodeWorldBounds(nodes[bIdx])
+                val signedGap = SceneCraftsmanshipLinter.computeSignedAabbGap(ba.min, ba.max, bb.min, bb.max)
+                if (signedGap < groundTol - 1e-4f) {
+                    val delta = groundTol - signedGap
+                    val msg = "ASSERT_CLEARANCE FAILED: '$aName' vs '$bName' gap=${ProjectTelemetryBuilder.fmt(signedGap)}m < required ${ProjectTelemetryBuilder.fmt(groundTol)}m (delta=${ProjectTelemetryBuilder.fmt(delta)}m). Rolled back to '$rbTag'."
+                    return failWithRollback(rbTag, msg)
+                }
+                commandLogs.add("ASSERT_CLEARANCE PASS: '$aName' vs '$bName' gap=${ProjectTelemetryBuilder.fmt(signedGap)}m")
+            }
+            directive.startsWith("assert_connected:") -> {
+                val rbTag = directive.removePrefix("assert_connected:").trim().ifBlank { "default" }
+                val report = SceneCraftsmanshipLinter.lint(snapshot(), LintProfile.STRICT, groundTol)
+                if (report.connectedComponents > 1) {
+                    val msg = "ASSERT_CONNECTED FAILED: scene has ${report.connectedComponents} disconnected components. Rolled back to '$rbTag'."
+                    return failWithRollback(rbTag, msg)
+                }
+                commandLogs.add("ASSERT_CONNECTED PASS: components=${report.connectedComponents}")
+            }
+            else -> {
+                commandLogs.add("AUDIT_SCENE: warning - unknown directive '$directive'.")
+            }
+        }
+        return null
+    }
+
+    private fun handlePhaseFQuickOps(
+        op: String,
+        j: JSONObject,
+        nodes: MutableList<SceneNode>,
+        keyframes: MutableList<Keyframe>,
+        vfxEmitters: MutableList<com.example.engine.model.VfxEmitterConfig>,
+        currentOnionSkin: com.example.engine.model.OnionSkinConfig,
+        findNodeIndex: (String) -> Int,
+        commandLogs: MutableList<String>
+    ): com.example.engine.model.OnionSkinConfig {
+        when (op) {
+            "set_keyframe_curve" -> {
+                val objName = j.optString("object_name", "").trim()
+                val frame = j.optInt("frame", 0)
+                val preset = com.example.engine.model.KeyframeEasingPreset.fromString(
+                    j.optString("easing", "ease_in_out")
+                )
+                val outX = j.optDouble("out_x", preset.outX.toDouble()).toFloat().coerceIn(0f, 1f)
+                val outY = j.optDouble("out_y", preset.outY.toDouble()).toFloat().coerceIn(-0.6f, 1.6f)
+                val inX = j.optDouble("in_x", preset.inX.toDouble()).toFloat().coerceIn(0f, 1f)
+                val inY = j.optDouble("in_y", preset.inY.toDouble()).toFloat().coerceIn(-0.6f, 1.6f)
+                val objIdx = if (objName.isNotEmpty()) findNodeIndex(objName) else -1
+                val targetId = if (objIdx >= 0) nodes[objIdx].id else null
+                var updated = 0
+                for (i in keyframes.indices) {
+                    val kf = keyframes[i]
+                    val matchObj = targetId == null || kf.targetNodeId == targetId
+                    if (matchObj && kf.frame == frame) {
+                        keyframes[i] = kf.copy(
+                            easingPreset = preset,
+                            outX = outX,
+                            outY = outY,
+                            inX = inX,
+                            inY = inY
+                        )
+                        updated++
+                    }
+                }
+                commandLogs.add("SET_KEYFRAME_CURVE[${objName.ifBlank { "all" }}@${frame}f]: preset=${preset.name} updated=$updated")
+            }
+            "set_onion_skinning" -> {
+                val enabled = j.optBoolean("enabled", true)
+                val prevFrames = j.optInt("prev_frames", 2).coerceIn(0, 5)
+                val nextFrames = j.optInt("next_frames", 2).coerceIn(0, 5)
+                val opacity = j.optDouble("opacity", 0.3).toFloat().coerceIn(0.05f, 0.85f)
+                val updated = com.example.engine.model.OnionSkinConfig(
+                    enabled = enabled,
+                    prevFrames = prevFrames,
+                    nextFrames = nextFrames,
+                    opacity = opacity
+                ).clamped()
+                commandLogs.add("SET_ONION_SKINNING: enabled=$enabled prev=$prevFrames next=$nextFrames opacity=${"%.2f".format(opacity)}")
+                return updated
+            }
+            "add_vfx_particle_emitter" -> {
+                val emName = j.optString("name", "").trim().ifBlank { "VFX Emitter" }
+                val preset = com.example.engine.model.VfxParticlePreset.fromString(
+                    j.optString("preset", "fire")
+                )
+                val px = j.optDouble("x", 0.0).toFloat()
+                val py = j.optDouble("y", 0.0).toFloat()
+                val pz = j.optDouble("z", 0.0).toFloat()
+                val count = j.optInt("count", 400).coerceIn(1, com.example.engine.model.VfxEmitterConfig.MAX_PARTICLES)
+                val scale = j.optDouble("scale", 1.0).toFloat().coerceIn(0.1f, 8.0f)
+                val emitter = com.example.engine.model.VfxEmitterConfig(
+                    id = "vfx_${emName.lowercase().replace(' ', '_')}_${vfxEmitters.size}",
+                    name = emName,
+                    preset = preset,
+                    position = Vec3(px, py, pz),
+                    count = count,
+                    scale = scale
+                ).clamped()
+                val existingIdx = vfxEmitters.indexOfFirst { it.name.equals(emName, ignoreCase = true) }
+                if (existingIdx >= 0) vfxEmitters[existingIdx] = emitter else vfxEmitters.add(emitter)
+                commandLogs.add("ADD_VFX_PARTICLE_EMITTER[$emName]: preset=${preset.name} count=$count scale=${"%.2f".format(scale)}")
+            }
+        }
+        return currentOnionSkin
     }
 }

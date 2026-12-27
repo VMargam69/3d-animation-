@@ -255,6 +255,12 @@ object ProjectTelemetryBuilder {
             sb.appendLine("Overlap/Protrusion Alerts: NONE")
         }
 
+        val critique = SceneCraftsmanshipLinter.lint(scene, LintProfile.VISUAL).critiqueText()
+        if (critique.isNotEmpty()) {
+            sb.appendLine()
+            sb.appendLine(critique)
+        }
+
         return sb.toString().trimEnd()
     }
 
