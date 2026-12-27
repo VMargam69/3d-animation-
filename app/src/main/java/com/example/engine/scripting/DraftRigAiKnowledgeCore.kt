@@ -88,6 +88,8 @@ object DraftRigAiKnowledgeCore {
         sb.appendLine()
         sb.appendLine(buildFluentPipeDslBlock())
         sb.appendLine()
+        sb.appendLine(buildProcedural2DTo3DAndRegionsBlock())
+        sb.appendLine()
         sb.appendLine(buildTwoModeWorkflowAndContractsBlock())
         sb.appendLine()
         sb.appendLine(buildFewShotExamplesBlock())
@@ -331,6 +333,21 @@ Universal Two-Mode AI Workflow + Transactional Safety Contracts (works for ANY 3
 - **Mode B (Creative / Multi-Part / Character / Scene)**: Build in clean layered passes, inspect `00_quad_contact_sheet.jpg` plus `dpy.lint_scene('visual')` (silent 0-token output when clean), then fix the top 2–3 silhouette, grounding, or clearance defects in one focused refinement pass.
 - **Manual Recovery**: Call `dpy.rollback('safe')` at any point to discard speculative geometry and restore the exact prior snapshot.
 </TWO_MODE_WORKFLOW_AND_CONTRACTS>
+    """.trimIndent()
+
+    fun buildProcedural2DTo3DAndRegionsBlock(): String = """
+<PROCEDURAL_2D_TO_3D_AND_REGIONS>
+Universal 2D Sketch -> Watertight 3D Builders & Semantic Region Modifiers (zero hardcoding; exact 1:1 device & JVM parity):
+- **2D Sketch Helpers** (pure `(x, z)` contour lists, clamped for mobile safety): `dpy.rect2d(w, d, cx=0.0, cz=0.0)`, `dpy.circle2d(r, segments=24, cx=0.0, cz=0.0)` (`segments` `[8, 48]`), `dpy.slot2d(length, width, segments=16)`, `dpy.poly2d(sides=6, r=0.5, cx=0.0, cz=0.0)` (`sides` `[3, 48]`).
+- **Chainable 3D Builders** (return `_DpyHandle`, accept `name=None, pos=(0,0,0), color='#94A3B8', roughness=..., metallic=..., surface=''`):
+  - `dpy.extrude2d(points_2d, depth=0.2, holes=None, bevel=0.0, ...)` — watertight extrusion with hole bridging, ear-clipping (`<= 256` verts), and optional chamfer bevel.
+  - `dpy.revolve(profile_rz, segments=24, ...)` — watertight surface of revolution with auto end-caps (`segments` `[8, 48]`).
+  - `dpy.sweep(profile_2d, path_3d, closed=False, ...)` — twist-free rotation-minimizing parallel-transport 3D sweep.
+  - `dpy.gear(teeth=16, module=0.05, height=0.12, bore=0.0, ...)` — spur gear with optional bore (`teeth` `[6, 96]`).
+  - `dpy.thread(r_minor=0.08, r_major=0.10, pitch=0.04, turns=6, segments=24, ...)` — watertight helical V-thread ridge (`turns` `[1, 24]`, `segments` `[8, 48]`).
+- **Semantic Region Modifiers** (pipe `|` AND functional): `| dpy.bevel_region(dpy.TOP, 0.03)` (`dpy.TOP`/`dpy.BOTTOM`/`dpy.SIDES`/`dpy.RIM`), `| dpy.inset_region(dpy.TOP, 0.08, depth=-0.04)`.
+- **Example**: `dpy.gear(16, 0.05, 0.12, bore=0.1) | dpy.mat('#94A3B8', surface='brushed_metal') | dpy.align('y', dpy.MIN, 0.0) | dpy.repair()`
+</PROCEDURAL_2D_TO_3D_AND_REGIONS>
     """.trimIndent()
 
     fun buildFewShotExamplesBlock(): String = """

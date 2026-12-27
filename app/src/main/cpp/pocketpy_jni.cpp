@@ -6530,6 +6530,21 @@ def _dpy_exec_pipe_op(target_h, op, a):
             smoothing_angle_deg=_ang,
             op='NONE'
         )
+    elif op == 'bevel_region':
+        _p9e_emit({
+            'k': 'bevel_region',
+            'name': target_h.name,
+            'region': str(a['region']),
+            'amount': float(a['amount'])
+        })
+    elif op == 'inset_region':
+        _p9e_emit({
+            'k': 'inset_region',
+            'name': target_h.name,
+            'region': str(a['region']),
+            'amount': float(a['amount']),
+            'depth': float(a['depth'])
+        })
     elif op == 'mirror':
         _ax = str(a['axis']).upper()
         _nn = str(a['new_name'])
@@ -6992,6 +7007,288 @@ def assert_clearance(a='', b='', min_gap=0.0, rollback_tag='default'):
 def assert_connected(rollback_tag='default'):
     _rb = str(rollback_tag) if rollback_tag is not None and str(rollback_tag) else 'default'
     return audit_scene(directive='assert_connected:' + _rb)
+
+def _p9e_clamp_int(v, lo, hi):
+    n = int(v)
+    if n < lo:
+        return lo
+    if n > hi:
+        return hi
+    return n
+
+def _p9e_clamp_float(v, lo, hi):
+    f = float(v)
+    if f < lo:
+        return lo
+    if f > hi:
+        return hi
+    return f
+
+def _p9e_esc_str(s):
+    out = []
+    for ch in str(s):
+        if ch == '\\':
+            out.append('\\\\')
+        elif ch == '"':
+            out.append('\\"')
+        elif ch == '\n':
+            out.append('\\n')
+        elif ch == '\r':
+            out.append('\\r')
+        elif ch == '\t':
+            out.append('\\t')
+        else:
+            out.append(ch)
+    return '"' + ''.join(out) + '"'
+
+def _p9e_json(obj):
+    if obj is None:
+        return 'null'
+    if isinstance(obj, bool):
+        return 'true' if obj else 'false'
+    if isinstance(obj, int):
+        return str(obj)
+    if isinstance(obj, float):
+        if obj != obj:
+            return '0.0'
+        return str(round(obj, 5))
+    if isinstance(obj, str):
+        return _p9e_esc_str(obj)
+    if isinstance(obj, (list, tuple)):
+        return '[' + ','.join([_p9e_json(x) for x in obj]) + ']'
+    if isinstance(obj, dict):
+        items = []
+        for k in obj:
+            items.append(_p9e_esc_str(str(k)) + ':' + _p9e_json(obj[k]))
+        return '{' + ','.join(items) + '}'
+    return _p9e_esc_str(str(obj))
+
+def _p9e_emit(payload):
+    return audit_scene(directive='p9e:' + _p9e_json(payload))
+
+def _p9e_pairs(pts):
+    out = []
+    if pts is None:
+        return out
+    for i, p in enumerate(pts):
+        if i >= 256:
+            break
+        out.append([round(float(p[0]), 5), round(float(p[1]), 5)])
+    return out
+
+def _p9e_vec3_list(pts):
+    out = []
+    if pts is None:
+        return out
+    for i, p in enumerate(pts):
+        if i >= 256:
+            break
+        out.append([round(float(p[0]), 5), round(float(p[1]), 5), round(float(p[2]), 5)])
+    return out
+
+def _p9e_bounds2d(pairs):
+    if not pairs:
+        return (0.5, 0.5)
+    min_x = pairs[0][0]
+    max_x = pairs[0][0]
+    min_z = pairs[0][1]
+    max_z = pairs[0][1]
+    for p in pairs:
+        if p[0] < min_x:
+            min_x = p[0]
+        if p[0] > max_x:
+            max_x = p[0]
+        if p[1] < min_z:
+            min_z = p[1]
+        if p[1] > max_z:
+            max_z = p[1]
+    return (max(0.01, (max_x - min_x) * 0.5), max(0.01, (max_z - min_z) * 0.5))
+
+def rect2d(w=1.0, d=1.0, cx=0.0, cz=0.0):
+    hw = float(w) * 0.5
+    hd = float(d) * 0.5
+    ox = float(cx)
+    oz = float(cz)
+    return [(ox - hw, oz + hd), (ox + hw, oz + hd), (ox + hw, oz - hd), (ox - hw, oz - hd)]
+
+def circle2d(r=0.5, segments=24, cx=0.0, cz=0.0):
+    import math as _p9e_m
+    seg = _p9e_clamp_int(segments, 8, 48)
+    rad = float(r)
+    ox = float(cx)
+    oz = float(cz)
+    out = []
+    for i in range(seg):
+        a = (2.0 * _p9e_m.pi * i) / float(seg)
+        out.append((ox + _p9e_m.cos(a) * rad, oz - _p9e_m.sin(a) * rad))
+    return out
+
+def slot2d(length=1.0, width=0.3, segments=16):
+    import math as _p9e_m
+    seg = _p9e_clamp_int(segments, 8, 48)
+    half_seg = max(4, seg // 2)
+    r = max(0.002, float(width) * 0.5)
+    straight = max(0.0, float(length) * 0.5 - r)
+    out = []
+    for i in range(half_seg + 1):
+        a = -_p9e_m.pi * 0.5 + (_p9e_m.pi * i) / float(half_seg)
+        out.append((straight + _p9e_m.cos(a) * r, -_p9e_m.sin(a) * r))
+    for i in range(half_seg + 1):
+        a = _p9e_m.pi * 0.5 + (_p9e_m.pi * i) / float(half_seg)
+        out.append((-straight + _p9e_m.cos(a) * r, -_p9e_m.sin(a) * r))
+    return out
+
+def poly2d(sides=6, r=0.5, cx=0.0, cz=0.0):
+    import math as _p9e_m
+    n = _p9e_clamp_int(sides, 3, 48)
+    rad = float(r)
+    ox = float(cx)
+    oz = float(cz)
+    out = []
+    for i in range(n):
+        a = (2.0 * _p9e_m.pi * i) / float(n)
+        out.append((ox + _p9e_m.cos(a) * rad, oz - _p9e_m.sin(a) * rad))
+    return out
+
+def extrude2d(points_2d, depth=0.2, holes=None, bevel=0.0, name=None, pos=(0, 0, 0), color='#94A3B8', roughness=0.5, metallic=0.0, surface=''):
+    _nm = str(name) if name is not None and str(name) else _next_pipe_tmp_name()
+    _pts = _p9e_pairs(points_2d)
+    _holes = []
+    if holes is not None:
+        for h in holes:
+            _hp = _p9e_pairs(h)
+            if len(_hp) >= 3:
+                _holes.append(_hp)
+    _d = max(0.004, float(depth))
+    _px, _py, _pz = _dpy_vec3(pos, 0.0, 0.0, 0.0)
+    _p9e_emit({
+        'k': 'extrude2d',
+        'name': _nm,
+        'pts': _pts,
+        'holes': _holes,
+        'depth': _d,
+        'bevel': max(0.0, float(bevel)),
+        'pos': [_px, _py, _pz],
+        'color': str(color),
+        'roughness': float(roughness),
+        'metallic': float(metallic),
+        'surface': str(surface)
+    })
+    _hx, _hz = _p9e_bounds2d(_pts)
+    return _DpyHandle(_nm, loc=(_px, _py, _pz), half=(_hx, _d * 0.5, _hz))
+
+def revolve(profile_rz, segments=24, name=None, pos=(0, 0, 0), color='#94A3B8', roughness=0.5, metallic=0.0, surface=''):
+    _nm = str(name) if name is not None and str(name) else _next_pipe_tmp_name()
+    _prof = _p9e_pairs(profile_rz)
+    _seg = _p9e_clamp_int(segments, 8, 48)
+    _px, _py, _pz = _dpy_vec3(pos, 0.0, 0.0, 0.0)
+    _p9e_emit({
+        'k': 'revolve',
+        'name': _nm,
+        'profile': _prof,
+        'segments': _seg,
+        'pos': [_px, _py, _pz],
+        'color': str(color),
+        'roughness': float(roughness),
+        'metallic': float(metallic),
+        'surface': str(surface)
+    })
+    _max_r = 0.25
+    _min_y = 0.0
+    _max_y = 0.5
+    if _prof:
+        _max_r = max(0.01, max([abs(p[0]) for p in _prof]))
+        _min_y = min([p[1] for p in _prof])
+        _max_y = max([p[1] for p in _prof])
+    _hy = max(0.01, (_max_y - _min_y) * 0.5)
+    return _DpyHandle(_nm, loc=(_px, _py, _pz), half=(_max_r, _hy, _max_r))
+
+def sweep(profile_2d, path_3d, closed=False, name=None, pos=(0, 0, 0), color='#94A3B8', roughness=0.5, metallic=0.0, surface=''):
+    _nm = str(name) if name is not None and str(name) else _next_pipe_tmp_name()
+    _prof = _p9e_pairs(profile_2d)
+    _path = _p9e_vec3_list(path_3d)
+    _px, _py, _pz = _dpy_vec3(pos, 0.0, 0.0, 0.0)
+    _p9e_emit({
+        'k': 'sweep',
+        'name': _nm,
+        'profile': _prof,
+        'path': _path,
+        'closed': bool(closed),
+        'pos': [_px, _py, _pz],
+        'color': str(color),
+        'roughness': float(roughness),
+        'metallic': float(metallic),
+        'surface': str(surface)
+    })
+    _hx, _hz = _p9e_bounds2d(_prof)
+    _hy = 0.5
+    if _path:
+        _ys = [p[1] for p in _path]
+        _hy = max(0.01, (max(_ys) - min(_ys)) * 0.5 + _hz)
+    return _DpyHandle(_nm, loc=(_px, _py, _pz), half=(_hx, _hy, _hz))
+
+def gear(teeth=16, module=0.05, height=0.12, bore=0.0, name=None, pos=(0, 0, 0), color='#94A3B8', roughness=0.35, metallic=0.85, surface=''):
+    _nm = str(name) if name is not None and str(name) else _next_pipe_tmp_name()
+    _z = _p9e_clamp_int(teeth, 6, 96)
+    _m = max(0.002, float(module))
+    _h = max(0.005, float(height))
+    _px, _py, _pz = _dpy_vec3(pos, 0.0, 0.0, 0.0)
+    _p9e_emit({
+        'k': 'gear',
+        'name': _nm,
+        'teeth': _z,
+        'module': _m,
+        'height': _h,
+        'bore': max(0.0, float(bore)),
+        'pos': [_px, _py, _pz],
+        'color': str(color),
+        'roughness': float(roughness),
+        'metallic': float(metallic),
+        'surface': str(surface)
+    })
+    _ro = (_m * _z * 0.5) + _m
+    return _DpyHandle(_nm, loc=(_px, _py, _pz), half=(_ro, _h * 0.5, _ro))
+
+def thread(r_minor=0.08, r_major=0.10, pitch=0.04, turns=6, segments=24, name=None, pos=(0, 0, 0), color='#94A3B8', roughness=0.30, metallic=0.90, surface=''):
+    _nm = str(name) if name is not None and str(name) else _next_pipe_tmp_name()
+    _t = _p9e_clamp_int(turns, 1, 24)
+    _seg = _p9e_clamp_int(segments, 8, 48)
+    _rmin = max(0.002, float(r_minor))
+    _rmaj = max(_rmin + 0.002, float(r_major))
+    _p = max(0.004, float(pitch))
+    _px, _py, _pz = _dpy_vec3(pos, 0.0, 0.0, 0.0)
+    _p9e_emit({
+        'k': 'thread',
+        'name': _nm,
+        'r_minor': _rmin,
+        'r_major': _rmaj,
+        'pitch': _p,
+        'turns': _t,
+        'segments': _seg,
+        'pos': [_px, _py, _pz],
+        'color': str(color),
+        'roughness': float(roughness),
+        'metallic': float(metallic),
+        'surface': str(surface)
+    })
+    _hy = (_t * _p) * 0.5
+    return _DpyHandle(_nm, loc=(_px, _py, _pz), half=(_rmaj, _hy, _rmaj))
+
+def bevel_region(region_or_target='top', amount=0.02, region=None):
+    if isinstance(region_or_target, _DpyHandle):
+        _reg = str(region if region is not None else 'top')
+        return _dpy_exec_pipe_op(region_or_target, 'bevel_region', {'region': _reg, 'amount': _p9e_clamp_float(amount, 0.002, 0.45)})
+    if region is not None and isinstance(region_or_target, str):
+        return _dpy_exec_pipe_op(_DpyHandle(region_or_target), 'bevel_region', {'region': str(region), 'amount': _p9e_clamp_float(amount, 0.002, 0.45)})
+    return _DpyPipeOp('bevel_region', {'region': str(region_or_target), 'amount': _p9e_clamp_float(amount, 0.002, 0.45)})
+
+def inset_region(region_or_target='top', amount=0.05, depth=0.0, region=None):
+    if isinstance(region_or_target, _DpyHandle):
+        _reg = str(region if region is not None else 'top')
+        return _dpy_exec_pipe_op(region_or_target, 'inset_region', {'region': _reg, 'amount': _p9e_clamp_float(amount, 0.002, 0.45), 'depth': _p9e_clamp_float(depth, -0.5, 0.5)})
+    if region is not None and isinstance(region_or_target, str):
+        return _dpy_exec_pipe_op(_DpyHandle(region_or_target), 'inset_region', {'region': str(region), 'amount': _p9e_clamp_float(amount, 0.002, 0.45), 'depth': _p9e_clamp_float(depth, -0.5, 0.5)})
+    return _DpyPipeOp('inset_region', {'region': str(region_or_target), 'amount': _p9e_clamp_float(amount, 0.002, 0.45), 'depth': _p9e_clamp_float(depth, -0.5, 0.5)})
 )PY";
 
 void hardenSandboxAndRegisterDpy() {

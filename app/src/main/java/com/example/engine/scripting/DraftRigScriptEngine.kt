@@ -8551,11 +8551,186 @@ object DraftRigScriptEngine {
                 }
                 commandLogs.add("ASSERT_CONNECTED PASS: components=${report.connectedComponents}")
             }
+            directive.startsWith("p9e:") -> {
+                handlePhase9EGeometryDirective(
+                    payload = directive.removePrefix("p9e:"),
+                    nodes = nodes,
+                    findNodeIndex = findNodeIndex,
+                    commandLogs = commandLogs
+                )
+            }
             else -> {
                 commandLogs.add("AUDIT_SCENE: warning - unknown directive '$directive'.")
             }
         }
         return null
+    }
+
+    private fun handlePhase9EGeometryDirective(
+        payload: String,
+        nodes: MutableList<SceneNode>,
+        findNodeIndex: (String) -> Int,
+        commandLogs: MutableList<String>
+    ) {
+        val j = try {
+            JSONObject(payload)
+        } catch (t: Throwable) {
+            commandLogs.add("P9E: invalid JSON payload (${t.message})")
+            return
+        }
+        val kind = j.optString("k", "").trim().lowercase()
+        when (kind) {
+            "bevel_region", "inset_region" -> {
+                val objName = j.optString("name", "").trim()
+                val idx = if (objName.isNotEmpty()) findNodeIndex(objName) else nodes.indexOfLast { it.mesh != null }
+                if (idx < 0) {
+                    commandLogs.add("P9E[$kind]: node '$objName' not found.")
+                    return
+                }
+                val cur = nodes[idx]
+                val mesh = cur.mesh ?: return
+                val region = j.optString("region", "top")
+                val amount = j.optDouble("amount", 0.03).toFloat()
+                val depth = j.optDouble("depth", 0.0).toFloat()
+                val opMode = if (kind == "inset_region") "inset" else "bevel"
+                val nextMesh = com.example.engine.model.UniversalProceduralGeometry.applySemanticRegionOp(
+                    mesh = mesh,
+                    region = region,
+                    op = opMode,
+                    amount = amount,
+                    depth = depth
+                )
+                nodes[idx] = cur.copy(mesh = nextMesh)
+                commandLogs.add("P9E[$opMode][$objName]: region=$region tris=${nextMesh.triangleCount}")
+            }
+            "extrude2d", "revolve", "sweep", "gear", "thread" -> {
+                val rawName = j.optString("name", "").trim().ifBlank { "Proc_${nodes.size + 1}" }
+                val posArr = j.optJSONArray("pos")
+                val px = posArr?.optDouble(0, 0.0)?.toFloat() ?: 0f
+                val py = posArr?.optDouble(1, 0.0)?.toFloat() ?: 0f
+                val pz = posArr?.optDouble(2, 0.0)?.toFloat() ?: 0f
+                val colorHex = parseColorHex(j.optString("color", "#94A3B8").ifBlank { "#94A3B8" })
+                val surface = j.optString("surface", "").trim().lowercase()
+                var rough = j.optDouble("roughness", 0.45).toFloat().coerceIn(0.04f, 1.0f)
+                var metal = j.optDouble("metallic", 0.0).toFloat().coerceIn(0.0f, 1.0f)
+                var bump = 0f
+                var coat = 0f
+                var sss = 0f
+                when (surface) {
+                    "matte" -> { rough = 0.82f; metal = 0.00f; bump = 0.05f }
+                    "glossy" -> { rough = 0.14f; metal = 0.00f; coat = 0.65f }
+                    "skin" -> { rough = 0.48f; metal = 0.00f; bump = 0.08f; coat = 0.08f; sss = 0.45f }
+                    "fabric" -> { rough = 0.86f; metal = 0.00f; bump = 0.22f; sss = 0.08f }
+                    "leather" -> { rough = 0.46f; metal = 0.00f; bump = 0.25f; coat = 0.18f }
+                    "wood" -> { rough = 0.58f; metal = 0.00f; bump = 0.28f; coat = 0.12f }
+                    "metal" -> { rough = 0.22f; metal = 0.95f; bump = 0.05f }
+                    "brushed_metal" -> { rough = 0.34f; metal = 0.92f; bump = 0.18f }
+                    "ceramic" -> { rough = 0.16f; metal = 0.00f; bump = 0.02f; coat = 0.75f; sss = 0.05f }
+                    "glass" -> { rough = 0.06f; metal = 0.00f; coat = 0.90f; sss = 0.10f }
+                    "rubber" -> { rough = 0.76f; metal = 0.00f; bump = 0.15f }
+                    "stone" -> { rough = 0.84f; metal = 0.00f; bump = 0.35f }
+                }
+
+                fun parsePairs(arr: org.json.JSONArray?): List<Pair<Float, Float>> {
+                    if (arr == null) return emptyList()
+                    val out = ArrayList<Pair<Float, Float>>(arr.length())
+                    for (i in 0 until arr.length()) {
+                        val pt = arr.optJSONArray(i) ?: continue
+                        if (pt.length() >= 2) {
+                            out.add(pt.optDouble(0, 0.0).toFloat() to pt.optDouble(1, 0.0).toFloat())
+                        }
+                    }
+                    return out
+                }
+
+                fun parseVec3s(arr: org.json.JSONArray?): List<Vec3> {
+                    if (arr == null) return emptyList()
+                    val out = ArrayList<Vec3>(arr.length())
+                    for (i in 0 until arr.length()) {
+                        val pt = arr.optJSONArray(i) ?: continue
+                        if (pt.length() >= 3) {
+                            out.add(
+                                Vec3(
+                                    pt.optDouble(0, 0.0).toFloat(),
+                                    pt.optDouble(1, 0.0).toFloat(),
+                                    pt.optDouble(2, 0.0).toFloat()
+                                )
+                            )
+                        }
+                    }
+                    return out
+                }
+
+                val rawMesh = when (kind) {
+                    "extrude2d" -> {
+                        val outer = parsePairs(j.optJSONArray("pts"))
+                        val holesJson = j.optJSONArray("holes")
+                        val holes = ArrayList<List<Pair<Float, Float>>>()
+                        if (holesJson != null) {
+                            for (hi in 0 until holesJson.length()) {
+                                val h = parsePairs(holesJson.optJSONArray(hi))
+                                if (h.size >= 3) holes.add(h)
+                            }
+                        }
+                        val depth = j.optDouble("depth", 0.2).toFloat()
+                        val bevel = j.optDouble("bevel", 0.0).toFloat()
+                        com.example.engine.model.UniversalProceduralGeometry.extrudePolygon2D(outer, depth, holes, bevel)
+                    }
+                    "revolve" -> {
+                        val profile = parsePairs(j.optJSONArray("profile"))
+                        val segs = j.optInt("segments", 24)
+                        com.example.engine.model.UniversalProceduralGeometry.buildRevolve(profile, segs)
+                    }
+                    "sweep" -> {
+                        val profile = parsePairs(j.optJSONArray("profile"))
+                        val path = parseVec3s(j.optJSONArray("path"))
+                        val closed = j.optBoolean("closed", false)
+                        com.example.engine.model.UniversalProceduralGeometry.buildSweep(profile, path, closed)
+                    }
+                    "gear" -> {
+                        val teeth = j.optInt("teeth", 16)
+                        val module = j.optDouble("module", 0.05).toFloat()
+                        val height = j.optDouble("height", 0.12).toFloat()
+                        val bore = j.optDouble("bore", 0.0).toFloat()
+                        com.example.engine.model.UniversalProceduralGeometry.buildSpurGear(teeth, module, height, bore)
+                    }
+                    else -> {
+                        val rMinor = j.optDouble("r_minor", 0.08).toFloat()
+                        val rMajor = j.optDouble("r_major", 0.10).toFloat()
+                        val pitch = j.optDouble("pitch", 0.04).toFloat()
+                        val turns = j.optInt("turns", 6)
+                        val segs = j.optInt("segments", 24)
+                        com.example.engine.model.UniversalProceduralGeometry.buildHelicalThread(rMinor, rMajor, pitch, turns, segs)
+                    }
+                }
+                val finalMesh = if (kind == "sweep") rawMesh else com.example.engine.model.UniversalProceduralGeometry.centerVertically(rawMesh)
+                val mat = MaterialData(
+                    name = "$rawName Mat",
+                    baseColor = colorHex,
+                    metallic = metal,
+                    roughness = rough,
+                    proceduralBumpStrength = bump,
+                    clearcoat = coat,
+                    subsurface = sss
+                )
+                val existingIdx = findNodeIndex(rawName)
+                val node = SceneNode(
+                    name = rawName,
+                    nodeType = NodeType.MESH,
+                    primitiveKind = PrimitiveKind.CUSTOM,
+                    transform = Transform3D(position = Vec3(px, py, pz)),
+                    mesh = finalMesh,
+                    material = mat
+                )
+                if (existingIdx >= 0) {
+                    nodes[existingIdx] = node.copy(id = nodes[existingIdx].id)
+                } else {
+                    nodes.add(node)
+                }
+                commandLogs.add("P9E[$kind][$rawName]: verts=${finalMesh.vertexCount} tris=${finalMesh.triangleCount}")
+            }
+            else -> commandLogs.add("P9E: unknown kind '$kind'")
+        }
     }
 
     private fun handlePhaseFQuickOps(

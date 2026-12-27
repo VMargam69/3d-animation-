@@ -1452,6 +1452,44 @@ object NativePythonBridge {
                         .put("sub_op", "NONE")
                 )
             }
+            "bevel_region" -> {
+                val reg = (a["region"] as? String) ?: "top"
+                val amt = ((a["amount"] as? Double) ?: 0.02).coerceIn(0.002, 0.45)
+                val p = JSONObject()
+                    .put("k", "bevel_region")
+                    .put("name", handle.name)
+                    .put("region", reg)
+                    .put("amount", amt)
+                env.pushCommand(
+                    JSONObject()
+                        .put("op", "audit_scene")
+                        .put("ground_tol", 0.05)
+                        .put("max_lights", 8L)
+                        .put("auto_fix_floating", false)
+                        .put("fix_flat_roughness", false)
+                        .put("directive", "p9e:$p")
+                )
+            }
+            "inset_region" -> {
+                val reg = (a["region"] as? String) ?: "top"
+                val amt = ((a["amount"] as? Double) ?: 0.05).coerceIn(0.002, 0.45)
+                val dep = ((a["depth"] as? Double) ?: 0.0).coerceIn(-0.5, 0.5)
+                val p = JSONObject()
+                    .put("k", "inset_region")
+                    .put("name", handle.name)
+                    .put("region", reg)
+                    .put("amount", amt)
+                    .put("depth", dep)
+                env.pushCommand(
+                    JSONObject()
+                        .put("op", "audit_scene")
+                        .put("ground_tol", 0.05)
+                        .put("max_lights", 8L)
+                        .put("auto_fix_floating", false)
+                        .put("fix_flat_roughness", false)
+                        .put("directive", "p9e:$p")
+                )
+            }
             "mirror" -> {
                 val axis = ((a["axis"] as? String) ?: "X").uppercase()
                 val newNameRaw = (a["new_name"] as? String).orEmpty()
@@ -2134,6 +2172,245 @@ object NativePythonBridge {
                         .put("directive", "rollback:$tag")
                 )
                 return tag
+            }
+            if (op == "rect2d") {
+                val w = (kwArgs["w"] ?: posArgs.getOrNull(0))?.let { toDouble(it, lineNo) } ?: 1.0
+                val d = (kwArgs["d"] ?: posArgs.getOrNull(1))?.let { toDouble(it, lineNo) } ?: 1.0
+                val cx = (kwArgs["cx"] ?: posArgs.getOrNull(2))?.let { toDouble(it, lineNo) } ?: 0.0
+                val cz = (kwArgs["cz"] ?: posArgs.getOrNull(3))?.let { toDouble(it, lineNo) } ?: 0.0
+                val hw = w * 0.5
+                val hd = d * 0.5
+                return listOf(
+                    listOf(cx - hw, cz + hd),
+                    listOf(cx + hw, cz + hd),
+                    listOf(cx + hw, cz - hd),
+                    listOf(cx - hw, cz - hd)
+                )
+            }
+            if (op == "circle2d") {
+                val r = (kwArgs["r"] ?: posArgs.getOrNull(0))?.let { toDouble(it, lineNo) } ?: 0.5
+                val seg = ((kwArgs["segments"] ?: posArgs.getOrNull(1))?.let { toLong(it, lineNo) } ?: 24L).toInt().coerceIn(8, 48)
+                val cx = (kwArgs["cx"] ?: posArgs.getOrNull(2))?.let { toDouble(it, lineNo) } ?: 0.0
+                val cz = (kwArgs["cz"] ?: posArgs.getOrNull(3))?.let { toDouble(it, lineNo) } ?: 0.0
+                return (0 until seg).map { i ->
+                    val a = 2.0 * Math.PI * i.toDouble() / seg.toDouble()
+                    listOf(cx + kotlin.math.cos(a) * r, cz - kotlin.math.sin(a) * r)
+                }
+            }
+            if (op == "slot2d") {
+                val len = (kwArgs["length"] ?: posArgs.getOrNull(0))?.let { toDouble(it, lineNo) } ?: 1.0
+                val wid = (kwArgs["width"] ?: posArgs.getOrNull(1))?.let { toDouble(it, lineNo) } ?: 0.3
+                val seg = ((kwArgs["segments"] ?: posArgs.getOrNull(2))?.let { toLong(it, lineNo) } ?: 16L).toInt().coerceIn(8, 48)
+                val halfSeg = maxOf(4, seg / 2)
+                val r = maxOf(0.002, wid * 0.5)
+                val straight = maxOf(0.0, len * 0.5 - r)
+                val out = ArrayList<List<Double>>()
+                for (i in 0..halfSeg) {
+                    val a = -Math.PI * 0.5 + Math.PI * i.toDouble() / halfSeg.toDouble()
+                    out.add(listOf(straight + kotlin.math.cos(a) * r, -kotlin.math.sin(a) * r))
+                }
+                for (i in 0..halfSeg) {
+                    val a = Math.PI * 0.5 + Math.PI * i.toDouble() / halfSeg.toDouble()
+                    out.add(listOf(-straight + kotlin.math.cos(a) * r, -kotlin.math.sin(a) * r))
+                }
+                return out
+            }
+            if (op == "poly2d") {
+                val sides = ((kwArgs["sides"] ?: posArgs.getOrNull(0))?.let { toLong(it, lineNo) } ?: 6L).toInt().coerceIn(3, 48)
+                val r = (kwArgs["r"] ?: posArgs.getOrNull(1))?.let { toDouble(it, lineNo) } ?: 0.5
+                val cx = (kwArgs["cx"] ?: posArgs.getOrNull(2))?.let { toDouble(it, lineNo) } ?: 0.0
+                val cz = (kwArgs["cz"] ?: posArgs.getOrNull(3))?.let { toDouble(it, lineNo) } ?: 0.0
+                return (0 until sides).map { i ->
+                    val a = 2.0 * Math.PI * i.toDouble() / sides.toDouble()
+                    listOf(cx + kotlin.math.cos(a) * r, cz - kotlin.math.sin(a) * r)
+                }
+            }
+            if (op == "extrude2d" || op == "revolve" || op == "sweep" || op == "gear" || op == "thread") {
+                fun toPairArray(raw: Any?): org.json.JSONArray {
+                    val arr = org.json.JSONArray()
+                    val list = raw as? List<*> ?: return arr
+                    for (item in list.take(256)) {
+                        val pt = item as? List<*> ?: continue
+                        if (pt.size >= 2) {
+                            arr.put(org.json.JSONArray().put(toDouble(pt[0], lineNo)).put(toDouble(pt[1], lineNo)))
+                        }
+                    }
+                    return arr
+                }
+                fun toVec3Array(raw: Any?): org.json.JSONArray {
+                    val arr = org.json.JSONArray()
+                    val list = raw as? List<*> ?: return arr
+                    for (item in list.take(256)) {
+                        val pt = item as? List<*> ?: continue
+                        if (pt.size >= 3) {
+                            arr.put(
+                                org.json.JSONArray()
+                                    .put(toDouble(pt[0], lineNo))
+                                    .put(toDouble(pt[1], lineNo))
+                                    .put(toDouble(pt[2], lineNo))
+                            )
+                        }
+                    }
+                    return arr
+                }
+                fun pushP9e(payload: JSONObject) {
+                    env.pushCommand(
+                        JSONObject()
+                            .put("op", "audit_scene")
+                            .put("ground_tol", 0.05)
+                            .put("max_lights", 8L)
+                            .put("auto_fix_floating", false)
+                            .put("fix_flat_roughness", false)
+                            .put("directive", "p9e:$payload")
+                    )
+                }
+                fun bounds2dOf(arr: org.json.JSONArray): Pair<Double, Double> {
+                    if (arr.length() == 0) return 0.5 to 0.5
+                    var minX = Double.POSITIVE_INFINITY; var maxX = Double.NEGATIVE_INFINITY
+                    var minZ = Double.POSITIVE_INFINITY; var maxZ = Double.NEGATIVE_INFINITY
+                    for (i in 0 until arr.length()) {
+                        val p = arr.getJSONArray(i)
+                        val x = p.getDouble(0); val z = p.getDouble(1)
+                        if (x < minX) minX = x; if (x > maxX) maxX = x
+                        if (z < minZ) minZ = z; if (z > maxZ) maxZ = z
+                    }
+                    return maxOf(0.01, (maxX - minX) * 0.5) to maxOf(0.01, (maxZ - minZ) * 0.5)
+                }
+                val nm = kwArgs["name"]?.let { formatPythonValue(it) }?.takeIf { it.isNotBlank() } ?: env.nextPipeTmpName()
+                val posRaw = kwArgs["pos"] ?: kwArgs["position"]
+                val pos = if (posRaw != null) parseVec3OrScalar(posRaw, lineNo) else Triple(0.0, 0.0, 0.0)
+                val col = kwArgs["color"]?.let { formatPythonValue(it) } ?: "#94A3B8"
+                val surf = kwArgs["surface"]?.let { formatPythonValue(it) } ?: ""
+                val defaultRgh = when (op) {
+                    "gear" -> 0.35
+                    "thread" -> 0.30
+                    else -> 0.5
+                }
+                val defaultMet = when (op) {
+                    "gear" -> 0.85
+                    "thread" -> 0.90
+                    else -> 0.0
+                }
+                val rgh = kwArgs["roughness"]?.let { toDouble(it, lineNo) } ?: defaultRgh
+                val met = (kwArgs["metallic"] ?: kwArgs["metalness"])?.let { toDouble(it, lineNo) } ?: defaultMet
+                val basePayload = JSONObject()
+                    .put("k", op)
+                    .put("name", nm)
+                    .put("pos", org.json.JSONArray().put(pos.first).put(pos.second).put(pos.third))
+                    .put("color", col)
+                    .put("roughness", rgh)
+                    .put("metallic", met)
+                    .put("surface", surf)
+                when (op) {
+                    "extrude2d" -> {
+                        val pts = toPairArray(kwArgs["points_2d"] ?: posArgs.getOrNull(0))
+                        val holesRaw = kwArgs["holes"] ?: posArgs.getOrNull(2)
+                        val holesArr = org.json.JSONArray()
+                        if (holesRaw is List<*>) {
+                            for (h in holesRaw) {
+                                val hp = toPairArray(h)
+                                if (hp.length() >= 3) holesArr.put(hp)
+                            }
+                        }
+                        val depth = maxOf(0.004, (kwArgs["depth"] ?: posArgs.getOrNull(1))?.let { toDouble(it, lineNo) } ?: 0.2)
+                        val bevel = maxOf(0.0, (kwArgs["bevel"] ?: posArgs.getOrNull(3))?.let { toDouble(it, lineNo) } ?: 0.0)
+                        basePayload.put("pts", pts).put("holes", holesArr).put("depth", depth).put("bevel", bevel)
+                        pushP9e(basePayload)
+                        val (hx, hz) = bounds2dOf(pts)
+                        return FallbackNodeHandle(nm, loc = pos, half = Triple(hx, depth * 0.5, hz))
+                    }
+                    "revolve" -> {
+                        val prof = toPairArray(kwArgs["profile_rz"] ?: posArgs.getOrNull(0))
+                        val segs = ((kwArgs["segments"] ?: posArgs.getOrNull(1))?.let { toLong(it, lineNo) } ?: 24L).toInt().coerceIn(8, 48)
+                        basePayload.put("profile", prof).put("segments", segs)
+                        pushP9e(basePayload)
+                        var maxR = 0.25
+                        var minY = 0.0; var maxY = 0.5
+                        if (prof.length() > 0) {
+                            maxR = 0.01; minY = Double.POSITIVE_INFINITY; maxY = Double.NEGATIVE_INFINITY
+                            for (i in 0 until prof.length()) {
+                                val p = prof.getJSONArray(i)
+                                maxR = maxOf(maxR, kotlin.math.abs(p.getDouble(0)))
+                                minY = minOf(minY, p.getDouble(1))
+                                maxY = maxOf(maxY, p.getDouble(1))
+                            }
+                        }
+                        return FallbackNodeHandle(nm, loc = pos, half = Triple(maxR, maxOf(0.01, (maxY - minY) * 0.5), maxR))
+                    }
+                    "sweep" -> {
+                        val prof = toPairArray(kwArgs["profile_2d"] ?: posArgs.getOrNull(0))
+                        val path = toVec3Array(kwArgs["path_3d"] ?: posArgs.getOrNull(1))
+                        val closed = (kwArgs["closed"] ?: posArgs.getOrNull(2))?.let { toBool(it) } ?: false
+                        basePayload.put("profile", prof).put("path", path).put("closed", closed)
+                        pushP9e(basePayload)
+                        val (hx, hz) = bounds2dOf(prof)
+                        var hy = 0.5
+                        if (path.length() > 0) {
+                            var minY = Double.POSITIVE_INFINITY; var maxY = Double.NEGATIVE_INFINITY
+                            for (i in 0 until path.length()) {
+                                val y = path.getJSONArray(i).getDouble(1)
+                                minY = minOf(minY, y); maxY = maxOf(maxY, y)
+                            }
+                            hy = maxOf(0.01, (maxY - minY) * 0.5 + hz)
+                        }
+                        return FallbackNodeHandle(nm, loc = pos, half = Triple(hx, hy, hz))
+                    }
+                    "gear" -> {
+                        val teeth = ((kwArgs["teeth"] ?: posArgs.getOrNull(0))?.let { toLong(it, lineNo) } ?: 16L).toInt().coerceIn(6, 96)
+                        val mod = maxOf(0.002, (kwArgs["module"] ?: posArgs.getOrNull(1))?.let { toDouble(it, lineNo) } ?: 0.05)
+                        val h = maxOf(0.005, (kwArgs["height"] ?: posArgs.getOrNull(2))?.let { toDouble(it, lineNo) } ?: 0.12)
+                        val bore = maxOf(0.0, (kwArgs["bore"] ?: posArgs.getOrNull(3))?.let { toDouble(it, lineNo) } ?: 0.0)
+                        basePayload.put("teeth", teeth).put("module", mod).put("height", h).put("bore", bore)
+                        pushP9e(basePayload)
+                        val ro = mod * teeth * 0.5 + mod
+                        return FallbackNodeHandle(nm, loc = pos, half = Triple(ro, h * 0.5, ro))
+                    }
+                    else -> {
+                        val rMin = maxOf(0.002, (kwArgs["r_minor"] ?: posArgs.getOrNull(0))?.let { toDouble(it, lineNo) } ?: 0.08)
+                        val rMaj = maxOf(rMin + 0.002, (kwArgs["r_major"] ?: posArgs.getOrNull(1))?.let { toDouble(it, lineNo) } ?: 0.10)
+                        val pitch = maxOf(0.004, (kwArgs["pitch"] ?: posArgs.getOrNull(2))?.let { toDouble(it, lineNo) } ?: 0.04)
+                        val turns = ((kwArgs["turns"] ?: posArgs.getOrNull(3))?.let { toLong(it, lineNo) } ?: 6L).toInt().coerceIn(1, 24)
+                        val segs = ((kwArgs["segments"] ?: posArgs.getOrNull(4))?.let { toLong(it, lineNo) } ?: 24L).toInt().coerceIn(8, 48)
+                        basePayload.put("r_minor", rMin).put("r_major", rMaj).put("pitch", pitch).put("turns", turns).put("segments", segs)
+                        pushP9e(basePayload)
+                        return FallbackNodeHandle(nm, loc = pos, half = Triple(rMaj, (turns * pitch) * 0.5, rMaj))
+                    }
+                }
+            }
+            if (op == "bevel_region") {
+                val first = posArgs.getOrNull(0)
+                if (first is FallbackNodeHandle) {
+                    val reg = (kwArgs["region"] ?: posArgs.getOrNull(1))?.let { formatPythonValue(it) } ?: "top"
+                    val amt = ((kwArgs["amount"] ?: posArgs.getOrNull(2))?.let { toDouble(it, lineNo) } ?: 0.02).coerceIn(0.002, 0.45)
+                    return applyPipeOp(first, DpyPipeOp("bevel_region", mapOf("region" to reg, "amount" to amt)), env, lineNo)
+                }
+                if (first is String && posArgs.size >= 2 && (posArgs[1] is String)) {
+                    val reg = (kwArgs["region"] ?: posArgs[1]).let { formatPythonValue(it) }
+                    val amt = ((kwArgs["amount"] ?: posArgs.getOrNull(2))?.let { toDouble(it, lineNo) } ?: 0.02).coerceIn(0.002, 0.45)
+                    return applyPipeOp(FallbackNodeHandle(first), DpyPipeOp("bevel_region", mapOf("region" to reg, "amount" to amt)), env, lineNo)
+                }
+                val reg = (kwArgs["region"] ?: first)?.let { formatPythonValue(it) } ?: "top"
+                val amt = ((kwArgs["amount"] ?: posArgs.getOrNull(1))?.let { toDouble(it, lineNo) } ?: 0.02).coerceIn(0.002, 0.45)
+                return DpyPipeOp("bevel_region", mapOf("region" to reg, "amount" to amt))
+            }
+            if (op == "inset_region") {
+                val first = posArgs.getOrNull(0)
+                if (first is FallbackNodeHandle) {
+                    val reg = (kwArgs["region"] ?: posArgs.getOrNull(1))?.let { formatPythonValue(it) } ?: "top"
+                    val amt = ((kwArgs["amount"] ?: posArgs.getOrNull(2))?.let { toDouble(it, lineNo) } ?: 0.05).coerceIn(0.002, 0.45)
+                    val dep = ((kwArgs["depth"] ?: posArgs.getOrNull(3))?.let { toDouble(it, lineNo) } ?: 0.0).coerceIn(-0.5, 0.5)
+                    return applyPipeOp(first, DpyPipeOp("inset_region", mapOf("region" to reg, "amount" to amt, "depth" to dep)), env, lineNo)
+                }
+                if (first is String && posArgs.size >= 2 && (posArgs[1] is String)) {
+                    val reg = (kwArgs["region"] ?: posArgs[1]).let { formatPythonValue(it) }
+                    val amt = ((kwArgs["amount"] ?: posArgs.getOrNull(2))?.let { toDouble(it, lineNo) } ?: 0.05).coerceIn(0.002, 0.45)
+                    val dep = ((kwArgs["depth"] ?: posArgs.getOrNull(3))?.let { toDouble(it, lineNo) } ?: 0.0).coerceIn(-0.5, 0.5)
+                    return applyPipeOp(FallbackNodeHandle(first), DpyPipeOp("inset_region", mapOf("region" to reg, "amount" to amt, "depth" to dep)), env, lineNo)
+                }
+                val reg = (kwArgs["region"] ?: first)?.let { formatPythonValue(it) } ?: "top"
+                val amt = ((kwArgs["amount"] ?: posArgs.getOrNull(1))?.let { toDouble(it, lineNo) } ?: 0.05).coerceIn(0.002, 0.45)
+                val dep = ((kwArgs["depth"] ?: posArgs.getOrNull(2))?.let { toDouble(it, lineNo) } ?: 0.0).coerceIn(-0.5, 0.5)
+                return DpyPipeOp("inset_region", mapOf("region" to reg, "amount" to amt, "depth" to dep))
             }
             if (op == "lint_scene") {
                 val profileRaw = (kwArgs["profile"] ?: posArgs.getOrNull(0))?.let { formatPythonValue(it) } ?: "visual"
