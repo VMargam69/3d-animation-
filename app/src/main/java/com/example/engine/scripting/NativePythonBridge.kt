@@ -1490,6 +1490,30 @@ object NativePythonBridge {
                         .put("directive", "p9e:$p")
                 )
             }
+            "subdiv_crease" -> {
+                val lvl = ((a["levels"] as? Long) ?: 2L).coerceIn(1L, 3L).toInt()
+                val crs = ((a["crease"] as? Double) ?: 0.75).coerceIn(0.0, 1.0)
+                val ang = ((a["angle_deg"] as? Double) ?: 35.0).coerceIn(5.0, 175.0)
+                val reg = (a["region"] as? String).orEmpty()
+                val lim = (a["limit_surface"] as? Boolean) ?: true
+                val p = JSONObject()
+                    .put("k", "subdiv_crease")
+                    .put("name", handle.name)
+                    .put("levels", lvl)
+                    .put("crease", crs)
+                    .put("angle_deg", ang)
+                    .put("region", reg)
+                    .put("limit_surface", lim)
+                env.pushCommand(
+                    JSONObject()
+                        .put("op", "audit_scene")
+                        .put("ground_tol", 0.05)
+                        .put("max_lights", 8L)
+                        .put("auto_fix_floating", false)
+                        .put("fix_flat_roughness", false)
+                        .put("directive", "p10c:$p")
+                )
+            }
             "mirror" -> {
                 val axis = ((a["axis"] as? String) ?: "X").uppercase()
                 val newNameRaw = (a["new_name"] as? String).orEmpty()
@@ -2557,6 +2581,57 @@ object NativePythonBridge {
                         .put("directive", "p10b:$payload")
                 )
                 return ""
+            }
+            if (op == "subdiv_crease") {
+                val first = posArgs.getOrNull(0)
+                val targetKw = kwArgs["target_or_levels"]
+                val isTarget = first is FallbackNodeHandle || first is String || targetKw is FallbackNodeHandle || targetKw is String
+                val reg = (kwArgs["region"] ?: posArgs.getOrNull(if (isTarget) 4 else 3))?.let { formatPythonValue(it) }.orEmpty()
+                val lim = (kwArgs["limit_surface"] ?: posArgs.getOrNull(if (isTarget) 5 else 4))?.let { toBool(it) } ?: true
+                if (isTarget) {
+                    val tRaw = first ?: targetKw
+                    val targetH = when (tRaw) {
+                        is FallbackNodeHandle -> tRaw
+                        else -> FallbackNodeHandle(formatPythonValue(tRaw ?: ""))
+                    }
+                    val lvl = ((kwArgs["levels"] ?: posArgs.getOrNull(1))?.let { toDouble(it, lineNo) } ?: 2.0).coerceIn(1.0, 3.0).toLong()
+                    val crs = ((kwArgs["crease"] ?: posArgs.getOrNull(2))?.let { toDouble(it, lineNo) } ?: 0.75).coerceIn(0.0, 1.0)
+                    val ang = ((kwArgs["angle_deg"] ?: posArgs.getOrNull(3))?.let { toDouble(it, lineNo) } ?: 35.0).coerceIn(5.0, 175.0)
+                    return applyPipeOp(
+                        targetH,
+                        DpyPipeOp(
+                            "subdiv_crease",
+                            mapOf("levels" to lvl, "crease" to crs, "angle_deg" to ang, "region" to reg, "limit_surface" to lim)
+                        ),
+                        env,
+                        lineNo
+                    )
+                }
+                val p0 = posArgs.getOrNull(0)
+                val p1 = posArgs.getOrNull(1)
+                val p2 = posArgs.getOrNull(2)
+                val lvlRaw = when {
+                    kwArgs.containsKey("levels") -> kwArgs["levels"]
+                    kwArgs.containsKey("target_or_levels") -> kwArgs["target_or_levels"]
+                    else -> p0
+                }
+                val crsRaw = when {
+                    kwArgs.containsKey("crease") -> kwArgs["crease"]
+                    !kwArgs.containsKey("levels") && p1 != null -> p1
+                    else -> null
+                }
+                val angRaw = when {
+                    kwArgs.containsKey("angle_deg") -> kwArgs["angle_deg"]
+                    !kwArgs.containsKey("crease") && !kwArgs.containsKey("levels") && p2 != null -> p2
+                    else -> null
+                }
+                val lvl = (lvlRaw?.let { toDouble(it, lineNo) } ?: 2.0).coerceIn(1.0, 3.0).toLong()
+                val crs = (crsRaw?.let { toDouble(it, lineNo) } ?: 0.75).coerceIn(0.0, 1.0)
+                val ang = (angRaw?.let { toDouble(it, lineNo) } ?: 35.0).coerceIn(5.0, 175.0)
+                return DpyPipeOp(
+                    "subdiv_crease",
+                    mapOf("levels" to lvl, "crease" to crs, "angle_deg" to ang, "region" to reg, "limit_surface" to lim)
+                )
             }
             if (op == "lint_scene") {
                 val profileRaw = (kwArgs["profile"] ?: posArgs.getOrNull(0))?.let { formatPythonValue(it) } ?: "visual"

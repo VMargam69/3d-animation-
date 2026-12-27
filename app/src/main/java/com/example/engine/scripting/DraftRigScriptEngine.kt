@@ -8580,11 +8580,66 @@ object DraftRigScriptEngine {
                     commandLogs = commandLogs
                 )
             }
+            directive.startsWith("p10c:") -> {
+                handlePhase10CSubdivDirective(
+                    payload = directive.removePrefix("p10c:"),
+                    nodes = nodes,
+                    commandLogs = commandLogs
+                )
+            }
             else -> {
                 commandLogs.add("AUDIT_SCENE: warning - unknown directive '$directive'.")
             }
         }
         return null
+    }
+
+    private fun handlePhase10CSubdivDirective(
+        payload: String,
+        nodes: MutableList<SceneNode>,
+        commandLogs: MutableList<String>
+    ) {
+        val j = try {
+            JSONObject(payload)
+        } catch (t: Throwable) {
+            commandLogs.add("P10C: invalid JSON payload (${t.message})")
+            return
+        }
+        when (val kind = j.optString("k", "").trim().lowercase()) {
+            "subdiv_crease" -> {
+                val objName = j.optString("name", "").trim()
+                val levels = j.optInt("levels", 2).coerceIn(1, 3)
+                val crease = j.optDouble("crease", 0.75).toFloat().coerceIn(0f, 1f)
+                val angleDeg = j.optDouble("angle_deg", 35.0).toFloat().coerceIn(5f, 175f)
+                val region = j.optString("region", "").trim().lowercase()
+                val limitSurface = j.optBoolean("limit_surface", true)
+
+                val idx = if (objName.isNotEmpty()) {
+                    nodes.indexOfLast { it.name == objName && it.mesh != null }
+                } else {
+                    nodes.indexOfLast { it.mesh != null }
+                }
+                if (idx < 0) {
+                    commandLogs.add("SUBDIV_CREASE[FAIL]: mesh node '$objName' not found")
+                    return
+                }
+                val cur = nodes[idx]
+                val mesh = cur.mesh ?: return
+                val res = com.example.engine.model.NativeSubdivCreaseBridge.subdivideWithCrease(
+                    mesh = mesh,
+                    levels = levels,
+                    crease = crease,
+                    angleDeg = angleDeg,
+                    region = region,
+                    limitSurface = limitSurface
+                )
+                nodes[idx] = cur.copy(mesh = res.mesh)
+                commandLogs.add(
+                    "SUBDIV_CREASE[OK][${cur.name}]: levels=$levels crease=$crease region=$region limit=$limitSurface tris=${res.inputTris}->${res.outputTris} native=${res.usedNative}"
+                )
+            }
+            else -> commandLogs.add("P10C: unknown kind '$kind'")
+        }
     }
 
     private fun handlePhase10BFormatsDirective(

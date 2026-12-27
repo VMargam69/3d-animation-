@@ -220,6 +220,7 @@ add_library(
     mesh_uv_pro_engine.cpp
     pathtracer_engine.cpp
     fbx_importer.cpp
+    subdiv_crease_engine.cpp
 )
 
 set_source_files_properties(
@@ -248,6 +249,7 @@ set_source_files_properties(
     mesh_uv_pro_engine.cpp
     pathtracer_engine.cpp
     fbx_importer.cpp
+    subdiv_crease_engine.cpp
     PROPERTIES
     COMPILE_OPTIONS "$<$<NOT:$<CONFIG:Debug>>:-O3>;-Wall;-Wextra;-Werror;-fno-fast-math;-ffunction-sections;-fdata-sections"
 )

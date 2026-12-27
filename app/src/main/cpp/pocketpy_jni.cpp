@@ -6545,6 +6545,16 @@ def _dpy_exec_pipe_op(target_h, op, a):
             'amount': float(a['amount']),
             'depth': float(a['depth'])
         })
+    elif op == 'subdiv_crease':
+        _p10c_emit({
+            'k': 'subdiv_crease',
+            'name': target_h.name,
+            'levels': int(a['levels']),
+            'crease': float(a['crease']),
+            'angle_deg': float(a['angle_deg']),
+            'region': str(a['region']),
+            'limit_surface': bool(a['limit_surface'])
+        })
     elif op == 'mirror':
         _ax = str(a['axis']).upper()
         _nn = str(a['new_name'])
@@ -7366,6 +7376,45 @@ def export_3mf(path='', unit='millimeter'):
         'k': 'export_3mf',
         'path': str(path) if path is not None else '',
         'unit': _u
+    })
+
+def _p10c_emit(payload):
+    return audit_scene(directive='p10c:' + _p9e_json(payload))
+
+def subdiv_crease(target_or_levels=None, levels=None, crease=None, angle_deg=None, region='', limit_surface=True):
+    _reg = str(region) if region is not None else ''
+    _lim = bool(limit_surface)
+    _is_target = isinstance(target_or_levels, _DpyHandle) or isinstance(target_or_levels, str)
+    if _is_target:
+        _tgt = target_or_levels if isinstance(target_or_levels, _DpyHandle) else _DpyHandle(str(target_or_levels))
+        _lvl = int(_p9e_clamp_float(levels if levels is not None else 2, 1.0, 3.0))
+        _crs = _p9e_clamp_float(crease if crease is not None else 0.75, 0.0, 1.0)
+        _ang = _p9e_clamp_float(angle_deg if angle_deg is not None else 35.0, 5.0, 175.0)
+        return _dpy_exec_pipe_op(_tgt, 'subdiv_crease', {
+            'levels': _lvl,
+            'crease': _crs,
+            'angle_deg': _ang,
+            'region': _reg,
+            'limit_surface': _lim
+        })
+    if target_or_levels is not None and levels is not None and crease is None:
+        _lvl = int(_p9e_clamp_float(target_or_levels, 1.0, 3.0))
+        _crs = _p9e_clamp_float(levels, 0.0, 1.0)
+        _ang = _p9e_clamp_float(angle_deg if angle_deg is not None else 35.0, 5.0, 175.0)
+    elif target_or_levels is not None and levels is not None and crease is not None and angle_deg is None:
+        _lvl = int(_p9e_clamp_float(target_or_levels, 1.0, 3.0))
+        _crs = _p9e_clamp_float(levels, 0.0, 1.0)
+        _ang = _p9e_clamp_float(crease, 5.0, 175.0)
+    else:
+        _lvl = int(_p9e_clamp_float(levels if levels is not None else (target_or_levels if target_or_levels is not None else 2), 1.0, 3.0))
+        _crs = _p9e_clamp_float(crease if crease is not None else 0.75, 0.0, 1.0)
+        _ang = _p9e_clamp_float(angle_deg if angle_deg is not None else 35.0, 5.0, 175.0)
+    return _DpyPipeOp('subdiv_crease', {
+        'levels': _lvl,
+        'crease': _crs,
+        'angle_deg': _ang,
+        'region': _reg,
+        'limit_surface': _lim
     })
 )PY";
 

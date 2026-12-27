@@ -96,6 +96,8 @@ object DraftRigAiKnowledgeCore {
         sb.appendLine()
         sb.appendLine(buildUniversalIndustryFormatsBlock())
         sb.appendLine()
+        sb.appendLine(buildCreasedSubdivisionBlock())
+        sb.appendLine()
         sb.appendLine(buildTwoModeWorkflowAndContractsBlock())
         sb.appendLine()
         sb.appendLine(buildFewShotExamplesBlock())
@@ -388,6 +390,17 @@ Offline 3D interoperability for importing external assets and exporting AR / 3D-
 - `dpy.export_usdz(path)` — exports uncompressed (`STORED`), 64-byte aligned `.usdz` AR archive containing `scene.usda` (`upAxis = "Y"`, `metersPerUnit = 1.0`) and `UsdPreviewSurface` PBR materials.
 - `dpy.export_3mf(path, unit='millimeter')` — exports multi-object ISO/IEC 25422 `.3mf` 3D-printing package (`'millimeter'`, `'centimeter'`, `'meter'`, `'inch'`) with sRGB `<basematerials>` ready for any slicer.
 </UNIVERSAL_INDUSTRY_FORMATS>
+    """.trimIndent()
+
+    fun buildCreasedSubdivisionBlock(): String = """
+<CREASED_SUBDIVISION_SURFACES>
+Offline C++17 creased Catmull-Clark subdivision engine (OpenSubdiv 3.8 Chaikin semi-sharp creasing + OpenUSD smooth triangle rule `0.470` + exact limit-surface stencil projection):
+- **Pipe Mode**: `part | dpy.subdiv_crease(levels=2, crease=0.75, angle_deg=35.0, limit_surface=True)` — auto-quadifies coplanar triangles, preserves crisp or chamfered hard edges, and projects vertices onto the exact mathematical limit surface for ultra-smooth silhouettes at low mobile triangle budgets.
+- **Region Mode**: `part | dpy.subdiv_crease(levels=2, crease=0.95, region=dpy.RIM)` — creases only a semantic region (`dpy.TOP`, `dpy.BOTTOM`, `dpy.SIDES`, `dpy.VERTICAL`, or `dpy.RIM`) while smoothly rounding all remaining edges.
+- **Functional Mode**: `dpy.subdiv_crease(part, levels=2, crease=0.8)` or `dpy.subdiv_crease('PartName', levels=1, crease=0.9, region=dpy.TOP, limit_surface=True)`.
+- **Topology Tip**: Always chain `| dpy.repair()` before `| dpy.subdiv_crease(...)` on complex boolean meshes so edges are welded and outward-wound.
+- **Safe Clamps**: `levels` in `[1, 3]`, `crease` in `[0.0, 1.0]`, `angle_deg` in `[5.0, 175.0]`, max `120,000` output triangles.
+</CREASED_SUBDIVISION_SURFACES>
     """.trimIndent()
 
     fun buildFewShotExamplesBlock(): String = """
