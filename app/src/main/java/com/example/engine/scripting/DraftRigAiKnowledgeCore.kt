@@ -100,6 +100,8 @@ object DraftRigAiKnowledgeCore {
         sb.appendLine()
         sb.appendLine(buildProceduralArraysScatterBlock())
         sb.appendLine()
+        sb.appendLine(buildStudioAnimationBlock())
+        sb.appendLine()
         sb.appendLine(buildTwoModeWorkflowAndContractsBlock())
         sb.appendLine()
         sb.appendLine(buildFewShotExamplesBlock())
@@ -414,6 +416,16 @@ Offline universal procedural instancing, Poisson-disk surface scattering, and 1-
 - **Poisson-Disk Surface Scatter**: `dpy.scatter_surface(host, instance, count=24, min_dist=0.25, max_slope_deg=45.0, align_normal=True, scale_range=(0.8, 1.2), seed=42, merge=True)` — area-weighted triangle sampling with minimum-distance rejection, slope filter from `+Y`, normal alignment, random yaw, and deterministic seeding; returns a handle for further piping (`| dpy.mat(...)`).
 - **Simple Deform Pipe Ops**: `part | dpy.bend(45.0, axis='y')`, `part | dpy.taper(0.3, axis='y')`, `part | dpy.twist(90.0, axis='y')` (also work functionally as `dpy.bend(part, 45.0, axis='y')`).
 </PROCEDURAL_ARRAYS_SCATTER_AND_DEFORM>
+    """.trimIndent()
+
+    fun buildStudioAnimationBlock(): String = """
+<STUDIO_ANIMATION_AND_SECONDARY_MOTION>
+Universal 1-line animation rigs for looping showcases, orbital cameras, and physically damped secondary follow-through:
+- **360° Studio Turntable**: `part | dpy.turntable(seconds=4.0, turns=1.0, axis='y', ease='linear', fps=30, start_frame=0)` (also functional: `dpy.turntable(part, seconds=4.0, turns=1.0)`) — bakes 5 clean evenly spaced rotation keyframes around `x`, `y`, or `z` (`ease='linear'` or `'ease_in_out'`).
+- **Cinematic Camera Orbit**: `dpy.camera_orbit(target=None, seconds=5.0, sweep_deg=360.0, elevation_deg=22.0, lens_mm=50.0, fill=0.72, dolly_zoom=0.0, fps=30, start_frame=0)` — computes exact world bounding sphere of `target` (or full visible scene), activates `Studio_Hero_Cam`, clamps above floor, unwraps look-at yaw continuously (zero snap flips), and supports push-in (`dolly_zoom=-0.25`) or pull-out (`+0.25`).
+- **Secondary Spring Follow-Through**: `dpy.spring_follow(leader, follower, stiffness=18.0, damping=4.5, seconds=4.0, fps=24, start_frame=0)` — runs a 4x sub-stepped semi-implicit 2nd-order spring-damper solver preserving the follower's rest offset while baking natural lag and overshoot.
+- **Safe Clamps**: `seconds` in `[0.5, 30.0]`, `fps` in `[12, 60]`, `turns` in `[-10.0, 10.0]`, `stiffness` in `[1.0, 200.0]`, `damping` in `[0.2, 50.0]`, max `360` baked frames per call.
+</STUDIO_ANIMATION_AND_SECONDARY_MOTION>
     """.trimIndent()
 
     fun buildFewShotExamplesBlock(): String = """

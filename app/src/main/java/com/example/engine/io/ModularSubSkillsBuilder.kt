@@ -234,6 +234,7 @@ object ModularSubSkillsBuilder {
                 "Blocking camera sightlines with props or trees" to "Keep the corridor between camera and target completely clear",
                 "Forgetting `EASE_IN_OUT` on dramatic shots" to "Pass `easing='EASE_IN_OUT'` to `add_camera_move` or use `set_keyframe_curve`"
             ),
+            extraSection = "- **1-Line Studio Animation**: `part | dpy.turntable(seconds=4.0)`, `dpy.camera_orbit(target=part, seconds=5.0, dolly_zoom=-0.2)`, `dpy.spring_follow(leader, follower, stiffness=18.0, damping=4.5)`.",
             referenceLinks = listOf("Cyberpunk Street Car Chase (32 lines)" to "references/cyberpunk_chase_35lines.py")
         ),
         buildSubSkill(

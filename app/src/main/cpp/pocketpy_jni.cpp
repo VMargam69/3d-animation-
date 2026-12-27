@@ -6595,6 +6595,17 @@ def _dpy_exec_pipe_op(target_h, op, a):
             'amount': float(a['amount']),
             'axis': str(a['axis'])
         })
+    elif op == 'turntable':
+        _p11b_emit({
+            'k': 'turntable',
+            'name': target_h.name,
+            'seconds': float(a['seconds']),
+            'turns': float(a['turns']),
+            'axis': str(a['axis']),
+            'ease': str(a['ease']),
+            'fps': int(a['fps']),
+            'start_frame': int(a['start_frame'])
+        })
     elif op == 'mirror':
         _ax = str(a['axis']).upper()
         _nn = str(a['new_name'])
@@ -7586,6 +7597,80 @@ def taper(target_or_amount=None, amount=None, axis='y'):
 
 def twist(target_or_amount=None, amount=None, axis='y'):
     return _p11a_deform('twist', target_or_amount, amount, axis, 90.0)
+
+def _p11b_emit(payload):
+    return audit_scene(directive='p11b:' + _p9e_json(payload))
+
+def turntable(target_or_seconds=None, seconds=None, turns=1.0, axis='y', ease='linear', fps=30, start_frame=0):
+    _ax = str(axis).strip().lower() if axis is not None else 'y'
+    _ez = str(ease).strip().lower() if ease is not None else 'linear'
+    _trn = _p9e_clamp_float(turns, -10.0, 10.0)
+    _fps = int(_p9e_clamp_float(fps, 12.0, 60.0))
+    _sf = int(start_frame) if int(start_frame) >= 0 else 0
+    if isinstance(target_or_seconds, _DpyHandle) or isinstance(target_or_seconds, str):
+        _tgt = target_or_seconds if isinstance(target_or_seconds, _DpyHandle) else _DpyHandle(str(target_or_seconds))
+        _sec = _p9e_clamp_float(seconds if seconds is not None else 4.0, 0.5, 30.0)
+        return _dpy_exec_pipe_op(_tgt, 'turntable', {
+            'seconds': _sec,
+            'turns': _trn,
+            'axis': _ax,
+            'ease': _ez,
+            'fps': _fps,
+            'start_frame': _sf
+        })
+    _sec = _p9e_clamp_float(seconds if seconds is not None else (target_or_seconds if target_or_seconds is not None else 4.0), 0.5, 30.0)
+    return _DpyPipeOp('turntable', {
+        'seconds': _sec,
+        'turns': _trn,
+        'axis': _ax,
+        'ease': _ez,
+        'fps': _fps,
+        'start_frame': _sf
+    })
+
+def camera_orbit(target=None, seconds=5.0, sweep_deg=360.0, elevation_deg=22.0, lens_mm=50.0, fill=0.72, dolly_zoom=0.0, fps=30, start_frame=0):
+    _tgt = _dpy_node_name(target) if target is not None else ''
+    _sec = _p9e_clamp_float(seconds, 0.5, 30.0)
+    _swp = _p9e_clamp_float(sweep_deg, -720.0, 720.0)
+    _elv = _p9e_clamp_float(elevation_deg, -15.0, 80.0)
+    _lns = _p9e_clamp_float(lens_mm, 18.0, 135.0)
+    _fll = _p9e_clamp_float(fill, 0.45, 0.90)
+    _dly = _p9e_clamp_float(dolly_zoom, -0.5, 0.8)
+    _fps = int(_p9e_clamp_float(fps, 12.0, 60.0))
+    _sf = int(start_frame) if int(start_frame) >= 0 else 0
+    _p11b_emit({
+        'k': 'camera_orbit',
+        'target': _tgt,
+        'seconds': _sec,
+        'sweep_deg': _swp,
+        'elevation_deg': _elv,
+        'lens_mm': _lns,
+        'fill': _fll,
+        'dolly_zoom': _dly,
+        'fps': _fps,
+        'start_frame': _sf
+    })
+    return _DpyHandle('Studio_Hero_Cam')
+
+def spring_follow(leader, follower, stiffness=18.0, damping=4.5, seconds=4.0, fps=24, start_frame=0):
+    _ld = _dpy_node_name(leader)
+    _fl = _dpy_node_name(follower)
+    _stf = _p9e_clamp_float(stiffness, 1.0, 200.0)
+    _dmp = _p9e_clamp_float(damping, 0.2, 50.0)
+    _sec = _p9e_clamp_float(seconds, 0.5, 30.0)
+    _fps = int(_p9e_clamp_float(fps, 12.0, 60.0))
+    _sf = int(start_frame) if int(start_frame) >= 0 else 0
+    _p11b_emit({
+        'k': 'spring_follow',
+        'leader': _ld,
+        'follower': _fl,
+        'stiffness': _stf,
+        'damping': _dmp,
+        'seconds': _sec,
+        'fps': _fps,
+        'start_frame': _sf
+    })
+    return _DpyHandle(_fl)
 )PY";
 
 void hardenSandboxAndRegisterDpy() {

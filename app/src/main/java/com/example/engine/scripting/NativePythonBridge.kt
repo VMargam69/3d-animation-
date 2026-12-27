@@ -1594,6 +1594,26 @@ object NativePythonBridge {
                         .put("directive", "p11a:$p")
                 )
             }
+            "turntable" -> {
+                val p = JSONObject()
+                    .put("k", "turntable")
+                    .put("name", handle.name)
+                    .put("seconds", ((a["seconds"] as? Double) ?: 4.0).coerceIn(0.5, 30.0))
+                    .put("turns", ((a["turns"] as? Double) ?: 1.0).coerceIn(-10.0, 10.0))
+                    .put("axis", (a["axis"] as? String) ?: "y")
+                    .put("ease", (a["ease"] as? String) ?: "linear")
+                    .put("fps", ((a["fps"] as? Long) ?: 30L).coerceIn(12L, 60L).toInt())
+                    .put("start_frame", ((a["start_frame"] as? Long) ?: 0L).coerceAtLeast(0L).toInt())
+                env.pushCommand(
+                    JSONObject()
+                        .put("op", "audit_scene")
+                        .put("ground_tol", 0.05)
+                        .put("max_lights", 8L)
+                        .put("auto_fix_floating", false)
+                        .put("fix_flat_roughness", false)
+                        .put("directive", "p11b:$p")
+                )
+            }
             "mirror" -> {
                 val axis = ((a["axis"] as? String) ?: "X").uppercase()
                 val newNameRaw = (a["new_name"] as? String).orEmpty()
@@ -2839,6 +2859,92 @@ object NativePythonBridge {
                     return applyPipeOp(h, pipeOp, env, lineNo)
                 }
                 return pipeOp
+            }
+            if (op == "turntable") {
+                val first = posArgs.getOrNull(0)
+                val isTarget = first is FallbackNodeHandle || first is String
+                val sec = ((kwArgs["seconds"] ?: posArgs.getOrNull(if (isTarget) 1 else 0))?.let { toDouble(it, lineNo) } ?: 4.0).coerceIn(0.5, 30.0)
+                val turns = ((kwArgs["turns"] ?: posArgs.getOrNull(if (isTarget) 2 else 1))?.let { toDouble(it, lineNo) } ?: 1.0).coerceIn(-10.0, 10.0)
+                val ax = ((kwArgs["axis"] ?: posArgs.getOrNull(if (isTarget) 3 else 2))?.let { formatPythonValue(it) } ?: "y").trim().lowercase()
+                val ease = ((kwArgs["ease"] ?: posArgs.getOrNull(if (isTarget) 4 else 3))?.let { formatPythonValue(it) } ?: "linear").trim().lowercase()
+                val fps = ((kwArgs["fps"] ?: posArgs.getOrNull(if (isTarget) 5 else 4))?.let { toDouble(it, lineNo) } ?: 30.0).coerceIn(12.0, 60.0).toLong()
+                val sf = ((kwArgs["start_frame"] ?: posArgs.getOrNull(if (isTarget) 6 else 5))?.let { toDouble(it, lineNo) } ?: 0.0).coerceAtLeast(0.0).toLong()
+                val pipeOp = DpyPipeOp(
+                    "turntable",
+                    mapOf("seconds" to sec, "turns" to turns, "axis" to ax, "ease" to ease, "fps" to fps, "start_frame" to sf)
+                )
+                if (isTarget) {
+                    val h = first as? FallbackNodeHandle ?: FallbackNodeHandle(formatPythonValue(first))
+                    return applyPipeOp(h, pipeOp, env, lineNo)
+                }
+                return pipeOp
+            }
+            if (op == "camera_orbit") {
+                val tgtRaw = kwArgs["target"] ?: posArgs.getOrNull(0)
+                val tgtName = when (tgtRaw) {
+                    null -> ""
+                    is FallbackNodeHandle -> tgtRaw.name
+                    else -> formatPythonValue(tgtRaw)
+                }
+                val sec = ((kwArgs["seconds"] ?: posArgs.getOrNull(1))?.let { toDouble(it, lineNo) } ?: 5.0).coerceIn(0.5, 30.0)
+                val swp = ((kwArgs["sweep_deg"] ?: posArgs.getOrNull(2))?.let { toDouble(it, lineNo) } ?: 360.0).coerceIn(-720.0, 720.0)
+                val elv = ((kwArgs["elevation_deg"] ?: posArgs.getOrNull(3))?.let { toDouble(it, lineNo) } ?: 22.0).coerceIn(-15.0, 80.0)
+                val lens = ((kwArgs["lens_mm"] ?: posArgs.getOrNull(4))?.let { toDouble(it, lineNo) } ?: 50.0).coerceIn(18.0, 135.0)
+                val fill = ((kwArgs["fill"] ?: posArgs.getOrNull(5))?.let { toDouble(it, lineNo) } ?: 0.72).coerceIn(0.45, 0.90)
+                val dolly = ((kwArgs["dolly_zoom"] ?: posArgs.getOrNull(6))?.let { toDouble(it, lineNo) } ?: 0.0).coerceIn(-0.5, 0.8)
+                val fps = ((kwArgs["fps"] ?: posArgs.getOrNull(7))?.let { toDouble(it, lineNo) } ?: 30.0).coerceIn(12.0, 60.0).toInt()
+                val sf = ((kwArgs["start_frame"] ?: posArgs.getOrNull(8))?.let { toDouble(it, lineNo) } ?: 0.0).coerceAtLeast(0.0).toInt()
+                val payload = JSONObject()
+                    .put("k", "camera_orbit")
+                    .put("target", tgtName)
+                    .put("seconds", sec)
+                    .put("sweep_deg", swp)
+                    .put("elevation_deg", elv)
+                    .put("lens_mm", lens)
+                    .put("fill", fill)
+                    .put("dolly_zoom", dolly)
+                    .put("fps", fps)
+                    .put("start_frame", sf)
+                env.pushCommand(
+                    JSONObject()
+                        .put("op", "audit_scene")
+                        .put("ground_tol", 0.05)
+                        .put("max_lights", 8L)
+                        .put("auto_fix_floating", false)
+                        .put("fix_flat_roughness", false)
+                        .put("directive", "p11b:$payload")
+                )
+                return FallbackNodeHandle("Studio_Hero_Cam")
+            }
+            if (op == "spring_follow") {
+                val ldRaw = kwArgs["leader"] ?: posArgs.getOrNull(0)
+                val flRaw = kwArgs["follower"] ?: posArgs.getOrNull(1)
+                val ldName = if (ldRaw is FallbackNodeHandle) ldRaw.name else formatPythonValue(ldRaw ?: "")
+                val flName = if (flRaw is FallbackNodeHandle) flRaw.name else formatPythonValue(flRaw ?: "")
+                val stiff = ((kwArgs["stiffness"] ?: posArgs.getOrNull(2))?.let { toDouble(it, lineNo) } ?: 18.0).coerceIn(1.0, 200.0)
+                val damp = ((kwArgs["damping"] ?: posArgs.getOrNull(3))?.let { toDouble(it, lineNo) } ?: 4.5).coerceIn(0.2, 50.0)
+                val sec = ((kwArgs["seconds"] ?: posArgs.getOrNull(4))?.let { toDouble(it, lineNo) } ?: 4.0).coerceIn(0.5, 30.0)
+                val fps = ((kwArgs["fps"] ?: posArgs.getOrNull(5))?.let { toDouble(it, lineNo) } ?: 24.0).coerceIn(12.0, 60.0).toInt()
+                val sf = ((kwArgs["start_frame"] ?: posArgs.getOrNull(6))?.let { toDouble(it, lineNo) } ?: 0.0).coerceAtLeast(0.0).toInt()
+                val payload = JSONObject()
+                    .put("k", "spring_follow")
+                    .put("leader", ldName)
+                    .put("follower", flName)
+                    .put("stiffness", stiff)
+                    .put("damping", damp)
+                    .put("seconds", sec)
+                    .put("fps", fps)
+                    .put("start_frame", sf)
+                env.pushCommand(
+                    JSONObject()
+                        .put("op", "audit_scene")
+                        .put("ground_tol", 0.05)
+                        .put("max_lights", 8L)
+                        .put("auto_fix_floating", false)
+                        .put("fix_flat_roughness", false)
+                        .put("directive", "p11b:$payload")
+                )
+                return FallbackNodeHandle(flName)
             }
             if (op == "lint_scene") {
                 val profileRaw = (kwArgs["profile"] ?: posArgs.getOrNull(0))?.let { formatPythonValue(it) } ?: "visual"

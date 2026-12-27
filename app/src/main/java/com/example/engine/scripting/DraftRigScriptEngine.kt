@@ -8594,11 +8594,111 @@ object DraftRigScriptEngine {
                     commandLogs = commandLogs
                 )
             }
+            directive.startsWith("p11b:") -> {
+                handlePhase11BAnimationDirective(
+                    payload = directive.removePrefix("p11b:"),
+                    nodes = nodes,
+                    keyframes = keyframes,
+                    getScalarState = getScalarState,
+                    setScalarState = setScalarState,
+                    commandLogs = commandLogs
+                )
+            }
             else -> {
                 commandLogs.add("AUDIT_SCENE: warning - unknown directive '$directive'.")
             }
         }
         return null
+    }
+
+    private fun handlePhase11BAnimationDirective(
+        payload: String,
+        nodes: MutableList<SceneNode>,
+        keyframes: MutableList<Keyframe>,
+        getScalarState: () -> DirectiveScalarState,
+        setScalarState: (DirectiveScalarState) -> Unit,
+        commandLogs: MutableList<String>
+    ) {
+        val j = try {
+            JSONObject(payload)
+        } catch (t: Throwable) {
+            commandLogs.add("P11B: invalid JSON payload (${t.message})")
+            return
+        }
+        val st = getScalarState()
+        when (val kind = j.optString("k", "").trim().lowercase()) {
+            "turntable" -> {
+                val objName = j.optString("name", "").trim()
+                val node = if (objName.isNotEmpty()) {
+                    nodes.lastOrNull { it.name == objName }
+                } else {
+                    nodes.lastOrNull { it.nodeType == NodeType.MESH }
+                }
+                if (node == null) {
+                    commandLogs.add("TURNTABLE[FAIL]: node '$objName' not found")
+                    return
+                }
+                val res = com.example.engine.animation.StudioAnimationDirector.bakeTurntable(
+                    node = node,
+                    keyframes = keyframes,
+                    seconds = j.optDouble("seconds", 4.0).toFloat(),
+                    turns = j.optDouble("turns", 1.0).toFloat(),
+                    axis = j.optString("axis", "y"),
+                    ease = j.optString("ease", "linear"),
+                    fps = j.optInt("fps", st.fps),
+                    startFrame = j.optInt("start_frame", 0)
+                )
+                if (res.endFrame > st.totalFrames) {
+                    setScalarState(st.copy(totalFrames = res.endFrame))
+                }
+                commandLogs.add(res.summary)
+            }
+            "camera_orbit" -> {
+                val targetRaw = j.optString("target", "").trim()
+                val res = com.example.engine.animation.StudioAnimationDirector.bakeCameraOrbit(
+                    nodes = nodes,
+                    keyframes = keyframes,
+                    targetName = targetRaw.ifEmpty { null },
+                    seconds = j.optDouble("seconds", 5.0).toFloat(),
+                    sweepDeg = j.optDouble("sweep_deg", 360.0).toFloat(),
+                    elevationDeg = j.optDouble("elevation_deg", 22.0).toFloat(),
+                    lensMm = j.optDouble("lens_mm", 50.0).toFloat(),
+                    fillRatio = j.optDouble("fill", 0.72).toFloat(),
+                    dollyZoom = j.optDouble("dolly_zoom", 0.0).toFloat(),
+                    fps = j.optInt("fps", st.fps),
+                    startFrame = j.optInt("start_frame", 0)
+                )
+                if (res.endFrame > st.totalFrames) {
+                    setScalarState(st.copy(totalFrames = res.endFrame))
+                }
+                commandLogs.add(res.summary)
+            }
+            "spring_follow" -> {
+                val leaderName = j.optString("leader", "").trim()
+                val followerName = j.optString("follower", "").trim()
+                val leader = nodes.lastOrNull { it.name == leaderName }
+                val follower = nodes.lastOrNull { it.name == followerName }
+                if (leader == null || follower == null) {
+                    commandLogs.add("SPRING_FOLLOW[FAIL]: leader='$leaderName' or follower='$followerName' not found")
+                    return
+                }
+                val res = com.example.engine.animation.StudioAnimationDirector.bakeSpringFollow(
+                    leader = leader,
+                    follower = follower,
+                    keyframes = keyframes,
+                    stiffness = j.optDouble("stiffness", 18.0).toFloat(),
+                    damping = j.optDouble("damping", 4.5).toFloat(),
+                    seconds = j.optDouble("seconds", 4.0).toFloat(),
+                    fps = j.optInt("fps", 24),
+                    startFrame = j.optInt("start_frame", 0)
+                )
+                if (res.endFrame > st.totalFrames) {
+                    setScalarState(st.copy(totalFrames = res.endFrame))
+                }
+                commandLogs.add(res.summary)
+            }
+            else -> commandLogs.add("P11B: unknown kind '$kind'")
+        }
     }
 
     private fun handlePhase11AModifiersDirective(
