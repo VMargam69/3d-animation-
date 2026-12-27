@@ -6265,6 +6265,82 @@ def _clamp_smooth(n):
         return 3
     return v
 
+def _clamp_sdf_res(n):
+    v = int(n)
+    if v < 16:
+        return 16
+    if v > 80:
+        return 80
+    return v
+
+def _clamp_smooth_k(k):
+    v = float(k)
+    if v < 0.0:
+        return 0.0
+    if v > 0.35:
+        return 0.35
+    return v
+
+def _clamp_unit(v):
+    f = float(v)
+    if f < 0.0:
+        return 0.0
+    if f > 1.0:
+        return 1.0
+    return f
+
+_DPY_SURFACE_PRESETS = {
+    'matte':         {'roughness': 0.82, 'metallic': 0.00, 'bump': 0.05, 'clearcoat': 0.00, 'sss': 0.00},
+    'glossy':        {'roughness': 0.14, 'metallic': 0.00, 'bump': 0.00, 'clearcoat': 0.65, 'sss': 0.00},
+    'skin':          {'roughness': 0.48, 'metallic': 0.00, 'bump': 0.08, 'clearcoat': 0.08, 'sss': 0.45},
+    'fabric':        {'roughness': 0.86, 'metallic': 0.00, 'bump': 0.22, 'clearcoat': 0.00, 'sss': 0.08},
+    'leather':       {'roughness': 0.46, 'metallic': 0.00, 'bump': 0.25, 'clearcoat': 0.18, 'sss': 0.00},
+    'wood':          {'roughness': 0.58, 'metallic': 0.00, 'bump': 0.28, 'clearcoat': 0.12, 'sss': 0.00},
+    'metal':         {'roughness': 0.22, 'metallic': 0.95, 'bump': 0.05, 'clearcoat': 0.00, 'sss': 0.00},
+    'brushed_metal': {'roughness': 0.34, 'metallic': 0.92, 'bump': 0.18, 'clearcoat': 0.00, 'sss': 0.00},
+    'ceramic':       {'roughness': 0.16, 'metallic': 0.00, 'bump': 0.02, 'clearcoat': 0.75, 'sss': 0.05},
+    'glass':         {'roughness': 0.06, 'metallic': 0.00, 'bump': 0.00, 'clearcoat': 0.90, 'sss': 0.10},
+    'rubber':        {'roughness': 0.76, 'metallic': 0.00, 'bump': 0.15, 'clearcoat': 0.00, 'sss': 0.00},
+    'stone':         {'roughness': 0.84, 'metallic': 0.00, 'bump': 0.35, 'clearcoat': 0.00, 'sss': 0.00},
+}
+
+def _dpy_build_mat_args(col, roughness, metallic, em, surface, sss, clearcoat, bump):
+    _surf_key = str(surface).strip().lower() if surface is not None else ''
+    _preset = _DPY_SURFACE_PRESETS.get(_surf_key) if _surf_key else None
+    if _preset is not None:
+        _rgh = _clamp_unit(roughness) if roughness is not None else float(_preset['roughness'])
+        _met = _clamp_unit(metallic) if metallic is not None else float(_preset['metallic'])
+        _bmp = _clamp_unit(bump) if bump is not None else float(_preset['bump'])
+        _ct = _clamp_unit(clearcoat) if clearcoat is not None else float(_preset['clearcoat'])
+        _ss = _clamp_unit(sss) if sss is not None else float(_preset['sss'])
+        return {
+            'color': str(col),
+            'metallic': _met,
+            'roughness': _rgh,
+            'emission': float(em),
+            'use_pbr': True,
+            'pbr_roughness': _rgh,
+            'pbr_metallic': _met,
+            'bump': _bmp,
+            'clearcoat': _ct,
+            'sss': _ss,
+        }
+    _rgh = _clamp_unit(roughness) if roughness is not None else 0.45
+    _met = _clamp_unit(metallic) if metallic is not None else 0.1
+    _has_pbr = (sss is not None) or (clearcoat is not None) or (bump is not None)
+    return {
+        'color': str(col),
+        'metallic': _met,
+        'roughness': _rgh,
+        'emission': float(em),
+        'use_pbr': _has_pbr,
+        'pbr_roughness': _clamp_unit(roughness) if (_has_pbr and roughness is not None) else -1.0,
+        'pbr_metallic': _clamp_unit(metallic) if (_has_pbr and metallic is not None) else -1.0,
+        'bump': _clamp_unit(bump) if bump is not None else -1.0,
+        'clearcoat': _clamp_unit(clearcoat) if clearcoat is not None else -1.0,
+        'sss': _clamp_unit(sss) if sss is not None else -1.0,
+    }
+
 def _dpy_node_name(x):
     if isinstance(x, _DpyHandle):
         return x.name
@@ -6309,8 +6385,8 @@ class _DpyPipeOp:
 def _dpy_exec_bool(target_h, tool_obj, mode, at=None, keep_tool=False, smooth_k=0.0, resolution=40):
     _tn = target_h.name
     _dc = not bool(keep_tool)
-    _sk = float(smooth_k)
-    _res = int(resolution)
+    _sk = _clamp_smooth_k(smooth_k)
+    _res = _clamp_sdf_res(resolution)
     _is_h = isinstance(tool_obj, _DpyHandle)
     _tool_name = _dpy_node_name(tool_obj)
     if at is not None and len(at) > 0:
@@ -6431,6 +6507,29 @@ def _dpy_exec_pipe_op(target_h, op, a):
             set_material(name=target_h.name, color=_col, metallic=_met, roughness=_rgh, emission=_em)
         else:
             set_material(name=target_h.name, color=_col, metallic=_met, roughness=_rgh)
+        if a.get('use_pbr', False):
+            customize_vault_material(
+                object_name=target_h.name,
+                roughness=float(a['pbr_roughness']),
+                metallic=float(a['pbr_metallic']),
+                bump=float(a['bump']),
+                clearcoat=float(a['clearcoat']),
+                sss=float(a['sss'])
+            )
+    elif op == 'repair':
+        _ang = float(a['smooth_angle'])
+        if _ang < 0.0:
+            _ang = 0.0
+        if _ang > 180.0:
+            _ang = 180.0
+        deform_and_clean(
+            object_name=target_h.name,
+            deform_type='NONE',
+            amount=0.0,
+            axis='Y',
+            smoothing_angle_deg=_ang,
+            op='NONE'
+        )
     elif op == 'mirror':
         _ax = str(a['axis']).upper()
         _nn = str(a['new_name'])
@@ -6735,24 +6834,33 @@ def align(axis_or_target, anchor='center', value=0.0, value_opt=None):
         return _dpy_exec_pipe_op(_tgt, 'align', {'axis': anchor, 'anchor': value, 'value': _v})
     return _DpyPipeOp('align', {'axis': axis_or_target, 'anchor': anchor, 'value': float(value)})
 
-def mat(color_or_target='#38BDF8', color=None, roughness=None, metallic=None, emission=0.0, emissive=0.0):
+def mat(color_or_target='#38BDF8', color=None, roughness=None, metallic=None, emission=0.0, emissive=0.0, surface='', sss=None, clearcoat=None, bump=None):
     _em = float(emission)
     _ev = float(emissive)
     if _ev > _em:
         _em = _ev
     if isinstance(color_or_target, _DpyHandle):
         _col = str(color) if color is not None else '#38BDF8'
-        _rgh = float(roughness) if roughness is not None else 0.45
-        _met = float(metallic) if metallic is not None else 0.1
-        return _dpy_exec_pipe_op(color_or_target, 'mat', {'color': _col, 'metallic': _met, 'roughness': _rgh, 'emission': _em})
+        _args = _dpy_build_mat_args(_col, roughness, metallic, _em, surface, sss, clearcoat, bump)
+        return _dpy_exec_pipe_op(color_or_target, 'mat', _args)
     if isinstance(color_or_target, str) and not color_or_target.startswith('#') and color is not None:
-        _rgh = float(roughness) if roughness is not None else 0.45
-        _met = float(metallic) if metallic is not None else 0.1
-        return _dpy_exec_pipe_op(_DpyHandle(color_or_target), 'mat', {'color': str(color), 'metallic': _met, 'roughness': _rgh, 'emission': _em})
+        _args = _dpy_build_mat_args(str(color), roughness, metallic, _em, surface, sss, clearcoat, bump)
+        return _dpy_exec_pipe_op(_DpyHandle(color_or_target), 'mat', _args)
     _col = str(color) if color is not None else str(color_or_target)
-    _rgh = float(roughness) if roughness is not None else 0.45
-    _met = float(metallic) if metallic is not None else 0.1
-    return _DpyPipeOp('mat', {'color': _col, 'metallic': _met, 'roughness': _rgh, 'emission': _em})
+    _args = _dpy_build_mat_args(_col, roughness, metallic, _em, surface, sss, clearcoat, bump)
+    return _DpyPipeOp('mat', _args)
+
+def repair(target=None, smooth_angle=60.0):
+    _ang = float(smooth_angle)
+    if _ang < 0.0:
+        _ang = 0.0
+    if _ang > 180.0:
+        _ang = 180.0
+    if isinstance(target, _DpyHandle):
+        return _dpy_exec_pipe_op(target, 'repair', {'smooth_angle': _ang})
+    if isinstance(target, str) and target:
+        return _dpy_exec_pipe_op(_DpyHandle(target), 'repair', {'smooth_angle': _ang})
+    return _DpyPipeOp('repair', {'smooth_angle': _ang})
 
 def smooth(levels_or_target=1, levels=None):
     if isinstance(levels_or_target, _DpyHandle):

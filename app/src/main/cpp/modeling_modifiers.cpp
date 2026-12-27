@@ -5,6 +5,7 @@
 #include <cstdint>
 #include <limits>
 #include <unordered_map>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -149,7 +150,8 @@ static MeshBuf weldAndClean(const MeshBuf& src, float threshold, float smoothing
     for (int i = 0; i < vc; ++i) {
         Vec3 p = src.getV(i);
         if (!std::isfinite(p.x) || !std::isfinite(p.y) || !std::isfinite(p.z)) {
-            p = {0.0f, 0.0f, 0.0f};
+            remap[i] = -1;
+            continue;
         }
         uint64_t k = quantPosKey(p, invCell);
         auto it = posMap.find(k);
@@ -165,6 +167,26 @@ static MeshBuf weldAndClean(const MeshBuf& src, float threshold, float smoothing
         }
     }
 
+    struct TriKey {
+        int a;
+        int b;
+        int c;
+        bool operator==(const TriKey& o) const {
+            return a == o.a && b == o.b && c == o.c;
+        }
+    };
+    struct TriKeyHash {
+        size_t operator()(const TriKey& k) const {
+            uint64_t h = static_cast<uint64_t>(static_cast<uint32_t>(k.a));
+            h = h * 1315423911ULL ^ static_cast<uint64_t>(static_cast<uint32_t>(k.b));
+            h = h * 1315423911ULL ^ static_cast<uint64_t>(static_cast<uint32_t>(k.c));
+            return static_cast<size_t>(h);
+        }
+    };
+
+    std::unordered_set<TriKey, TriKeyHash> seenTris;
+    seenTris.reserve(static_cast<size_t>(tc));
+
     std::vector<int> cleanIdx;
     cleanIdx.reserve(src.indices.size());
     for (int t = 0; t < tc; ++t) {
@@ -173,9 +195,15 @@ static MeshBuf weldAndClean(const MeshBuf& src, float threshold, float smoothing
         int i2 = src.indices[t * 3 + 2];
         if (i0 < 0 || i1 < 0 || i2 < 0 || i0 >= vc || i1 >= vc || i2 >= vc) continue;
         int a = remap[i0], b = remap[i1], c = remap[i2];
+        if (a < 0 || b < 0 || c < 0) continue;
         if (a == b || b == c || c == a) continue;
         Vec3 fn = cross(weldedPos[b] - weldedPos[a], weldedPos[c] - weldedPos[a]);
         if (lenSq(fn) < 1e-12f) continue;
+        int s0 = a, s1 = b, s2 = c;
+        if (s0 > s1) std::swap(s0, s1);
+        if (s1 > s2) std::swap(s1, s2);
+        if (s0 > s1) std::swap(s0, s1);
+        if (!seenTris.emplace(TriKey{s0, s1, s2}).second) continue;
         cleanIdx.push_back(a);
         cleanIdx.push_back(b);
         cleanIdx.push_back(c);
@@ -184,19 +212,152 @@ static MeshBuf weldAndClean(const MeshBuf& src, float threshold, float smoothing
     MeshBuf out;
     if (cleanIdx.empty()) return src;
 
-    // Ensure outward orientation if closed-ish (check signed volume)
-    double signedVol6 = 0.0;
-    const int nTris = static_cast<int>(cleanIdx.size() / 3);
-    for (int t = 0; t < nTris; ++t) {
-        const Vec3& a = weldedPos[cleanIdx[t * 3]];
-        const Vec3& b = weldedPos[cleanIdx[t * 3 + 1]];
-        const Vec3& c = weldedPos[cleanIdx[t * 3 + 2]];
-        Vec3 cr = cross(b, c);
-        signedVol6 += static_cast<double>(a.x) * cr.x + static_cast<double>(a.y) * cr.y + static_cast<double>(a.z) * cr.z;
+    auto makeUndirKey = [](int u, int v) -> uint64_t {
+        int lo = u < v ? u : v;
+        int hi = u < v ? v : u;
+        return (static_cast<uint64_t>(static_cast<uint32_t>(lo)) << 32) |
+               static_cast<uint64_t>(static_cast<uint32_t>(hi));
+    };
+
+    // Cap small simple closed boundary loops (3 <= loopLen <= 16) using centroid fans
+    {
+        const int baseTris = static_cast<int>(cleanIdx.size() / 3);
+        std::unordered_map<uint64_t, int> undirCounts;
+        undirCounts.reserve(static_cast<size_t>(baseTris) * 2);
+        for (int t = 0; t < baseTris; ++t) {
+            int a = cleanIdx[t * 3];
+            int b = cleanIdx[t * 3 + 1];
+            int c = cleanIdx[t * 3 + 2];
+            undirCounts[makeUndirKey(a, b)] += 1;
+            undirCounts[makeUndirKey(b, c)] += 1;
+            undirCounts[makeUndirKey(c, a)] += 1;
+        }
+
+        std::vector<std::pair<int, int>> boundaryEdges;
+        std::unordered_map<int, std::vector<int>> outgoing;
+        for (int t = 0; t < baseTris; ++t) {
+            const int vs[3] = {cleanIdx[t * 3], cleanIdx[t * 3 + 1], cleanIdx[t * 3 + 2]};
+            for (int e = 0; e < 3; ++e) {
+                int u = vs[e];
+                int v = vs[(e + 1) % 3];
+                if (undirCounts[makeUndirKey(u, v)] == 1) {
+                    int idx = static_cast<int>(boundaryEdges.size());
+                    boundaryEdges.emplace_back(u, v);
+                    outgoing[u].push_back(idx);
+                }
+            }
+        }
+
+        std::vector<uint8_t> visitedEdge(boundaryEdges.size(), 0);
+        for (size_t startIdx = 0; startIdx < boundaryEdges.size(); ++startIdx) {
+            if (visitedEdge[startIdx]) continue;
+            std::vector<std::pair<int, int>> loopEdges;
+            loopEdges.reserve(16);
+            int curEdgeIdx = static_cast<int>(startIdx);
+            int startV = boundaryEdges[startIdx].first;
+            bool closed = false;
+            bool valid = true;
+
+            while (loopEdges.size() <= 16) {
+                visitedEdge[static_cast<size_t>(curEdgeIdx)] = 1;
+                const auto edge = boundaryEdges[static_cast<size_t>(curEdgeIdx)];
+                loopEdges.push_back(edge);
+                int nextV = edge.second;
+                if (nextV == startV) {
+                    closed = true;
+                    break;
+                }
+                auto itOut = outgoing.find(nextV);
+                if (itOut == outgoing.end() || itOut->second.size() != 1) {
+                    valid = false;
+                    break;
+                }
+                int nextEdgeIdx = itOut->second[0];
+                if (visitedEdge[static_cast<size_t>(nextEdgeIdx)]) {
+                    valid = false;
+                    break;
+                }
+                curEdgeIdx = nextEdgeIdx;
+            }
+
+            if (!closed || !valid || loopEdges.size() < 3 || loopEdges.size() > 16) {
+                continue;
+            }
+
+            Vec3 center = {0.0f, 0.0f, 0.0f};
+            float cu = 0.0f;
+            float cv = 0.0f;
+            bool finiteLoop = true;
+            for (const auto& edge : loopEdges) {
+                const Vec3& p = weldedPos[static_cast<size_t>(edge.first)];
+                if (!std::isfinite(p.x) || !std::isfinite(p.y) || !std::isfinite(p.z)) {
+                    finiteLoop = false;
+                    break;
+                }
+                center = center + p;
+                cu += weldedUv[static_cast<size_t>(edge.first) * 2];
+                cv += weldedUv[static_cast<size_t>(edge.first) * 2 + 1];
+            }
+            if (!finiteLoop) continue;
+
+            const float invN = 1.0f / static_cast<float>(loopEdges.size());
+            center = center * invN;
+            if (!std::isfinite(center.x) || !std::isfinite(center.y) || !std::isfinite(center.z)) {
+                continue;
+            }
+
+            const int centerIdx = static_cast<int>(weldedPos.size());
+            weldedPos.push_back(center);
+            weldedUv.push_back(cu * invN);
+            weldedUv.push_back(cv * invN);
+
+            for (const auto& edge : loopEdges) {
+                // Reverse boundary edge direction (v, u, center) to match adjacent CCW face winding
+                int u = edge.first;
+                int v = edge.second;
+                if (u == v || u == centerIdx || v == centerIdx) continue;
+                Vec3 fn = cross(weldedPos[u] - weldedPos[v], weldedPos[centerIdx] - weldedPos[v]);
+                if (lenSq(fn) < 1e-12f) continue;
+                cleanIdx.push_back(v);
+                cleanIdx.push_back(u);
+                cleanIdx.push_back(centerIdx);
+            }
+        }
     }
-    if (signedVol6 < -1e-6) {
+
+    const int nTris = static_cast<int>(cleanIdx.size() / 3);
+    // Ensure outward orientation via signed volume ONLY on closed shells (0 remaining boundary edges)
+    int remainingBoundaryEdges = 0;
+    {
+        std::unordered_map<uint64_t, int> finalEdgeCounts;
+        finalEdgeCounts.reserve(static_cast<size_t>(nTris) * 2);
         for (int t = 0; t < nTris; ++t) {
-            std::swap(cleanIdx[t * 3 + 1], cleanIdx[t * 3 + 2]);
+            int a = cleanIdx[t * 3];
+            int b = cleanIdx[t * 3 + 1];
+            int c = cleanIdx[t * 3 + 2];
+            finalEdgeCounts[makeUndirKey(a, b)] += 1;
+            finalEdgeCounts[makeUndirKey(b, c)] += 1;
+            finalEdgeCounts[makeUndirKey(c, a)] += 1;
+        }
+        for (const auto& kv : finalEdgeCounts) {
+            if (kv.second == 1) {
+                remainingBoundaryEdges += 1;
+            }
+        }
+    }
+    if (remainingBoundaryEdges == 0) {
+        double signedVol6 = 0.0;
+        for (int t = 0; t < nTris; ++t) {
+            const Vec3& a = weldedPos[cleanIdx[t * 3]];
+            const Vec3& b = weldedPos[cleanIdx[t * 3 + 1]];
+            const Vec3& c = weldedPos[cleanIdx[t * 3 + 2]];
+            Vec3 cr = cross(b, c);
+            signedVol6 += static_cast<double>(a.x) * cr.x + static_cast<double>(a.y) * cr.y + static_cast<double>(a.z) * cr.z;
+        }
+        if (signedVol6 < -1e-6) {
+            for (int t = 0; t < nTris; ++t) {
+                std::swap(cleanIdx[t * 3 + 1], cleanIdx[t * 3 + 2]);
+            }
         }
     }
 

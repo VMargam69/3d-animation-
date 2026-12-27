@@ -1069,6 +1069,82 @@ object NativePythonBridge {
 
     private fun clampSmoothLevels(raw: Long): Int = raw.toInt().coerceIn(1, 3)
 
+    private fun clampSdfResolution(raw: Long): Int = raw.toInt().coerceIn(16, 80)
+
+    private fun clampSmoothK(raw: Double): Double = raw.coerceIn(0.0, 0.35)
+
+    private fun clampUnit(raw: Double): Double = raw.coerceIn(0.0, 1.0)
+
+    private data class PipeSurfacePreset(
+        val roughness: Double,
+        val metallic: Double,
+        val bump: Double,
+        val clearcoat: Double,
+        val sss: Double
+    )
+
+    private val dpySurfacePresets: Map<String, PipeSurfacePreset> = mapOf(
+        "matte"         to PipeSurfacePreset(0.82, 0.00, 0.05, 0.00, 0.00),
+        "glossy"        to PipeSurfacePreset(0.14, 0.00, 0.00, 0.65, 0.00),
+        "skin"          to PipeSurfacePreset(0.48, 0.00, 0.08, 0.08, 0.45),
+        "fabric"        to PipeSurfacePreset(0.86, 0.00, 0.22, 0.00, 0.08),
+        "leather"       to PipeSurfacePreset(0.46, 0.00, 0.25, 0.18, 0.00),
+        "wood"          to PipeSurfacePreset(0.58, 0.00, 0.28, 0.12, 0.00),
+        "metal"         to PipeSurfacePreset(0.22, 0.95, 0.05, 0.00, 0.00),
+        "brushed_metal" to PipeSurfacePreset(0.34, 0.92, 0.18, 0.00, 0.00),
+        "ceramic"       to PipeSurfacePreset(0.16, 0.00, 0.02, 0.75, 0.05),
+        "glass"         to PipeSurfacePreset(0.06, 0.00, 0.00, 0.90, 0.10),
+        "rubber"        to PipeSurfacePreset(0.76, 0.00, 0.15, 0.00, 0.00),
+        "stone"         to PipeSurfacePreset(0.84, 0.00, 0.35, 0.00, 0.00)
+    )
+
+    private fun buildPipeMatArgs(
+        col: String,
+        roughness: Double?,
+        metallic: Double?,
+        emission: Double,
+        surface: String,
+        sss: Double?,
+        clearcoat: Double?,
+        bump: Double?
+    ): Map<String, Any> {
+        val preset = dpySurfacePresets[surface.trim().lowercase()]
+        if (preset != null) {
+            val rgh = roughness?.let { clampUnit(it) } ?: preset.roughness
+            val met = metallic?.let { clampUnit(it) } ?: preset.metallic
+            val bmp = bump?.let { clampUnit(it) } ?: preset.bump
+            val ct = clearcoat?.let { clampUnit(it) } ?: preset.clearcoat
+            val ss = sss?.let { clampUnit(it) } ?: preset.sss
+            return mapOf(
+                "color" to col,
+                "metallic" to met,
+                "roughness" to rgh,
+                "emission" to emission,
+                "use_pbr" to true,
+                "pbr_roughness" to rgh,
+                "pbr_metallic" to met,
+                "bump" to bmp,
+                "clearcoat" to ct,
+                "sss" to ss
+            )
+        }
+        val rgh = roughness?.let { clampUnit(it) } ?: 0.45
+        val met = metallic?.let { clampUnit(it) } ?: 0.1
+        val hasPbr = sss != null || clearcoat != null || bump != null
+        return mapOf(
+            "color" to col,
+            "metallic" to met,
+            "roughness" to rgh,
+            "emission" to emission,
+            "use_pbr" to hasPbr,
+            "pbr_roughness" to (if (hasPbr && roughness != null) clampUnit(roughness) else -1.0),
+            "pbr_metallic" to (if (hasPbr && metallic != null) clampUnit(metallic) else -1.0),
+            "bump" to (bump?.let { clampUnit(it) } ?: -1.0),
+            "clearcoat" to (clearcoat?.let { clampUnit(it) } ?: -1.0),
+            "sss" to (sss?.let { clampUnit(it) } ?: -1.0)
+        )
+    }
+
     private fun formatCurvePointsWithRadius(pointsCsv: String, radius: Double?): String {
         val raw = pointsCsv.trim()
         if (radius == null || raw.isEmpty()) return raw
@@ -1129,6 +1205,8 @@ object NativePythonBridge {
         lineNo: Int
     ): FallbackNodeHandle {
         val dc = !keepTool
+        val clampedSmoothK = clampSmoothK(smoothK)
+        val clampedResolution = clampSdfResolution(resolution.toLong())
         val toolHandle = toolObj as? FallbackNodeHandle
         val toolName = when (toolObj) {
             is FallbackNodeHandle -> toolObj.name
@@ -1136,15 +1214,15 @@ object NativePythonBridge {
             else -> formatPythonValue(toolObj)
         }
         fun applyOne(cutterName: String, deleteNow: Boolean) {
-            if (smoothK > 0.0) {
+            if (clampedSmoothK > 0.0) {
                 env.pushCommand(
                     JSONObject()
                         .put("op", "boolean_remesh")
                         .put("target_name", target.name)
                         .put("cutter_name", cutterName)
                         .put("mode", mode)
-                        .put("smooth_k", smoothK)
-                        .put("resolution", resolution)
+                        .put("smooth_k", clampedSmoothK)
+                        .put("resolution", clampedResolution)
                 )
                 if (deleteNow && cutterName.isNotEmpty()) {
                     env.pushCommand(JSONObject().put("op", "delete").put("name", cutterName))
@@ -1348,6 +1426,31 @@ object NativePythonBridge {
                             .put("color_hex", colHex)
                     )
                 }
+                if (a["use_pbr"] == true) {
+                    env.pushCommand(
+                        JSONObject()
+                            .put("op", "customize_vault_material")
+                            .put("object_name", handle.name)
+                            .put("roughness", (a["pbr_roughness"] as? Double) ?: -1.0)
+                            .put("metallic", (a["pbr_metallic"] as? Double) ?: -1.0)
+                            .put("bump", (a["bump"] as? Double) ?: -1.0)
+                            .put("clearcoat", (a["clearcoat"] as? Double) ?: -1.0)
+                            .put("sss", (a["sss"] as? Double) ?: -1.0)
+                    )
+                }
+            }
+            "repair" -> {
+                val angle = ((a["smooth_angle"] as? Double) ?: 60.0).coerceIn(0.0, 180.0)
+                env.pushCommand(
+                    JSONObject()
+                        .put("op", "deform_and_clean")
+                        .put("object_name", handle.name)
+                        .put("deform_type", "NONE")
+                        .put("amount", 0.0)
+                        .put("axis", "Y")
+                        .put("smoothing_angle_deg", angle)
+                        .put("sub_op", "NONE")
+                )
             }
             "mirror" -> {
                 val axis = ((a["axis"] as? String) ?: "X").uppercase()
@@ -1806,8 +1909,8 @@ object NativePythonBridge {
                 val atList = kwArgs["at"] as? List<*>
                 val deleteCutterRaw = kwArgs["delete_cutter"]
                 val keepTool = if (deleteCutterRaw != null) !toBool(deleteCutterRaw) else (kwArgs["keep_tool"]?.let { toBool(it) } ?: false)
-                val smoothK = (kwArgs["smooth_k"])?.let { toDouble(it, lineNo) } ?: 0.0
-                val resolution = (kwArgs["resolution"])?.let { toLong(it, lineNo) } ?: 40L
+                val smoothK = clampSmoothK((kwArgs["smooth_k"])?.let { toDouble(it, lineNo) } ?: 0.0)
+                val resolution = clampSdfResolution((kwArgs["resolution"])?.let { toLong(it, lineNo) } ?: 40L).toLong()
                 val isFunctional = second != null
                 if (isFunctional) {
                     val targetH = first as? FallbackNodeHandle ?: FallbackNodeHandle(first?.let { formatPythonValue(it) }.orEmpty())
@@ -1873,19 +1976,34 @@ object NativePythonBridge {
                     (kwArgs["emission"])?.let { toDouble(it, lineNo) } ?: 0.0,
                     (kwArgs["emissive"])?.let { toDouble(it, lineNo) } ?: 0.0
                 )
+                val surf = (kwArgs["surface"])?.let { formatPythonValue(it) } ?: ""
+                val sss = kwArgs["sss"]?.let { toDouble(it, lineNo) }
+                val clearcoat = kwArgs["clearcoat"]?.let { toDouble(it, lineNo) }
+                val bump = kwArgs["bump"]?.let { toDouble(it, lineNo) }
+                val rghOpt = kwArgs["roughness"]?.let { toDouble(it, lineNo) }
+                val metOpt = (kwArgs["metallic"] ?: kwArgs["metalness"])?.let { toDouble(it, lineNo) }
                 val isFunctionalHandle = first is FallbackNodeHandle
                 val isFunctionalName = first is String && !first.startsWith("#") && (kwArgs.containsKey("color") || (posArgs.getOrNull(1) is String))
                 if (isFunctionalHandle || isFunctionalName) {
                     val targetH = first as? FallbackNodeHandle ?: FallbackNodeHandle(first.toString())
                     val col = (kwArgs["color"] ?: posArgs.getOrNull(1))?.let { formatPythonValue(it) } ?: "#38BDF8"
-                    val rgh = (kwArgs["roughness"])?.let { toDouble(it, lineNo) } ?: 0.45
-                    val met = (kwArgs["metallic"] ?: kwArgs["metalness"])?.let { toDouble(it, lineNo) } ?: 0.1
-                    return applyPipeOp(targetH, DpyPipeOp("mat", mapOf("color" to col, "metallic" to met, "roughness" to rgh, "emission" to em)), env, lineNo)
+                    val matArgs = buildPipeMatArgs(col, rghOpt, metOpt, em, surf, sss, clearcoat, bump)
+                    return applyPipeOp(targetH, DpyPipeOp("mat", matArgs), env, lineNo)
                 }
                 val col = (kwArgs["color"] ?: first)?.let { formatPythonValue(it) } ?: "#38BDF8"
-                val met = (kwArgs["metallic"] ?: kwArgs["metalness"])?.let { toDouble(it, lineNo) } ?: 0.1
-                val rgh = (kwArgs["roughness"])?.let { toDouble(it, lineNo) } ?: 0.45
-                return DpyPipeOp("mat", mapOf("color" to col, "metallic" to met, "roughness" to rgh, "emission" to em))
+                val matArgs = buildPipeMatArgs(col, rghOpt, metOpt, em, surf, sss, clearcoat, bump)
+                return DpyPipeOp("mat", matArgs)
+            }
+            if (op == "repair") {
+                val first = kwArgs["target"] ?: posArgs.getOrNull(0)
+                val smoothAngle = ((kwArgs["smooth_angle"] ?: posArgs.getOrNull(1))?.let { toDouble(it, lineNo) } ?: 60.0).coerceIn(0.0, 180.0)
+                if (first is FallbackNodeHandle) {
+                    return applyPipeOp(first, DpyPipeOp("repair", mapOf("smooth_angle" to smoothAngle)), env, lineNo)
+                }
+                if (first is String && first.isNotEmpty()) {
+                    return applyPipeOp(FallbackNodeHandle(first), DpyPipeOp("repair", mapOf("smooth_angle" to smoothAngle)), env, lineNo)
+                }
+                return DpyPipeOp("repair", mapOf("smooth_angle" to smoothAngle))
             }
             if (op == "smooth") {
                 val first = posArgs.getOrNull(0)

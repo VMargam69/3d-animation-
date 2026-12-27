@@ -160,9 +160,9 @@ object ModularSubSkillsBuilder {
                 - **Concentric Clearance**: Keep inner shells (pelvis, torso, chassis) `0.02m–0.04m` smaller in X/Z than outer layers (coat, tunic, armor, glass) to prevent poke-through clipping.
                 - **Exact Surface-Offset Placement**: Compute surface coordinates explicitly (e.g., `face_z = head_z + head_size_z * 0.5`) before placing details like eyes, buttons, badges, or headlights.
                 - **Real-World Dimensions Quick-Reference**: Adult Human `1.75m` tall | Stylized Character `1.30m` tall | Door `2.10m` H × `0.90m` W | Table/Desk `0.75m` H | Chair Seat `0.45m` H | Sedan Car `4.30m` L × `1.80m` W × `1.45m` H | Street Lamp `4.50m` H.
-                - **Fluent Pipe `|` Modeling (Universal)**: Chain `dpy.box(w, h, d)`, `dpy.sphere(r, segments)`, `dpy.cyl(r, h, segments)`, `dpy.cone(r, h, segments)`, `dpy.torus(r, tube, segments)`, `dpy.pipe(points_csv, radius, segments)` (auto-named, `segments` clamped `[6, 48]`) with `| dpy.cut(tool, at=...)`, `| dpy.join(tool, at=..., smooth_k=...)`, `| dpy.intersect(tool)`, `| dpy.on(base, gap=0.0)`, `| dpy.align('y', dpy.MIN, 0.0)`, `| dpy.mat(color, roughness, metallic)`, `| dpy.mirror('x', weld=True)`, `| dpy.smooth(levels=1)` (clamped `[1, 3]`), `| dpy.shift(...)`, `| dpy.turn(...)`, `| dpy.resize(...)`.
-                - **Functional Fallback & Bare Constants**: Every pipe op works functionally (`dpy.cut(base, tool)`, `dpy.mat(base, '#3B82F6')`, `dpy.align(base, 'y', dpy.MIN, 0.0)`) and accepts bare constants (`dpy.TOP`, `dpy.BOTTOM`, `dpy.SIDES`, `dpy.VERTICAL`, `dpy.RIM`, `dpy.MIN`, `dpy.CENTER`, `dpy.MAX`).
-                - **Universal Batch Example**: `dpy.box(2.0, 0.4, 1.2) | dpy.cut(dpy.cyl(0.2, 0.8), at=[(-0.5, 0.0, 0.0), (0.5, 0.0, 0.0)]) | dpy.mat('#3B82F6', roughness=0.35, metallic=0.5) | dpy.align('y', dpy.MIN, 0.0)`
+                - **Fluent Pipe `|` Modeling (Universal)**: Chain `dpy.box(w, h, d)`, `dpy.sphere(r, segments)`, `dpy.cyl(r, h, segments)`, `dpy.cone(r, h, segments)`, `dpy.torus(r, tube, segments)`, `dpy.pipe(points_csv, radius, segments)` (auto-named, `segments` clamped `[6, 48]`) with `| dpy.cut(tool, at=..., smooth_k=..., resolution=...)`, `| dpy.join(tool, at=..., smooth_k=..., resolution=...)`, `| dpy.intersect(tool, smooth_k=..., resolution=...)` (`smooth_k` clamped `[0.0, 0.35]`, `resolution` clamped `[16, 80]`), `| dpy.repair(smooth_angle=60.0)` (C++17 weld/dedup/hole-cap/winding fix via `deform_and_clean`), `| dpy.on(base, gap=0.0)`, `| dpy.align('y', dpy.MIN, 0.0)`, `| dpy.mat(color, surface='', roughness=..., metallic=..., sss=..., clearcoat=..., bump=...)`, `| dpy.mirror('x', weld=True)`, `| dpy.smooth(levels=1)` (clamped `[1, 3]`), `| dpy.shift(...)`, `| dpy.turn(...)`, `| dpy.resize(...)`.
+                - **Functional Fallback & Bare Constants**: Every pipe op works functionally (`dpy.cut(base, tool)`, `dpy.repair(base)`, `dpy.mat(base, '#3B82F6', surface='brushed_metal')`, `dpy.align(base, 'y', dpy.MIN, 0.0)`) and accepts bare constants (`dpy.TOP`, `dpy.BOTTOM`, `dpy.SIDES`, `dpy.VERTICAL`, `dpy.RIM`, `dpy.MIN`, `dpy.CENTER`, `dpy.MAX`).
+                - **Universal Batch Example**: `dpy.box(2.0, 0.4, 1.2) | dpy.cut(dpy.cyl(0.2, 0.8), at=[(-0.5, 0.0, 0.0), (0.5, 0.0, 0.0)], smooth_k=0.03) | dpy.repair() | dpy.mat('#3B82F6', surface='brushed_metal') | dpy.align('y', dpy.MIN, 0.0)`
                 - **Mode A Parametric Guard**: Wrap speculative edits with `dpy.checkpoint('safe')` and finish with `dpy.assert_grounded(part, tol=0.05, rollback_tag='safe')` / `dpy.assert_clearance(a, b, min_gap=0.02, rollback_tag='safe')` / `dpy.lint_scene('strict', fail_on_error=True)`.
             """
         ),
@@ -247,11 +247,17 @@ object ModularSubSkillsBuilder {
                 "set_glass_water_material"
             ),
             mistakesTable = listOf(
-                "Calling `dpy.set_color(...)`" to "Use `dpy.set_material(name=..., color='#RRGGBB', metallic=..., roughness=...)`",
-                "Leaving every object as flat untextured solid colors" to "Upgrade hero surfaces with `apply_vault_material` or `set_procedural_pbr`",
+                "Calling `dpy.set_color(...)`" to "Use `dpy.set_material(name=..., color='#RRGGBB', metallic=..., roughness=...)` or `| dpy.mat('#RRGGBB', surface=...)`",
+                "Leaving every object as flat untextured solid colors" to "Upgrade hero surfaces with `| dpy.mat(..., surface='skin'|'fabric'|'leather'|'wood'|'metal'|'brushed_metal'|'ceramic'|'glass'|'rubber'|'stone'|'matte'|'glossy')`, `apply_vault_material`, or `set_procedural_pbr`",
                 "Baking maps onto a mesh with no UVs" to "Run `dpy.auto_uv_pack(...)` or `dpy.prepare_game_ready(...)` before baking",
                 "Using `opacity` hacks for foliage sprites" to "Use `set_material_flipbook_and_cutout(..., alpha_cutout=True, double_sided=True)`"
-            )
+            ),
+            extraSection = """
+                ## Universal Fluent Pipe PBR `dpy.mat(...)` Surface Presets
+                - **12 OpenPBR Presets**: `matte`, `glossy`, `skin`, `fabric`, `leather`, `wood`, `metal`, `brushed_metal`, `ceramic`, `glass`, `rubber`, `stone` — sets `roughness`, `metallic`, `bump`, `clearcoat`, and `sss` automatically via `customize_vault_material`.
+                - **Explicit Overrides**: Override any preset channel with keyword arguments (`roughness=`, `metallic=`, `bump=`, `clearcoat=`, `sss=`, all clamped `[0.0, 1.0]`). Example: `vase | dpy.mat('#E2E8F0', surface='ceramic', roughness=0.30, clearcoat=0.95) | dpy.repair()`.
+                - **Mesh Repair**: Chain `| dpy.repair(smooth_angle=60.0)` before final lookdev on imported or boolean-edited geometry (routes to C++17 `weldAndClean` via `deform_and_clean`).
+            """
         ),
         buildSubSkill(
             slug = "draftrig-physics-vfx",
