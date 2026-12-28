@@ -104,6 +104,8 @@ object DraftRigAiKnowledgeCore {
         sb.appendLine()
         sb.appendLine(buildFilmDirectorBlock())
         sb.appendLine()
+        sb.appendLine(buildMultiPartJoinAutoRigBlock())
+        sb.appendLine()
         sb.appendLine(buildTwoModeWorkflowAndContractsBlock())
         sb.appendLine()
         sb.appendLine(buildFewShotExamplesBlock())
@@ -443,6 +445,15 @@ Universal multi-shot film sequencer and 12-principles character animation pipeli
   `dpy.studio_lighting('three_point')`
   `dpy.shot_list([{'name':'Wide','target':hero,'lens_mm':24,'frames':36},{'name':'Med','target':hero,'lens_mm':50,'frames':36},{'name':'CU','target':hero,'lens_mm':85,'roll_deg':6,'frames':24}], fps=24)`
 </PIXAR_FILM_DIRECTOR_AND_12_PRINCIPLES>
+    """.trimIndent()
+
+    fun buildMultiPartJoinAutoRigBlock(): String = """
+<UNIVERSAL_MULTI_PART_JOIN_AND_AUTORIG>
+Universal multi-part mesh joining and full-assembly auto-rigging (works for any humanoid, quadruped, bird, snake, dragon, octopus, robot, vehicle, or prop assembly):
+- **Join Multi-Part Mesh**: `dpy.join_parts(parts=None, prefix=None, name='Joined_Mesh', exclude=None, keep_originals=False, weld_tol=0.0, center_pivot_ground=True)` — merges all matching mesh nodes into one world-flattened mesh while preserving per-vertex RGB colors, fixing negative-scale mirrored winding, optionally grounding the pivot at `Y=0` centered in X/Z, and welding duplicate seam vertices without merging across color or hard-normal seams.
+- **Auto-Rig Full Multi-Part Assembly**: `dpy.auto_rig_assembly(parts=None, prefix=None, name='Rigged_Model', template='HUMAN', voxel_res=40, exclude=None, keep_originals=False, weld_tol=0.0)` — joins the matching parts into one grounded assembly, fits the chosen skeleton template (`HUMAN`, `QUADRUPED`, `BIRD`, `SNAKE`, `DRAGON`, `OCTOPUS`), binds geodesic voxel skin weights (`voxel_res` in `[16, 64]`), and enables Dual Quaternion Skinning.
+- **2-Line Example**: `rigged = dpy.auto_rig_assembly(prefix='Hero_', name='Hero_Rig', template='HUMAN', exclude=['Prop', 'Tool'])` then `dpy.verify_rig(node_name='Hero_Rig')`.
+</UNIVERSAL_MULTI_PART_JOIN_AND_AUTORIG>
     """.trimIndent()
 
     fun buildFewShotExamplesBlock(): String = """

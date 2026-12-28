@@ -208,6 +208,7 @@ object ModularSubSkillsBuilder {
                 - **Seamless Joint Overlap (`0.02m–0.03m`)**: Overlap `add_limb_between` endpoints inside shoulder, elbow, hip, and knee sockets; match upper-arm `r1` to sleeve width and hide seams with cuffs or collars.
                 - **Stylized Polish (Eyelid, Shoulder, Fingers & Collar)**: Add a dark upper eyelid arc (`add_curve_tube`, `r=0.0035`) hugging the top rim of `EyeWhite`; use smooth shoulder blend via `add_loft_limb` flare or `dpy.boolean_remesh(..., mode='UNION', smooth_k=0.025)`; build 4 separated fingers + thumb via `add_limb_between` (`r1=0.011`, `r2=0.008`); keep undershirt/collar flush inside chest `z`.
                 - **Universal Fluent Pipe `|` Sculpting & Mirror**: Build symmetric character parts cleanly with `dpy.sphere(0.28, segments=24, pos=(0.18, 0.9, 0.0)) | dpy.join(dpy.cyl(0.14, 0.35, pos=(0.35, 0.9, 0.0)), smooth_k=0.025) | dpy.mirror('x', weld=True) | dpy.smooth(levels=1)` (or functional `dpy.align(part, 'y', dpy.MIN, 0.0)` to ground parts cleanly).
+                - **Multi-Part Join & Auto-Rig Assembly**: Merge detached multi-part models with `dpy.join_parts(prefix='Hero_', name='Hero_Mesh', exclude=['Prop'], weld_tol=0.002)` or rig the entire assembly in one call via `dpy.auto_rig_assembly(prefix='Hero_', name='Hero_Rig', template='HUMAN', voxel_res=40)`.
             """
         ),
         buildSubSkill(

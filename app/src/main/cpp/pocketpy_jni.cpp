@@ -7794,6 +7794,53 @@ def living_idle(obj=None, seconds=4.0, breath_amp=0.025, sway_deg=2.5, cycle_sec
         return _DpyPipeOp('living_idle', _args)
     _tgt = obj if isinstance(obj, _DpyHandle) else _DpyHandle(_dpy_node_name(obj))
     return _dpy_exec_pipe_op(_tgt, 'living_idle', _args)
+
+def _p12m_str_list(items):
+    if items is None:
+        return None
+    if isinstance(items, str):
+        return [items] if len(items) > 0 else None
+    if isinstance(items, _DpyHandle):
+        return [_dpy_node_name(items)]
+    _out = []
+    for _x in items:
+        if _x is not None:
+            _out.append(_dpy_node_name(_x) if isinstance(_x, _DpyHandle) else str(_x))
+    return _out if len(_out) > 0 else None
+
+def join_parts(parts=None, prefix=None, name='Joined_Mesh', exclude=None, keep_originals=False, weld_tol=0.0, center_pivot_ground=True):
+    _nm = str(name) if name is not None and len(str(name)) > 0 else 'Joined_Mesh'
+    _pfx = str(prefix) if prefix is not None and len(str(prefix)) > 0 else None
+    _p12a_emit({
+        'k': 'join_parts',
+        'parts': _p12m_str_list(parts),
+        'prefix': _pfx,
+        'name': _nm,
+        'exclude': _p12m_str_list(exclude),
+        'keep_originals': bool(keep_originals),
+        'weld_tol': _p9e_clamp_float(weld_tol, 0.0, 0.25),
+        'center_pivot_ground': bool(center_pivot_ground)
+    })
+    return _DpyHandle(_nm)
+
+def auto_rig_assembly(parts=None, prefix=None, name='Rigged_Model', template='HUMAN', voxel_res=40, exclude=None, keep_originals=False, weld_tol=0.0):
+    _nm = str(name) if name is not None and len(str(name)) > 0 else 'Rigged_Model'
+    _pfx = str(prefix) if prefix is not None and len(str(prefix)) > 0 else None
+    _tpl = str(template) if template is not None and len(str(template)) > 0 else 'HUMAN'
+    _vr = int(_p9e_clamp_float(voxel_res, 16.0, 64.0))
+    _p12a_emit({
+        'k': 'auto_rig_assembly',
+        'parts': _p12m_str_list(parts),
+        'prefix': _pfx,
+        'name': _nm,
+        'template': _tpl,
+        'voxel_res': _vr,
+        'exclude': _p12m_str_list(exclude),
+        'keep_originals': bool(keep_originals),
+        'weld_tol': _p9e_clamp_float(weld_tol, 0.0, 0.25),
+        'center_pivot_ground': True
+    })
+    return _DpyHandle(_nm)
 )PY";
 
 void hardenSandboxAndRegisterDpy() {

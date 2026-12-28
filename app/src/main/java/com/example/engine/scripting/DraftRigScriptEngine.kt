@@ -8782,7 +8782,100 @@ object DraftRigScriptEngine {
                 }
                 commandLogs.add(res.summary)
             }
+            "join_parts", "auto_rig_assembly" -> {
+                handlePhase12AMeshJoinAndRigDirective(
+                    kind = kind,
+                    j = j,
+                    nodes = nodes,
+                    keyframes = keyframes,
+                    commandLogs = commandLogs
+                )
+            }
             else -> commandLogs.add("P12A: unknown kind '$kind'")
+        }
+    }
+
+    private fun handlePhase12AMeshJoinAndRigDirective(
+        kind: String,
+        j: JSONObject,
+        nodes: MutableList<SceneNode>,
+        keyframes: MutableList<Keyframe>,
+        commandLogs: MutableList<String>
+    ) {
+        fun parseStringList(obj: JSONObject, key: String): List<String> {
+            val arr = obj.optJSONArray(key) ?: return emptyList()
+            val out = ArrayList<String>(arr.length())
+            for (i in 0 until arr.length()) {
+                val item = arr.optString(i, "").trim()
+                if (item.isNotEmpty()) out.add(item)
+            }
+            return out
+        }
+
+        val parts = parseStringList(j, "parts")
+        val prefix = j.optString("prefix", "").trim().ifEmpty { null }
+        val exclude = parseStringList(j, "exclude")
+        val defaultName = if (kind == "auto_rig_assembly") "Rigged_Model" else "Joined_Mesh"
+        val requestedName = j.optString("name", defaultName).trim().ifEmpty { defaultName }
+        val keepOriginals = j.optBoolean("keep_originals", false)
+        val weldTol = j.optDouble("weld_tol", 0.0).toFloat().coerceIn(0f, 0.25f)
+        val centerPivotGround = j.optBoolean("center_pivot_ground", true)
+
+        val matched = com.example.engine.model.UniversalMeshJoinEngine.resolveAssemblyNodes(
+            allNodes = nodes,
+            parts = parts,
+            prefix = prefix,
+            exclude = exclude
+        )
+        val res = com.example.engine.model.UniversalMeshJoinEngine.joinNodes(
+            sourceNodes = matched,
+            allNodes = nodes,
+            targetName = requestedName,
+            weldTol = weldTol,
+            centerPivotGround = centerPivotGround
+        )
+        val joined = res.joinedNode
+        if (!res.ok || joined == null) {
+            val tag = if (kind == "auto_rig_assembly") "AUTO_RIG_ASSEMBLY" else "JOIN_PARTS"
+            commandLogs.add("$tag[FAIL][$requestedName]: ${res.summary}")
+            return
+        }
+
+        val srcIds = res.sourceNodeIds.toSet()
+        if (!keepOriginals) {
+            nodes.removeAll { it.id in srcIds }
+            keyframes.removeAll { it.targetNodeId in srcIds }
+        }
+
+        var finalName = requestedName
+        if (nodes.any { it.name.equals(finalName, ignoreCase = true) }) {
+            var suffix = 2
+            while (nodes.any { it.name.equals("${requestedName}_$suffix", ignoreCase = true) }) {
+                suffix++
+            }
+            finalName = "${requestedName}_$suffix"
+        }
+        val namedJoined = if (finalName != joined.name) joined.copy(name = finalName) else joined
+
+        if (kind == "auto_rig_assembly") {
+            val templateRaw = j.optString("template", "HUMAN").trim().ifEmpty { "HUMAN" }
+            val voxelRes = j.optInt("voxel_res", 40).coerceIn(16, 64)
+            val template = com.example.engine.animation.AutoRigTemplate.fromString(templateRaw)
+            val rigged = com.example.engine.animation.AutoRigEngine.autoRigNode(
+                node = namedJoined,
+                template = template,
+                voxelRes = voxelRes
+            )
+            nodes.add(rigged)
+            val boneCount = rigged.skeleton?.bones?.size ?: 0
+            val vertCount = rigged.mesh?.vertexCount ?: 0
+            commandLogs.add(
+                "AUTO_RIG_ASSEMBLY[OK][${rigged.name}]: parts=${res.partCount} verts=$vertCount " +
+                    "bones=$boneCount template=${template.name} dqs=${rigged.useDualQuaternionSkinning}"
+            )
+        } else {
+            nodes.add(namedJoined)
+            commandLogs.add(res.summary)
         }
     }
 

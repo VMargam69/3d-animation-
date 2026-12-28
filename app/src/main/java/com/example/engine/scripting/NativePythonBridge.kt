@@ -3137,6 +3137,75 @@ object NativePythonBridge {
                 }
                 return pipeOp
             }
+            if (op == "join_parts" || op == "auto_rig_assembly") {
+                fun parseNameList(raw: Any?): org.json.JSONArray? {
+                    if (raw == null) return null
+                    val arr = org.json.JSONArray()
+                    when (raw) {
+                        is FallbackNodeHandle -> if (raw.name.isNotBlank()) arr.put(raw.name)
+                        is String -> if (raw.isNotBlank()) arr.put(raw)
+                        is List<*> -> {
+                            for (item in raw) {
+                                when (item) {
+                                    null -> Unit
+                                    is FallbackNodeHandle -> if (item.name.isNotBlank()) arr.put(item.name)
+                                    else -> {
+                                        val s = formatPythonValue(item)
+                                        if (s.isNotBlank()) arr.put(s)
+                                    }
+                                }
+                            }
+                        }
+                        else -> {
+                            val s = formatPythonValue(raw)
+                            if (s.isNotBlank()) arr.put(s)
+                        }
+                    }
+                    return if (arr.length() > 0) arr else null
+                }
+                val isRig = op == "auto_rig_assembly"
+                val defaultName = if (isRig) "Rigged_Model" else "Joined_Mesh"
+                val partsArr = parseNameList(kwArgs["parts"] ?: posArgs.getOrNull(0))
+                val prefixRaw = (kwArgs["prefix"] ?: posArgs.getOrNull(1))?.let { formatPythonValue(it) }?.trim()?.ifEmpty { null }
+                val nm = ((kwArgs["name"] ?: posArgs.getOrNull(2))?.let { formatPythonValue(it) }?.trim() ?: defaultName).ifEmpty { defaultName }
+                val payload = JSONObject()
+                    .put("k", op)
+                    .put("name", nm)
+                if (partsArr != null) payload.put("parts", partsArr)
+                if (prefixRaw != null) payload.put("prefix", prefixRaw)
+                if (isRig) {
+                    val tpl = ((kwArgs["template"] ?: posArgs.getOrNull(3))?.let { formatPythonValue(it) }?.trim() ?: "HUMAN").ifEmpty { "HUMAN" }
+                    val vr = ((kwArgs["voxel_res"] ?: posArgs.getOrNull(4))?.let { toDouble(it, lineNo) } ?: 40.0).coerceIn(16.0, 64.0).toLong()
+                    val exclArr = parseNameList(kwArgs["exclude"] ?: posArgs.getOrNull(5))
+                    val keep = (kwArgs["keep_originals"] ?: posArgs.getOrNull(6))?.let { toBool(it) } ?: false
+                    val weld = ((kwArgs["weld_tol"] ?: posArgs.getOrNull(7))?.let { toDouble(it, lineNo) } ?: 0.0).coerceIn(0.0, 0.25)
+                    payload.put("template", tpl)
+                        .put("voxel_res", vr)
+                        .put("keep_originals", keep)
+                        .put("weld_tol", weld)
+                        .put("center_pivot_ground", true)
+                    if (exclArr != null) payload.put("exclude", exclArr)
+                } else {
+                    val exclArr = parseNameList(kwArgs["exclude"] ?: posArgs.getOrNull(3))
+                    val keep = (kwArgs["keep_originals"] ?: posArgs.getOrNull(4))?.let { toBool(it) } ?: false
+                    val weld = ((kwArgs["weld_tol"] ?: posArgs.getOrNull(5))?.let { toDouble(it, lineNo) } ?: 0.0).coerceIn(0.0, 0.25)
+                    val cpg = (kwArgs["center_pivot_ground"] ?: posArgs.getOrNull(6))?.let { toBool(it) } ?: true
+                    payload.put("keep_originals", keep)
+                        .put("weld_tol", weld)
+                        .put("center_pivot_ground", cpg)
+                    if (exclArr != null) payload.put("exclude", exclArr)
+                }
+                env.pushCommand(
+                    JSONObject()
+                        .put("op", "audit_scene")
+                        .put("ground_tol", 0.05)
+                        .put("max_lights", 8L)
+                        .put("auto_fix_floating", false)
+                        .put("fix_flat_roughness", false)
+                        .put("directive", "p12a:$payload")
+                )
+                return FallbackNodeHandle(nm)
+            }
             if (op == "lint_scene") {
                 val profileRaw = (kwArgs["profile"] ?: posArgs.getOrNull(0))?.let { formatPythonValue(it) } ?: "visual"
                 val p = if (profileRaw.lowercase() == "strict") "strict" else "visual"
