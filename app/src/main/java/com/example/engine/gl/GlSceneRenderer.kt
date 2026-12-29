@@ -13,6 +13,7 @@ import com.example.engine.model.AmbientParticleSystem
 import com.example.engine.model.BackdropPreset
 import com.example.engine.model.CameraPipCorner
 import com.example.engine.model.CameraPreset
+import com.example.engine.model.CharacterCategory
 import com.example.engine.model.ChromaKeyMode
 import com.example.engine.model.ColorGradingConfig
 import com.example.engine.model.CullMode
@@ -258,8 +259,108 @@ class GlSceneRenderer : GLSurfaceView.Renderer {
             "canopy", "leaf", "leaves", "foliage", "crown", "bush", "shrub", "hedge", "bough", "frond", "palm", "tree_top", "treetop", "tree_leaf"
         )
 
+        private val FACE_OVERLAY_BLOCKLIST = listOf(
+            "knight", "mannequin", "peacock", "tiger", "elephant", "dog", "cub"
+        )
+
+        internal data class ProceduralFaceAnchor(
+            val centerX: Float,
+            val eyeY: Float,
+            val browY: Float,
+            val mouthY: Float,
+            val faceZ: Float,
+            val scale: Float
+        )
+
         /**
-         * Classifies whether a scene node should receive procedural wind sway and Ghibli canopy translucency:
+         * Determines whether a rigged node should receive the legacy procedural cube-primitive face overlay.
+         * Custom/assembled and imported characters keep their sculpted 3D faces untouched by default and
+         * only opt in when the user explicitly sets a persistent [SceneNode.facialExpression].
+         */
+        internal fun shouldDrawProceduralFaceOverlay(node: SceneNode): Boolean {
+            val skel = node.skeleton ?: return false
+            if (skel.bones.none { it.id == "head" && it.length >= 0.16f }) return false
+
+            val cat = node.categoryTag.trim()
+            if (cat.equals(CharacterCategory.BIRDS.name, ignoreCase = true) ||
+                cat.equals(CharacterCategory.ANIMALS.name, ignoreCase = true) ||
+                cat.equals(CharacterCategory.VEHICLES.name, ignoreCase = true)
+            ) {
+                return false
+            }
+
+            val lowerName = node.name.lowercase()
+            if (FACE_OVERLAY_BLOCKLIST.any { lowerName.contains(it) }) return false
+
+            val isCustomOrImported =
+                cat.equals(CharacterCategory.CUSTOM.name, ignoreCase = true) ||
+                    cat.equals(CharacterCategory.BLENDER.name, ignoreCase = true) ||
+                    !node.sourceFormat.isNullOrBlank()
+            if (isCustomOrImported) {
+                return node.facialExpression != null
+            }
+            return true
+        }
+
+        /**
+         * Anchors procedural facial features directly to the character's rest-pose head bone and
+         * (when available) refines front Z from actual head mesh surface vertices near the midline.
+         */
+        internal fun computeProceduralFaceAnchor(
+            node: SceneNode,
+            restHeadMatrix: FloatArray,
+            headBoneLength: Float
+        ): ProceduralFaceAnchor {
+            val headBaseX = restHeadMatrix[12]
+            val headBaseY = restHeadMatrix[13]
+            val headBaseZ = restHeadMatrix[14]
+            val s = (headBoneLength / 0.34f).coerceIn(0.35f, 1.85f)
+
+            val eyeY = headBaseY + headBoneLength * 0.48f
+            val browY = headBaseY + headBoneLength * 0.63f
+            val mouthY = headBaseY + headBoneLength * 0.17f
+            var faceZ = headBaseZ + 0.191f * s
+
+            val mesh = node.mesh
+            if (mesh != null && mesh.vertexCount > 0) {
+                val bandMinY = headBaseY + headBoneLength * 0.12f
+                val bandMaxY = headBaseY + headBoneLength * 0.68f
+                val maxDx = 0.14f * s
+                val verts = mesh.vertices
+                val vCount = mesh.vertexCount
+                val frontZSamples = ArrayList<Float>()
+                var i = 0
+                while (i < vCount) {
+                    val vx = verts[i * 3]
+                    val vy = verts[i * 3 + 1]
+                    val vz = verts[i * 3 + 2]
+                    if (vx.isFinite() && vy.isFinite() && vz.isFinite() &&
+                        vy in bandMinY..bandMaxY && kotlin.math.abs(vx - headBaseX) <= maxDx
+                    ) {
+                        frontZSamples.add(vz)
+                    }
+                    i++
+                }
+                if (frontZSamples.size >= 4) {
+                    frontZSamples.sort()
+                    val p90Idx = ((frontZSamples.size - 1) * 0.9f).toInt().coerceIn(0, frontZSamples.lastIndex)
+                    val measuredFrontZ = frontZSamples[p90Idx].coerceIn(headBaseZ + 0.04f * s, headBaseZ + 0.45f * s)
+                    faceZ = measuredFrontZ + 0.008f * s
+                }
+            }
+
+            return ProceduralFaceAnchor(
+                centerX = headBaseX,
+                eyeY = eyeY,
+                browY = browY,
+                mouthY = mouthY,
+                faceZ = faceZ,
+                scale = s
+            )
+        }
+
+        /**
+         * Classifies whether a scene node should receive procedural wind sway and stylized canopy translucency:
          * `0` = none (merged 3D sets, trunks, rigid/metal/unlit/transparent meshes),
          * `1` = ground grass/fern/flower sway, `2` = tree canopy/bush/frond sway.
          */
@@ -2813,7 +2914,7 @@ class GlSceneRenderer : GLSurfaceView.Renderer {
                                 isSelected = isSelected,
                                 isOpaque = entry.node.material.opacity >= 0.995f,
                                 isMediaPlane = entry.node.mediaPlane != null,
-                                hasActiveFacialOverlay = entry.state.facialState.active,
+                                hasActiveFacialOverlay = entry.state.facialState.active && shouldDrawProceduralFaceOverlay(entry.node),
                                 lightMask = entry.node.lightMask
                             )
                         }
@@ -2827,7 +2928,7 @@ class GlSceneRenderer : GLSurfaceView.Renderer {
                             isSelected = isSelected,
                             isOpaque = entry.node.material.opacity >= 0.995f,
                             isMediaPlane = entry.node.mediaPlane != null,
-                            hasActiveFacialOverlay = entry.state.facialState.active,
+                            hasActiveFacialOverlay = entry.state.facialState.active && shouldDrawProceduralFaceOverlay(entry.node),
                             lightMask = entry.node.lightMask
                         ).also { instancedCandidatePool.add(it) }
                     }
@@ -2924,7 +3025,7 @@ class GlSceneRenderer : GLSurfaceView.Renderer {
                 )
                 GLES30.glUseProgram(meshProgram)
             }
-            if (shadingInt != 2 && entry.state.facialState.active) {
+            if (shadingInt != 2 && entry.state.facialState.active && shouldDrawProceduralFaceOverlay(entry.node)) {
                 drawProceduralFaceOverlay(entry.node, entry.state, resolveNodeShadingMode(shadingInt, entry.node.material))
             }
         }
@@ -3579,7 +3680,7 @@ class GlSceneRenderer : GLSurfaceView.Renderer {
             (lodScaleDist * 6.8f).coerceIn(56f, 1850f)
         }
 
-        // Precompute Blender base-10 logarithmic decade LOD once on CPU (0.001m .. 1000m)
+        // Precompute standard base-10 logarithmic decade LOD once on CPU (0.001m .. 1000m)
         val logScale = log10(maxOf(lodScaleDist * 0.175, 0.0005))
         val lodFloor = floor(logScale)
         val lodFrac = (logScale - lodFloor).toFloat().coerceIn(0f, 1f)
@@ -3829,27 +3930,22 @@ class GlSceneRenderer : GLSurfaceView.Renderer {
     ) {
         val facial = state.facialState
         if (!facial.active) return
+        if (!shouldDrawProceduralFaceOverlay(node)) return
         val skel = node.skeleton ?: return
         val headBone = skel.bones.firstOrNull { it.id == "head" } ?: return
-        if (headBone.length < 0.16f) return
-
-        // Skip non-humanoid rigs, visor mannequins, and helmeted knights
-        val lowerName = node.name.lowercase()
-        if (lowerName.contains("knight") || lowerName.contains("mannequin") ||
-            lowerName.contains("peacock") || lowerName.contains("tiger") ||
-            lowerName.contains("elephant") || lowerName.contains("dog") ||
-            lowerName.contains("cub")
-        ) return
 
         val restWorlds = skel.computeBoneWorldMatrices(skel.bones.associate { it.id to Vec3.ZERO })
         val restHead = restWorlds["head"] ?: return
-        if (restHead[13] < 0.9f) return // Quadruped / non-standing rig guard
+        if (restHead[13] < 0.25f) return // Quadruped / non-standing rig guard
         val poseWorlds = skel.computeBoneWorldMatrices(state.boneRotations)
         val poseHead = poseWorlds["head"] ?: return
 
         val headSkinMat = Math3D.multiply(poseHead, Math3D.invert(restHead))
         val worldHeadSkin = Math3D.multiply(state.worldMatrix, headSkinMat)
-        val h = (headBone.length / 0.34f).coerceIn(0.45f, 1.85f)
+        val anchor = computeProceduralFaceAnchor(node, restHead, headBone.length)
+        val cx = anchor.centerX
+        val fz = anchor.faceZ
+        val s = anchor.scale
 
         GLES30.glUseProgram(meshProgram)
         GLES30.glUniform1i(uShadingMode, nodeShading)
@@ -3872,88 +3968,88 @@ class GlSceneRenderer : GLSurfaceView.Renderer {
             )
         }
 
-        // 1. Dynamic 3D Eyelids, Glossy Pupils & Dual Pixar Eye Catchlight Sparkles
+        // 1. Dynamic 3D Eyelids, Glossy Pupils & Dual Eye Catchlight Sparkles
         val lidCover = maxOf(facial.blinkAmount, facial.eyeSquint * 0.45f).coerceIn(0f, 1f)
-        val eyeY = (1.825f + facial.eyeLookY * 0.008f) * h
-        val glanceX = facial.eyeLookX * 0.012f * h
+        val eyeY = anchor.eyeY + facial.eyeLookY * 0.008f * s
+        val glanceX = facial.eyeLookX * 0.012f * s
         val wideBoost = if (facial.eyeWide > 0.08f && lidCover < 0.45f) {
             facial.eyeWide.coerceIn(0f, 1f) * (1f - lidCover)
         } else {
             0f
         }
-        val eyeW = (0.064f + 0.024f * wideBoost) * h
-        val eyeH = (0.048f + 0.028f * wideBoost) * h
+        val eyeW = (0.064f + 0.024f * wideBoost) * s
+        val eyeH = (0.048f + 0.028f * wideBoost) * s
 
         if (wideBoost > 0.01f) {
-            val scleraScale = Vec3(eyeW, eyeH, 0.014f * h)
-            val pupilScale = Vec3(eyeW * 0.44f, eyeH * 0.48f, 0.016f * h)
-            drawFaceBox(Vec3(-0.062f * h, eyeY, 0.191f * h), Vec3.ZERO, scleraScale, faceWideScleraMat)
-            drawFaceBox(Vec3(0.062f * h, eyeY, 0.191f * h), Vec3.ZERO, scleraScale, faceWideScleraMat)
-            drawFaceBox(Vec3(-0.062f * h + glanceX, eyeY, 0.195f * h), Vec3.ZERO, pupilScale, faceWidePupilMat)
-            drawFaceBox(Vec3(0.062f * h + glanceX, eyeY, 0.195f * h), Vec3.ZERO, pupilScale, faceWidePupilMat)
+            val scleraScale = Vec3(eyeW, eyeH, 0.014f * s)
+            val pupilScale = Vec3(eyeW * 0.44f, eyeH * 0.48f, 0.016f * s)
+            drawFaceBox(Vec3(cx - 0.062f * s, eyeY, fz), Vec3.ZERO, scleraScale, faceWideScleraMat)
+            drawFaceBox(Vec3(cx + 0.062f * s, eyeY, fz), Vec3.ZERO, scleraScale, faceWideScleraMat)
+            drawFaceBox(Vec3(cx - 0.062f * s + glanceX, eyeY, fz + 0.004f * s), Vec3.ZERO, pupilScale, faceWidePupilMat)
+            drawFaceBox(Vec3(cx + 0.062f * s + glanceX, eyeY, fz + 0.004f * s), Vec3.ZERO, pupilScale, faceWidePupilMat)
         }
-        // Crisp dual Pixar eye catchlights (primary bright upper-right + soft secondary lower-left) + subtle upper lash rim
+        // Crisp dual eye catchlights (primary bright upper-right + soft secondary lower-left) + subtle upper lash rim
         if (lidCover < 0.68f) {
-            val sparklePrimary = Vec3(0.0115f * h, 0.0115f * h, 0.007f * h)
-            val sparkleSecondary = Vec3(0.0068f * h, 0.0068f * h, 0.006f * h)
-            val rimScale = Vec3(eyeW * 1.06f, 0.0075f * h, 0.014f * h)
-            val glintZ = if (wideBoost > 0.01f) 0.203f * h else 0.194f * h
+            val sparklePrimary = Vec3(0.0115f * s, 0.0115f * s, 0.007f * s)
+            val sparkleSecondary = Vec3(0.0068f * s, 0.0068f * s, 0.006f * s)
+            val rimScale = Vec3(eyeW * 1.06f, 0.0075f * s, 0.014f * s)
+            val glintZ = if (wideBoost > 0.01f) fz + 0.012f * s else fz + 0.003f * s
             val rimY = eyeY + eyeH * 0.50f
-            for (ex in listOf(-0.062f * h, 0.062f * h)) {
+            for (ex in listOf(cx - 0.062f * s, cx + 0.062f * s)) {
                 val px = ex + glanceX
                 // Primary bright upper-right glint
-                drawFaceBox(Vec3(px + 0.0085f * h, eyeY + 0.0075f * h, glintZ), Vec3.ZERO, sparklePrimary, faceCatchlightPrimaryMat)
+                drawFaceBox(Vec3(px + 0.0085f * s, eyeY + 0.0075f * s, glintZ), Vec3.ZERO, sparklePrimary, faceCatchlightPrimaryMat)
                 // Secondary soft lower-left glint
-                drawFaceBox(Vec3(px - 0.0075f * h, eyeY - 0.0065f * h, glintZ), Vec3.ZERO, sparkleSecondary, faceCatchlightSecondaryMat)
+                drawFaceBox(Vec3(px - 0.0075f * s, eyeY - 0.0065f * s, glintZ), Vec3.ZERO, sparkleSecondary, faceCatchlightSecondaryMat)
                 // Subtle upper eyelid lash rim
-                drawFaceBox(Vec3(ex, rimY, 0.192f * h), Vec3.ZERO, rimScale, faceUpperEyelidRimMat)
+                drawFaceBox(Vec3(ex, rimY, fz + 0.001f * s), Vec3.ZERO, rimScale, faceUpperEyelidRimMat)
             }
         }
         if (lidCover > 0.04f) {
-            val lidH = (0.066f * h * lidCover).coerceAtLeast(0.004f * h)
-            val lidY = 1.858f * h - lidH * 0.5f
-            val lidScale = Vec3(0.072f * h, lidH, 0.018f * h)
-            drawFaceBox(Vec3(-0.062f * h, lidY, 0.193f * h), Vec3.ZERO, lidScale, faceEyelidMat)
-            drawFaceBox(Vec3(0.062f * h, lidY, 0.193f * h), Vec3.ZERO, lidScale, faceEyelidMat)
+            val lidH = (0.066f * s * lidCover).coerceAtLeast(0.004f * s)
+            val lidY = anchor.eyeY + 0.033f * s - lidH * 0.5f
+            val lidScale = Vec3(0.072f * s, lidH, 0.018f * s)
+            drawFaceBox(Vec3(cx - 0.062f * s, lidY, fz + 0.002f * s), Vec3.ZERO, lidScale, faceEyelidMat)
+            drawFaceBox(Vec3(cx + 0.062f * s, lidY, fz + 0.002f * s), Vec3.ZERO, lidScale, faceEyelidMat)
         }
 
         // 2. Dynamic 3D Eyebrows (angry V / sad / surprised raise + wide-eye lift)
         val effectiveBrowRaise = (facial.browRaise + facial.eyeWide * 0.35f).coerceIn(-1f, 1.25f)
         if (abs(facial.browTilt) > 0.05f || abs(effectiveBrowRaise) > 0.05f) {
-            val browY = (1.876f + effectiveBrowRaise * 0.022f) * h
+            val browY = anchor.browY + effectiveBrowRaise * 0.022f * s
             val tiltDeg = facial.browTilt * 22f
-            val browScale = Vec3(0.068f * h, 0.017f * h, 0.020f * h)
+            val browScale = Vec3(0.068f * s, 0.017f * s, 0.020f * s)
             // Negative browTilt = angry V (inner ends down), Positive = sad /\ (inner ends up)
-            drawFaceBox(Vec3(-0.064f * h, browY, 0.194f * h), Vec3(0f, 0f, tiltDeg), browScale, faceBrowMat)
-            drawFaceBox(Vec3(0.064f * h, browY, 0.194f * h), Vec3(0f, 0f, -tiltDeg), browScale, faceBrowMat)
+            drawFaceBox(Vec3(cx - 0.064f * s, browY, fz + 0.003f * s), Vec3(0f, 0f, tiltDeg), browScale, faceBrowMat)
+            drawFaceBox(Vec3(cx + 0.064f * s, browY, fz + 0.003f * s), Vec3(0f, 0f, -tiltDeg), browScale, faceBrowMat)
         }
 
         // 3. Dynamic 3D Speaking Mouth & Smile/Frown Shape
-        val mouthW = (0.070f * h * facial.mouthWidth).coerceIn(0.032f * h, 0.115f * h)
+        val mouthW = (0.070f * s * facial.mouthWidth).coerceIn(0.032f * s, 0.115f * s)
         if (facial.mouthOpen > 0.04f) {
-            val mouthH = (0.010f + facial.mouthOpen * 0.046f) * h
-            val mouthY = (1.716f - facial.mouthOpen * 0.008f) * h
+            val mouthH = (0.010f + facial.mouthOpen * 0.046f) * s
+            val mouthY = anchor.mouthY - facial.mouthOpen * 0.008f * s
             drawFaceBox(
-                pos = Vec3(0f, mouthY, 0.188f * h),
+                pos = Vec3(cx, mouthY, fz - 0.003f * s),
                 rotDeg = Vec3.ZERO,
-                scale = Vec3(mouthW, mouthH, 0.020f * h),
+                scale = Vec3(mouthW, mouthH, 0.020f * s),
                 mat = faceMouthCavityMat
             )
             if (facial.mouthOpen > 0.22f && facial.mouthSmile > 0.12f) {
                 drawFaceBox(
-                    pos = Vec3(0f, mouthY + mouthH * 0.28f, 0.194f * h),
+                    pos = Vec3(cx, mouthY + mouthH * 0.28f, fz + 0.003f * s),
                     rotDeg = Vec3.ZERO,
-                    scale = Vec3(mouthW * 0.78f, mouthH * 0.22f, 0.012f * h),
+                    scale = Vec3(mouthW * 0.78f, mouthH * 0.22f, 0.012f * s),
                     mat = faceTeethMat
                 )
             }
         } else if (abs(facial.mouthSmile) > 0.15f) {
             val lipTilt = facial.mouthSmile * 14f
             val halfW = mouthW * 0.52f
-            val lipScale = Vec3(halfW, 0.012f * h, 0.016f * h)
-            val lipY = (1.718f + facial.mouthSmile * 0.004f) * h
-            drawFaceBox(Vec3(-halfW * 0.45f, lipY, 0.187f * h), Vec3(0f, 0f, -lipTilt), lipScale, faceLipMat)
-            drawFaceBox(Vec3(halfW * 0.45f, lipY, 0.187f * h), Vec3(0f, 0f, lipTilt), lipScale, faceLipMat)
+            val lipScale = Vec3(halfW, 0.012f * s, 0.016f * s)
+            val lipY = anchor.mouthY + 0.002f * s + facial.mouthSmile * 0.004f * s
+            drawFaceBox(Vec3(cx - halfW * 0.45f, lipY, fz - 0.004f * s), Vec3(0f, 0f, -lipTilt), lipScale, faceLipMat)
+            drawFaceBox(Vec3(cx + halfW * 0.45f, lipY, fz - 0.004f * s), Vec3(0f, 0f, lipTilt), lipScale, faceLipMat)
         }
     }
 

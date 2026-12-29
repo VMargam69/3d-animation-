@@ -14,6 +14,7 @@ import com.example.engine.model.Math3D
 import com.example.engine.model.NativeTurboBatchBridge
 import com.example.engine.model.NodeType
 import com.example.engine.model.SceneDocument
+import com.example.engine.model.SkeletonData
 import com.example.engine.model.TransformAxis
 import com.example.engine.model.TransformTool
 import com.example.engine.model.Vec3
@@ -408,7 +409,13 @@ class SceneViewportPicker {
             val headRot = state.boneRotations["head"]
                 ?: skel.bones.firstOrNull { it.id.contains("head", ignoreCase = true) }?.poseRotation
                 ?: Vec3.ZERO
-            val eyeTarget = computeCharacterEyeTarget(origin, state.worldMatrix, headRot)
+            val eyeTarget = computeCharacterEyeTarget(
+                worldOrigin = origin,
+                worldMatrix = state.worldMatrix,
+                headRotDeg = headRot,
+                skeleton = skel,
+                bonePose = state.boneRotations
+            )
             val eyeScale = computeGizmoScale(
                 gizmoOrigin = eyeTarget,
                 cameraPos = camPos,
@@ -990,14 +997,42 @@ class SceneViewportPicker {
             return (0.44f * horizScale).coerceIn(0.12f, 25f)
         }
 
-        fun computeCharacterEyeTarget(worldOrigin: Vec3, worldMatrix: FloatArray, headRotDeg: Vec3): Vec3 {
+        fun computeCharacterEyeTarget(
+            worldOrigin: Vec3,
+            worldMatrix: FloatArray,
+            headRotDeg: Vec3,
+            skeleton: SkeletonData? = null,
+            bonePose: Map<String, Vec3> = emptyMap()
+        ): Vec3 {
             val yawRad = Math.toRadians(headRotDeg.y.coerceIn(-65f, 65f).toDouble())
             val pitchRad = Math.toRadians((-headRotDeg.x).coerceIn(-35f, 35f).toDouble())
-            val dist = 0.92f
+
+            var headLocalAnchor = Vec3(0f, 1.58f, 0f)
+            var dist = 0.92f
+            if (skeleton != null) {
+                val headBone = skeleton.bones.firstOrNull { it.id == "head" }
+                    ?: skeleton.bones.firstOrNull { it.id.contains("head", ignoreCase = true) }
+                if (headBone != null) {
+                    val joints = skeleton.computeWorldJointPositions(bonePose)
+                    val pair = joints[headBone.id]
+                    if (pair != null) {
+                        val (lh, lt) = pair
+                        val anchor = Vec3.lerp(lh, lt, 0.52f)
+                        if (anchor.x.isFinite() && anchor.y.isFinite() && anchor.z.isFinite()) {
+                            headLocalAnchor = anchor
+                            val boneLen = (lt - lh).length()
+                            if (boneLen.isFinite() && boneLen > 1e-4f) {
+                                dist = (boneLen * 2.4f).coerceIn(0.45f, 1.20f)
+                            }
+                        }
+                    }
+                }
+            }
+
             val localPos = Vec3(
-                (sin(yawRad) * cos(pitchRad) * dist).toFloat(),
-                1.58f + (sin(pitchRad) * dist * 0.72f).toFloat(),
-                (cos(yawRad) * cos(pitchRad) * dist).toFloat()
+                headLocalAnchor.x + (sin(yawRad) * cos(pitchRad) * dist).toFloat(),
+                headLocalAnchor.y + (sin(pitchRad) * dist * 0.72f).toFloat(),
+                headLocalAnchor.z + (cos(yawRad) * cos(pitchRad) * dist).toFloat()
             )
             val transformed = Math3D.transformPoint(worldMatrix, localPos)
             return if (transformed.x.isFinite() && transformed.y.isFinite() && transformed.z.isFinite()) {

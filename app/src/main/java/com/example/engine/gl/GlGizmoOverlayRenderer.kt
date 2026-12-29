@@ -299,7 +299,13 @@ internal class GlGizmoOverlayRenderer(
         val headRot = bonePose["head"]
             ?: skeleton.bones.firstOrNull { it.id.contains("head", ignoreCase = true) }?.poseRotation
             ?: Vec3.ZERO
-        val eyeTarget = SceneViewportPicker.computeCharacterEyeTarget(origin, worldMatrix, headRot)
+        val eyeTarget = SceneViewportPicker.computeCharacterEyeTarget(
+            worldOrigin = origin,
+            worldMatrix = worldMatrix,
+            headRotDeg = headRot,
+            skeleton = skeleton,
+            bonePose = bonePose
+        )
         val joints = skeleton.computeWorldJointPositions(bonePose)
         val headAnchor = joints["head"]?.let { (lh, lt) ->
             Math3D.transformPoint(worldMatrix, Vec3.lerp(lh, lt, 0.58f))
@@ -393,7 +399,7 @@ internal class GlGizmoOverlayRenderer(
     }
 
     /**
-     * Draws refined, depth-tested Prisma3D / Blender-grade interactive 3D Viewport Gizmos:
+     * Draws refined, depth-tested studio-grade interactive 3D Viewport Gizmos:
      * - MOVE: Tapered precision stems + solid Z-buffered 16-sided shaded 3D cone arrowheads + center pivot ring
      * - ROTATE: 3 sleek camera-facing octant double-headed curved arcs + subtle axis ticks + center pivot ring
      * - SCALE: Tapered precision stems + solid Z-buffered shaded 3D mini-cubes + center pivot ring
@@ -416,7 +422,7 @@ internal class GlGizmoOverlayRenderer(
         val yBright = activeAxis == TransformAxis.ALL || activeAxis == TransformAxis.Y
         val zBright = activeAxis == TransformAxis.ALL || activeAxis == TransformAxis.Z
 
-        // Vivid studio gizmo palette (matches Blender / Prisma3D)
+        // Vivid studio gizmo palette (standard RGB axis coding)
         val xR = 0.92f; val xG = 0.22f; val xB = 0.24f
         val yR = 0.14f; val yG = 0.86f; val yB = 0.34f
         val zR = 0.18f; val zG = 0.48f; val zB = 0.98f
