@@ -1,8 +1,10 @@
 package com.example.engine.animation
 
+import com.example.engine.model.Aabb3D
 import com.example.engine.model.BoneNode
 import com.example.engine.model.MeshData
 import com.example.engine.model.NativeMathBridge
+import com.example.engine.model.NodeType
 import com.example.engine.model.SceneNode
 import com.example.engine.model.SkeletonData
 import com.example.engine.model.Vec3
@@ -76,21 +78,302 @@ object AutoRigEngine {
         val medialBlend: Float = 0.35f
     )
 
+    internal data class DetectedHumanoidLandmarks(
+        val pelvisY: Float,
+        val spineY: Float,
+        val chestY: Float,
+        val shoulderY: Float,
+        val neckY: Float,
+        val headTopY: Float,
+        val torsoHalfX: Float,
+        val shoulderHalfX: Float,
+        val elbowX: Float,
+        val elbowY: Float,
+        val wristX: Float,
+        val wristY: Float,
+        val handTipX: Float,
+        val handTipY: Float,
+        val legX: Float,
+        val kneeY: Float,
+        val ankleY: Float,
+        val detected: Boolean
+    )
+
+    internal fun detectHumanoidLandmarks(mesh: MeshData, bounds: Aabb3D): DetectedHumanoidLandmarks {
+        val cx = (bounds.min.x + bounds.max.x) * 0.5f
+        val minY = bounds.min.y
+        val maxY = bounds.max.y
+        val halfX = ((bounds.max.x - bounds.min.x) * 0.5f).coerceAtLeast(0.05f)
+        val sizeY = (maxY - minY).coerceAtLeast(0.05f)
+
+        val fallback = DetectedHumanoidLandmarks(
+            pelvisY = minY + 0.50f * sizeY,
+            spineY = minY + 0.58f * sizeY,
+            chestY = minY + 0.69f * sizeY,
+            shoulderY = minY + 0.77f * sizeY,
+            neckY = minY + 0.80f * sizeY,
+            headTopY = minY + 0.96f * sizeY,
+            torsoHalfX = 0.22f * halfX,
+            shoulderHalfX = 0.30f * halfX,
+            elbowX = 0.58f * halfX,
+            elbowY = minY + 0.64f * sizeY,
+            wristX = 0.82f * halfX,
+            wristY = minY + 0.54f * sizeY,
+            handTipX = 0.92f * halfX,
+            handTipY = minY + 0.50f * sizeY,
+            legX = 0.20f * halfX,
+            kneeY = minY + 0.27f * sizeY,
+            ankleY = minY + 0.08f * sizeY,
+            detected = false
+        )
+
+        val vCount = mesh.vertexCount
+        if (vCount < 24 || sizeY < 0.2f || halfX < 0.08f) return fallback
+
+        val binCount = 48
+        val minXBin = FloatArray(binCount) { Float.POSITIVE_INFINITY }
+        val maxXBin = FloatArray(binCount) { Float.NEGATIVE_INFINITY }
+        val totalBin = IntArray(binCount)
+        val leftBin = IntArray(binCount)
+        val rightBin = IntArray(binCount)
+        val centerBin = IntArray(binCount)
+
+        val gap = kotlin.math.min(halfX * 0.04f, sizeY * 0.02f).coerceAtLeast(0.01f)
+        val coreHalf = kotlin.math.min(halfX * 0.45f, sizeY * 0.22f).coerceAtLeast(gap * 4f)
+        val verts = mesh.vertices
+        val stride = (vCount / 6000).coerceAtLeast(1)
+        var i = 0
+        while (i < vCount) {
+            val vx = verts[i * 3]
+            val vy = verts[i * 3 + 1]
+            if (vx.isFinite() && vy.isFinite()) {
+                val b = (((vy - minY) / sizeY) * binCount).toInt().coerceIn(0, binCount - 1)
+                if (vx < minXBin[b]) minXBin[b] = vx
+                if (vx > maxXBin[b]) maxXBin[b] = vx
+                totalBin[b]++
+                val dx = vx - cx
+                val adx = abs(dx)
+                when {
+                    adx <= gap -> centerBin[b]++
+                    dx < 0f && adx <= coreHalf -> leftBin[b]++
+                    dx > 0f && adx <= coreHalf -> rightBin[b]++
+                }
+            }
+            i += stride
+        }
+
+        val spanX = FloatArray(binCount) { b ->
+            if (totalBin[b] > 0 && maxXBin[b] >= minXBin[b]) maxXBin[b] - minXBin[b] else Float.NaN
+        }
+
+        // 1. Crotch / Pelvis Split: scan upward inside inner leg/torso core (ignoring distant arms)
+        //    using width-normalized midline density, stopping at the first sustained torso closure.
+        val centerWidth = 2f * gap
+        val sideWidth = (2f * (coreHalf - gap)).coerceAtLeast(centerWidth)
+        var highestSplitSlice = -1
+        var splitCount = 0
+        var solidStreak = 0
+        for (b in 6..30) {
+            val innerSides = leftBin[b] + rightBin[b]
+            val centerDensity = centerBin[b].toFloat() / centerWidth
+            val sideDensity = innerSides.toFloat() / sideWidth
+            val isSplit = leftBin[b] >= 2 && rightBin[b] >= 2 &&
+                (centerBin[b] == 0 || (innerSides >= 12 && centerDensity < sideDensity * 0.15f))
+            if (isSplit) {
+                highestSplitSlice = b
+                splitCount++
+                solidStreak = 0
+            } else if (splitCount >= 2 && centerBin[b] >= 2) {
+                solidStreak++
+                if (solidStreak >= 2) break
+            } else {
+                solidStreak = 0
+            }
+        }
+        val splitFound = highestSplitSlice >= 0
+        val crotchYNorm = if (splitFound) (highestSplitSlice + 1).toFloat() / binCount else 0.455f
+        val pelvisYNorm = if (splitFound) (crotchYNorm + 0.045f).coerceIn(0.35f, 0.58f) else 0.50f
+        val pelvisSlice = (pelvisYNorm * binCount).toInt().coerceIn(10, 32)
+        val pelvisY = minY + pelvisYNorm * sizeY
+        val crotchY = minY + crotchYNorm * sizeY
+
+        // 2. Neck Pinch Minimum: local width minimum with wider head above and wider shoulders/torso below
+        val neckStart = max(pelvisSlice + 8, 28).coerceAtMost(42)
+        var bestNeckSlice = -1
+        var bestNeckSpan = Float.POSITIVE_INFINITY
+        for (b in neckStart..43) {
+            val s = spanX[b]
+            if (!s.isFinite() || s <= 1e-4f) continue
+            var maxAbove = 0f
+            for (u in (b + 1)..46) {
+                val su = spanX[u]
+                if (su.isFinite() && su > maxAbove) maxAbove = su
+            }
+            var maxBelow = 0f
+            for (l in (pelvisSlice + 2) until b) {
+                val sl = spanX[l]
+                if (sl.isFinite() && sl > maxBelow) maxBelow = sl
+            }
+            if (maxAbove > s * 1.15f && maxBelow > s * 1.25f && s < bestNeckSpan) {
+                bestNeckSpan = s
+                bestNeckSlice = b
+            }
+        }
+        val neckFound = bestNeckSlice >= 0
+        val neckYNorm = if (neckFound) (bestNeckSlice.toFloat() / binCount).coerceIn(0.64f, 0.88f) else 0.80f
+        val neckY = minY + neckYNorm * sizeY
+
+        if (!splitFound && !neckFound) return fallback
+
+        // 3. Torso Width & Shoulder Emergence
+        val waistStartB = ((pelvisYNorm + 0.03f) * binCount).toInt().coerceIn(0, binCount - 1)
+        val waistEndB = ((pelvisYNorm + 0.14f) * binCount).toInt().coerceIn(waistStartB, binCount - 1)
+        val waistHalfWidths = ArrayList<Float>(waistEndB - waistStartB + 1)
+        for (b in waistStartB..waistEndB) {
+            val s = spanX[b]
+            if (s.isFinite() && s > 1e-4f) waistHalfWidths.add(s * 0.5f)
+        }
+        waistHalfWidths.sort()
+        val rawTorsoHalfX = if (waistHalfWidths.isNotEmpty()) {
+            waistHalfWidths[waistHalfWidths.size / 2]
+        } else {
+            0.22f * halfX
+        }
+        // Guard against A-pose hands/arms dipping into the waist slice band
+        val torsoHalfX = if (rawTorsoHalfX > halfX * 0.72f) {
+            (halfX * 0.40f).coerceAtLeast(0.05f)
+        } else {
+            rawTorsoHalfX.coerceIn(0.10f * halfX, 0.55f * halfX)
+        }
+
+        val shScanStartB = ((neckYNorm - 0.02f) * binCount).toInt().coerceIn(1, binCount - 1)
+        val shScanEndB = ((pelvisYNorm + 0.14f) * binCount).toInt().coerceIn(0, shScanStartB)
+        var detectedShoulderYNorm = -1f
+        for (b in shScanStartB downTo shScanEndB) {
+            val s = spanX[b]
+            if (s.isFinite() && s * 0.5f >= torsoHalfX * 1.22f) {
+                detectedShoulderYNorm = (b + 0.5f) / binCount
+                break
+            }
+        }
+        val shoulderYNorm = (
+            if (detectedShoulderYNorm > 0f) detectedShoulderYNorm else neckYNorm - 0.05f
+            ).coerceIn(pelvisYNorm + 0.16f, (neckYNorm - 0.02f).coerceAtLeast(pelvisYNorm + 0.16f))
+        val shoulderY = minY + shoulderYNorm * sizeY
+        val shoulderHalfX = torsoHalfX.coerceIn(0.12f * halfX, 0.45f * halfX)
+
+        // 4. Arm Centerline Trace across 3 radial lateral bands (elbow, wrist, hand tip)
+        val armMinR = torsoHalfX * 1.05f
+        val armMinY = pelvisY - 0.10f * sizeY
+        var maxArmR = armMinR
+        val armSamplesR = ArrayList<Float>()
+        val armSamplesY = ArrayList<Float>()
+        i = 0
+        while (i < vCount) {
+            val vx = verts[i * 3]
+            val vy = verts[i * 3 + 1]
+            val r = abs(vx - cx)
+            if (r.isFinite() && vy.isFinite() && r > armMinR && vy in armMinY..neckY) {
+                armSamplesR.add(r)
+                armSamplesY.add(vy)
+                if (r > maxArmR) maxArmR = r
+            }
+            i += stride
+        }
+
+        val bandSumR = FloatArray(3)
+        val bandSumY = FloatArray(3)
+        val bandCnt = IntArray(3)
+        val armSpanR = (maxArmR - armMinR).coerceAtLeast(1e-4f)
+        if (armSamplesR.size >= 6 && maxArmR > armMinR + 0.05f * halfX) {
+            for (k in armSamplesR.indices) {
+                val frac = ((armSamplesR[k] - armMinR) / armSpanR).coerceIn(0f, 0.9999f)
+                val band = (frac * 3f).toInt().coerceIn(0, 2)
+                bandSumR[band] += armSamplesR[k]
+                bandSumY[band] += armSamplesY[k]
+                bandCnt[band]++
+            }
+        }
+        val armFallbackBaseY = shoulderY
+        val elbowX = if (bandCnt[0] > 0) bandSumR[0] / bandCnt[0] else (shoulderHalfX + (maxArmR - shoulderHalfX) * 0.35f).coerceAtLeast(0.45f * halfX)
+        val elbowY = if (bandCnt[0] > 0) bandSumY[0] / bandCnt[0] else armFallbackBaseY - 0.06f * sizeY
+        val wristX = if (bandCnt[1] > 0) bandSumR[1] / bandCnt[1] else (shoulderHalfX + (maxArmR - shoulderHalfX) * 0.72f).coerceAtLeast(elbowX + 0.05f * halfX)
+        val wristY = if (bandCnt[1] > 0) bandSumY[1] / bandCnt[1] else elbowY - 0.04f * sizeY
+        val handTipX = if (bandCnt[2] > 0) bandSumR[2] / bandCnt[2] else maxArmR.coerceAtLeast(wristX + 0.03f * halfX)
+        val handTipY = if (bandCnt[2] > 0) bandSumY[2] / bandCnt[2] else wristY - 0.02f * sizeY
+
+        // 5. Leg Lateral Center below crotchY
+        var legSumX = 0f
+        var legCnt = 0
+        i = 0
+        while (i < vCount) {
+            val vx = verts[i * 3]
+            val vy = verts[i * 3 + 1]
+            val r = abs(vx - cx)
+            if (r.isFinite() && vy.isFinite() && vy < crotchY && r > gap) {
+                legSumX += r
+                legCnt++
+            }
+            i += stride
+        }
+        val legX = if (legCnt > 0) {
+            (legSumX / legCnt).coerceIn(0.06f * halfX, 0.45f * halfX)
+        } else {
+            0.20f * halfX
+        }
+        val kneeY = minY + (pelvisY - minY) * 0.52f
+        val ankleY = minY + 0.07f * sizeY
+
+        val spineY = pelvisY + (shoulderY - pelvisY) * 0.34f
+        val chestY = pelvisY + (shoulderY - pelvisY) * 0.72f
+        val headTopY = (maxY - 0.04f * sizeY).coerceAtLeast(neckY + 0.08f * sizeY)
+
+        return DetectedHumanoidLandmarks(
+            pelvisY = pelvisY,
+            spineY = spineY,
+            chestY = chestY,
+            shoulderY = shoulderY,
+            neckY = neckY,
+            headTopY = headTopY,
+            torsoHalfX = torsoHalfX,
+            shoulderHalfX = shoulderHalfX,
+            elbowX = elbowX,
+            elbowY = elbowY,
+            wristX = wristX,
+            wristY = wristY,
+            handTipX = handTipX,
+            handTipY = handTipY,
+            legX = legX,
+            kneeY = kneeY,
+            ankleY = ankleY,
+            detected = true
+        )
+    }
+
     /**
      * Fits a species-appropriate skeleton inside [mesh]'s local bounding box and medial core so
      * joints sit naturally inside the body rather than floating outside.
      */
     fun fitSkeletonToMesh(mesh: MeshData, template: AutoRigTemplate): SkeletonData {
         val bounds = mesh.computeLocalBounds()
-        val specs = templateSpecs(template)
-        val rawHeads = LinkedHashMap<String, Vec3>(specs.size)
-        val rawTails = LinkedHashMap<String, Vec3>(specs.size)
-
         val cx = (bounds.min.x + bounds.max.x) * 0.5f
         val cz = (bounds.min.z + bounds.max.z) * 0.5f
         val halfX = ((bounds.max.x - bounds.min.x) * 0.5f).coerceAtLeast(0.05f)
         val sizeY = (bounds.max.y - bounds.min.y).coerceAtLeast(0.05f)
         val halfZ = ((bounds.max.z - bounds.min.z) * 0.5f).coerceAtLeast(0.05f)
+
+        val detectedLandmarks = if (template == AutoRigTemplate.HUMAN) {
+            detectHumanoidLandmarks(mesh, bounds).takeIf { it.detected }
+        } else {
+            null
+        }
+        val specs = if (detectedLandmarks != null) {
+            buildHumanSpecsFromLandmarks(detectedLandmarks, bounds, halfX, sizeY)
+        } else {
+            templateSpecs(template)
+        }
+        val rawHeads = LinkedHashMap<String, Vec3>(specs.size)
+        val rawTails = LinkedHashMap<String, Vec3>(specs.size)
 
         // Small inward margin so joints remain strictly inside the mesh bounding box
         val padX = (bounds.max.x - bounds.min.x) * 0.03f
@@ -404,6 +687,7 @@ object AutoRigEngine {
         val boundMesh = bindSkinGvb(mesh, skeleton, voxelRes)
         val smoothMesh = ModularAutoRigEngine.smoothMeshWeights(boundMesh, skeleton, smoothPasses = 3)
         return node.copy(
+            nodeType = NodeType.CHARACTER,
             mesh = smoothMesh,
             skeleton = skeleton,
             useDualQuaternionSkinning = true
@@ -527,6 +811,64 @@ object AutoRigEngine {
             (target.x + (centroid.x - target.x) * t).coerceIn(minIn.x, maxIn.x),
             (target.y + (centroid.y - target.y) * t).coerceIn(minIn.y, maxIn.y),
             (target.z + (centroid.z - target.z) * t).coerceIn(minIn.z, maxIn.z)
+        )
+    }
+
+    private fun buildHumanSpecsFromLandmarks(
+        lm: DetectedHumanoidLandmarks,
+        bounds: Aabb3D,
+        halfX: Float,
+        sizeY: Float
+    ): List<JointSpec> {
+        fun ny(worldY: Float): Float = ((worldY - bounds.min.y) / sizeY).coerceIn(0.02f, 0.98f)
+        fun nx(absX: Float): Float = (absX / halfX).coerceIn(0.0f, 0.96f)
+
+        val pelvisN = ny(lm.pelvisY)
+        val spineN = ny(lm.spineY)
+        val chestN = ny(lm.chestY)
+        val neckN = ny(lm.neckY)
+        val headTopN = ny(lm.headTopY)
+        val shN = ny(lm.shoulderY)
+
+        val shInnerX = (nx(lm.shoulderHalfX) * 0.48f).coerceIn(0.06f, 0.25f)
+        val shOuterX = nx(lm.shoulderHalfX)
+        val elbowX = nx(lm.elbowX).coerceAtLeast(shOuterX + 0.06f)
+        val elbowN = ny(lm.elbowY)
+        val wristX = nx(lm.wristX).coerceAtLeast(elbowX + 0.05f)
+        val wristN = ny(lm.wristY)
+        val handTipX = nx(lm.handTipX).coerceAtLeast(wristX + 0.03f)
+        val handTipN = ny(lm.handTipY)
+
+        val legX = nx(lm.legX)
+        val thighTopN = (pelvisN - 0.02f).coerceAtLeast(0.18f)
+        val kneeN = ny(lm.kneeY)
+        val ankleN = ny(lm.ankleY)
+        val footTipN = 0.03f
+
+        return listOf(
+            JointSpec("pelvis", "Pelvis", null, 0f, pelvisN, 0f, 0f, spineN, 0f, 0.25f),
+            JointSpec("spine", "Spine", "pelvis", 0f, spineN, 0f, 0f, chestN, 0f, 0.25f),
+            JointSpec("chest", "Chest", "spine", 0f, chestN, 0f, 0f, neckN, 0f, 0.20f),
+            JointSpec("neck", "Neck", "chest", 0f, neckN, 0f, 0f, (neckN + 0.05f).coerceAtMost(headTopN), 0f, 0.15f),
+            JointSpec("head", "Head", "neck", 0f, (neckN + 0.05f).coerceAtMost(headTopN), 0f, 0f, headTopN, 0f, 0.20f),
+
+            JointSpec("l_shoulder", "L_Shoulder", "chest", -shInnerX, shN, 0f, -shOuterX, shN, 0f, 0.15f),
+            JointSpec("l_upper_arm", "L_UpperArm", "l_shoulder", -shOuterX, shN, 0f, -elbowX, elbowN, 0f, 0.35f),
+            JointSpec("l_forearm", "L_ForeArm", "l_upper_arm", -elbowX, elbowN, 0f, -wristX, wristN, 0f, 0.40f),
+            JointSpec("l_hand", "LeftHand", "l_forearm", -wristX, wristN, 0f, -handTipX, handTipN, 0f, 0.40f),
+
+            JointSpec("r_shoulder", "R_Shoulder", "chest", shInnerX, shN, 0f, shOuterX, shN, 0f, 0.15f),
+            JointSpec("r_upper_arm", "R_UpperArm", "r_shoulder", shOuterX, shN, 0f, elbowX, elbowN, 0f, 0.35f),
+            JointSpec("r_forearm", "R_ForeArm", "r_upper_arm", elbowX, elbowN, 0f, wristX, wristN, 0f, 0.40f),
+            JointSpec("r_hand", "RightHand", "r_forearm", wristX, wristN, 0f, handTipX, handTipN, 0f, 0.40f),
+
+            JointSpec("l_thigh", "L_Thigh", "pelvis", -legX, thighTopN, 0f, -legX, kneeN, 0f, 0.30f),
+            JointSpec("l_shin", "L_Shin", "l_thigh", -legX, kneeN, 0f, -legX, ankleN, 0f, 0.35f),
+            JointSpec("l_foot", "L_Foot", "l_shin", -legX, ankleN, 0f, -legX, footTipN, 0.18f, 0.30f),
+
+            JointSpec("r_thigh", "R_Thigh", "pelvis", legX, thighTopN, 0f, legX, kneeN, 0f, 0.30f),
+            JointSpec("r_shin", "R_Shin", "r_thigh", legX, kneeN, 0f, legX, ankleN, 0f, 0.35f),
+            JointSpec("r_foot", "R_Foot", "r_shin", legX, ankleN, 0f, legX, footTipN, 0.18f, 0.30f)
         )
     }
 

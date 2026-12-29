@@ -248,7 +248,7 @@ class SceneViewportPicker {
         val camPos = lastCameraPos
         val ray = Math3D.unprojectRay(touchX, touchY, viewportW, viewportH, viewMat, projMat)
 
-        val isRiggedChar = node.nodeType == NodeType.CHARACTER && node.skeleton != null
+        val isRiggedChar = node.skeleton != null && node.skeleton.bones.isNotEmpty()
         val basis = computeGizmoBasis(node, state, cfg.transformTool)
         val gizmoOrigin = basis.origin
         val aspect = viewportW.toFloat() / viewportH.coerceAtLeast(1).toFloat()
@@ -507,21 +507,38 @@ class SceneViewportPicker {
             }
         }
 
-        var bestNodeId: String? = null
-        var bestDist = Float.POSITIVE_INFINITY
+        var bestGeoNodeId: String? = null
+        var bestGeoDist = Float.POSITIVE_INFINITY
+        var bestHelperNodeId: String? = null
+        var bestHelperDist = Float.POSITIVE_INFINITY
+        val helperLocalBounds = Aabb3D(Vec3(-0.18f, -0.18f, -0.18f), Vec3(0.18f, 0.18f, 0.18f))
         for (node in cfg.scene.nodes) {
             val state = evaluated.nodeStates[node.id] ?: continue
             if (!state.visible) continue
             if (node.categoryTag == Environment3DFactory.ENV_NODE_TAG) continue
-            val localBounds = node.mesh?.computeLocalBounds() ?: Aabb3D(Vec3(-0.35f, -0.35f, -0.35f), Vec3(0.35f, 0.35f, 0.35f))
-            val aabb = computeWorldAabbFrom8Corners(localBounds, state.worldMatrix, pad = 0.12f)
-            val hit = Math3D.rayAabbHitDistance(ray, aabb)
-            if (hit != null && hit < bestDist) {
-                bestDist = hit
-                bestNodeId = node.id
+            val isGeometry = node.mesh != null ||
+                node.nodeType == NodeType.CHARACTER ||
+                node.nodeType == NodeType.MESH ||
+                node.nodeType == NodeType.TEXT_3D ||
+                node.nodeType == NodeType.MEDIA_PLANE
+            if (isGeometry) {
+                val localBounds = node.mesh?.computeLocalBounds() ?: Aabb3D(Vec3(-0.35f, -0.35f, -0.35f), Vec3(0.35f, 0.35f, 0.35f))
+                val aabb = computeWorldAabbFrom8Corners(localBounds, state.worldMatrix, pad = 0.12f)
+                val hit = Math3D.rayAabbHitDistance(ray, aabb)
+                if (hit != null && hit < bestGeoDist) {
+                    bestGeoDist = hit
+                    bestGeoNodeId = node.id
+                }
+            } else {
+                val aabb = computeWorldAabbFrom8Corners(helperLocalBounds, state.worldMatrix, pad = 0.04f)
+                val hit = Math3D.rayAabbHitDistance(ray, aabb)
+                if (hit != null && hit < bestHelperDist) {
+                    bestHelperDist = hit
+                    bestHelperNodeId = node.id
+                }
             }
         }
-        return bestNodeId to null
+        return (bestGeoNodeId ?: bestHelperNodeId) to null
     }
 
     fun projectScreenDragToWorldPoint(anchorWorld: Vec3, deltaX: Float, deltaY: Float): Vec3 {
@@ -851,7 +868,7 @@ class SceneViewportPicker {
         ): GizmoBasis {
             val wm = state.worldMatrix
             val rawOrigin = Vec3(wm[12], wm[13], wm[14])
-            val isRiggedChar = node.nodeType == NodeType.CHARACTER && node.skeleton != null
+            val isRiggedChar = node.skeleton != null && node.skeleton.bones.isNotEmpty()
             val liveOrigin = if (isRiggedChar) {
                 val skel = node.skeleton
                 val hipsId = skel.bones.firstOrNull { it.id == "hips" || it.parentId == null }?.id
@@ -1038,7 +1055,7 @@ class SceneViewportPicker {
  * Pure-Kotlin, zero-allocation viewport camera navigation math shared between the real-time
  * OpenGL touch fast-path ([ViewportSurface]) and [com.example.viewmodel.StudioAppViewModel].
  *
- * Uses Blender/Prisma3D reversible orbit-target zoom + simultaneous 1:1 screen-plane pan so
+ * Uses standard 3D reversible orbit-target zoom + simultaneous 1:1 screen-plane pan so
  * pinching to max zoom-in or max zoom-out NEVER launches [target] into empty sky or underground.
  */
 object ViewportCameraMath {
