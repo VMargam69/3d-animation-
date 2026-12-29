@@ -1,5 +1,6 @@
 package com.example.engine.animation
 
+import com.example.engine.model.SkeletonData
 import com.example.engine.model.Vec3
 import kotlin.math.PI
 import kotlin.math.abs
@@ -101,16 +102,18 @@ object FullBodyAnimationCatalog {
     fun evaluate(
         animId: String,
         phase: Float,
-        timeSec: Float
+        timeSec: Float,
+        skeleton: SkeletonData? = null
     ): FullBodyEvaluationResult {
         val spec = byId(animId) ?: allAnimations.first()
         val safePhase = if (phase.isFinite()) phase else 0f
         val safeTime = if (timeSec.isFinite()) timeSec.coerceAtLeast(0f) else 0f
         val tau = (2.0 * PI).toFloat()
+        val heightScale = computeHeightScale(skeleton)
 
         // 1. Multi-stage One-Shot / Hold keyframe evaluation (Fainting, Getting Up, Turning 180, etc.)
         if (spec.motionShape == FullBodyMotionShape.ONE_SHOT_HOLD && spec.oneShotKeyframes.size >= 2) {
-            return evaluateOneShotKeyframes(spec, safePhase.coerceIn(0f, 1f), safeTime)
+            return evaluateOneShotKeyframes(spec, safePhase.coerceIn(0f, 1f), safeTime, skeleton, heightScale)
         }
 
         val rawLoopPhase = if (spec.isLooping) {
@@ -189,14 +192,14 @@ object FullBodyAnimationCatalog {
             val spineCur = bones["spine"] ?: Vec3.ZERO
             val counterTwistY = (-strideDiff * 0.12f).coerceIn(-10f, 10f)
             val hipCounterY = (strideDiff * 0.08f).coerceIn(-7f, 7f)
-            val hipWeightRollZ = (strideDiff * 0.045f).coerceIn(-4.5f, 4.5f)
+            val hipWeightRollZ = (strideDiff * 0.03f).coerceIn(-3.0f, 3.0f)
             bones["hips"] = ModularActionEngine.clampAnatomicalBoneRotation(
                 "hips",
                 Vec3(hipsCur.x, hipsCur.y + hipCounterY, hipsCur.z + hipWeightRollZ)
             )
             bones["spine"] = ModularActionEngine.clampAnatomicalBoneRotation(
                 "spine",
-                Vec3(spineCur.x, spineCur.y + counterTwistY, spineCur.z - hipWeightRollZ * 0.55f)
+                Vec3(spineCur.x, spineCur.y + counterTwistY, spineCur.z - hipWeightRollZ * 0.75f)
             )
             if (abs(spec.rootSwayX) < 0.005f) {
                 extraSwayX += (strideDiff * 0.00055f).coerceIn(-0.03f, 0.03f)
@@ -231,14 +234,20 @@ object FullBodyAnimationCatalog {
         )
 
         var rootPos = Vec3(
-            safeFinite(baseModular.hipDelta.x + extraSwayX),
-            safeFinite(baseModular.hipDelta.y + extraBobY),
-            safeFinite(baseModular.hipDelta.z)
+            safeFinite((baseModular.hipDelta.x + extraSwayX) * heightScale),
+            safeFinite((baseModular.hipDelta.y + extraBobY) * heightScale),
+            safeFinite(baseModular.hipDelta.z * heightScale)
         )
 
-        // 7. Ground-Plane Contact Clamping (y >= 0.0 floor safety for feet, knees, pelvis & lying poses)
+        // 7. Proportion-aware Ground-Plane Contact Clamping (y >= 0.0 floor safety)
         if (spec.enforceFloorContact) {
-            rootPos = clampRootToFloorPlane(rootPos, rootRot, bones)
+            val isUprightLocomotion = skeleton != null &&
+                spec.rootBobAmp < 0.08f &&
+                abs(spec.rootOffsetY) < 0.01f &&
+                !spec.id.contains("crouch") &&
+                !spec.id.contains("sneak")
+            val maxAutoLiftY = if (isUprightLocomotion) 0.08f * heightScale else null
+            rootPos = clampRootToFloorPlane(rootPos, rootRot, bones, skeleton, maxAutoLiftY)
         }
 
         return FullBodyEvaluationResult(
@@ -252,7 +261,9 @@ object FullBodyAnimationCatalog {
     private fun evaluateOneShotKeyframes(
         spec: FullBodyAnimationSpec,
         clampedPhase: Float,
-        safeTime: Float
+        safeTime: Float,
+        skeleton: SkeletonData? = null,
+        heightScale: Float = 1.0f
     ): FullBodyEvaluationResult {
         val kfs = spec.oneShotKeyframes
         val t = clampedPhase.coerceIn(0f, 1f)
@@ -267,7 +278,7 @@ object FullBodyAnimationCatalog {
         // Quintic smootherstep for organic acceleration & soft settle
         val eased = localU * localU * localU * (localU * (localU * 6f - 15f) + 10f)
 
-        var rootPos = Vec3.lerp(a.rootPos, b.rootPos, eased)
+        var rootPos = Vec3.lerp(a.rootPos, b.rootPos, eased) * heightScale
         val rootRot = Vec3.lerp(a.rootRot, b.rootRot, eased)
 
         val bones = LinkedHashMap<String, Vec3>()
@@ -286,7 +297,7 @@ object FullBodyAnimationCatalog {
         }
 
         if (spec.enforceFloorContact) {
-            rootPos = clampRootToFloorPlane(rootPos, rootRot, bones)
+            rootPos = clampRootToFloorPlane(rootPos, rootRot, bones, skeleton, null)
         }
 
         val linked = toLinkedModularSelection(spec.id)
@@ -299,14 +310,41 @@ object FullBodyAnimationCatalog {
         )
     }
 
+    private fun computeHeightScale(skeleton: SkeletonData?): Float {
+        if (skeleton == null || skeleton.bones.isEmpty()) return 1.0f
+        val joints = skeleton.computeWorldJointPositions(emptyMap())
+        var minY = Float.POSITIVE_INFINITY
+        var maxY = Float.NEGATIVE_INFINITY
+        for ((h, t) in joints.values) {
+            minY = minOf(minY, h.y, t.y)
+            maxY = maxOf(maxY, h.y, t.y)
+        }
+        if (!minY.isFinite() || !maxY.isFinite()) return 1.0f
+        val mapping = UniversalBoneMapper.resolve(skeleton)
+        val pelvisId = mapping.resolveTarget("hips")
+            ?: skeleton.bones.firstOrNull {
+                val low = it.id.lowercase()
+                low == "pelvis" || low == "hips" || low == "root"
+            }?.id
+        val pelvisHeadY = pelvisId?.let { joints[it]?.first?.y }
+        val actualPelvisY = if (pelvisHeadY != null && pelvisHeadY.isFinite()) {
+            (pelvisHeadY - minY).coerceAtLeast(0.15f)
+        } else {
+            ((maxY - minY) * 0.5f).coerceAtLeast(0.15f)
+        }
+        return (actualPelvisY / 0.96f).coerceIn(0.35f, 1.85f)
+    }
+
     /**
      * Computes exact lowest canonical skeleton joint Y using fast FK and lifts rootPositionDelta.y
      * if any foot, knee, pelvis, shoulder, or head would clip below the floor plane (y = 0.0).
+     * When [skeleton] is supplied, derives actual segment lengths and clearances from the real rig.
      */
     internal fun computeLowestBodyPointY(
         rootPos: Vec3,
         rootRot: Vec3,
-        bones: Map<String, Vec3>
+        bones: Map<String, Vec3>,
+        skeleton: SkeletonData? = null
     ): Float {
         val mRoot = eulerMat3(rootRot)
         val mHips = mulMat3(mRoot, eulerMat3(bones["hips"] ?: Vec3.ZERO))
@@ -316,6 +354,63 @@ object FullBodyAnimationCatalog {
         val mLShin = mulMat3(mLThigh, eulerMat3(bones["l_shin"] ?: Vec3.ZERO))
         val mRThigh = mulMat3(mHips, eulerMat3(bones["r_thigh"] ?: Vec3.ZERO))
         val mRShin = mulMat3(mRThigh, eulerMat3(bones["r_shin"] ?: Vec3.ZERO))
+
+        if (skeleton != null && skeleton.bones.isNotEmpty()) {
+            val joints = skeleton.computeWorldJointPositions(emptyMap())
+            val mapping = UniversalBoneMapper.resolve(skeleton)
+            val hs = computeHeightScale(skeleton)
+            var minRestY = Float.POSITIVE_INFINITY
+            for ((h, t) in joints.values) {
+                minRestY = minOf(minRestY, h.y, t.y)
+            }
+            val groundRefY = if (minRestY.isFinite()) minRestY else 0f
+
+            val hipsHead = mapping.resolveTarget("hips")?.let { joints[it]?.first }
+            val spineHead = mapping.resolveTarget("spine")?.let { joints[it]?.first }
+            val headHead = mapping.resolveTarget("head")?.let { joints[it]?.first }
+            val lThighPair = mapping.resolveTarget("l_thigh")?.let { joints[it] }
+            val lShinPair = mapping.resolveTarget("l_shin")?.let { joints[it] }
+            val rThighPair = mapping.resolveTarget("r_thigh")?.let { joints[it] }
+            val rShinPair = mapping.resolveTarget("r_shin")?.let { joints[it] }
+
+            val basePelY = if (hipsHead != null) (hipsHead.y - groundRefY).coerceAtLeast(0.15f) else 0.96f * hs
+            val spineOffY = if (hipsHead != null && spineHead != null) (spineHead.y - hipsHead.y).coerceIn(0.05f, 0.55f) else 0.24f * hs
+            val headOffY = if (spineHead != null && headHead != null) (headHead.y - spineHead.y).coerceIn(0.10f, 0.90f) else 0.46f * hs
+
+            val lHipOffX = if (hipsHead != null && lThighPair != null) lThighPair.first.x - hipsHead.x else -0.11f * hs
+            val lHipOffY = if (hipsHead != null && lThighPair != null) (lThighPair.first.y - hipsHead.y).coerceIn(-0.25f, 0.05f) else -0.04f * hs
+            val lThighLen = lThighPair?.let { (it.first.y - it.second.y).coerceIn(0.08f, 0.85f) } ?: (0.44f * hs)
+            val lShinLen = lShinPair?.let { (it.first.y - it.second.y).coerceIn(0.08f, 0.85f) } ?: (0.43f * hs)
+
+            val rHipOffX = if (hipsHead != null && rThighPair != null) rThighPair.first.x - hipsHead.x else 0.11f * hs
+            val rHipOffY = if (hipsHead != null && rThighPair != null) (rThighPair.first.y - hipsHead.y).coerceIn(-0.25f, 0.05f) else -0.04f * hs
+            val rThighLen = rThighPair?.let { (it.first.y - it.second.y).coerceIn(0.08f, 0.85f) } ?: (0.44f * hs)
+            val rShinLen = rShinPair?.let { (it.first.y - it.second.y).coerceIn(0.08f, 0.85f) } ?: (0.43f * hs)
+
+            val lFootClear = lShinPair?.let { (it.second.y - groundRefY).coerceIn(0.01f, 0.12f * hs) } ?: (0.04f * hs)
+            val rFootClear = rShinPair?.let { (it.second.y - groundRefY).coerceIn(0.01f, 0.12f * hs) } ?: (0.04f * hs)
+
+            val pelY = basePelY + rootPos.y
+            val spineY = pelY + matY(mHips, 0f, spineOffY, 0f)
+            val headY = spineY + matY(mSpine, 0f, headOffY, 0f)
+
+            val lHipY = pelY + matY(mHips, lHipOffX, lHipOffY, 0f)
+            val lKneeY = lHipY + matY(mLThigh, 0f, -lThighLen, 0f)
+            val lAnkleY = lKneeY + matY(mLShin, 0f, -lShinLen, 0f)
+            val lFootY = lAnkleY - lFootClear * 0.6f
+
+            val rHipY = pelY + matY(mHips, rHipOffX, rHipOffY, 0f)
+            val rKneeY = rHipY + matY(mRThigh, 0f, -rThighLen, 0f)
+            val rAnkleY = rKneeY + matY(mRShin, 0f, -rShinLen, 0f)
+            val rFootY = rAnkleY - rFootClear * 0.6f
+
+            var minY = pelY - 0.11f * hs
+            minY = minOf(minY, spineY - 0.12f * hs)
+            minY = minOf(minY, headY - 0.12f * hs)
+            minY = minOf(minY, lKneeY - 0.05f * hs, rKneeY - 0.05f * hs)
+            minY = minOf(minY, lFootY, rFootY)
+            return minY
+        }
 
         val pelY = 0.96f + rootPos.y
         val spineY = pelY + matY(mHips, 0f, 0.24f, 0f)
@@ -344,11 +439,14 @@ object FullBodyAnimationCatalog {
     private fun clampRootToFloorPlane(
         rootPos: Vec3,
         rootRot: Vec3,
-        bones: Map<String, Vec3>
+        bones: Map<String, Vec3>,
+        skeleton: SkeletonData? = null,
+        maxAutoLiftY: Float? = null
     ): Vec3 {
-        val lowestY = computeLowestBodyPointY(rootPos, rootRot, bones)
+        val lowestY = computeLowestBodyPointY(rootPos, rootRot, bones, skeleton)
         return if (lowestY < 0f) {
-            rootPos.copy(y = rootPos.y - lowestY)
+            val lift = if (maxAutoLiftY != null) (-lowestY).coerceAtMost(maxAutoLiftY) else -lowestY
+            rootPos.copy(y = rootPos.y + lift)
         } else {
             rootPos
         }

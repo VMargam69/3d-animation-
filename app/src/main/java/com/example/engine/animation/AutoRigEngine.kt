@@ -112,14 +112,49 @@ object AutoRigEngine {
         for (spec in specs) {
             val baseHead = mapNorm(spec.nx, spec.ny, spec.nz)
             val baseTail = mapNorm(spec.tailNx, spec.tailNy, spec.tailNz)
+            val isLeft = spec.id.startsWith("l_") || spec.id.startsWith("fl_") || spec.id.startsWith("bl_")
+            val isRight = spec.id.startsWith("r_") || spec.id.startsWith("fr_") || spec.id.startsWith("br_")
+            val sideSign = when {
+                isLeft -> -1f
+                isRight -> 1f
+                else -> 0f
+            }
+            val isArmBone = spec.id.contains("upper_arm") || spec.id.contains("forearm") || spec.id.contains("hand")
+            val isLegBone = spec.id.contains("thigh") || spec.id.contains("shin") || spec.id.contains("foot")
 
             val snappedHead = if (spec.medialBlend > 0.01f && mesh.vertexCount >= 8) {
-                snapTowardMedialCore(mesh, baseHead, searchRadiusSq, spec.medialBlend, minIn, maxIn)
+                snapTowardMedialCore(
+                    mesh = mesh,
+                    target = baseHead,
+                    radiusSq = searchRadiusSq,
+                    blend = spec.medialBlend,
+                    minIn = minIn,
+                    maxIn = maxIn,
+                    centerX = cx,
+                    halfX = halfX,
+                    sizeY = sizeY,
+                    sideSign = sideSign,
+                    isArmBone = isArmBone,
+                    isLegBone = isLegBone
+                )
             } else {
                 baseHead
             }
             val snappedTail = if (spec.medialBlend > 0.01f && mesh.vertexCount >= 8) {
-                snapTowardMedialCore(mesh, baseTail, searchRadiusSq, spec.medialBlend * 0.7f, minIn, maxIn)
+                snapTowardMedialCore(
+                    mesh = mesh,
+                    target = baseTail,
+                    radiusSq = searchRadiusSq,
+                    blend = spec.medialBlend * 0.85f,
+                    minIn = minIn,
+                    maxIn = maxIn,
+                    centerX = cx,
+                    halfX = halfX,
+                    sizeY = sizeY,
+                    sideSign = sideSign,
+                    isArmBone = isArmBone,
+                    isLegBone = isLegBone
+                )
             } else {
                 baseTail
             }
@@ -367,8 +402,9 @@ object AutoRigEngine {
         val mesh = node.mesh ?: return node
         val skeleton = fitSkeletonToMesh(mesh, template)
         val boundMesh = bindSkinGvb(mesh, skeleton, voxelRes)
+        val smoothMesh = ModularAutoRigEngine.smoothMeshWeights(boundMesh, skeleton, smoothPasses = 3)
         return node.copy(
-            mesh = boundMesh,
+            mesh = smoothMesh,
             skeleton = skeleton,
             useDualQuaternionSkinning = true
         )
@@ -417,37 +453,80 @@ object AutoRigEngine {
         radiusSq: Float,
         blend: Float,
         minIn: Vec3,
-        maxIn: Vec3
+        maxIn: Vec3,
+        centerX: Float = 0f,
+        halfX: Float = 1f,
+        sizeY: Float = 1f,
+        sideSign: Float = 0f,
+        isArmBone: Boolean = false,
+        isLegBone: Boolean = false
     ): Vec3 {
         val verts = mesh.vertices
         val vCount = mesh.vertexCount
         // Subsample stride for ultra-fast fitting even on dense imported meshes
         val stride = (vCount / 1500).coerceAtLeast(1)
-        var sumX = 0f; var sumY = 0f; var sumZ = 0f; var wSum = 0f
-        var i = 0
-        while (i < vCount) {
-            val vx = verts[i * 3]
-            val vy = verts[i * 3 + 1]
-            val vz = verts[i * 3 + 2]
-            val dx = vx - target.x
-            val dy = vy - target.y
-            val dz = vz - target.z
-            val d2 = dx * dx + dy * dy + dz * dz
-            if (d2 <= radiusSq && d2.isFinite()) {
-                val w = 1f / (sqrt(d2) + 0.05f)
-                sumX += vx * w; sumY += vy * w; sumZ += vz * w; wSum += w
+
+        fun accumulate(useTightSlab: Boolean): Vec3? {
+            var sumX = 0f; var sumY = 0f; var sumZ = 0f; var wSum = 0f
+            val armSlabHalfX = (halfX * 0.24f).coerceAtLeast(0.05f)
+            val armSearchHalfY = (sizeY * 0.34f).coerceAtLeast(0.18f)
+            val legSlabHalfY = (sizeY * 0.14f).coerceAtLeast(0.06f)
+            val minArmOffsetFromCenter = halfX * 0.14f
+            var i = 0
+            while (i < vCount) {
+                val vx = verts[i * 3]
+                val vy = verts[i * 3 + 1]
+                val vz = verts[i * 3 + 2]
+                val lateralDist = (vx - centerX) * sideSign
+                if (sideSign != 0f && lateralDist < 0f) {
+                    i += stride
+                    continue
+                }
+                if (useTightSlab && isArmBone) {
+                    // Tight X-station slab with generous Y search so A-pose/T-pose arms at any angle
+                    // pull forearm & hand bones straight into the true arm tube centroid.
+                    if (lateralDist < minArmOffsetFromCenter || abs(vx - target.x) > armSlabHalfX || abs(vy - target.y) > armSearchHalfY) {
+                        i += stride
+                        continue
+                    }
+                    val dx = vx - target.x
+                    val dz = vz - target.z
+                    val w = 1f / (sqrt(dx * dx + dz * dz) + 0.04f)
+                    sumX += vx * w; sumY += vy * w; sumZ += vz * w; wSum += w
+                } else if (useTightSlab && isLegBone) {
+                    if (abs(vy - target.y) > legSlabHalfY) {
+                        i += stride
+                        continue
+                    }
+                    val dx = vx - target.x
+                    val dz = vz - target.z
+                    val w = 1f / (sqrt(dx * dx + dz * dz) + 0.04f)
+                    sumX += vx * w; sumY += vy * w; sumZ += vz * w; wSum += w
+                } else {
+                    val dx = vx - target.x
+                    val dy = vy - target.y
+                    val dz = vz - target.z
+                    val d2 = dx * dx + dy * dy + dz * dz
+                    if (d2 <= radiusSq && d2.isFinite()) {
+                        val w = 1f / (sqrt(d2) + 0.05f)
+                        sumX += vx * w; sumY += vy * w; sumZ += vz * w; wSum += w
+                    }
+                }
+                i += stride
             }
-            i += stride
+            if (wSum <= 1e-5f) return null
+            return Vec3(sumX / wSum, sumY / wSum, sumZ / wSum)
         }
-        if (wSum <= 1e-5f) return target
-        val cx = sumX / wSum
-        val cy = sumY / wSum
-        val cz = sumZ / wSum
-        val t = blend.coerceIn(0f, 0.75f)
+
+        val centroid = (if (isArmBone || isLegBone) accumulate(useTightSlab = true) else null)
+            ?: accumulate(useTightSlab = false)
+            ?: return target
+
+        val t = blend.coerceIn(0f, 0.78f)
         return Vec3(
-            (target.x + (cx - target.x) * t).coerceIn(minIn.x, maxIn.x),
-            (target.y + (cy - target.y) * t).coerceIn(minIn.y, maxIn.y),
-            (target.z + (cz - target.z) * t).coerceIn(minIn.z, maxIn.z)
+            (target.x + (centroid.x - target.x) * t).coerceIn(minIn.x, maxIn.x),
+            (target.y + (centroid.y - target.y) * t).coerceIn(minIn.y, maxIn.y),
+            (target.z + (centroid.z - target.z) * t).coerceIn(minIn.z, maxIn.z)
         )
     }
 
@@ -461,22 +540,22 @@ object AutoRigEngine {
             JointSpec("head", "Head", "neck", 0f, 0.86f, 0f, 0f, 0.96f, 0f, 0.35f),
 
             JointSpec("l_shoulder", "L_Shoulder", "chest", -0.14f, 0.78f, 0f, -0.30f, 0.77f, 0f, 0.25f),
-            JointSpec("l_upper_arm", "L_UpperArm", "l_shoulder", -0.30f, 0.77f, 0f, -0.58f, 0.64f, 0f, 0.25f),
-            JointSpec("l_forearm", "L_ForeArm", "l_upper_arm", -0.58f, 0.64f, 0f, -0.82f, 0.54f, 0f, 0.25f),
-            JointSpec("l_hand", "LeftHand", "l_forearm", -0.82f, 0.54f, 0f, -0.92f, 0.50f, 0f, 0.20f),
+            JointSpec("l_upper_arm", "L_UpperArm", "l_shoulder", -0.30f, 0.77f, 0f, -0.58f, 0.64f, 0f, 0.68f),
+            JointSpec("l_forearm", "L_ForeArm", "l_upper_arm", -0.58f, 0.64f, 0f, -0.82f, 0.54f, 0f, 0.75f),
+            JointSpec("l_hand", "LeftHand", "l_forearm", -0.82f, 0.54f, 0f, -0.92f, 0.50f, 0f, 0.78f),
 
             JointSpec("r_shoulder", "R_Shoulder", "chest", 0.14f, 0.78f, 0f, 0.30f, 0.77f, 0f, 0.25f),
-            JointSpec("r_upper_arm", "R_UpperArm", "r_shoulder", 0.30f, 0.77f, 0f, 0.58f, 0.64f, 0f, 0.25f),
-            JointSpec("r_forearm", "R_ForeArm", "r_upper_arm", 0.58f, 0.64f, 0f, 0.82f, 0.54f, 0f, 0.25f),
-            JointSpec("r_hand", "RightHand", "r_forearm", 0.82f, 0.54f, 0f, 0.92f, 0.50f, 0f, 0.20f),
+            JointSpec("r_upper_arm", "R_UpperArm", "r_shoulder", 0.30f, 0.77f, 0f, 0.58f, 0.64f, 0f, 0.68f),
+            JointSpec("r_forearm", "R_ForeArm", "r_upper_arm", 0.58f, 0.64f, 0f, 0.82f, 0.54f, 0f, 0.75f),
+            JointSpec("r_hand", "RightHand", "r_forearm", 0.82f, 0.54f, 0f, 0.92f, 0.50f, 0f, 0.78f),
 
-            JointSpec("l_thigh", "L_Thigh", "pelvis", -0.18f, 0.48f, 0f, -0.20f, 0.27f, 0f, 0.25f),
-            JointSpec("l_shin", "L_Shin", "l_thigh", -0.20f, 0.27f, 0f, -0.20f, 0.08f, 0f, 0.25f),
-            JointSpec("l_foot", "L_Foot", "l_shin", -0.20f, 0.08f, 0f, -0.20f, 0.03f, 0.18f, 0.15f),
+            JointSpec("l_thigh", "L_Thigh", "pelvis", -0.18f, 0.48f, 0f, -0.20f, 0.27f, 0f, 0.68f),
+            JointSpec("l_shin", "L_Shin", "l_thigh", -0.20f, 0.27f, 0f, -0.20f, 0.08f, 0f, 0.72f),
+            JointSpec("l_foot", "L_Foot", "l_shin", -0.20f, 0.08f, 0f, -0.20f, 0.03f, 0.18f, 0.68f),
 
-            JointSpec("r_thigh", "R_Thigh", "pelvis", 0.18f, 0.48f, 0f, 0.20f, 0.27f, 0f, 0.25f),
-            JointSpec("r_shin", "R_Shin", "r_thigh", 0.20f, 0.27f, 0f, 0.20f, 0.08f, 0f, 0.25f),
-            JointSpec("r_foot", "R_Foot", "r_shin", 0.20f, 0.08f, 0f, 0.20f, 0.03f, 0.18f, 0.15f)
+            JointSpec("r_thigh", "R_Thigh", "pelvis", 0.18f, 0.48f, 0f, 0.20f, 0.27f, 0f, 0.68f),
+            JointSpec("r_shin", "R_Shin", "r_thigh", 0.20f, 0.27f, 0f, 0.20f, 0.08f, 0f, 0.72f),
+            JointSpec("r_foot", "R_Foot", "r_shin", 0.20f, 0.08f, 0f, 0.20f, 0.03f, 0.18f, 0.68f)
         )
 
         AutoRigTemplate.QUADRUPED -> listOf(

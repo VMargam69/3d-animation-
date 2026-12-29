@@ -1,11 +1,14 @@
 package com.example.engine.animation
 
 import com.example.engine.model.BoneNode
+import com.example.engine.model.Math3D
 import com.example.engine.model.SkeletonData
 import com.example.engine.model.Vec3
 import java.util.concurrent.ConcurrentHashMap
 import kotlin.math.PI
 import kotlin.math.abs
+import kotlin.math.atan2
+import kotlin.math.max
 import kotlin.math.sin
 
 /**
@@ -142,11 +145,36 @@ object UniversalBoneMapper {
 
             RigArchetypeKind.HUMANOID,
             RigArchetypeKind.GENERIC_PROP -> {
+                val isHumanoid = mapping.archetype == RigArchetypeKind.HUMANOID
+                val hasArmInputs = isHumanoid && (
+                    canonicalRotations.containsKey("l_upper_arm") ||
+                        canonicalRotations.containsKey("r_upper_arm")
+                    )
+                val restJoints = if (hasArmInputs) skeleton.computeWorldJointPositions(emptyMap()) else emptyMap()
+                val bonesById = if (hasArmInputs) skeleton.bones.associateBy { it.id } else emptyMap()
+
                 for ((canonicalId, rot) in canonicalRotations) {
                     val targetId = mapping.resolveTarget(canonicalId) ?: continue
                     val prev = out[targetId]
-                    val combined = if (prev != null) prev + rot * 0.5f else rot
-                    out[targetId] = ModularActionEngine.clampAnatomicalBoneRotation(canonicalId, combined)
+                    var combined = if (prev != null) prev + rot * 0.5f else rot
+
+                    if (isHumanoid && (canonicalId == "l_upper_arm" || canonicalId == "r_upper_arm")) {
+                        val bone = bonesById[targetId]
+                        if (bone != null) {
+                            val adductionZ = computeArmRestAdductionDeg(skeleton, bone, restJoints)
+                            if (abs(adductionZ) > 0.01f) {
+                                val intentScale = (1f - ((abs(rot.z) - 45f) / 45f).coerceIn(0f, 1f)) *
+                                    (1f - ((-rot.x - 70f) / 50f).coerceIn(0f, 1f))
+                                combined = combined.copy(z = combined.z + adductionZ * intentScale)
+                            }
+                        }
+                    }
+
+                    var clamped = ModularActionEngine.clampAnatomicalBoneRotation(canonicalId, combined)
+                    if (isHumanoid && canonicalId == "hips" && abs(rot.z) < 18f) {
+                        clamped = clamped.copy(z = clamped.z.coerceIn(-8f, 8f))
+                    }
+                    out[targetId] = clamped
                 }
             }
         }
@@ -161,6 +189,39 @@ object UniversalBoneMapper {
             }
         }
         return out
+    }
+
+    /**
+     * Computes a sign-verified Z-rotation adduction offset (in degrees) that lowers an A-pose or
+     * T-pose upper arm down toward the torso (-Y) under the exact [Math3D.createTrsMatrix]
+     * rotation convention used by skeletal skinning.
+     */
+    internal fun computeArmRestAdductionDeg(
+        skeleton: SkeletonData,
+        upperArmBone: BoneNode,
+        restJoints: Map<String, Pair<Vec3, Vec3>> = skeleton.computeWorldJointPositions(emptyMap())
+    ): Float {
+        val head = restJoints[upperArmBone.id]?.first ?: return 0f
+        val childBone = skeleton.bones.firstOrNull { it.parentId == upperArmBone.id }
+        val d = if (childBone != null) {
+            val childHead = restJoints[childBone.id]?.first
+            if (childHead != null) childHead - head else skeleton.boneTailLocalOffset(upperArmBone)
+        } else {
+            skeleton.boneTailLocalOffset(upperArmBone)
+        }
+        if (d.length() < 1e-4f || !d.x.isFinite() || !d.y.isFinite() || !d.z.isFinite()) return 0f
+
+        val horiz = abs(d.x)
+        val down = -d.y
+        val restAngleFromDownDeg = Math.toDegrees(atan2(horiz.toDouble(), max(1e-4, down.toDouble()))).toFloat()
+        if (restAngleFromDownDeg <= 18f) return 0f
+
+        val neededDropDeg = (restAngleFromDownDeg - 12f).coerceIn(0f, 75f)
+        val mPos = Math3D.createTrsMatrix(Vec3.ZERO, Vec3(0f, 0f, neededDropDeg), Vec3.ONE)
+        val mNeg = Math3D.createTrsMatrix(Vec3.ZERO, Vec3(0f, 0f, -neededDropDeg), Vec3.ONE)
+        val yPos = Math3D.transformPoint(mPos, d).y
+        val yNeg = Math3D.transformPoint(mNeg, d).y
+        return if (yPos <= yNeg) neededDropDeg else -neededDropDeg
     }
 
     /**

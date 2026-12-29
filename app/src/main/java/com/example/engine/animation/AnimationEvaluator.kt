@@ -347,13 +347,13 @@ object AnimationEvaluator {
                         }
                     }
                     val activePhase = evalFullBodyPhase(activeClip)
-                    var fullBodyRes = FullBodyAnimationCatalog.evaluate(animId, activePhase, timeSec)
+                    var fullBodyRes = FullBodyAnimationCatalog.evaluate(animId, activePhase, timeSec, skeleton = node.skeleton)
                     val framesSinceStart = frame - activeClip.startFrame
                     if (activeFullBodyIdx > 0 && framesSinceStart in 0f..MODULAR_CROSSFADE_FRAMES) {
                         val prevClip = sortedFullBody[activeFullBodyIdx - 1]
                         val prevId = FullBodyAnimationCatalog.decodeClipId(prevClip.presetId)
                         if (prevId != null) {
-                            val prevRes = FullBodyAnimationCatalog.evaluate(prevId, evalFullBodyPhase(prevClip), timeSec)
+                            val prevRes = FullBodyAnimationCatalog.evaluate(prevId, evalFullBodyPhase(prevClip), timeSec, skeleton = node.skeleton)
                             val blendWeight = (framesSinceStart / MODULAR_CROSSFADE_FRAMES).coerceIn(0f, 1f)
                             fullBodyRes = FullBodyAnimationCatalog.blendResults(prevRes, fullBodyRes, blendWeight)
                         }
@@ -622,14 +622,14 @@ object AnimationEvaluator {
                     }
 
                     val activePhase = evalFullBodyPhase(activeClip)
-                    var fullBodyRes = FullBodyAnimationCatalog.evaluate(animId, activePhase, timeSec)
+                    var fullBodyRes = FullBodyAnimationCatalog.evaluate(animId, activePhase, timeSec, skeleton = node.skeleton)
 
                     val framesSinceStart = frame - activeClip.startFrame
                     if (activeFullBodyIdx > 0 && framesSinceStart in 0f..MODULAR_CROSSFADE_FRAMES) {
                         val prevClip = sortedFullBody[activeFullBodyIdx - 1]
                         val prevId = FullBodyAnimationCatalog.decodeClipId(prevClip.presetId)
                         if (prevId != null) {
-                            val prevRes = FullBodyAnimationCatalog.evaluate(prevId, evalFullBodyPhase(prevClip), timeSec)
+                            val prevRes = FullBodyAnimationCatalog.evaluate(prevId, evalFullBodyPhase(prevClip), timeSec, skeleton = node.skeleton)
                             val blendWeight = (framesSinceStart / MODULAR_CROSSFADE_FRAMES).coerceIn(0f, 1f)
                             fullBodyRes = FullBodyAnimationCatalog.blendResults(prevRes, fullBodyRes, blendWeight)
                         }
