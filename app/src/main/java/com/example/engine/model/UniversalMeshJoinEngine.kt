@@ -82,7 +82,8 @@ object UniversalMeshJoinEngine {
         allNodes: List<SceneNode>,
         targetName: String,
         weldTol: Float = 0f,
-        centerPivotGround: Boolean = true
+        centerPivotGround: Boolean = true,
+        bakeCreviceAo: Boolean = true
     ): JoinPartsResult {
         val valid = sourceNodes.filter {
             it.nodeType == NodeType.MESH &&
@@ -123,6 +124,8 @@ object UniversalMeshJoinEngine {
         val outUvs = FloatArray(totalVerts * 2)
         val outCols = FloatArray(totalVerts * 3)
         val outIdx = IntArray(totalTrisEst * 3)
+        val rawPartIds = IntArray(totalVerts)
+        val rawSkipAo = BooleanArray(totalVerts)
 
         var vOffset = 0
         var iOffset = 0
@@ -131,9 +134,12 @@ object UniversalMeshJoinEngine {
         var metalSum = 0.0
         var sssSum = 0.0
         var aoSum = 0.0
+        var partIndex = 0
 
         for (node in valid) {
             val mesh = node.mesh ?: continue
+            val isProtectedPart = VertexAoBaker.isAoProtectedPartName(node.name) ||
+                node.material.emissionStrength > 0.05f
             val vc = mesh.vertexCount
             val tc = mesh.triangleCount
             val m = computeWorldMatrix(node, nodeById)
@@ -195,6 +201,8 @@ object UniversalMeshJoinEngine {
                     outCols[dstV + 1] = mg
                     outCols[dstV + 2] = mb
                 }
+                rawPartIds[vOffset + i] = partIndex
+                rawSkipAo[vOffset + i] = isProtectedPart
             }
 
             for (t in 0 until tc) {
@@ -221,6 +229,7 @@ object UniversalMeshJoinEngine {
             sssSum += mat.subsurface.toDouble() * w
             aoSum += mat.aoStrength.toDouble() * w
             vOffset += vc
+            partIndex++
         }
 
         val trimmedIdx = if (iOffset == outIdx.size) outIdx else outIdx.copyOf(iOffset)
@@ -261,7 +270,23 @@ object UniversalMeshJoinEngine {
         )
 
         val safeWeld = if (weldTol.isFinite() && weldTol > 1e-6f) weldTol.coerceIn(1e-5f, 0.05f) else 0f
-        val finalMesh = if (safeWeld > 0f) weldBySpatialHash(rawMesh, safeWeld) else rawMesh
+        val welded = if (safeWeld > 0f) {
+            weldBySpatialHash(rawMesh, safeWeld, rawPartIds, rawSkipAo)
+        } else {
+            WeldedMeshResult(rawMesh, rawPartIds, rawSkipAo)
+        }
+        val finalMesh = if (bakeCreviceAo && welded.mesh.vertexCount > 0) {
+            VertexAoBaker.bakeMultiPartCreviceAndCavityAo(
+                mesh = welded.mesh,
+                partIds = welded.partIds,
+                strength = 0.28f,
+                cavityStrength = 0.24f,
+                contactStrength = 0.36f,
+                skipMask = welded.skipAo
+            )
+        } else {
+            welded.mesh
+        }
 
         val invW = if (weightSum > 0.0) 1.0 / weightSum else 0.0
         val avgRough = (roughSum * invW).toFloat().let { if (it.isFinite()) it else 0.45f }.coerceIn(0.05f, 0.98f)
@@ -297,7 +322,18 @@ object UniversalMeshJoinEngine {
         )
     }
 
-    private fun weldBySpatialHash(mesh: MeshData, tol: Float): MeshData {
+    private class WeldedMeshResult(
+        val mesh: MeshData,
+        val partIds: IntArray,
+        val skipAo: BooleanArray
+    )
+
+    private fun weldBySpatialHash(
+        mesh: MeshData,
+        tol: Float,
+        partIds: IntArray,
+        skipAo: BooleanArray
+    ): WeldedMeshResult {
         val vc = mesh.vertexCount
         val invTol = 1.0f / tol
         val tolSq = tol * tol
@@ -308,6 +344,8 @@ object UniversalMeshJoinEngine {
         val newNorms = ArrayList<Float>(vc * 3)
         val newUvs = ArrayList<Float>(vc * 2)
         val newCols = ArrayList<Float>(vc * 3)
+        val newPartIds = ArrayList<Int>(vc)
+        val newSkipAo = ArrayList<Boolean>(vc)
         var newCount = 0
 
         for (i in 0 until vc) {
@@ -350,12 +388,17 @@ object UniversalMeshJoinEngine {
 
             if (found >= 0) {
                 remap[i] = found
+                if (i < skipAo.size && skipAo[i]) {
+                    newSkipAo[found] = true
+                }
             } else {
                 remap[i] = newCount
                 newVerts.add(x); newVerts.add(y); newVerts.add(z)
                 newNorms.add(nx); newNorms.add(ny); newNorms.add(nz)
                 newUvs.add(mesh.uvs[i * 2]); newUvs.add(mesh.uvs[i * 2 + 1])
                 newCols.add(r); newCols.add(g); newCols.add(b)
+                newPartIds.add(if (i < partIds.size) partIds[i] else 0)
+                newSkipAo.add(i < skipAo.size && skipAo[i])
                 val key = cellKey(gx, gy, gz)
                 buckets.getOrPut(key) { ArrayList(2) }.add(newCount)
                 newCount++
@@ -371,13 +414,17 @@ object UniversalMeshJoinEngine {
             outIndices.add(a); outIndices.add(b); outIndices.add(c)
         }
 
-        return MeshData(
-            vertices = newVerts.toFloatArray(),
-            normals = newNorms.toFloatArray(),
-            uvs = newUvs.toFloatArray(),
-            indices = outIndices.toIntArray(),
-            colors = newCols.toFloatArray(),
-            useVertexColors = true
+        return WeldedMeshResult(
+            mesh = MeshData(
+                vertices = newVerts.toFloatArray(),
+                normals = newNorms.toFloatArray(),
+                uvs = newUvs.toFloatArray(),
+                indices = outIndices.toIntArray(),
+                colors = newCols.toFloatArray(),
+                useVertexColors = true
+            ),
+            partIds = newPartIds.toIntArray(),
+            skipAo = newSkipAo.toBooleanArray()
         )
     }
 
