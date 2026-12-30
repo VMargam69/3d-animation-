@@ -2,6 +2,7 @@ package com.example.engine.scripting
 
 import com.example.engine.model.Aabb3D
 import com.example.engine.model.NodeType
+import com.example.engine.model.PrimitiveKind
 import com.example.engine.model.SceneDocument
 import com.example.engine.model.SceneNode
 import com.example.engine.model.Vec3
@@ -141,8 +142,9 @@ object SceneCraftsmanshipLinter {
         }
 
         val findings = ArrayList<LintFinding>()
+        val validCandidates = ArrayList<Pair<SceneNode, Aabb3D>>(candidates.size)
 
-        // 1. Per-node mesh & proportion checks
+        // 1. Per-node mesh, normal integrity & proportion checks
         for ((node, b) in candidates) {
             val mesh = node.mesh!!
             val vc = mesh.vertexCount
@@ -159,6 +161,39 @@ object SceneCraftsmanshipLinter {
                 )
                 continue
             }
+            validCandidates.add(node to b)
+
+            // Check 1 — BAD_NORMALS (Per-Node Normal Integrity)
+            val normals = mesh.normals
+            val badNormalCount = if (normals.size < vc * 3) {
+                vc
+            } else {
+                var bad = 0
+                for (v in 0 until vc) {
+                    val ni = v * 3
+                    val nx = normals[ni]
+                    val ny = normals[ni + 1]
+                    val nz = normals[ni + 2]
+                    if (!nx.isFinite() || !ny.isFinite() || !nz.isFinite() ||
+                        (nx * nx + ny * ny + nz * nz) < 1e-6f
+                    ) {
+                        bad++
+                    }
+                }
+                bad
+            }
+            if (badNormalCount * 10 > vc) {
+                findings.add(
+                    LintFinding(
+                        code = "BAD_NORMALS",
+                        severity = if (profile == LintProfile.STRICT) "ERROR" else "WARN",
+                        target = node.name,
+                        message = "mesh has degenerate/invalid normals ($badNormalCount/$vc)",
+                        fixHint = "run dpy.repair('${node.name}', smooth_angle=60.0)"
+                    )
+                )
+            }
+
             if (profile == LintProfile.STRICT) {
                 val sx = abs(b.max.x - b.min.x)
                 val sy = abs(b.max.y - b.min.y)
@@ -300,11 +335,148 @@ object SceneCraftsmanshipLinter {
             }
         }
 
+        // 5. Assembly-level craftsmanship QA checks (Checks 2–5)
+        val assemblyGroups = HashMap<String, MutableList<Pair<SceneNode, Aabb3D>>>()
+        val nodeBoundsById = HashMap<String, Aabb3D>(validCandidates.size)
+        for (pair in validCandidates) {
+            nodeBoundsById[pair.first.id] = pair.second
+            val pfx = assemblyPrefix(pair.first) ?: continue
+            assemblyGroups.getOrPut(pfx) { ArrayList() }.add(pair)
+        }
+
+        val detachedSeverity = if (profile == LintProfile.STRICT) "ERROR" else "WARN"
+        val isStaticScene = scene.timeline.keyframes.isEmpty()
+
+        for ((prefix, group) in assemblyGroups) {
+            // Check 2 — DETACHED_ASSEMBLY_PART (subtle joint/cuff/accessory air-gap in 4+ part assemblies)
+            if (group.size >= 4) {
+                var detachedCount = 0
+                for ((nodeA, bA) in group) {
+                    if (detachedCount >= 3) break
+                    val pid = nodeA.parentId
+                    if (pid != null) {
+                        val parentBounds = nodeBoundsById[pid]
+                        if (parentBounds != null &&
+                            computeSignedAabbGap(bA.min, bA.max, parentBounds.min, parentBounds.max) <= 0.015f
+                        ) {
+                            continue
+                        }
+                    }
+                    var nearestGap = Float.POSITIVE_INFINITY
+                    var nearestName = ""
+                    for ((nodeB, bB) in group) {
+                        if (nodeB.id == nodeA.id) continue
+                        val g = computeSignedAabbGap(bA.min, bA.max, bB.min, bB.max)
+                        if (g < nearestGap) {
+                            nearestGap = g
+                            nearestName = nodeB.name
+                        }
+                    }
+                    if (nearestGap > 0.015f && nearestGap <= 0.25f) {
+                        findings.add(
+                            LintFinding(
+                                code = "DETACHED_ASSEMBLY_PART",
+                                severity = detachedSeverity,
+                                target = nodeA.name,
+                                message = "air-gap of ${(nearestGap * 1000f).toInt()}mm to nearest assembly part '$nearestName'",
+                                fixHint = "overlap '${nodeA.name}' into '$nearestName' by 0.01-0.02m or align with dpy.place_relative"
+                            )
+                        )
+                        detachedCount++
+                    }
+                }
+
+                // Check 3 — UNIFORM_PLASTIC_ROUGHNESS
+                val distinctColors = group.map { it.first.material.baseColor and 0x00FFFFFFL }.distinct().size
+                val minRough = group.minOf { it.first.material.roughness }
+                val maxRough = group.maxOf { it.first.material.roughness }
+                val maxMetal = group.maxOf { it.first.material.metallic }
+                val maxSss = group.maxOf { it.first.material.subsurface }
+                if (distinctColors >= 2 && (maxRough - minRough) < 0.06f && maxMetal < 0.10f && maxSss < 0.05f) {
+                    findings.add(
+                        LintFinding(
+                            code = "UNIFORM_PLASTIC_ROUGHNESS",
+                            severity = "WARN",
+                            target = "${prefix}_*",
+                            message = "${group.size} multi-colored parts share uniform roughness (${fmt(minRough)}..${fmt(maxRough)}) with no metallic/SSS contrast",
+                            fixHint = "vary materials with dpy.mat(..., surface='skin'|'fabric'|'leather'|'glossy'|'metal')"
+                        )
+                    )
+                }
+
+                // Check 5 — SYMMETRY_DRIFT (static, unrigged assemblies only)
+                if (isStaticScene && group.none { it.first.skeleton != null }) {
+                    val midX = (group.minOf { it.second.min.x } + group.maxOf { it.second.max.x }) * 0.5f
+                    val leftByStem = LinkedHashMap<String, Pair<SceneNode, Aabb3D>>()
+                    val rightByStem = HashMap<String, Pair<SceneNode, Aabb3D>>()
+                    for (pair in group) {
+                        val low = pair.first.name.lowercase(Locale.US)
+                        if (low.length > 2 && low.endsWith("_l")) {
+                            leftByStem[low.dropLast(2)] = pair
+                        } else if (low.length > 2 && low.endsWith("_r")) {
+                            rightByStem[low.dropLast(2)] = pair
+                        }
+                    }
+                    var symCount = 0
+                    for ((stem, leftPair) in leftByStem) {
+                        if (symCount >= 2) break
+                        val rightPair = rightByStem[stem] ?: continue
+                        val (leftNode, bL) = leftPair
+                        val (rightNode, bR) = rightPair
+                        val sLx = abs(bL.max.x - bL.min.x); val sLy = abs(bL.max.y - bL.min.y); val sLz = abs(bL.max.z - bL.min.z)
+                        val sRx = abs(bR.max.x - bR.min.x); val sRy = abs(bR.max.y - bR.min.y); val sRz = abs(bR.max.z - bR.min.z)
+                        if (!axesWithinTolerance(sLx, sRx) || !axesWithinTolerance(sLy, sRy) || !axesWithinTolerance(sLz, sRz)) {
+                            continue
+                        }
+                        val cLx = (bL.min.x + bL.max.x) * 0.5f
+                        val cLy = (bL.min.y + bL.max.y) * 0.5f
+                        val cRx = (bR.min.x + bR.max.x) * 0.5f
+                        val cRy = (bR.min.y + bR.max.y) * 0.5f
+                        val dy = abs(cLy - cRy)
+                        val dxMirror = abs(abs(cLx - midX) - abs(cRx - midX))
+                        if (dy > 0.08f || dxMirror > 0.08f) {
+                            findings.add(
+                                LintFinding(
+                                    code = "SYMMETRY_DRIFT",
+                                    severity = "WARN",
+                                    target = "${leftNode.name} / ${rightNode.name}",
+                                    message = "L/R pair misaligned (dy=${fmt(dy)}m, mirror_dx=${fmt(dxMirror)}m)",
+                                    fixHint = "align paired parts symmetrically or use dpy.mirror('x')"
+                                )
+                            )
+                            symCount++
+                        }
+                    }
+                }
+            }
+
+            // Check 4 — PRIMITIVE_ONLY_ASSEMBLY (blocky raw-primitive silhouettes on 8+ part assemblies)
+            if (group.size >= 8 && group.none { it.first.primitiveKind == PrimitiveKind.CUSTOM }) {
+                val avgVerts = group.sumOf { it.first.mesh?.vertexCount ?: 0 }.toFloat() / group.size.toFloat()
+                if (avgVerts < 120f) {
+                    findings.add(
+                        LintFinding(
+                            code = "PRIMITIVE_ONLY_ASSEMBLY",
+                            severity = "WARN",
+                            target = "${prefix}_*",
+                            message = "${group.size} parts use only raw primitives (avg ${avgVerts.toInt()} verts) with zero organic/lofted/curved meshes",
+                            fixHint = "upgrade torso/limbs/details with dpy.add_loft_limb, dpy.add_curve_tube, dpy.subdivide_smooth, or dpy.boolean_remesh(..., smooth_k=0.025)"
+                        )
+                    )
+                }
+            }
+        }
+
         return LintReport(
             profile = profile,
             findings = findings,
             contacts = contacts,
             connectedComponents = components
         )
+    }
+
+    private fun axesWithinTolerance(a: Float, b: Float, maxRatioDiff: Float = 0.30f): Boolean {
+        val m = max(a, b)
+        return if (m < 1e-4f) true else abs(a - b) / m <= maxRatioDiff
     }
 }
