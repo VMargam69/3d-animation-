@@ -80,7 +80,7 @@ object DraftRigAiKnowledgeCore {
         sb.appendLine()
         sb.appendLine(buildRecipeFirstCheatsheetBlock())
         sb.appendLine()
-        sb.appendLine(buildGoldStandardBlueprintsBlock())
+        sb.appendLine(buildGoldStandardBlueprintsBlock(compactForClipboard = compactForClipboard))
         sb.appendLine()
         sb.appendLine(buildCharacterAnatomyAndLayeringBlock())
         sb.appendLine()
@@ -255,6 +255,53 @@ object DraftRigAiKnowledgeCore {
         dpy.audit_scene(ground_tol=0.05, max_lights=8, auto_fix_floating=True)
     """.trimIndent()
 
+    val BLUEPRINT_PRODUCTION_CHARACTER_PY: String = """
+        import dpy
+        import math
+        # Gold-Standard Blueprint 5 — Stylized Character (Ellipsoidal Face + Lofted Limbs + PBR Contrast)
+        def surf_z(dx, dy, head_z, rx, ry, rz):
+            t = 1.0 - (dx / rx) ** 2 - (dy / ry) ** 2
+            return head_z + rz * math.sqrt(max(0.0, t))
+
+        dpy.setup_stage(sky='GOLDEN_HOUR', seconds=4.0, fps=30, aspect='16:9', bloom=0.0, vignette=0.16, clear=True)
+        # Tapered torso, pelvis & neck (head-count ~5.0 stylized silhouette, zero box-diaper pelvis)
+        dpy.add_loft_limb(name='Char_Pelvis', rings_csv='0.44,0.12,0.095;0.54,0.145,0.11;0.64,0.13,0.10', segments=16, smooth=True, color='#2B3648', pos=(0.0, 0.0, 0.0), roughness=0.72)
+        dpy.add_loft_limb(name='Char_Torso', rings_csv='0.61,0.125,0.095;0.78,0.155,0.115;0.96,0.17,0.12;1.04,0.115,0.095', segments=16, smooth=True, color='#2F5D8A', pos=(0.0, 0.0, 0.0), roughness=0.84)
+        dpy.add_loft_limb(name='Char_Neck', rings_csv='1.01,0.055,0.052;1.11,0.050,0.048', segments=12, smooth=True, color='#E8B898', pos=(0.0, 0.0, 0.0), roughness=0.45)
+        # Ellipsoidal head + SSS skin + embedded eyes curved via surf_z(dx, dy)
+        head_y, head_z, rx, ry, rz = 1.24, 0.0, 0.145, 0.160, 0.145
+        dpy.add_part(name='Char_Head', kind='sphere', pos=(0.0, head_y, head_z), size=(rx * 2.0, ry * 2.0, rz * 2.0), color='#E8B898', roughness=0.45)
+        dpy.set_advanced_skin_mat(name='Char_Head', sss_strength=0.32, sss_color='#FF6B4A', clearcoat=0.0, ao_strength=0.35)
+        eye_dx, eye_dy, eye_sz = 0.056, 0.014, 0.022
+        ez = surf_z(eye_dx, eye_dy, head_z, rx, ry, rz)
+        dpy.add_part(name='Char_EyeWhite_R', kind='sphere', pos=(eye_dx, head_y + eye_dy, ez - eye_sz * 0.35), size=(0.048, 0.052, eye_sz), color='#F8FAFC', roughness=0.08, mirror_x=True)
+        dpy.add_part(name='Char_Iris_R', kind='sphere', pos=(eye_dx, head_y + eye_dy, ez + 0.005), size=(0.026, 0.030, 0.006), color='#1E3A5F', roughness=0.06, mirror_x=True)
+        brow_z = surf_z(0.054, 0.052, head_z, rx, ry, rz) + 0.005
+        brow_pts = '0.028,' + str(head_y + 0.052) + ',' + str(brow_z) + ',0.005;0.056,' + str(head_y + 0.060) + ',' + str(brow_z - 0.002) + ',0.005;0.084,' + str(head_y + 0.050) + ',' + str(brow_z - 0.012) + ',0.004'
+        dpy.add_curve_tube(name='Char_Brow_R', points_csv=brow_pts, segments=10, radial_sides=8, taper=True, profile='ROUND')
+        dpy.mirror_part(source_name='Char_Brow_R', new_name='Char_Brow_L', axis='X')
+        mz0 = surf_z(0.0, -0.058, head_z, rx, ry, rz) + 0.004
+        mz1 = surf_z(0.034, -0.048, head_z, rx, ry, rz) + 0.003
+        smile_pts = '-0.034,' + str(head_y - 0.048) + ',' + str(mz1) + ',0.004;0.0,' + str(head_y - 0.058) + ',' + str(mz0) + ',0.005;0.034,' + str(head_y - 0.048) + ',' + str(mz1) + ',0.004'
+        dpy.add_curve_tube(name='Char_Smile', points_csv=smile_pts, segments=12, radial_sides=8, taper=True, profile='ROUND')
+        dpy.create_hair_strand(target_head='Char_Head', style='BOB_CUT', count=10, length=0.30, taper=0.22, color='#2B1D14')
+        # Seamless overlapped arms, cuffed hands, tapered legs & leather boots
+        dpy.add_limb_between(name='Char_UpperArm_R', x1=0.14, y1=0.95, z1=0.0, x2=0.32, y2=0.78, z2=0.0, r1=0.064, r2=0.048, color='#2F5D8A')
+        dpy.add_limb_between(name='Char_Forearm_R', x1=0.30, y1=0.80, z1=0.0, x2=0.45, y2=0.64, z2=0.03, r1=0.050, r2=0.038, color='#E8B898')
+        dpy.mirror_part(source_name='Char_UpperArm_R', new_name='Char_UpperArm_L', axis='X')
+        dpy.mirror_part(source_name='Char_Forearm_R', new_name='Char_Forearm_L', axis='X')
+        dpy.add_part(name='Char_Palm_R', kind='cube', pos=(0.47, 0.62, 0.04), size=(0.062, 0.075, 0.030), color='#E8B898', roughness=0.45, mirror_x=True)
+        dpy.add_loft_limb(name='Char_Leg_R', rings_csv='0.11,0.054,0.056;0.28,0.064,0.066;0.48,0.082,0.084', segments=14, smooth=True, color='#2B3648', pos=(0.088, 0.0, 0.0), roughness=0.72)
+        dpy.mirror_part(source_name='Char_Leg_R', new_name='Char_Leg_L', axis='X')
+        dpy.add_part(name='Char_Boot_R', kind='cube', pos=(0.088, 0.065, 0.035), size=(0.112, 0.130, 0.205), color='#4A3525', roughness=0.38, mirror_x=True, ground=True)
+        # 3-point staging, hero portrait frame & automated QA verification
+        # Optional multi-part post-pass: join parts with bake_crevice_ao=True and run visual lint
+        dpy.add_lighting_rig(preset='STUDIO_3PT', target='Char_Torso', radius=4.2, height=2.2)
+        dpy.frame_camera(name='Hero_Portrait', target='Char_Torso', angle_deg=26.0, elevation_deg=12.0, fill=0.68, fov=40.0, make_active=True)
+        dpy.verify_assembly(prefix='Char_')
+        dpy.audit_scene(ground_tol=0.05, max_lights=8, auto_fix_floating=True, fix_flat_roughness=True)
+    """.trimIndent()
+
     fun buildRecipeFirstCheatsheetBlock(): String = """
 <RECIPE_FIRST_CHEATSHEET>
 RULE: Always prefer 1-line high-level recipes and Auto-Parent Root Groups over writing 100+ raw `add_primitive`/`add_cube` calls — target 30–45 clean lines for complete animated scenes.
@@ -290,25 +337,37 @@ Top-25 1-Line Recipes:
 </RECIPE_FIRST_CHEATSHEET>
     """.trimIndent()
 
-    fun buildGoldStandardBlueprintsBlock(): String = """
-<GOLD_STANDARD_BLUEPRINTS>
-```python
-$BLUEPRINT_CYBERPUNK_CHASE_PY
-```
-
-```python
-$BLUEPRINT_COZY_ROOM_PY
-```
-
-```python
-$BLUEPRINT_PRODUCT_EXPLODED_AD_PY
-```
-
-```python
-$BLUEPRINT_AAA_VFX_CLASH_PY
-```
-</GOLD_STANDARD_BLUEPRINTS>
-    """.trimIndent()
+    fun buildGoldStandardBlueprintsBlock(compactForClipboard: Boolean = false): String = buildString {
+        appendLine("<GOLD_STANDARD_BLUEPRINTS>")
+        appendLine("```python")
+        appendLine(BLUEPRINT_CYBERPUNK_CHASE_PY)
+        appendLine("```")
+        appendLine()
+        appendLine("```python")
+        appendLine(BLUEPRINT_COZY_ROOM_PY)
+        appendLine("```")
+        appendLine()
+        appendLine("```python")
+        appendLine(BLUEPRINT_PRODUCT_EXPLODED_AD_PY)
+        appendLine("```")
+        appendLine()
+        appendLine("```python")
+        appendLine(BLUEPRINT_AAA_VFX_CLASH_PY)
+        appendLine("```")
+        appendLine()
+        if (compactForClipboard) {
+            appendLine("# Blueprint 5 — Stylized Character Summary (export Skill .zip for full runnable script):")
+            appendLine("# 1) surf_z(dx, dy) ellipsoidal face projection for embedded eyes, brows, and smile tube.")
+            appendLine("# 2) Tapered loft torso/pelvis/legs (`add_loft_limb`) + overlapped limbs (`add_limb_between`) + `mirror_part`.")
+            appendLine("# 3) Layered hair locks (`create_hair_strand`), SSS skin, contrasting PBR (`0.45`/`0.84`/`0.38`/`0.08`).")
+            appendLine("# 4) 3-pt rig (`studio_lighting`/`add_lighting_rig`), `verify_assembly('Char_')`, `audit_scene(...)`.")
+        } else {
+            appendLine("```python")
+            appendLine(BLUEPRINT_PRODUCTION_CHARACTER_PY)
+            appendLine("```")
+        }
+        append("</GOLD_STANDARD_BLUEPRINTS>")
+    }
 
     fun buildCharacterAnatomyAndLayeringBlock(): String = """
 <CHARACTER_ANATOMY_AND_LAYERING_RULES>
@@ -320,6 +379,10 @@ $BLUEPRINT_AAA_VFX_CLASH_PY
 6. **Thin Curve-Tube Smiles, Brows & Helmet Ridges (Zero Vertical Capsule Bumps)**: `dpy.add_curve_tube(...)` accepts 4-value `x,y,z,r` per point (and auto-scales small curves proportionally when `r` is omitted). Use `add_curve_tube` with `r = 0.004–0.006` for smiles and arched brows, and `r = 0.010–0.014` hugging the dome contour for helmet ridges/ribs. WARNING: `kind='capsule'` is **vertical along Y** — NEVER use vertical `capsule` primitives for horizontal eyebrows or front-to-back helmet ridges (it creates protruding alien bumps).
 7. **Stylized Face, Eyelid & Hand Polish**: Add a thin dark upper eyelid arc (`add_curve_tube` with `r=0.0035`) hugging the top rim of `EyeWhite` for lifelike expression; avoid pinched ball-joint shoulder spheres (use a smooth `add_loft_limb` shoulder flare or `dpy.boolean_remesh(..., mode='UNION', smooth_k=0.025)`); build 4 separated tapered fingers + thumb via `add_limb_between` (`r1=0.011`, `r2=0.008`) instead of a single mitten paddle; keep undershirt/V-neck flush inside chest `z` so it never protrudes in side view.
 8. **Visual Self-Audit Loop**: When editing an existing scene, inspect `assets/views/00_quad_contact_sheet.jpg` (Front / Side / Back / 3/4 Hero) alongside the Compact Spatial Audit to fix side-view protrusions, seam gaps, and scale errors in one pass.
+9. **3D Ellipsoidal Face Surface Math (Zero Side-Profile Protrusion)**: Keep `face_z = head_z + head_size_z * 0.5` as the center-apex anchor (`dx=0, dy=0`, nose bridge/tip). For ANY off-center facial feature (eyes, sockets, brows, cheeks, mouth corners, smile curve points), compute the true curved head surface Z using `surf_z(dx, dy) = head_z + rz * math.sqrt(max(0.0, 1.0 - (dx / rx)**2 - (dy / ry)**2))` where `rx = head_size_x * 0.5`, `ry = head_size_y * 0.5`, `rz = head_size_z * 0.5`. Embed sclera (`surf_z(dx, dy) - eye_size_z * 0.35`) inside a subtle recessed socket and curve lip/mouth corners back along `surf_z(dx, dy)` so side-view silhouettes remain clean and organic.
+10. **Head-Count Proportion Dial & 6-Mass Silhouette Hierarchy**: Explicitly choose a head-count proportion scale before placing parts (`4.0–4.5` heads compact/youthful stylized, `5.5–6.5` heads heroic stylized, `7.0–7.5` heads realistic adult). Separate **ribcage/chest mass** and **tapered pelvis/hip mass** (never a wide rectangular diaper-box pelvis) with a natural waist taper and subtle S-curve spine offset; taper thighs and calves organically via `dpy.add_loft_limb(...)` rather than straight vertical pipes.
+11. **Articulated Hands, Continuous Cuffs & Layered Hair Locks**: Build a flattened, slightly trapezoidal palm + thumb base + 4 tapered 2-segment slightly curled fingers (`add_limb_between`), never a sphere palm with stiff sausage cylinders. Extend wrists/forearms `0.02m–0.04m` *inside* sleeve cuffs/gloves and ankles inside boots so zero 15mm–250mm air-gaps exist (`DETACHED_ASSEMBLY_PART` = 0). Build hair from a fitted skull base cap + `6–12` directional tapered curved hair locks (`dpy.create_hair_strand(...)` / `dpy.add_curve_tube(...)`) with varied length/sweep — never a single smooth hemisphere bowl.
+12. **No-Flat-Color PBR Material Contrast & Multi-Bounce Crevice AO**: Vary roughness across every character/asset (`UNIFORM_PLASTIC_ROUGHNESS` = 0): skin `surface='skin'` (`roughness=0.42–0.55`, `sss=0.25–0.35`, warm shadow tones), matte cloth/fabric `surface='fabric'` (`roughness=0.78–0.92`), leather/boots/belts `surface='leather'` (`roughness=0.35–0.48`), hair satin sheen (`roughness=0.38–0.52`, subtle value shift between base cap and locks), glossy eyes/cornea & polished trim (`roughness=0.06–0.15`, `clearcoat=0.85–1.0`). Join multi-part characters with `dpy.join_nodes(..., bake_crevice_ao=True)` (default `True`) so the engine automatically bakes multi-bounce colored crevice, cavity, and inter-part contact AO while protecting eyes/teeth/emissive parts.
 </CHARACTER_ANATOMY_AND_LAYERING_RULES>
     """.trimIndent()
 
@@ -348,6 +411,13 @@ Universal Two-Mode AI Workflow + Transactional Safety Contracts (works for ANY 3
 - **Mode A (Exact-Spec Parametric Part/Assembly)**: Build parametrically with Fluent Pipe `|`, wrap risky edits in `dpy.checkpoint('safe')`, and verify with `dpy.assert_grounded(part, tol=0.05, rollback_tag='safe')`, `dpy.assert_clearance(a, b, min_gap=0.02, rollback_tag='safe')`, `dpy.assert_connected(rollback_tag='safe')`, and `dpy.lint_scene('strict', fail_on_error=True)`. Any failed contract auto-rolls back to the named checkpoint with exact metric delta.
 - **Mode B (Creative / Multi-Part / Character / Scene)**: Build in clean layered passes, inspect `00_quad_contact_sheet.jpg` plus `dpy.lint_scene('visual')` (silent 0-token output when clean), then fix the top 2–3 silhouette, grounding, or clearance defects in one focused refinement pass.
 - **Manual Recovery**: Call `dpy.rollback('safe')` at any point to discard speculative geometry and restore the exact prior snapshot.
+- **6-Pass Senior-Artist Production Pipeline**:
+  1. **Pass 1 — Plan & Proportions**: Pick target scale/head-count, silhouette mass hierarchy, and palette contrast before spawning primitives.
+  2. **Pass 2 — Organic Primary Forms**: Build tapered torso, limbs, and hero silhouettes via `add_loft_limb`, `add_loft_profile`, `skin_from_bones`, `add_curve_tube`, or Fluent Pipe `|` (`smooth_k` unions/cuts) — avoid `>= 8` raw low-poly primitives (`PRIMITIVE_ONLY_ASSEMBLY`).
+  3. **Pass 3 — Secondary Anatomy & Seamless Joins**: Overlap every joint (`0.02m–0.04m`), anchor off-center facial features via `surf_z(dx, dy)`, add layered hair strands, collars, cuffs, and curled hands.
+  4. **Pass 4 — Contrasting PBR Lookdev & Multi-Bounce AO**: Assign distinct roughness/SSS/metallic/clearcoat per material group (`skin`, `fabric`, `leather`, `metal`, `glossy`), then run `join_nodes(..., bake_crevice_ao=True)` when unifying characters.
+  5. **Pass 5 — 3-Point Rim/Fill Staging**: Key light + cool/sky fill + subtle rim light separating silhouette from background (`total lights <= 8`, `bloom=0.0`).
+  6. **Pass 6 — Automated QA & Self-Audit Gate**: Run `dpy.lint_scene('visual')` (or `'strict'` for Mode A) and `dpy.audit_scene(...)` to confirm zero `BAD_NORMALS`, `DETACHED_ASSEMBLY_PART`, `UNIFORM_PLASTIC_ROUGHNESS`, `PRIMITIVE_ONLY_ASSEMBLY`, or `SYMMETRY_DRIFT` before delivery.
 </TWO_MODE_WORKFLOW_AND_CONTRACTS>
     """.trimIndent()
 
@@ -595,6 +665,10 @@ Common Mistakes -> Exact `dpy` Fix:
 | Moving individual children of a grouped assembly | Move/rotate/keyframe the parent root node (`Room`, `Car`, `Bldg`, `Studio`, `Struct`) — children transform together |
 | Writing manual loops for rooms, cars, stairs, or cables | Use 1-line `add_room_shell`, `add_vehicle`, `add_stairs_or_bridge`, `connect_points_beam(..., sag=...)`, `add_loft_profile`, or `spawn_preset_scene` |
 | Skipping scene quality verification or flat plastic roughness | Always finish with `dpy.audit_scene(ground_tol=0.05, max_lights=8, auto_fix_floating=True, fix_flat_roughness=True)` |
+| Flat-Z off-center facial features (protruding eyes/mouth in side view) | Use ellipsoidal `surf_z(dx, dy) = head_z + rz * math.sqrt(max(0.0, 1.0 - (dx / rx)**2 - (dy / ry)**2))` + embedded sclera (`- eye_size_z * 0.35`) |
+| Detached cuffs/gloves/boots or blocky raw-primitive assemblies (`DETACHED_ASSEMBLY_PART`, `PRIMITIVE_ONLY_ASSEMBLY`) | Overlap joint sockets by `0.02m–0.04m`, use `add_loft_limb` / `add_curve_tube` / `subdivide_smooth`, and verify via `dpy.lint_scene('visual')` |
+| Uniform plastic roughness, L/R asymmetry, or bad normals (`UNIFORM_PLASTIC_ROUGHNESS`, `SYMMETRY_DRIFT`, `BAD_NORMALS`) | Vary PBR roughness across skin (`0.45`), fabric (`0.85`), leather (`0.40`), glossy eyes (`0.10`), mirror `_L`/`_R` symmetrically, and run `dpy.repair(...)` + `dpy.lint_scene('visual')` |
+| Implicit string literal concatenation inside parentheses (`('a' 'b')`) | PocketPy 2.2.0 requires explicit `+` to join multi-line string literals |
 </COMMON_MISTAKES_FIXES>
     """.trimIndent()
 
@@ -608,6 +682,9 @@ Before outputting your Python script, verify every item:
 [ ] Positions/sizes use explicit keyword arguments (`x=`, `y=`, `z=`) with grounded Y=0 placement and >= 3.0m clearance between large props.
 [ ] Every walking/running clip moves the character in world space; night scenes include practical warm lights; custom modular builds call `dpy.verify_assembly(...)`.
 [ ] Every camera has an unobstructed sightline to its target.
+[ ] Off-center facial features use ellipsoidal `surf_z(dx, dy)` anchoring with zero detached assembly air-gaps (`DETACHED_ASSEMBLY_PART` = 0).
+[ ] Materials contrast in roughness/SSS/metallic (`UNIFORM_PLASTIC_ROUGHNESS` = 0), hero forms use organic lofts/curves (`PRIMITIVE_ONLY_ASSEMBLY` = 0), `_L`/`_R` pairs mirror cleanly (`SYMMETRY_DRIFT` = 0), and normals stay valid (`BAD_NORMALS` = 0).
+[ ] Valid PocketPy 2.2.0 syntax (explicit `+` for multi-line strings, zero external imports) & clean `dpy.lint_scene(...)` pass.
 </PRE_DELIVERY_CHECKLIST>
     """.trimIndent()
 
