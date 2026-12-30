@@ -129,6 +129,9 @@ object ModularSubSkillsBuilder {
                 - `dpy.studio_lighting(preset='product_softbox', intensity=1.0, replace_all=False)` — scales `'three_point'`, `'product_softbox'`, `'dramatic_rim'`, `'outdoor_sun'`, `'architectural'`, or `'clay_inspect'` dynamically to world bounding radius (max 8 lights).
                 - `dpy.auto_frame(target=None, angle='three_quarter', lens_mm=50.0, fill=0.72)` — frames subject or full scene using 35mm lens FOV (`'three_quarter'`, `'front'`, `'side'`, `'back'`, `'top_iso'`, `'low_hero'`) and activates `Studio_Hero_Cam`.
                 - `dpy.render_pathtrace(width=640, height=360, samples=24, bounces=4, denoise=True, exposure=1.0, out='')` — offline multi-threaded CPU PBR path tracer with soft shadows, reflections, glass refraction, and 3-pass denoiser.
+                ## 3-Point Character Lookdev & Silhouette Separation
+                - Pair a warm **Key Light** (3/4 front-top for form modeling) with a softer cool/sky **Fill Light** (gentle shadow lift, never flat 1:1) and a subtle **Rim Light** (back-edge silhouette separation from background). Keep total lights `<= 8` and `bloom=0.0` for 1:1 Viewport == MP4 Export parity.
+                - Follow lighting setup with `dpy.auto_frame(angle='three_quarter', lens_mm=50.0)` and `dpy.lookdev_audit()` to confirm unobstructed sightlines and balanced light coverage.
             """
         ),
         buildSubSkill(
@@ -157,7 +160,9 @@ object ModularSubSkillsBuilder {
                 "Calling `dpy.add_cube`, `add_sphere`, or `add_ground_plane`" to "Use `dpy.add_primitive(kind='cube'|'sphere'|'plane', ...)` or `dpy.add_part(...)`",
                 "Passing positional numbers for `x/y/z`" to "Always pass explicit keyword args (`pos=(x, y, z)` or `x=`, `y=`, `z=`)",
                 "Setting `y=0.0` on a box of height `sy`" to "Place center at `y = sy * 0.5` so `minY` sits flush at `Y = 0`",
-                "Manually building rooms, cars, stairs, or cables with dozens of boxes" to "Use Auto-Parented 1-line recipes (`add_room_shell`, `add_vehicle`, `add_stairs_or_bridge`, `connect_points_beam`, `add_loft_profile`)"
+                "Manually building rooms, cars, stairs, or cables with dozens of boxes" to "Use Auto-Parented 1-line recipes (`add_room_shell`, `add_vehicle`, `add_stairs_or_bridge`, `connect_points_beam`, `add_loft_profile`)",
+                "Building hero characters/props from `8+` raw low-poly cubes/spheres (`PRIMITIVE_ONLY_ASSEMBLY`)" to "Follow *silhouette before form, form before detail* using `add_loft_limb`, `add_loft_profile`, `add_curve_tube`, `subdivide_smooth`, and Fluent Pipe `|` `smooth_k` joins",
+                "Implicit adjacent string concatenation in multi-line CSVs (`('0,0' '1,1')`)" to "Always concatenate multi-line strings with explicit `+` in PocketPy 2.2.0"
             ),
             referenceLinks = listOf("Cozy Interior Room Reveal (31 lines)" to "references/cozy_room_35lines.py"),
             extraSection = """
@@ -173,6 +178,9 @@ object ModularSubSkillsBuilder {
                 - **Creased Subdivision Surfaces**: Run `| dpy.subdiv_crease(levels=2, crease=0.75, angle_deg=35.0, limit_surface=True)` (or `region=dpy.RIM`) after `| dpy.repair()` for Chaikin semi-sharp creases, `0.470` smooth triangle weighting, and exact limit-surface smoothness.
                 - **Arrays, Surface Scatter & Deform**: Chain `| dpy.array_linear(count, offset, rot_step)`, `| dpy.array_radial(count, radius, axis='y')`, `| dpy.array_grid(nx, ny, nz, spacing)`, `dpy.scatter_surface(host, instance, count=24, min_dist=0.25, max_slope_deg=45.0, seed=42)`, or `| dpy.bend(45)` / `| dpy.taper(0.3)` / `| dpy.twist(90)`.
                 - **Mode A Parametric Guard**: Wrap speculative edits with `dpy.checkpoint('safe')` and finish with `dpy.assert_grounded(part, tol=0.05, rollback_tag='safe')` / `dpy.assert_clearance(a, b, min_gap=0.02, rollback_tag='safe')` / `dpy.lint_scene('strict', fail_on_error=True)`.
+                ## Geometry Tiers & PocketPy Hygiene
+                - **Silhouette Before Form, Form Before Detail**: Establish organic primary silhouettes (`add_loft_limb`, `add_loft_profile`, `add_curve_tube`, `subdivide_smooth`) before adding secondary trim, buttons, or bolts so `8+` raw primitive assemblies never trigger `PRIMITIVE_ONLY_ASSEMBLY`.
+                - **Explicit `+` String Joining**: In PocketPy 2.2.0, always join multi-line string/CSV literals using explicit `+` (never adjacent string literals inside parentheses).
             """
         ),
         buildSubSkill(
@@ -197,7 +205,9 @@ object ModularSubSkillsBuilder {
                 "Running walk clips without world translation" to "Pair walks with `dpy.walk_to_target(...)` or position keyframes so feet never slide",
                 "Exceeding the 128-bone GPU budget" to "Audit bone counts with `dpy.verify_rig(node_name=...)` after adding limbs or fingers",
                 "Confusing persistent expressions with mood clips" to "Use `set_facial_expression` for ongoing look/blink; keep `set_expression` for timed acting clips",
-                "Passing world coords to `dpy.sculpt_stroke`/`dpy.sculpt_path`" to "Pass local mesh-space coordinates relative to the object center (subdivide first for smooth details)"
+                "Passing world coords to `dpy.sculpt_stroke`/`dpy.sculpt_path`" to "Pass local mesh-space coordinates relative to the object center (subdivide first for smooth details)",
+                "Flat-Z off-center facial placement causing side-view frog-eye/mouth bulge" to "Compute off-center Z with ellipsoidal `surf_z(dx, dy) = head_z + rz * math.sqrt(max(0.0, 1.0 - (dx / rx)**2 - (dy / ry)**2))` and embed sclera `- eye_size_z * 0.35`",
+                "Detached wrist cuffs/gloves/boots (`DETACHED_ASSEMBLY_PART`) or blocky primitive limbs (`PRIMITIVE_ONLY_ASSEMBLY`)" to "Overlap joints `0.02m–0.04m`, loft limbs via `add_loft_limb`, and verify with `dpy.lint_scene('visual')`"
             ),
             extraSection = """
                 ## Character Anatomy, Surface-Offset & Layering Rules
@@ -209,6 +219,10 @@ object ModularSubSkillsBuilder {
                 - **Stylized Polish (Eyelid, Shoulder, Fingers & Collar)**: Add a dark upper eyelid arc (`add_curve_tube`, `r=0.0035`) hugging the top rim of `EyeWhite`; use smooth shoulder blend via `add_loft_limb` flare or `dpy.boolean_remesh(..., mode='UNION', smooth_k=0.025)`; build 4 separated fingers + thumb via `add_limb_between` (`r1=0.011`, `r2=0.008`); keep undershirt/collar flush inside chest `z`.
                 - **Universal Fluent Pipe `|` Sculpting & Mirror**: Build symmetric character parts cleanly with `dpy.sphere(0.28, segments=24, pos=(0.18, 0.9, 0.0)) | dpy.join(dpy.cyl(0.14, 0.35, pos=(0.35, 0.9, 0.0)), smooth_k=0.025) | dpy.mirror('x', weld=True) | dpy.smooth(levels=1)` (or functional `dpy.align(part, 'y', dpy.MIN, 0.0)` to ground parts cleanly).
                 - **Multi-Part Join & Auto-Rig Assembly**: Merge detached multi-part models with `dpy.join_parts(prefix='Hero_', name='Hero_Mesh', exclude=['Prop'], weld_tol=0.002)` or rig the entire assembly in one call via `dpy.auto_rig_assembly(prefix='Hero_', name='Hero_Rig', template='HUMAN', voxel_res=40)`.
+                ## Senior Character Production Standards
+                - **3D Ellipsoidal Surface Math**: Keep `face_z = head_z + head_size_z * 0.5` at center apex (`dx=0, dy=0`); project all off-center eyes, brows, cheeks, and mouth corners onto `surf_z(dx, dy) = head_z + rz * math.sqrt(max(0.0, 1.0 - (dx / rx)**2 - (dy / ry)**2))`.
+                - **Head-Count Proportion Dial & Silhouette First**: Set head-count scale before blocking (`4.0–4.5` compact stylized, `5.5–6.5` heroic stylized, `7.0–7.5` realistic adult); separate ribcage and tapered pelvis (no wide diaper-box pelvis); follow *silhouette before form, form before detail, topology before texture, bind before animation*.
+                - **Articulated Hands, Layered Hair Locks & Auto Crevice AO**: Build trapezoidal palm + thumb + 4 tapered 2-segment slightly curled fingers (`add_limb_between`), `6–12` directional tapered hair locks (`create_hair_strand` / `add_curve_tube`) over a skull cap, and unify multi-part rigs with `dpy.join_parts(...)` / `dpy.auto_rig_assembly(...)` which automatically bakes multi-bounce colored crevice & inter-part contact AO (`bake_crevice_ao=True`, protecting eyes/teeth/emissive parts).
             """
         ),
         buildSubSkill(
@@ -261,13 +275,18 @@ object ModularSubSkillsBuilder {
                 "Calling `dpy.set_color(...)`" to "Use `dpy.set_material(name=..., color='#RRGGBB', metallic=..., roughness=...)` or `| dpy.mat('#RRGGBB', surface=...)`",
                 "Leaving every object as flat untextured solid colors" to "Upgrade hero surfaces with `| dpy.mat(..., surface='skin'|'fabric'|'leather'|'wood'|'metal'|'brushed_metal'|'ceramic'|'glass'|'rubber'|'stone'|'matte'|'glossy')`, `apply_vault_material`, or `set_procedural_pbr`",
                 "Baking maps onto a mesh with no UVs" to "Run `dpy.auto_uv_pack(...)` or `dpy.prepare_game_ready(...)` before baking",
-                "Using `opacity` hacks for foliage sprites" to "Use `set_material_flipbook_and_cutout(..., alpha_cutout=True, double_sided=True)`"
+                "Using `opacity` hacks for foliage sprites" to "Use `set_material_flipbook_and_cutout(..., alpha_cutout=True, double_sided=True)`",
+                "Uniform plastic roughness across skin, cloth, leather & eyes (`UNIFORM_PLASTIC_ROUGHNESS`)" to "Assign distinct PBR roughness bands (`skin 0.42–0.55 + SSS`, `fabric 0.78–0.92`, `leather 0.35–0.48`, `hair 0.38–0.52`, `glossy/eyes 0.06–0.15 + clearcoat`)"
             ),
             extraSection = """
                 ## Universal Fluent Pipe PBR `dpy.mat(...)` Surface Presets
                 - **12 OpenPBR Presets**: `matte`, `glossy`, `skin`, `fabric`, `leather`, `wood`, `metal`, `brushed_metal`, `ceramic`, `glass`, `rubber`, `stone` — sets `roughness`, `metallic`, `bump`, `clearcoat`, and `sss` automatically via `customize_vault_material`.
                 - **Explicit Overrides**: Override any preset channel with keyword arguments (`roughness=`, `metallic=`, `bump=`, `clearcoat=`, `sss=`, all clamped `[0.0, 1.0]`). Example: `vase | dpy.mat('#E2E8F0', surface='ceramic', roughness=0.30, clearcoat=0.95) | dpy.repair()`.
                 - **Mesh Repair**: Chain `| dpy.repair(smooth_angle=60.0)` before final lookdev on imported or boolean-edited geometry (routes to C++17 `weldAndClean` via `deform_and_clean`).
+                ## No-Flat-Color PBR Contrast & Multi-Bounce Crevice AO
+                - **Target Material Bands**: `skin` roughness `0.42–0.55` (`sss=0.25–0.35`), `fabric` roughness `0.78–0.92`, `leather` roughness `0.35–0.48`, `hair` satin `0.38–0.52`, `glossy/cornea` roughness `0.06–0.15` (`clearcoat=0.85–1.0`), `metal` high metallic with varied micro-roughness.
+                - **Automatic Multi-Bounce Crevice, Cavity & Inter-Part Contact AO**: Joining multi-part assemblies with `bake_crevice_ao=True` (default) bakes warm saturated multi-bounce crevice shadows (never muddy gray-black), subtle ridge lift, and automatic AO protection for eyes, teeth, and emissive parts.
+                - **Value-Readability Check**: Run a quick turntable (`dpy.setup_turntable(...)`) and `dpy.lookdev_audit()` to confirm clear light/dark separation before final render.
             """
         ),
         buildSubSkill(
@@ -315,7 +334,9 @@ object ModularSubSkillsBuilder {
                 "Delivering a multi-object script without QA" to "Always end with `dpy.audit_scene(ground_tol=0.05, max_lights=8, auto_fix_floating=True, fix_flat_roughness=True)`",
                 "Misreading intentional aerial objects as bugs" to "Aerial/ceiling names (`Bird`, `Cloud`, `Lantern`, `Moon`, `Sign`) are listed under `elevated`, not `floating`",
                 "Shipping unoptimized 200K+ tri props on mobile" to "Call `dpy.prepare_game_ready(name=..., target_tris=40000, uv_res=1024)`",
-                "Leaving identical flat roughness=0.5 on plastic parts" to "Pass `fix_flat_roughness=True` to `audit_scene` to add subtle deterministic variation"
+                "Leaving identical flat roughness=0.5 on plastic parts" to "Pass `fix_flat_roughness=True` to `audit_scene` to add subtle deterministic variation",
+                "Ignoring structural craftsmanship defects (`DETACHED_ASSEMBLY_PART`, `PRIMITIVE_ONLY_ASSEMBLY`, `BAD_NORMALS`, `SYMMETRY_DRIFT`)" to "Run `dpy.lint_scene('visual')` and resolve reported gaps, raw-primitive blocks, flipped normals, or `_L`/`_R` symmetry drift before delivery",
+                "Using implicit adjacent string concatenation inside parentheses (`('a' 'b')`)" to "PocketPy 2.2.0 requires explicit `+` to join multi-line string literals"
             ),
             extraSection = """
                 ## Assembly-Safe & Support-Safe `audit_scene`
@@ -326,6 +347,13 @@ object ModularSubSkillsBuilder {
                 - **Mode B (Creative / Multi-Part / Scene)**: Inspect `00_quad_contact_sheet.jpg` alongside `dpy.lint_scene('visual')` (produces zero extra text when clean) and resolve the top 2–3 silhouette, grounding, or overlap defects in a focused pass.
                 - **Lookdev QA Gate**: Call `dpy.lookdev_audit()` after `dpy.studio_lighting(...)` and `dpy.auto_frame(...)` to verify `1..8` lights, active camera presence, and valid near/far clip planes.
                 - **Industry Formats**: Use `dpy.import_fbx(path, scale=1.0, name_prefix='')`, `dpy.export_usdz(path)` (64-byte aligned AR), and `dpy.export_3mf(path, unit='millimeter')` (3D print).
+                ## Senior-Artist Craftsmanship Linter Codes & Defect-Ledger Gate
+                - **`BAD_NORMALS`**: Zero, NaN, or degenerate normals -> fix with `dpy.repair(part, smooth_angle=60.0)`.
+                - **`DETACHED_ASSEMBLY_PART`**: `15mm–250mm` air-gap in a `4+` part assembly (cuffs, gloves, boots) -> overlap sockets `0.02m–0.04m`.
+                - **`UNIFORM_PLASTIC_ROUGHNESS`**: Flat uniform roughness across multi-colored parts -> vary PBR roughness across `skin`/`fabric`/`leather`/`glossy` or pass `fix_flat_roughness=True`.
+                - **`PRIMITIVE_ONLY_ASSEMBLY`**: `8+` raw primitives averaging `< 120` verts -> upgrade hero forms with `add_loft_limb`, `add_curve_tube`, `subdivide_smooth`, or Fluent Pipe `smooth_k`.
+                - **`SYMMETRY_DRIFT`**: Unrigged static `_L`/`_R` pairs drifting off mirror symmetry -> rebuild symmetrically via `mirror_part(..., axis='X')` or `| dpy.mirror('x', weld=True)`.
+                - **Defect-Ledger Refinement Rule**: Inspect `00_quad_contact_sheet.jpg` + `dpy.lint_scene('visual')`, fix the top 2–3 silhouette, gap, or material defects, and re-run `dpy.lint_scene('visual')` until clean (`""` 0-token output). If a major defect survives two local patches, rebuild the underlying base form with lofts/curves rather than stacking more primitives.
             """
         ),
         buildSubSkill(
