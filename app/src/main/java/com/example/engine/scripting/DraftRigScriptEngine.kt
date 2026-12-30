@@ -8820,6 +8820,7 @@ object DraftRigScriptEngine {
         val keepOriginals = j.optBoolean("keep_originals", false)
         val weldTol = j.optDouble("weld_tol", 0.0).toFloat().coerceIn(0f, 0.25f)
         val centerPivotGround = j.optBoolean("center_pivot_ground", true)
+        val bakeCreviceAo = j.optBoolean("bake_crevice_ao", true)
 
         val matched = com.example.engine.model.UniversalMeshJoinEngine.resolveAssemblyNodes(
             allNodes = nodes,
@@ -8832,7 +8833,8 @@ object DraftRigScriptEngine {
             allNodes = nodes,
             targetName = requestedName,
             weldTol = weldTol,
-            centerPivotGround = centerPivotGround
+            centerPivotGround = centerPivotGround,
+            bakeCreviceAo = bakeCreviceAo
         )
         val joined = res.joinedNode
         if (!res.ok || joined == null) {

@@ -214,7 +214,8 @@ fun FloatingGizmoAxisLabelsOverlay(
                         letterSpacing = 0.sp
                     ),
                     color = if (isThisActive) Color(0xFF0A0C12) else Color.White,
-                    maxLines = 1
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
             }
         }
@@ -351,6 +352,8 @@ fun FloatingTransformCoordinatePill(
             TransformTool.SCALE -> "Scale $axis"
             TransformTool.SELECT -> axis
         }
+        val parsedValue = draftValue.trim().replace(',', '.').toFloatOrNull()
+        val isValueValid = parsedValue != null && parsedValue.isFinite()
         AlertDialog(
             onDismissRequest = { editingAxis = null },
             containerColor = SurfaceElevated,
@@ -360,6 +363,12 @@ fun FloatingTransformCoordinatePill(
                     value = draftValue,
                     onValueChange = { draftValue = it },
                     singleLine = true,
+                    isError = draftValue.isNotBlank() && !isValueValid,
+                    supportingText = if (draftValue.isNotBlank() && !isValueValid) {
+                        { Text("Enter a valid finite number") }
+                    } else {
+                        null
+                    },
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                     label = { Text("Value$unitSuffix") },
                     modifier = Modifier.fillMaxWidth().testTag("xyz_numeric_input")
@@ -367,9 +376,10 @@ fun FloatingTransformCoordinatePill(
             },
             confirmButton = {
                 Button(
+                    enabled = isValueValid,
                     onClick = {
-                        val parsed = draftValue.trim().toFloatOrNull()
-                        if (parsed != null) {
+                        val parsed = draftValue.trim().replace(',', '.').toFloatOrNull()
+                        if (parsed != null && parsed.isFinite()) {
                             val clamped = if (tool == TransformTool.SCALE) parsed.coerceIn(0.01f, 100f) else parsed
                             val nextVec = when (axis) {
                                 "X" -> Vec3(clamped, activeVec.y, activeVec.z)
@@ -451,7 +461,8 @@ private fun AxisValueChip(
                 ),
                 color = if (isActive) Color.White else TextPrimary,
                 maxLines = 1,
-                softWrap = false
+                softWrap = false,
+                overflow = TextOverflow.Ellipsis
             )
         }
     }
@@ -543,7 +554,7 @@ fun InlineSmoothnessSliderBar(
                         modifier = Modifier.weight(1f).height(30.dp)
                     ) {
                         Box(contentAlignment = Alignment.Center) {
-                            Text(lbl, style = MaterialTheme.typography.labelSmall, color = TextPrimary, maxLines = 1)
+                            Text(lbl, style = MaterialTheme.typography.labelSmall, color = TextPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
                     }
                 }
@@ -647,7 +658,7 @@ fun InlineSkyQuickBar(
                         modifier = Modifier.weight(1f).height(32.dp)
                     ) {
                         Box(contentAlignment = Alignment.Center) {
-                            Text(label, style = MaterialTheme.typography.labelSmall, color = TextPrimary, maxLines = 1)
+                            Text(label, style = MaterialTheme.typography.labelSmall, color = TextPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
                     }
                 }
@@ -1096,7 +1107,8 @@ private fun ModelingStripButton(
                 style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp),
                 color = if (selected) TextPrimary else TextSecondary,
                 maxLines = 1,
-                softWrap = false
+                softWrap = false,
+                overflow = TextOverflow.Ellipsis
             )
         }
     }

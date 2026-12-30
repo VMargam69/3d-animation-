@@ -146,13 +146,14 @@ fun CharacterCreatorScreen(
     }
 
     val previewClips = remember(previewAnimId, charNode.id) {
-        if (previewAnimId == null) emptyList()
+        val activePreviewAnimId = previewAnimId
+        if (activePreviewAnimId == null) emptyList()
         else listOf(
             AnimationClipTrack(
                 id = "creator_preview_clip",
                 targetNodeId = charNode.id,
                 clipName = "Preview",
-                presetId = previewAnimId!!,
+                presetId = activePreviewAnimId,
                 startFrame = 0,
                 durationFrames = 60,
                 speed = 1.0f,

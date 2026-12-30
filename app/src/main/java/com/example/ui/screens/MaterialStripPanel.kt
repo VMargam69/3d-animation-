@@ -797,8 +797,12 @@ fun MaterialStripPanel(
             },
             confirmButton = {
                 Button(
+                    enabled = nameDraft.isNotBlank(),
                     onClick = {
-                        onSaveNewMaterial(nameDraft)
+                        val clean = nameDraft.trim()
+                        if (clean.isNotEmpty()) {
+                            onSaveNewMaterial(clean)
+                        }
                         showSaveDialog = false
                     },
                     colors = ButtonDefaults.buttonColors(containerColor = ElectricIndigo)
@@ -826,6 +830,7 @@ fun MaterialStripPanel(
             },
             confirmButton = {
                 Button(
+                    enabled = nameDraft.isNotBlank(),
                     onClick = {
                         val clean = nameDraft.trim()
                         if (clean.isNotEmpty()) {

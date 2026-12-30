@@ -42,8 +42,9 @@ class TimelineAudioManager {
             release()
             return
         }
-        val mp = if (preparedPath == path && mediaPlayer != null) {
-            mediaPlayer!!
+        val existingMp = mediaPlayer
+        val mp = if (preparedPath == path && existingMp != null) {
+            existingMp
         } else {
             release()
             runCatching {
@@ -59,20 +60,29 @@ class TimelineAudioManager {
         val gain = if (track.muted) 0f else track.volume.coerceIn(0f, 1f)
         runCatching { mp.setVolume(gain, gain) }
 
-        val targetMs = frameTimeMs.coerceIn(0L, (mp.duration.toLong() - 50L).coerceAtLeast(0L)).toInt()
+        val durationMs = runCatching { mp.duration.toLong() }.getOrElse {
+            release()
+            return
+        }
+        val targetMs = frameTimeMs.coerceIn(0L, (durationMs - 50L).coerceAtLeast(0L)).toInt()
+        val currentlyPlaying = runCatching { mp.isPlaying }.getOrElse {
+            release()
+            return
+        }
         if (isPlaying) {
-            if (!mp.isPlaying) {
+            if (!currentlyPlaying) {
                 runCatching {
                     mp.seekTo(targetMs)
                     mp.start()
                 }
-            } else if (abs(mp.currentPosition - targetMs) > 260) {
-                runCatching { mp.seekTo(targetMs) }
+            } else {
+                val curPos = runCatching { mp.currentPosition }.getOrNull()
+                if (curPos != null && abs(curPos - targetMs) > 260) {
+                    runCatching { mp.seekTo(targetMs) }
+                }
             }
-        } else {
-            if (mp.isPlaying) {
-                runCatching { mp.pause() }
-            }
+        } else if (currentlyPlaying) {
+            runCatching { mp.pause() }
         }
     }
 

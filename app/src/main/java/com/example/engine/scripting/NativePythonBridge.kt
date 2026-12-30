@@ -3179,20 +3179,24 @@ object NativePythonBridge {
                     val exclArr = parseNameList(kwArgs["exclude"] ?: posArgs.getOrNull(5))
                     val keep = (kwArgs["keep_originals"] ?: posArgs.getOrNull(6))?.let { toBool(it) } ?: false
                     val weld = ((kwArgs["weld_tol"] ?: posArgs.getOrNull(7))?.let { toDouble(it, lineNo) } ?: 0.0).coerceIn(0.0, 0.25)
+                    val bakeAo = (kwArgs["bake_crevice_ao"] ?: posArgs.getOrNull(8))?.let { toBool(it) } ?: true
                     payload.put("template", tpl)
                         .put("voxel_res", vr)
                         .put("keep_originals", keep)
                         .put("weld_tol", weld)
                         .put("center_pivot_ground", true)
+                        .put("bake_crevice_ao", bakeAo)
                     if (exclArr != null) payload.put("exclude", exclArr)
                 } else {
                     val exclArr = parseNameList(kwArgs["exclude"] ?: posArgs.getOrNull(3))
                     val keep = (kwArgs["keep_originals"] ?: posArgs.getOrNull(4))?.let { toBool(it) } ?: false
                     val weld = ((kwArgs["weld_tol"] ?: posArgs.getOrNull(5))?.let { toDouble(it, lineNo) } ?: 0.0).coerceIn(0.0, 0.25)
                     val cpg = (kwArgs["center_pivot_ground"] ?: posArgs.getOrNull(6))?.let { toBool(it) } ?: true
+                    val bakeAo = (kwArgs["bake_crevice_ao"] ?: posArgs.getOrNull(7))?.let { toBool(it) } ?: true
                     payload.put("keep_originals", keep)
                         .put("weld_tol", weld)
                         .put("center_pivot_ground", cpg)
+                        .put("bake_crevice_ao", bakeAo)
                     if (exclArr != null) payload.put("exclude", exclArr)
                 }
                 env.pushCommand(

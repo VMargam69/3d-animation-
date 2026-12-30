@@ -396,7 +396,8 @@ fun StudioInspectorPanel(
                                 text = if (isCompactHeight) "Half" else "Compact",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = TextPrimary,
-                                maxLines = 1
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
                         }
                     }
@@ -720,7 +721,8 @@ private fun World3DInspectorContent(
                                 text = preset.label,
                                 style = MaterialTheme.typography.labelSmall,
                                 color = if (isActive) TextPrimary else TextSecondary,
-                                maxLines = 1
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
                         }
                     }
@@ -1010,7 +1012,7 @@ private fun OutlinerInspectorContent(
                     modifier = Modifier.size(16.dp)
                 )
                 Column(modifier = Modifier.weight(1f)) {
-                    Text(node.name, style = MaterialTheme.typography.labelLarge, color = TextPrimary, maxLines = 1)
+                    Text(node.name, style = MaterialTheme.typography.labelLarge, color = TextPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     val info = buildString {
                         append(node.nodeType.name)
                         node.mesh?.let { append(" • ${it.vertexCount}v/${it.triangleCount}t") }
@@ -1261,7 +1263,7 @@ private fun ModelingInspectorContent(
                     modifier = Modifier.weight(1f).height(36.dp)
                 ) {
                     Box(contentAlignment = Alignment.Center) {
-                        Text(kind.label, style = MaterialTheme.typography.labelSmall, color = TextPrimary, maxLines = 1)
+                        Text(kind.label, style = MaterialTheme.typography.labelSmall, color = TextPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
                 }
             }
@@ -1766,7 +1768,7 @@ private fun LightCameraInspectorContent(
                 onClick = {
                     onUpdateCameraCinematic(node.id, null, true, null, null, null, null, null)
                 },
-                label = { Text("None", maxLines = 1) },
+                label = { Text("None", maxLines = 1, overflow = TextOverflow.Ellipsis) },
                 colors = chipColors,
                 modifier = Modifier.heightIn(min = 48.dp).testTag("cam_lookat_none")
             )
@@ -1826,7 +1828,7 @@ private fun LightCameraInspectorContent(
                     onClick = {
                         onUpdateCameraCinematic(node.id, null, false, null, null, preset, null, null)
                     },
-                    label = { Text(preset.label, maxLines = 1) },
+                    label = { Text(preset.label, maxLines = 1, overflow = TextOverflow.Ellipsis) },
                     colors = chipColors,
                     modifier = Modifier.heightIn(min = 48.dp).testTag("cam_shake_${preset.name.lowercase()}")
                 )
@@ -1888,7 +1890,7 @@ private fun LightCameraInspectorContent(
                 contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
                 modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("cam_add_cut_button")
             ) {
-                Text("+ Cut Here", maxLines = 1, style = MaterialTheme.typography.labelMedium)
+                Text("+ Cut Here", maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.labelMedium)
             }
             OutlinedButton(
                 onClick = onAddCinematicCamera,
@@ -1896,7 +1898,7 @@ private fun LightCameraInspectorContent(
                 contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
                 modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("cam_add_second_button")
             ) {
-                Text("+ Add 2nd Cam", maxLines = 1, color = TextPrimary, style = MaterialTheme.typography.labelMedium)
+                Text("+ Add 2nd Cam", maxLines = 1, overflow = TextOverflow.Ellipsis, color = TextPrimary, style = MaterialTheme.typography.labelMedium)
             }
         }
 
@@ -2084,7 +2086,8 @@ private fun RiggingInspectorContent(
                     text = "Live Rig / IK Target: ${activeRiggedNode.name}",
                     style = MaterialTheme.typography.labelMedium,
                     color = TextPrimary,
-                    maxLines = 1
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
             }
         }
@@ -2101,7 +2104,7 @@ private fun RiggingInspectorContent(
         }
     }
 
-    val characterCardNode = activeRiggedNode ?: node!!
+    val characterCardNode = activeRiggedNode ?: node ?: return
     val meshCardNode = unriggedNode ?: characterCardNode
 
     // Phase D1: Guided 6-Step Body + 5-Finger Hand Rig Wizard, Visual Joint Guide, Calibrate Pose Offset & 3D Weight Paint
@@ -2288,7 +2291,7 @@ private fun RiggingInspectorContent(
                                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                                 ) {
                                     Box(modifier = Modifier.size(8.dp).clip(CircleShape).background(dotColor))
-                                    Text(limb.shortLabel, style = MaterialTheme.typography.labelSmall, color = TextPrimary, maxLines = 1)
+                                    Text(limb.shortLabel, style = MaterialTheme.typography.labelSmall, color = TextPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                 }
                             }
                         }

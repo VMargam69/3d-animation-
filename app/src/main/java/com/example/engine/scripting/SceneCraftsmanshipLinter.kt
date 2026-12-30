@@ -215,7 +215,7 @@ object SceneCraftsmanshipLinter {
         }
 
         // 2. Cap pairwise contact graph to top 64 non-environment nodes by bounding-box volume (stable order on ties)
-        val graphNodes = candidates
+        val graphNodes = validCandidates
             .withIndex()
             .sortedWith(
                 compareByDescending<IndexedValue<Pair<SceneNode, Aabb3D>>> { iv ->
@@ -301,7 +301,7 @@ object SceneCraftsmanshipLinter {
 
         // 4. Floating part check (grounded assemblies & supported stacked props respected)
         val prefixGroups = HashMap<String, MutableList<Aabb3D>>()
-        for ((node, b) in candidates) {
+        for ((node, b) in validCandidates) {
             if (node.parentId != null) continue
             val pfx = assemblyPrefix(node) ?: continue
             prefixGroups.getOrPut(pfx) { ArrayList() }.add(b)
@@ -311,12 +311,12 @@ object SceneCraftsmanshipLinter {
             .keys
 
         val floatSeverity = if (profile == LintProfile.VISUAL) "WARN" else "ERROR"
-        for ((node, b) in candidates) {
+        for ((node, b) in validCandidates) {
             if (b.min.y <= groundTol) continue
             if (node.parentId != null) continue
             val pfx = assemblyPrefix(node)
             if (pfx != null && pfx in groundedPrefixes) continue
-            val supportedBelow = candidates.any { (other, ob) ->
+            val supportedBelow = validCandidates.any { (other, ob) ->
                 if (other.id == node.id) return@any false
                 val overlapX = b.min.x < ob.max.x + 0.02f && ob.min.x < b.max.x + 0.02f
                 val overlapZ = b.min.z < ob.max.z + 0.02f && ob.min.z < b.max.z + 0.02f

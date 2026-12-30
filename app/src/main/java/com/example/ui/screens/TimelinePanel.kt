@@ -503,7 +503,8 @@ fun BottomTimelinePanel(
                                 style = MaterialTheme.typography.labelMedium,
                                 color = TextPrimary,
                                 maxLines = 1,
-                                softWrap = false
+                                softWrap = false,
+                                overflow = TextOverflow.Ellipsis
                             )
                         }
                     }
@@ -532,7 +533,8 @@ fun BottomTimelinePanel(
                                 style = MaterialTheme.typography.labelMedium,
                                 color = TextPrimary,
                                 maxLines = 1,
-                                softWrap = false
+                                softWrap = false,
+                                overflow = TextOverflow.Ellipsis
                             )
                         }
                     }
@@ -562,7 +564,8 @@ fun BottomTimelinePanel(
                                     style = MaterialTheme.typography.labelMedium,
                                     color = TextPrimary,
                                     maxLines = 1,
-                                    softWrap = false
+                                    softWrap = false,
+                                    overflow = TextOverflow.Ellipsis
                                 )
                             }
                         }
@@ -684,7 +687,7 @@ fun BottomTimelinePanel(
                                 horizontalArrangement = Arrangement.spacedBy(3.dp)
                             ) {
                                 Icon(Icons.Rounded.Animation, contentDescription = "Full-Body Animations", tint = StudioCyan, modifier = Modifier.size(15.dp))
-                                Text("Animations", style = MaterialTheme.typography.labelSmall, color = TextPrimary, maxLines = 1, softWrap = false)
+                                Text("Animations", style = MaterialTheme.typography.labelSmall, color = TextPrimary, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
                             }
                         }
 
@@ -702,7 +705,7 @@ fun BottomTimelinePanel(
                                 horizontalArrangement = Arrangement.spacedBy(3.dp)
                             ) {
                                 Icon(Icons.Rounded.FaceRetouchingNatural, contentDescription = "Character Control", tint = StudioCyan, modifier = Modifier.size(15.dp))
-                                Text("Control", style = MaterialTheme.typography.labelSmall, color = TextPrimary, maxLines = 1, softWrap = false)
+                                Text("Control", style = MaterialTheme.typography.labelSmall, color = TextPrimary, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
                             }
                         }
 
@@ -720,7 +723,7 @@ fun BottomTimelinePanel(
                                 horizontalArrangement = Arrangement.spacedBy(3.dp)
                             ) {
                                 Icon(Icons.Rounded.AccessibilityNew, contentDescription = "Pose Library", tint = StudioCyan, modifier = Modifier.size(15.dp))
-                                Text("Poses", style = MaterialTheme.typography.labelSmall, color = TextPrimary, maxLines = 1, softWrap = false)
+                                Text("Poses", style = MaterialTheme.typography.labelSmall, color = TextPrimary, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
                             }
                         }
 
@@ -738,7 +741,7 @@ fun BottomTimelinePanel(
                                 horizontalArrangement = Arrangement.spacedBy(2.dp)
                             ) {
                                 Icon(Icons.Rounded.Add, contentDescription = "Add Keyframe", tint = KeyframeAmber, modifier = Modifier.size(15.dp))
-                                Text("Key", style = MaterialTheme.typography.labelSmall, color = KeyframeAmber, maxLines = 1, softWrap = false)
+                                Text("Key", style = MaterialTheme.typography.labelSmall, color = KeyframeAmber, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
                             }
                         }
 
@@ -1713,7 +1716,8 @@ private fun TimelineCompactClockBadge(text: String) {
         style = MaterialTheme.typography.labelSmall.copy(fontFamily = MonoFontFamily),
         color = StudioCyan,
         maxLines = 1,
-        softWrap = false
+        softWrap = false,
+        overflow = TextOverflow.Ellipsis
     )
 }
 
@@ -1730,6 +1734,7 @@ private fun TimelineTimecodePill(timecode: String) {
             color = TextPrimary,
             maxLines = 1,
             softWrap = false,
+            overflow = TextOverflow.Ellipsis,
             modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp)
         )
     }

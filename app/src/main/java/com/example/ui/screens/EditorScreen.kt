@@ -745,7 +745,8 @@ fun EditorScreen(
                             text = "Exit Zen",
                             style = MaterialTheme.typography.labelMedium,
                             color = TextPrimary,
-                            maxLines = 1
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
                 }
@@ -912,7 +913,8 @@ fun EditorScreen(
                                 style = MaterialTheme.typography.labelSmall,
                                 color = if (state.shadingMode == ShadingMode.TOON) KeyframeAmber else TextPrimary,
                                 maxLines = 1,
-                                softWrap = false
+                                softWrap = false,
+                                overflow = TextOverflow.Ellipsis
                             )
                         }
                     }
@@ -936,7 +938,7 @@ fun EditorScreen(
                                 modifier = Modifier.size(16.dp)
                             )
                             if (!isNarrow) {
-                                Text("Export", style = MaterialTheme.typography.labelMedium, color = TextPrimary, maxLines = 1, softWrap = false)
+                                Text("Export", style = MaterialTheme.typography.labelMedium, color = TextPrimary, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
                             }
                         }
                     }
@@ -1008,7 +1010,8 @@ fun EditorScreen(
                                         style = MaterialTheme.typography.labelSmall,
                                         color = if (isActive) StudioCyan else TextSecondary,
                                         maxLines = 1,
-                                        softWrap = false
+                                        softWrap = false,
+                                        overflow = TextOverflow.Ellipsis
                                     )
                                 }
                             }
@@ -1031,7 +1034,8 @@ fun EditorScreen(
                                     style = MaterialTheme.typography.labelSmall,
                                     color = if (state.directorBarOpen || state.cameraPipEnabled) KeyframeAmber else TextSecondary,
                                     maxLines = 1,
-                                    softWrap = false
+                                    softWrap = false,
+                                    overflow = TextOverflow.Ellipsis
                                 )
                             }
                         }
@@ -3251,7 +3255,8 @@ private fun ViewportFpsBadge(fpsProvider: () -> Int) {
         style = MaterialTheme.typography.labelSmall.copy(fontFamily = MonoFontFamily, fontSize = 10.sp),
         color = TextMuted,
         maxLines = 1,
-        softWrap = false
+        softWrap = false,
+        overflow = TextOverflow.Ellipsis
     )
 }
 

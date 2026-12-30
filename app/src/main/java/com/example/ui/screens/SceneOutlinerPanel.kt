@@ -242,7 +242,8 @@ fun SceneOutlinerPanel(
                                 text = if (isCompactHeight) "Half" else "Compact",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = TextPrimary,
-                                maxLines = 1
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
                         }
                     }
@@ -281,7 +282,8 @@ fun SceneOutlinerPanel(
                                 text = "Group (${multiSelectedNodeIds.size})",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = TextPrimary,
-                                maxLines = 1
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
                         }
                     }
@@ -369,6 +371,7 @@ fun SceneOutlinerPanel(
                                     style = MaterialTheme.typography.labelSmall,
                                     color = if (isHidden) TextMuted else TextPrimary,
                                     maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
                                     modifier = Modifier.clickable {
                                         activeLayerFilter = if (isActive) null else layer
                                     }
@@ -778,7 +781,8 @@ private fun OutlinerNodeRow(
                     text = "↳ ${node.parentBoneId}",
                     style = MaterialTheme.typography.labelSmall,
                     color = KeyframeAmber,
-                    maxLines = 1
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
             }
         }

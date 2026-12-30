@@ -440,10 +440,10 @@ fun PhaseD2ProportionalAndPrecisionCard(
 
         Button(
             onClick = {
-                val dx = moveXText.toFloatOrNull() ?: 0f
-                val dy = moveYText.toFloatOrNull() ?: 0f
-                val dz = moveZText.toFloatOrNull() ?: 0f
-                val deg = rotDegText.toFloatOrNull() ?: 0f
+                val dx = moveXText.trim().replace(',', '.').toFloatOrNull()?.takeIf { it.isFinite() } ?: 0f
+                val dy = moveYText.trim().replace(',', '.').toFloatOrNull()?.takeIf { it.isFinite() } ?: 0f
+                val dz = moveZText.trim().replace(',', '.').toFloatOrNull()?.takeIf { it.isFinite() } ?: 0f
+                val deg = rotDegText.trim().replace(',', '.').toFloatOrNull()?.takeIf { it.isFinite() } ?: 0f
                 onApplyPrecisionTransform(Vec3(dx, dy, dz), rotateAxis, deg, orientation)
                 moveXText = "0.00"
                 moveYText = "0.00"

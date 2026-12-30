@@ -7808,7 +7808,7 @@ def _p12m_str_list(items):
             _out.append(_dpy_node_name(_x) if isinstance(_x, _DpyHandle) else str(_x))
     return _out if len(_out) > 0 else None
 
-def join_parts(parts=None, prefix=None, name='Joined_Mesh', exclude=None, keep_originals=False, weld_tol=0.0, center_pivot_ground=True):
+def join_parts(parts=None, prefix=None, name='Joined_Mesh', exclude=None, keep_originals=False, weld_tol=0.0, center_pivot_ground=True, bake_crevice_ao=True):
     _nm = str(name) if name is not None and len(str(name)) > 0 else 'Joined_Mesh'
     _pfx = str(prefix) if prefix is not None and len(str(prefix)) > 0 else None
     _p12a_emit({
@@ -7819,11 +7819,12 @@ def join_parts(parts=None, prefix=None, name='Joined_Mesh', exclude=None, keep_o
         'exclude': _p12m_str_list(exclude),
         'keep_originals': bool(keep_originals),
         'weld_tol': _p9e_clamp_float(weld_tol, 0.0, 0.25),
-        'center_pivot_ground': bool(center_pivot_ground)
+        'center_pivot_ground': bool(center_pivot_ground),
+        'bake_crevice_ao': bool(bake_crevice_ao)
     })
     return _DpyHandle(_nm)
 
-def auto_rig_assembly(parts=None, prefix=None, name='Rigged_Model', template='HUMAN', voxel_res=40, exclude=None, keep_originals=False, weld_tol=0.0):
+def auto_rig_assembly(parts=None, prefix=None, name='Rigged_Model', template='HUMAN', voxel_res=40, exclude=None, keep_originals=False, weld_tol=0.0, bake_crevice_ao=True):
     _nm = str(name) if name is not None and len(str(name)) > 0 else 'Rigged_Model'
     _pfx = str(prefix) if prefix is not None and len(str(prefix)) > 0 else None
     _tpl = str(template) if template is not None and len(str(template)) > 0 else 'HUMAN'
@@ -7838,7 +7839,8 @@ def auto_rig_assembly(parts=None, prefix=None, name='Rigged_Model', template='HU
         'exclude': _p12m_str_list(exclude),
         'keep_originals': bool(keep_originals),
         'weld_tol': _p9e_clamp_float(weld_tol, 0.0, 0.25),
-        'center_pivot_ground': True
+        'center_pivot_ground': True,
+        'bake_crevice_ao': bool(bake_crevice_ao)
     })
     return _DpyHandle(_nm)
 )PY";
