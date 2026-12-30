@@ -22,9 +22,8 @@ android {
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
-    ndk {
-      abiFilters += listOf("arm64-v8a", "armeabi-v7a")
-    }
+    // ABI filters are configured per buildType below so Release/previewRelease stay ARM-only
+    // (arm64-v8a + armeabi-v7a) while Debug skips 32-bit armeabi-v7a to stay well under 10m.
     externalNativeBuild {
       cmake {
         cppFlags += listOf("-ffast-math", "-std=c++17")
@@ -56,6 +55,9 @@ android {
       isCrunchPngs = false
       isMinifyEnabled = false
       proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
+      ndk {
+        abiFilters += listOf("arm64-v8a", "armeabi-v7a")
+      }
       externalNativeBuild {
         cmake {
           cppFlags += listOf("-O3")
@@ -66,9 +68,10 @@ android {
       signingConfig = signingConfigs.getByName("release")
     }
     debug {
-      // Include x86_64 in debug builds so cloud/desktop Android Emulators (AI Studio Live Preview)
-      // can install and load libdraftrig_native.so while release builds remain ARM-only.
+      // Build arm64-v8a (modern phones) + x86_64 (cloud/desktop Android Emulators) in debug;
+      // skips 32-bit armeabi-v7a so cold debug builds finish well under the 10-minute timeout.
       ndk {
+        abiFilters += listOf("arm64-v8a")
         abiFilters += listOf("x86_64")
       }
       // Use -O1 -g0 for Debug native builds (paired with Unity Build for Jolt & Draco in CMakeLists.txt)

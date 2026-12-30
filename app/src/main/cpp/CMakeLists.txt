@@ -96,7 +96,7 @@ add_subdirectory("${joltphysics_SOURCE_DIR}/Build" "${CMAKE_BINARY_DIR}/_deps/jo
 
 # Jolt requires strict IEEE-754 float semantics (not -ffast-math), -g0 skips bloated third-party debug symbols
 if(TARGET Jolt)
-    target_compile_options(Jolt PRIVATE "-g0" "-fno-fast-math" "-ffunction-sections" "-fdata-sections")
+    target_compile_options(Jolt PRIVATE "-g0" "-fno-fast-math" "-ffunction-sections" "-fdata-sections" "$<$<CONFIG:Debug>:-O0>")
     set_target_properties(Jolt PROPERTIES UNITY_BUILD ON UNITY_BUILD_BATCH_SIZE 20)
 endif()
 
@@ -123,7 +123,7 @@ draftrig_fetch_shared_archive(
 add_subdirectory("${pocketpy_SOURCE_DIR}" "${CMAKE_BINARY_DIR}/_deps/pocketpy-build" EXCLUDE_FROM_ALL)
 
 if(TARGET pocketpy)
-    target_compile_options(pocketpy PRIVATE "-g0" "-fno-fast-math" "-ffunction-sections" "-fdata-sections" "-w")
+    target_compile_options(pocketpy PRIVATE "-g0" "-fno-fast-math" "-ffunction-sections" "-fdata-sections" "-w" "$<$<CONFIG:Debug>:-O0>")
     target_compile_definitions(pocketpy PUBLIC PK_ENABLE_OS=0 PK_ENABLE_WATCHDOG=1)
 endif()
 
@@ -142,7 +142,8 @@ draftrig_fetch_shared_archive(
 )
 add_subdirectory("${meshoptimizer_SOURCE_DIR}" "${CMAKE_BINARY_DIR}/_deps/meshoptimizer-build" EXCLUDE_FROM_ALL)
 if(TARGET meshoptimizer)
-    target_compile_options(meshoptimizer PRIVATE "-g0" "-ffunction-sections" "-fdata-sections" "-w" "$<$<NOT:$<CONFIG:Debug>>:-O3>")
+    target_compile_options(meshoptimizer PRIVATE "-g0" "-ffunction-sections" "-fdata-sections" "-w" "$<$<CONFIG:Debug>:-O0>" "$<$<NOT:$<CONFIG:Debug>>:-O3>")
+    set_target_properties(meshoptimizer PROPERTIES UNITY_BUILD ON UNITY_BUILD_BATCH_SIZE 20)
 endif()
 
 # xatlas (MIT License, pinned commit f700c779) — distortion-free UV parameterization & atlas packing
@@ -155,7 +156,7 @@ draftrig_fetch_shared_archive(
 )
 add_library(xatlas STATIC "${xatlas_SOURCE_DIR}/source/xatlas/xatlas.cpp")
 target_include_directories(xatlas PUBLIC "${xatlas_SOURCE_DIR}/source")
-target_compile_options(xatlas PRIVATE "-g0" "-ffunction-sections" "-fdata-sections" "-w" "$<$<NOT:$<CONFIG:Debug>>:-O3>")
+target_compile_options(xatlas PRIVATE "-g0" "-ffunction-sections" "-fdata-sections" "-w" "$<$<CONFIG:Debug>:-O0>" "$<$<NOT:$<CONFIG:Debug>>:-O3>")
 
 # Manifold v3.0.1 (Apache-2.0 License) — exact watertight 2-manifold CSG Booleans (no Clipper2/TBB/Assimp)
 set(MANIFOLD_PAR OFF CACHE BOOL "" FORCE)
@@ -180,7 +181,7 @@ draftrig_fetch_shared_archive(
 )
 add_subdirectory("${manifold_SOURCE_DIR}" "${CMAKE_BINARY_DIR}/_deps/manifold-build" EXCLUDE_FROM_ALL)
 if(TARGET manifold)
-    target_compile_options(manifold PRIVATE "-g0" "-fno-fast-math" "-ffunction-sections" "-fdata-sections" "-w" "$<$<NOT:$<CONFIG:Debug>>:-O3>")
+    target_compile_options(manifold PRIVATE "-g0" "-fno-fast-math" "-ffunction-sections" "-fdata-sections" "-w" "$<$<CONFIG:Debug>:-O0>" "$<$<NOT:$<CONFIG:Debug>>:-O3>")
 endif()
 
 # ufbx v0.25.0 (MIT License) — single-file Binary & ASCII FBX importer
@@ -193,7 +194,7 @@ draftrig_fetch_shared_archive(
 )
 add_library(ufbx STATIC "${ufbx_SOURCE_DIR}/ufbx.c")
 target_include_directories(ufbx PUBLIC "${ufbx_SOURCE_DIR}")
-target_compile_options(ufbx PRIVATE "-g0" "-ffunction-sections" "-fdata-sections" "-w" "$<$<NOT:$<CONFIG:Debug>>:-O3>")
+target_compile_options(ufbx PRIVATE "-g0" "-ffunction-sections" "-fdata-sections" "-w" "$<$<CONFIG:Debug>:-O0>" "$<$<NOT:$<CONFIG:Debug>>:-O3>")
 
 add_library(
     draftrig_native
@@ -307,7 +308,7 @@ elseif(TARGET draco::draco_dec)
 elseif(TARGET draco_compression_decode AND TARGET draco_compression_mesh_dec AND TARGET draco_core)
     foreach(_dt IN LISTS DRAFTRIG_DRACO_DEC_OBJLIBS)
         if(TARGET ${_dt})
-            target_compile_options(${_dt} PRIVATE "-g0" "-ffunction-sections" "-fdata-sections" "-w")
+            target_compile_options(${_dt} PRIVATE "-g0" "-ffunction-sections" "-fdata-sections" "-w" "$<$<CONFIG:Debug>:-O0>")
             if(NOT _dt STREQUAL "draco_mesh")
                 set_target_properties(${_dt} PROPERTIES UNITY_BUILD ON UNITY_BUILD_BATCH_SIZE 16)
             endif()
