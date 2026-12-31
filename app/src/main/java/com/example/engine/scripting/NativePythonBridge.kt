@@ -5579,6 +5579,23 @@ object NativePythonBridge {
                     .put("steps", intArg(7, "steps", 12L))
                 retVal = targetName
             }
+            "sdf_sculpt" -> {
+                val targetName = strArg(0, "name", "Sculpt")
+                val (px, py, pz) = vec3Arg(10, "pos", 0.0, 0.0, 0.0)
+                cmd.put("name", targetName)
+                    .put("ops_csv", strArg(1, "ops_csv", ""))
+                    .put("resolution", intArg(2, "resolution", 48L))
+                    .put("smooth_k", numArg(3, "smooth_k", 0.05))
+                    .put("noise_amp", numArg(4, "noise_amp", 0.0))
+                    .put("noise_freq", numArg(5, "noise_freq", 4.0))
+                    .put("roi_csv", strArg(6, "roi_csv", ""))
+                    .put("color", strArg(7, "color", "#EAB89B"))
+                    .put("roughness", numArg(8, "roughness", 0.45))
+                    .put("metallic", numArg(9, "metallic", 0.0))
+                    .put("px", px).put("py", py).put("pz", pz)
+                    .put("bake_crevice_ao", boolArg(11, "bake_crevice_ao", true))
+                retVal = targetName
+            }
             "add_room_shell" -> {
                 val prefix = strArg(0, "prefix", "Room")
                 val (px, py, pz) = vec3Arg(5, "pos", 0.0, 0.0, 0.0)

@@ -15,7 +15,7 @@ import java.io.File
 
 /**
  * Surgical verification test for AI-proof Python kwarg aliases, upgraded `add_loft_limb`,
- * inline `dpy.get(name).location/rotation/scale` Blender proxy, and strict 280/280 4-Way Sync.
+ * inline `dpy.get(name).location/rotation/scale` Blender proxy, and strict 281/281 4-Way Sync.
  */
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [36])
@@ -155,15 +155,15 @@ class AiPythonCompatFixTest {
         assertEquals(25.0f, limb.transform.rotation.y, 1e-4f)
         assertEquals(0.6f, limb.material.metallic, 1e-4f)
 
-        // Strict 4-Way Sync at 280/280
-        assertEquals(280, DpyApiRegistry.allCommands.size)
-        assertEquals(280, DpyApiRegistry.allOps.size)
-        assertEquals(280, DraftRigScriptEngine.SUPPORTED_OPS.size)
+        // Strict 4-Way Sync at 281/281
+        assertEquals(281, DpyApiRegistry.allCommands.size)
+        assertEquals(281, DpyApiRegistry.allOps.size)
+        assertEquals(281, DraftRigScriptEngine.SUPPORTED_OPS.size)
         assertEquals(DpyApiRegistry.allOps, DraftRigScriptEngine.SUPPORTED_OPS)
 
         val cppText = resolveProjectFile("app/src/main/cpp/pocketpy_jni.cpp").readText()
         val matches = Regex("""py_bind\(\s*dpy\s*,\s*"([^"]+)"\s*,""").findAll(cppText).toList()
-        assertEquals("C++ pocketpy_jni.cpp must keep exactly 280 py_bind ops", 280, matches.size)
+        assertEquals("C++ pocketpy_jni.cpp must keep exactly 281 py_bind ops", 281, matches.size)
 
         val boundOps = mutableSetOf<String>()
         var maxLen = 0

@@ -299,7 +299,7 @@ class Phase10ACpuPathTracerTest {
         val skillsFile = File(root, "app/src/main/java/com/example/engine/io/ModularSubSkillsBuilder.kt")
 
         val pyBindCount = Regex("""\bpy_bind\(""").findAll(cppJni).count()
-        assertEquals("Must preserve exactly 280 py_bind calls", 280, pyBindCount)
+        assertEquals("Must preserve exactly 281 py_bind calls", 281, pyBindCount)
         assertTrue("pocketpy_jni.cpp missing def render_pathtrace(", cppJni.contains("def render_pathtrace("))
         assertTrue("CMakeLists.txt missing pathtracer_engine.cpp", cmake.contains("pathtracer_engine.cpp"))
         assertTrue("pathtracer_engine.cpp missing JNI export", ptCpp.contains("Java_com_example_engine_render_NativePathTracerBridge_nativeRenderPathTrace"))

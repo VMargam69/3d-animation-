@@ -187,7 +187,7 @@ class Phase9DProPbrAndMeshRepairTest {
         val skillsFile = File(root, "app/src/main/java/com/example/engine/io/ModularSubSkillsBuilder.kt")
 
         val pyBindCount = Regex("""\bpy_bind\(""").findAll(cppJni).count()
-        assertEquals("Must preserve exactly 280 py_bind calls", 280, pyBindCount)
+        assertEquals("Must preserve exactly 281 py_bind calls", 281, pyBindCount)
         assertTrue("DpyApiRegistry.kt must exist", dpyFile.exists())
         assertTrue("pocketpy_jni.cpp must define _DPY_SURFACE_PRESETS", cppJni.contains("_DPY_SURFACE_PRESETS"))
         assertTrue("pocketpy_jni.cpp must define repair()", cppJni.contains("def repair(target=None, smooth_angle=60.0):"))

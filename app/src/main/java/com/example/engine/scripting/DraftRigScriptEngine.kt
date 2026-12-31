@@ -494,7 +494,9 @@ object DraftRigScriptEngine {
         // Phase 6B Pro C++17 Mesh & UV Engine (meshoptimizer + xatlas + manifold; 3 new; 273 -> 276)
         "optimize_mesh_pro", "unwrap_uv_xatlas", "boolean_manifold",
         // Phase 7A Compositional AAA Stylized VFX & 2-Effect Fusion Engine (4 new; 276 -> 280)
-        "add_aaa_vfx", "fuse_aaa_vfx", "set_vfx_erosion", "add_impact_frames"
+        "add_aaa_vfx", "fuse_aaa_vfx", "set_vfx_erosion", "add_impact_frames",
+        // Phase 14A SculptField Pro Hybrid Surface Nets + Selective QEF SDF Engine (1 new; 280 -> 281)
+        "sdf_sculpt"
     )
 
     private val DPY_ALIAS_MAP: Map<String, String> = mapOf(
@@ -4776,7 +4778,9 @@ object DraftRigScriptEngine {
                             j = j,
                             nodes = nodes,
                             findNodeIndex = ::findNodeIndex,
-                            commandLogs = commandLogs
+                            commandLogs = commandLogs,
+                            onNodeCreated = { createdNodes++ },
+                            uniqueName = ::uniqueName
                         ) || Phase4WorldAndCharacterRecipes.handle(
                             op = cmd.op,
                             j = j,
@@ -7001,7 +7005,9 @@ object DraftRigScriptEngine {
         j: JSONObject,
         nodes: MutableList<SceneNode>,
         findNodeIndex: (String) -> Int,
-        commandLogs: MutableList<String>
+        commandLogs: MutableList<String>,
+        onNodeCreated: () -> Unit = {},
+        uniqueName: (String) -> String = { it }
     ): Boolean {
         when (op) {
             "sculpt_stroke" -> {
@@ -7082,6 +7088,101 @@ object DraftRigScriptEngine {
                     nodes[idx] = node.copy(mesh = res.mesh)
                 }
                 commandLogs.add("SCULPT_PATH[${node.name}]: brush=${brush.name} waypoints=${waypoints.size} steps=$steps affected=${res.affectedVertices}")
+            }
+
+            "sdf_sculpt" -> {
+                val rawName = j.optString("name", "Sculpt").trim().ifBlank { "Sculpt" }
+                val nodeName = if (findNodeIndex(rawName) >= 0) uniqueName(rawName) else rawName
+                val opsCsv = j.optString("ops_csv", "")
+                val smoothK = j.optDouble("smooth_k", 0.05).toFloat().coerceIn(0f, 1f)
+                val ops = com.example.engine.model.NativeSculptFieldBridge.parseOpsCsv(opsCsv, smoothK)
+                if (ops.isEmpty()) {
+                    throw IllegalArgumentException("sdf_sculpt: 'ops_csv' must contain valid semicolon rows 'kind,op,k,mirrorX,px,py,pz,a[,b,c,d,e]'.")
+                }
+                val resolution = j.optInt("resolution", 48).coerceIn(
+                    com.example.engine.model.NativeSculptFieldBridge.MIN_RESOLUTION,
+                    com.example.engine.model.NativeSculptFieldBridge.MAX_RESOLUTION
+                )
+                val noiseAmp = j.optDouble("noise_amp", 0.0).toFloat().coerceIn(-0.5f, 0.5f)
+                val noiseFreq = j.optDouble("noise_freq", 4.0).toFloat().coerceIn(0.1f, 64f)
+                val roi = com.example.engine.model.NativeSculptFieldBridge.parseRoiCsv(j.optString("roi_csv", ""))
+                val colorHex = parseColorHex(j.optString("color", "#EAB89B"))
+                val roughness = j.optDouble("roughness", 0.45).toFloat().coerceIn(0.04f, 1f)
+                val metallic = j.optDouble("metallic", 0.0).toFloat().coerceIn(0f, 1f)
+                val pos = Vec3(
+                    j.optDouble("px", 0.0).toFloat(),
+                    j.optDouble("py", 0.0).toFloat(),
+                    j.optDouble("pz", 0.0).toFloat()
+                )
+                val bakeCreviceAo = j.optBoolean("bake_crevice_ao", true)
+
+                val extracted = com.example.engine.model.NativeSculptFieldBridge.extractSdfMesh(
+                    ops = ops,
+                    resolution = resolution,
+                    defaultSmoothK = smoothK,
+                    noiseAmp = noiseAmp,
+                    noiseFreq = noiseFreq,
+                    roi = roi
+                )
+                if (extracted.vertexCount == 0 || extracted.triangleCount == 0) {
+                    throw IllegalArgumentException("sdf_sculpt: SDF produced an empty mesh for '$nodeName'.")
+                }
+
+                val vc = extracted.vertexCount
+                val useAo = bakeCreviceAo && vc > 0
+                val rawMesh = if (useAo) {
+                    val cr = ((colorHex shr 16) and 0xFFL).toFloat() / 255f
+                    val cg = ((colorHex shr 8) and 0xFFL).toFloat() / 255f
+                    val cb = (colorHex and 0xFFL).toFloat() / 255f
+                    val vColors = FloatArray(vc * 3)
+                    for (i in 0 until vc) {
+                        vColors[i * 3] = cr
+                        vColors[i * 3 + 1] = cg
+                        vColors[i * 3 + 2] = cb
+                    }
+                    val base = MeshData(
+                        vertices = extracted.vertices,
+                        normals = extracted.normals,
+                        uvs = extracted.uvs,
+                        indices = extracted.indices,
+                        colors = vColors,
+                        useVertexColors = true
+                    )
+                    com.example.engine.model.VertexAoBaker.bakeMultiPartCreviceAndCavityAo(
+                        mesh = base,
+                        partIds = IntArray(vc) { 0 },
+                        strength = 0.28f,
+                        cavityStrength = 0.26f,
+                        contactStrength = 0.30f
+                    )
+                } else {
+                    MeshData(
+                        vertices = extracted.vertices,
+                        normals = extracted.normals,
+                        uvs = extracted.uvs,
+                        indices = extracted.indices
+                    )
+                }
+
+                nodes.add(
+                    SceneNode(
+                        name = nodeName,
+                        nodeType = NodeType.MESH,
+                        primitiveKind = PrimitiveKind.CUSTOM,
+                        transform = Transform3D(position = pos),
+                        mesh = rawMesh,
+                        material = MaterialData(
+                            name = "$nodeName Mat",
+                            baseColor = if (useAo) 0xFFFFFFFFL else colorHex,
+                            metallic = metallic,
+                            roughness = roughness
+                        )
+                    )
+                )
+                onNodeCreated()
+                commandLogs.add(
+                    "SDF_SCULPT[$nodeName]: ops=${ops.size} res=$resolution verts=$vc tris=${extracted.triangleCount} ao=$useAo roi=${roi != null}"
+                )
             }
 
             else -> return false

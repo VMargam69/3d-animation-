@@ -145,8 +145,8 @@ class Phase13ABatch3AiKnowledgeCoreTest {
 
     @Test
     fun staticGuardrailsUnchanged() {
-        assertEquals(280, DpyApiRegistry.allCommands.size)
-        assertEquals(280, DraftRigScriptEngine.SUPPORTED_OPS.size)
+        assertEquals(281, DpyApiRegistry.allCommands.size)
+        assertEquals(281, DraftRigScriptEngine.SUPPORTED_OPS.size)
         assertEquals(11, ModularSubSkillsBuilder.buildAll().size)
     }
 }

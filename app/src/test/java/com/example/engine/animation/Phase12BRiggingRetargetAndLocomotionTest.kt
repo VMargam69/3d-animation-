@@ -260,7 +260,7 @@ class Phase12BRiggingRetargetAndLocomotionTest {
     fun testStaticGuardrailsPhase12B() {
         val root = projectRoot()
         val cppJni = File(root, "app/src/main/cpp/pocketpy_jni.cpp").readText()
-        assertEquals("Must preserve exactly 280 py_bind calls", 280, Regex("""\bpy_bind\(""").findAll(cppJni).count())
+        assertEquals("Must preserve exactly 281 py_bind calls", 281, Regex("""\bpy_bind\(""").findAll(cppJni).count())
 
         val subSkills = ModularSubSkillsBuilder.buildAll()
         assertEquals("Sub-skills count must stay at 11", 11, subSkills.size)

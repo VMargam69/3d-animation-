@@ -5371,6 +5371,43 @@ static bool dpy_sculpt_path(int /*argc*/, py_StackRef argv) {
     return true;
 }
 
+static bool dpy_sdf_sculpt(int /*argc*/, py_StackRef argv) {
+    std::string name = "Sculpt", opsCsv, roiCsv, color = "#EAB89B";
+    int64_t resolution = 48;
+    double smoothK = 0.05, noiseAmp = 0.0, noiseFreq = 4.0, roughness = 0.45, metallic = 0.0;
+    double px = 0.0, py = 0.0, pz = 0.0;
+    bool bakeCreviceAo = true;
+    if (!readStringArg(py_arg(0), &name)) return false;
+    if (!readStringArg(py_arg(1), &opsCsv)) return false;
+    if (!readIntArg(py_arg(2), &resolution)) return false;
+    if (!readFloatArg(py_arg(3), &smoothK)) return false;
+    if (!readFloatArg(py_arg(4), &noiseAmp)) return false;
+    if (!readFloatArg(py_arg(5), &noiseFreq)) return false;
+    if (!readStringArg(py_arg(6), &roiCsv)) return false;
+    if (!readStringArg(py_arg(7), &color)) return false;
+    if (!readFloatArg(py_arg(8), &roughness)) return false;
+    if (!readFloatArg(py_arg(9), &metallic)) return false;
+    if (!readVec3Arg(py_arg(10), &px, &py, &pz)) return false;
+    if (!readBoolArg(py_arg(11), &bakeCreviceAo)) return false;
+
+    std::ostringstream oss;
+    oss << "{\"op\":\"sdf_sculpt\",\"name\":" << jsonQuoted(name)
+        << ",\"ops_csv\":" << jsonQuoted(opsCsv)
+        << ",\"resolution\":" << resolution
+        << ",\"smooth_k\":" << jsonNum(smoothK)
+        << ",\"noise_amp\":" << jsonNum(noiseAmp)
+        << ",\"noise_freq\":" << jsonNum(noiseFreq)
+        << ",\"roi_csv\":" << jsonQuoted(roiCsv)
+        << ",\"color\":" << jsonQuoted(color)
+        << ",\"roughness\":" << jsonNum(roughness)
+        << ",\"metallic\":" << jsonNum(metallic)
+        << ",\"px\":" << jsonNum(px) << ",\"py\":" << jsonNum(py) << ",\"pz\":" << jsonNum(pz)
+        << ",\"bake_crevice_ao\":" << (bakeCreviceAo ? "true" : "false") << "}";
+    if (!checkGuardsAndPush(activeCtx(), oss.str())) return false;
+    py_newstr(py_retval(), name.c_str());
+    return true;
+}
+
 // Phase 4A+4B Ultimate 1-Line Recipes & Universal Builders (15 new; 246 -> 261)
 static bool dpy_add_room_shell(int /*argc*/, py_StackRef argv) {
     std::string prefix = "Room", doorWall = "front", windowWall = "right", wallColor = "#E2E8F0", floorColor = "#8B5A2B";
@@ -8232,6 +8269,9 @@ void hardenSandboxAndRegisterDpy() {
     py_bind(dpy, "set_vfx_erosion(name='', enabled=True, bands=3, erosion=0.45, scroll_speed=1.8, edge_hardness=0.85, core_color='#FFFFFF', mid_color='#38BDF8', deep_color='#0C4A6E', dissolve_start=0.65, start_frame=0, end_frame=60)", dpy_set_vfx_erosion);
     py_bind(dpy, "add_impact_frames(frame=24, dim_frames=1, flash_frames=2, hit_x=0.5, hit_y=0.5, radial_lines=True, safe_mode=False, shake_amp=0.18)", dpy_add_impact_frames);
 
+    // Phase 14A SculptField Pro Hybrid Surface Nets + Selective QEF SDF Engine (1 new; 280 -> 281)
+    py_bind(dpy, "sdf_sculpt(name='Sculpt', ops_csv='', resolution=48, smooth_k=0.05, noise_amp=0.0, noise_freq=4.0, roi_csv='', color='#EAB89B', roughness=0.45, metallic=0.0, pos=(0,0,0), bake_crevice_ao=True)", dpy_sdf_sculpt);
+
     // Attach Pythonic _DpyHandle, dpy.get(name), and dpy.active() helpers inside `dpy`
     if (!py_exec(kDpyPythonHelpers, "<dpy_helpers>", EXEC_MODE, dpy)) {
         py_clearexc(nullptr);
@@ -8792,7 +8832,7 @@ std::string executeDraftRigPythonUtf8(
                             "place_relative", "frame_camera", "add_radial_ring", "add_lighting_rig",
                             "add_arch_or_frame", "add_scatter_zone", "add_building_block",
                             "add_street_segment", "add_storyboard_shots",
-                            "sculpt_stroke", "sculpt_path",
+                            "sculpt_stroke", "sculpt_path", "sdf_sculpt",
                             "add_room_shell", "add_furniture_prop", "add_vehicle",
                             "choreograph_character", "apply_palette_theme", "add_nature_cluster",
                             "add_loft_profile", "connect_points_beam", "add_grid_surface",

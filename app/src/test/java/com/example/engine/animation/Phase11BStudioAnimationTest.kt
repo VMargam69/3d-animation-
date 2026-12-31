@@ -281,14 +281,14 @@ class Phase11BStudioAnimationTest {
 
     @Test
     fun phase11BGuardrailsPreserveApiSyncSkillsAndNoBrandNames() {
-        assertEquals("dpy API registry must stay at 280", 280, DpyApiRegistry.allCommands.size)
+        assertEquals("dpy API registry must stay at 281", 281, DpyApiRegistry.allCommands.size)
         val root = projectRoot()
         val cppJni = File(root, "app/src/main/cpp/pocketpy_jni.cpp").readText()
         val coreText = File(root, "app/src/main/java/com/example/engine/scripting/DraftRigAiKnowledgeCore.kt").readText()
         val skillsText = File(root, "app/src/main/java/com/example/engine/io/ModularSubSkillsBuilder.kt").readText()
         val dirText = File(root, "app/src/main/java/com/example/engine/animation/StudioAnimationDirector.kt").readText()
 
-        assertEquals("Must preserve exactly 280 py_bind calls", 280, Regex("""\bpy_bind\(""").findAll(cppJni).count())
+        assertEquals("Must preserve exactly 281 py_bind calls", 281, Regex("""\bpy_bind\(""").findAll(cppJni).count())
         for (fn in listOf("def turntable(", "def camera_orbit(", "def spring_follow(")) {
             assertTrue("pocketpy_jni.cpp missing $fn", cppJni.contains(fn))
         }

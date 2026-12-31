@@ -32,7 +32,7 @@ import java.io.File
 
 /**
  * Phase 7A Test Suite — Compositional AAA Stylized VFX, 2-Effect Fusion Engine,
- * 4 Deterministic Particle Presets (6..9), Anime Impact Frames, 280/280 4-Way Sync,
+ * 4 Deterministic Particle Presets (6..9), Anime Impact Frames, 281/281 4-Way Sync,
  * 11 Modular Sub-Skills & 30 GLSL ES 3.00 Shaders.
  */
 @RunWith(RobolectricTestRunner::class)
@@ -47,15 +47,15 @@ class Phase7AaaVfxAndFusionTest {
 
     @Test
     fun verifyStrictFourWaySyncAt280() {
-        assertEquals(280, DpyApiRegistry.allCommands.size)
-        assertEquals(280, DpyApiRegistry.allOps.size)
-        assertEquals(280, DraftRigScriptEngine.SUPPORTED_OPS.size)
+        assertEquals(281, DpyApiRegistry.allCommands.size)
+        assertEquals(281, DpyApiRegistry.allOps.size)
+        assertEquals(281, DraftRigScriptEngine.SUPPORTED_OPS.size)
         assertEquals(DpyApiRegistry.allOps, DraftRigScriptEngine.SUPPORTED_OPS)
 
         val cppText = resolveProjectFile("app/src/main/cpp/pocketpy_jni.cpp").readText()
         val regex = Regex("""py_bind\(\s*dpy\s*,\s*"([^"]+)"\s*,""")
         val matches = regex.findAll(cppText).toList()
-        assertEquals("C++ pocketpy_jni.cpp must bind exactly 280 ops", 280, matches.size)
+        assertEquals("C++ pocketpy_jni.cpp must bind exactly 281 ops", 281, matches.size)
 
         val phase7Ops = setOf("add_aaa_vfx", "fuse_aaa_vfx", "set_vfx_erosion", "add_impact_frames")
         val boundOps = mutableSetOf<String>()
@@ -267,8 +267,8 @@ class Phase7AaaVfxAndFusionTest {
     @Test
     fun verifyKnowledgeCoreSubSkillsAndShaderInvariants() {
         val prompt = DraftRigAiKnowledgeCore.buildKnowledgeCore(emptyList())
-        assertTrue("Prompt must declare count=\"280\"", prompt.contains("count=\"280\""))
-        assertTrue("Prompt must list 52 total, 280 APIs", prompt.contains("52 total, 280 APIs"))
+        assertTrue("Prompt must declare count=\"281\"", prompt.contains("count=\"281\""))
+        assertTrue("Prompt must list 52 total, 281 APIs", prompt.contains("52 total, 281 APIs"))
         assertTrue("Prompt must include add_aaa_vfx", prompt.contains("add_aaa_vfx"))
         assertTrue("Prompt must include fuse_aaa_vfx", prompt.contains("fuse_aaa_vfx"))
         assertTrue("Prompt must include BLUEPRINT_AAA_VFX_CLASH_PY content", prompt.contains("ClashBeam"))
