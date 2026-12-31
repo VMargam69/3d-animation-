@@ -81,9 +81,9 @@ class ProTouchSculptAndDpyTest {
 
     @Test
     fun test1_fourWaySync246AndPocketPyLimits() {
-        assertEquals(282, DpyApiRegistry.allCommands.size)
-        assertEquals(282, DpyApiRegistry.allOps.size)
-        assertEquals(282, DraftRigScriptEngine.SUPPORTED_OPS.size)
+        assertEquals(285, DpyApiRegistry.allCommands.size)
+        assertEquals(285, DpyApiRegistry.allOps.size)
+        assertEquals(285, DraftRigScriptEngine.SUPPORTED_OPS.size)
         assertEquals(DpyApiRegistry.allOps, DraftRigScriptEngine.SUPPORTED_OPS)
         assertTrue(DpyApiRegistry.allOps.containsAll(sculptOps))
         assertEquals(8, SculptBrush.entries.size)
@@ -92,7 +92,7 @@ class ProTouchSculptAndDpyTest {
         val cppText = resolveProjectFile("app/src/main/cpp/pocketpy_jni.cpp").readText()
         val bindRegex = Regex("""py_bind\(\s*dpy\s*,\s*"([^"]+)"\s*,""")
         val matches = bindRegex.findAll(cppText).toList()
-        assertEquals("C++ pocketpy_jni.cpp must bind exactly 282 ops", 282, matches.size)
+        assertEquals("C++ pocketpy_jni.cpp must bind exactly 285 ops", 285, matches.size)
 
         val boundOps = mutableSetOf<String>()
         var maxSigLen = 0

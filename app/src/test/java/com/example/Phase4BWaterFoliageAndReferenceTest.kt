@@ -275,8 +275,8 @@ class Phase4BWaterFoliageAndReferenceTest {
     @Test
     fun dpy155CommandsAre4WaySyncedExecutePhase4BEndToEndAndPassUiHygieneAudit() {
         // 1. Strict 4-way sync at 276 unique ops
-        assertEquals(282, DpyApiRegistry.allCommands.size)
-        assertEquals(282, DpyApiRegistry.allOps.size)
+        assertEquals(285, DpyApiRegistry.allCommands.size)
+        assertEquals(285, DpyApiRegistry.allOps.size)
         assertEquals(DpyApiRegistry.allOps, DraftRigScriptEngine.SUPPORTED_OPS)
 
         val root = projectRoot()

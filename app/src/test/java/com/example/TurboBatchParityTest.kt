@@ -553,7 +553,7 @@ class TurboBatchParityTest {
         val root = projectRoot()
 
         // 1. dpy count stays intact at 276 & Quick Copy Prompt <= 48 KB
-        assertEquals("dpy API Registry must remain intact at 282 functions", 282, DpyApiRegistry.allCommands.size)
+        assertEquals("dpy API Registry must remain intact at 285 functions", 285, DpyApiRegistry.allCommands.size)
         val quickPrompt = ProjectTelemetryBuilder.buildNewProjectPrompt()
         assertTrue(
             "Quick Copy AI Prompt must stay <= 48 KB (actual ${quickPrompt.toByteArray(Charsets.UTF_8).size} bytes)",

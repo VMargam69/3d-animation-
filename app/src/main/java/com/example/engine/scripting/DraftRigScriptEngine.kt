@@ -498,7 +498,9 @@ object DraftRigScriptEngine {
         // Phase 14A SculptField Pro Hybrid Surface Nets + Selective QEF SDF Engine (1 new; 280 -> 281)
         "sdf_sculpt",
         // Phase 14B 2K Smart PBR Atlas Baker Pro (1 new; 281 -> 282)
-        "bake_pbr_atlas"
+        "bake_pbr_atlas",
+        // Phase 14C World & Nature Pro (3 new; 282 -> 285)
+        "erode_terrain", "grow_tree_pro", "add_wind_grass"
     )
 
     private val DPY_ALIAS_MAP: Map<String, String> = mapOf(
@@ -4782,7 +4784,8 @@ object DraftRigScriptEngine {
                             findNodeIndex = ::findNodeIndex,
                             commandLogs = commandLogs,
                             onNodeCreated = { createdNodes++ },
-                            uniqueName = ::uniqueName
+                            uniqueName = ::uniqueName,
+                            upsertVec3Keyframe = ::upsertVec3Keyframe
                         ) || Phase4WorldAndCharacterRecipes.handle(
                             op = cmd.op,
                             j = j,
@@ -7009,7 +7012,8 @@ object DraftRigScriptEngine {
         findNodeIndex: (String) -> Int,
         commandLogs: MutableList<String>,
         onNodeCreated: () -> Unit = {},
-        uniqueName: (String) -> String = { it }
+        uniqueName: (String) -> String = { it },
+        upsertVec3Keyframe: (String, Int, KeyframeProperty, Vec3, InterpolationType, String?) -> Unit = { _, _, _, _, _, _ -> }
     ): Boolean {
         when (op) {
             "sculpt_stroke" -> {
@@ -7310,6 +7314,241 @@ object DraftRigScriptEngine {
                 nodes[idx] = node.copy(mesh = updatedMesh, material = updatedMat)
                 commandLogs.add(
                     "BAKE_PBR_ATLAS[${node.name}]: preset=${preset.slug} res=$resolution filled=${bake.filledTexels} dilated=${bake.dilatedTexels} hp=${hpMesh != null} native=${bake.usedNative}"
+                )
+            }
+
+            "erode_terrain" -> {
+                val rawName = j.optString("name", "Eroded_Terrain").trim().ifBlank { "Eroded_Terrain" }
+                val nodeName = if (findNodeIndex(rawName) >= 0) uniqueName(rawName) else rawName
+                val size = j.optDouble("size", 24.0).toFloat().coerceIn(2f, 200f)
+                val height = j.optDouble("height", 5.5).toFloat().coerceIn(0.2f, 50f)
+                val grid = j.optInt("grid", 64).coerceIn(
+                    com.example.engine.model.NativeWorldNatureBridge.MIN_GRID,
+                    com.example.engine.model.NativeWorldNatureBridge.MAX_GRID
+                )
+                val droplets = j.optInt("droplets", 25_000).coerceIn(0, com.example.engine.model.NativeWorldNatureBridge.MAX_DROPLETS)
+                val thermalSteps = j.optInt("thermal_steps", 8).coerceIn(0, com.example.engine.model.NativeWorldNatureBridge.MAX_THERMAL_STEPS)
+                val talusDeg = j.optDouble("talus_deg", 42.0).toFloat().coerceIn(20f, 70f)
+                val seed = j.optInt("seed", 42)
+                val pos = Vec3(
+                    j.optDouble("px", 0.0).toFloat(),
+                    j.optDouble("py", 0.0).toFloat(),
+                    j.optDouble("pz", 0.0).toFloat()
+                )
+                val bakeBiomePbr = j.optBoolean("bake_biome_pbr", false)
+
+                val res = com.example.engine.model.NativeWorldNatureBridge.erodeTerrain(
+                    gridSize = grid,
+                    worldSize = size,
+                    heightScale = height,
+                    droplets = droplets,
+                    thermalSteps = thermalSteps,
+                    talusAngleDeg = talusDeg,
+                    seed = seed
+                )
+
+                var mat = MaterialData(
+                    name = "$nodeName Mat",
+                    baseColor = 0xFFFFFFFFL,
+                    metallic = 0.0f,
+                    roughness = 0.88f
+                )
+                if (bakeBiomePbr && res.mesh.uvs.isNotEmpty() && res.mesh.indices.isNotEmpty()) {
+                    val pbrRes = 512
+                    val bake = com.example.engine.gl.NativeSmartPbrAtlasBridge.bakeSmartPbrAtlas(
+                        vertices = res.mesh.vertices,
+                        normals = res.mesh.normals,
+                        uvs = res.mesh.uvs,
+                        indices = res.mesh.indices,
+                        resolution = pbrRes,
+                        preset = com.example.engine.gl.NativeSmartPbrAtlasBridge.SmartPbrPreset.TERRAIN_BIOME,
+                        gutterPx = 8
+                    )
+                    val safeSlug = nodeName.replace(Regex("[^A-Za-z0-9_-]"), "_").ifBlank { "terrain" }
+                    val outDir = java.io.File(System.getProperty("java.io.tmpdir") ?: ".", "draftrig_pbr_atlas")
+                    outDir.mkdirs()
+                    val albedoFile = java.io.File(outDir, "${safeSlug}_terrain_biome_albedo.png")
+                    val normalFile = java.io.File(outDir, "${safeSlug}_terrain_biome_normal.png")
+                    val roughFile = java.io.File(outDir, "${safeSlug}_terrain_biome_roughness.png")
+                    val metalFile = java.io.File(outDir, "${safeSlug}_terrain_biome_metallic.png")
+                    val heightFile = java.io.File(outDir, "${safeSlug}_terrain_biome_height.png")
+                    com.example.engine.gl.NativeSmartPbrAtlasBridge.writeArgbPng(albedoFile, pbrRes, pbrRes, bake.albedoArgb)
+                    com.example.engine.gl.NativeSmartPbrAtlasBridge.writeArgbPng(normalFile, pbrRes, pbrRes, bake.normalArgb)
+                    com.example.engine.gl.NativeSmartPbrAtlasBridge.writeArgbPng(roughFile, pbrRes, pbrRes, bake.roughnessArgb)
+                    com.example.engine.gl.NativeSmartPbrAtlasBridge.writeArgbPng(metalFile, pbrRes, pbrRes, bake.metallicArgb)
+                    com.example.engine.gl.NativeSmartPbrAtlasBridge.writeArgbPng(heightFile, pbrRes, pbrRes, bake.heightArgb)
+                    mat = mat.copy(
+                        texturePath = albedoFile.absolutePath,
+                        normalMapPath = normalFile.absolutePath,
+                        roughnessMapPath = roughFile.absolutePath,
+                        metallicMapPath = metalFile.absolutePath,
+                        heightMapPath = heightFile.absolutePath,
+                        normalStrength = 1.0f
+                    )
+                }
+
+                nodes.add(
+                    SceneNode(
+                        name = nodeName,
+                        nodeType = NodeType.MESH,
+                        primitiveKind = PrimitiveKind.CUSTOM,
+                        transform = Transform3D(position = pos),
+                        mesh = res.mesh,
+                        material = mat
+                    )
+                )
+                onNodeCreated()
+                commandLogs.add(
+                    "ERODE_TERRAIN[$nodeName]: grid=$grid size=$size droplets=$droplets thermal=$thermalSteps pbr=$bakeBiomePbr verts=${res.mesh.vertexCount} tris=${res.mesh.triangleCount} native=${res.usedNative}"
+                )
+            }
+
+            "grow_tree_pro" -> {
+                val rawName = j.optString("name", "Hero_Tree").trim().ifBlank { "Hero_Tree" }
+                val nodeName = if (findNodeIndex(rawName) >= 0) uniqueName(rawName) else rawName
+                val species = com.example.engine.model.NativeWorldNatureBridge.TreeSpecies.fromString(
+                    j.optString("species", "oak")
+                )
+                val height = j.optDouble("height", 5.5).toFloat().coerceIn(1.5f, 25f)
+                val crownRadius = j.optDouble("crown_radius", 2.4).toFloat().coerceIn(0.8f, 12f)
+                val trunkRadius = j.optDouble("trunk_radius", 0.28).toFloat().coerceIn(0.08f, 2f)
+                val attractors = j.optInt("attractors", 220).coerceIn(
+                    com.example.engine.model.NativeWorldNatureBridge.MIN_ATTRACTORS,
+                    com.example.engine.model.NativeWorldNatureBridge.MAX_ATTRACTORS
+                )
+                val leafDensity = j.optDouble("leaf_density", 0.85).toFloat().coerceIn(0f, 1f)
+                val seed = j.optInt("seed", 42)
+                val pos = Vec3(
+                    j.optDouble("px", 0.0).toFloat(),
+                    j.optDouble("py", 0.0).toFloat(),
+                    j.optDouble("pz", 0.0).toFloat()
+                )
+
+                val res = com.example.engine.model.NativeWorldNatureBridge.growTreePro(
+                    species = species,
+                    height = height,
+                    crownRadius = crownRadius,
+                    trunkRadius = trunkRadius,
+                    attractors = attractors,
+                    leafDensity = leafDensity,
+                    seed = seed
+                )
+
+                nodes.add(
+                    SceneNode(
+                        name = nodeName,
+                        nodeType = NodeType.MESH,
+                        primitiveKind = PrimitiveKind.CUSTOM,
+                        transform = Transform3D(position = pos),
+                        mesh = res.mesh,
+                        material = MaterialData(
+                            name = "$nodeName Mat",
+                            baseColor = 0xFFFFFFFFL,
+                            metallic = 0.0f,
+                            roughness = 0.78f,
+                            cullMode = CullMode.NONE
+                        )
+                    )
+                )
+                onNodeCreated()
+                commandLogs.add(
+                    "GROW_TREE_PRO[$nodeName]: species=${species.slug} h=$height verts=${res.mesh.vertexCount} tris=${res.mesh.triangleCount} native=${res.usedNative}"
+                )
+            }
+
+            "add_wind_grass" -> {
+                val rawName = j.optString("name", "Wind_Grass").trim().ifBlank { "Wind_Grass" }
+                val nodeName = if (findNodeIndex(rawName) >= 0) uniqueName(rawName) else rawName
+                val terrainName = j.optString("terrain_name", "").trim()
+                val width = j.optDouble("width", 14.0).toFloat().coerceIn(0.5f, 200f)
+                val depth = j.optDouble("depth", 14.0).toFloat().coerceIn(0.5f, 200f)
+                val blades = j.optInt("blades", 2000).coerceIn(
+                    com.example.engine.model.NativeWorldNatureBridge.MIN_GRASS_BLADES,
+                    com.example.engine.model.NativeWorldNatureBridge.MAX_GRASS_BLADES
+                )
+                val bladeHeight = j.optDouble("height", 0.35).toFloat().coerceIn(0.08f, 1.5f)
+                val windLean = j.optDouble("wind_lean", 0.35).toFloat().coerceIn(0f, 1f)
+                val seed = j.optInt("seed", 42)
+                val pos = Vec3(
+                    j.optDouble("px", 0.0).toFloat(),
+                    j.optDouble("py", 0.0).toFloat(),
+                    j.optDouble("pz", 0.0).toFloat()
+                )
+                val animateWind = j.optBoolean("animate_wind", true)
+
+                var terrainHeights: FloatArray? = null
+                var terrainGrid = 0
+                var terrainWorldSize = maxOf(width, depth)
+                var terrainOx = 0f
+                var terrainOy = 0f
+                var terrainOz = 0f
+                if (terrainName.isNotEmpty()) {
+                    val tIdx = findNodeIndex(terrainName)
+                    val tNode = if (tIdx >= 0) nodes[tIdx] else null
+                    val tMesh = tNode?.mesh
+                    if (tNode != null && tMesh != null && tMesh.vertexCount >= com.example.engine.model.NativeWorldNatureBridge.MIN_GRID * com.example.engine.model.NativeWorldNatureBridge.MIN_GRID) {
+                        val vc = tMesh.vertexCount
+                        val gCand = kotlin.math.round(kotlin.math.sqrt(vc.toDouble())).toInt()
+                        if (gCand >= com.example.engine.model.NativeWorldNatureBridge.MIN_GRID && gCand * gCand == vc) {
+                            val hArr = FloatArray(vc)
+                            var minX = Float.POSITIVE_INFINITY
+                            var maxX = Float.NEGATIVE_INFINITY
+                            for (vi in 0 until vc) {
+                                val vx = tMesh.vertices[vi * 3]
+                                hArr[vi] = tMesh.vertices[vi * 3 + 1]
+                                if (vx < minX) minX = vx
+                                if (vx > maxX) maxX = vx
+                            }
+                            terrainHeights = hArr
+                            terrainGrid = gCand
+                            terrainWorldSize = (maxX - minX).coerceAtLeast(1f)
+                            terrainOx = tNode.transform.position.x - pos.x
+                            terrainOy = tNode.transform.position.y - pos.y
+                            terrainOz = tNode.transform.position.z - pos.z
+                        }
+                    }
+                }
+
+                val res = com.example.engine.model.NativeWorldNatureBridge.buildWindGrass(
+                    width = width,
+                    depth = depth,
+                    bladeCount = blades,
+                    bladeHeight = bladeHeight,
+                    bladeWidth = 0.045f,
+                    windLean = windLean,
+                    seed = seed,
+                    terrainHeights = terrainHeights,
+                    terrainGridSize = terrainGrid,
+                    terrainWorldSize = terrainWorldSize,
+                    terrainOriginX = terrainOx,
+                    terrainOriginY = terrainOy,
+                    terrainOriginZ = terrainOz
+                )
+
+                val node = SceneNode(
+                    name = nodeName,
+                    nodeType = NodeType.MESH,
+                    primitiveKind = PrimitiveKind.CUSTOM,
+                    transform = Transform3D(position = pos),
+                    mesh = res.mesh,
+                    material = MaterialData(
+                        name = "$nodeName Mat",
+                        baseColor = 0xFFFFFFFFL,
+                        metallic = 0.0f,
+                        roughness = 0.65f,
+                        cullMode = CullMode.NONE
+                    )
+                )
+                nodes.add(node)
+                if (animateWind) {
+                    val swayDeg = 1.6f + windLean * 2.2f
+                    upsertVec3Keyframe(node.id, 0, KeyframeProperty.ROTATION, Vec3(0f, 0f, -swayDeg), InterpolationType.EASE_IN_OUT, null)
+                    upsertVec3Keyframe(node.id, 30, KeyframeProperty.ROTATION, Vec3(0f, 0f, swayDeg), InterpolationType.EASE_IN_OUT, null)
+                    upsertVec3Keyframe(node.id, 60, KeyframeProperty.ROTATION, Vec3(0f, 0f, -swayDeg), InterpolationType.EASE_IN_OUT, null)
+                }
+                onNodeCreated()
+                commandLogs.add(
+                    "ADD_WIND_GRASS[$nodeName]: blades=$blades conformed=${terrainHeights != null} animate=$animateWind verts=${res.mesh.vertexCount} tris=${res.mesh.triangleCount} native=${res.usedNative}"
                 )
             }
 

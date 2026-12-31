@@ -201,16 +201,16 @@ class StudioMaterialVaultTest {
     @Test
     fun testDpy222FourWaySyncVaultCommandsUndoAndRoundTripPersistence() {
         // 1. Exact 276 commands across Registry, Engine, and C++ pocketpy_jni.cpp
-        assertEquals(282, DpyApiRegistry.allCommands.size)
-        assertEquals(282, DpyApiRegistry.allOps.size)
-        assertEquals(282, DraftRigScriptEngine.SUPPORTED_OPS.size)
+        assertEquals(285, DpyApiRegistry.allCommands.size)
+        assertEquals(285, DpyApiRegistry.allOps.size)
+        assertEquals(285, DraftRigScriptEngine.SUPPORTED_OPS.size)
         assertEquals(DpyApiRegistry.allOps, DraftRigScriptEngine.SUPPORTED_OPS)
 
         val cppFile = resolveProjectFile("app/src/main/cpp/pocketpy_jni.cpp")
         val cppSrc = cppFile.readText()
         val pyBindRegex = Regex("""py_bind\(\s*dpy\s*,\s*"([^"]+)"\s*,""")
         val matches = pyBindRegex.findAll(cppSrc).toList()
-        assertEquals("C++ pocketpy_jni.cpp must bind exactly 282 ops", 282, matches.size)
+        assertEquals("C++ pocketpy_jni.cpp must bind exactly 285 ops", 285, matches.size)
 
         val boundOps = mutableSetOf<String>()
         for (m in matches) {

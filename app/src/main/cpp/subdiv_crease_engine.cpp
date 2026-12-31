@@ -625,7 +625,7 @@ void projectToLimitSurface(PolyMesh& mesh) {
             projected[static_cast<size_t>(vi)] = mesh.pos[static_cast<size_t>(vi)];
         } else if (kRem == 2) {
             projected[static_cast<size_t>(vi)] = (sharpA + mesh.pos[static_cast<size_t>(vi)] * 4.0f + sharpB) * (1.0f / 6.0f);
-        } else {
+        } else if (kRem == 0) {
             Vec3 sumE = { 0.0f, 0.0f, 0.0f };
             for (int32_t ei : incEdges) {
                 const EdgeInfo& e = edges[static_cast<size_t>(ei)];

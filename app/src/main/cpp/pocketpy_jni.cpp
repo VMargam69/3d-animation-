@@ -5439,6 +5439,99 @@ static bool dpy_bake_pbr_atlas(int /*argc*/, py_StackRef argv) {
     return true;
 }
 
+static bool dpy_erode_terrain(int /*argc*/, py_StackRef argv) {
+    std::string name = "Eroded_Terrain";
+    double size = 24.0, height = 5.5, talusDeg = 42.0, px = 0.0, py = 0.0, pz = 0.0;
+    int64_t grid = 64, droplets = 25000, thermalSteps = 8, seed = 42;
+    bool bakeBiomePbr = false;
+    if (!readStringArg(py_arg(0), &name)) return false;
+    if (!readFloatArg(py_arg(1), &size)) return false;
+    if (!readFloatArg(py_arg(2), &height)) return false;
+    if (!readIntArg(py_arg(3), &grid)) return false;
+    if (!readIntArg(py_arg(4), &droplets)) return false;
+    if (!readIntArg(py_arg(5), &thermalSteps)) return false;
+    if (!readFloatArg(py_arg(6), &talusDeg)) return false;
+    if (!readIntArg(py_arg(7), &seed)) return false;
+    if (!readVec3Arg(py_arg(8), &px, &py, &pz)) return false;
+    if (!readBoolArg(py_arg(9), &bakeBiomePbr)) return false;
+
+    std::ostringstream oss;
+    oss << "{\"op\":\"erode_terrain\",\"name\":" << jsonQuoted(name)
+        << ",\"size\":" << jsonNum(size)
+        << ",\"height\":" << jsonNum(height)
+        << ",\"grid\":" << grid
+        << ",\"droplets\":" << droplets
+        << ",\"thermal_steps\":" << thermalSteps
+        << ",\"talus_deg\":" << jsonNum(talusDeg)
+        << ",\"seed\":" << seed
+        << ",\"px\":" << jsonNum(px) << ",\"py\":" << jsonNum(py) << ",\"pz\":" << jsonNum(pz)
+        << ",\"bake_biome_pbr\":" << (bakeBiomePbr ? "true" : "false") << "}";
+    if (!checkGuardsAndPush(activeCtx(), oss.str())) return false;
+    py_newstr(py_retval(), name.c_str());
+    return true;
+}
+
+static bool dpy_grow_tree_pro(int /*argc*/, py_StackRef argv) {
+    std::string name = "Hero_Tree", species = "oak";
+    double height = 5.5, crownRadius = 2.4, trunkRadius = 0.28, leafDensity = 0.85, px = 0.0, py = 0.0, pz = 0.0;
+    int64_t attractors = 220, seed = 42;
+    if (!readStringArg(py_arg(0), &name)) return false;
+    if (!readStringArg(py_arg(1), &species)) return false;
+    if (!readFloatArg(py_arg(2), &height)) return false;
+    if (!readFloatArg(py_arg(3), &crownRadius)) return false;
+    if (!readFloatArg(py_arg(4), &trunkRadius)) return false;
+    if (!readIntArg(py_arg(5), &attractors)) return false;
+    if (!readFloatArg(py_arg(6), &leafDensity)) return false;
+    if (!readIntArg(py_arg(7), &seed)) return false;
+    if (!readVec3Arg(py_arg(8), &px, &py, &pz)) return false;
+
+    std::ostringstream oss;
+    oss << "{\"op\":\"grow_tree_pro\",\"name\":" << jsonQuoted(name)
+        << ",\"species\":" << jsonQuoted(species)
+        << ",\"height\":" << jsonNum(height)
+        << ",\"crown_radius\":" << jsonNum(crownRadius)
+        << ",\"trunk_radius\":" << jsonNum(trunkRadius)
+        << ",\"attractors\":" << attractors
+        << ",\"leaf_density\":" << jsonNum(leafDensity)
+        << ",\"seed\":" << seed
+        << ",\"px\":" << jsonNum(px) << ",\"py\":" << jsonNum(py) << ",\"pz\":" << jsonNum(pz) << "}";
+    if (!checkGuardsAndPush(activeCtx(), oss.str())) return false;
+    py_newstr(py_retval(), name.c_str());
+    return true;
+}
+
+static bool dpy_add_wind_grass(int /*argc*/, py_StackRef argv) {
+    std::string name = "Wind_Grass", terrainName;
+    double width = 14.0, depth = 14.0, height = 0.35, windLean = 0.35, px = 0.0, py = 0.0, pz = 0.0;
+    int64_t blades = 2000, seed = 42;
+    bool animateWind = true;
+    if (!readStringArg(py_arg(0), &name)) return false;
+    if (!readStringArg(py_arg(1), &terrainName)) return false;
+    if (!readFloatArg(py_arg(2), &width)) return false;
+    if (!readFloatArg(py_arg(3), &depth)) return false;
+    if (!readIntArg(py_arg(4), &blades)) return false;
+    if (!readFloatArg(py_arg(5), &height)) return false;
+    if (!readFloatArg(py_arg(6), &windLean)) return false;
+    if (!readIntArg(py_arg(7), &seed)) return false;
+    if (!readVec3Arg(py_arg(8), &px, &py, &pz)) return false;
+    if (!readBoolArg(py_arg(9), &animateWind)) return false;
+
+    std::ostringstream oss;
+    oss << "{\"op\":\"add_wind_grass\",\"name\":" << jsonQuoted(name)
+        << ",\"terrain_name\":" << jsonQuoted(terrainName)
+        << ",\"width\":" << jsonNum(width)
+        << ",\"depth\":" << jsonNum(depth)
+        << ",\"blades\":" << blades
+        << ",\"height\":" << jsonNum(height)
+        << ",\"wind_lean\":" << jsonNum(windLean)
+        << ",\"seed\":" << seed
+        << ",\"px\":" << jsonNum(px) << ",\"py\":" << jsonNum(py) << ",\"pz\":" << jsonNum(pz)
+        << ",\"animate_wind\":" << (animateWind ? "true" : "false") << "}";
+    if (!checkGuardsAndPush(activeCtx(), oss.str())) return false;
+    py_newstr(py_retval(), name.c_str());
+    return true;
+}
+
 // Phase 4A+4B Ultimate 1-Line Recipes & Universal Builders (15 new; 246 -> 261)
 static bool dpy_add_room_shell(int /*argc*/, py_StackRef argv) {
     std::string prefix = "Room", doorWall = "front", windowWall = "right", wallColor = "#E2E8F0", floorColor = "#8B5A2B";
@@ -8306,6 +8399,11 @@ void hardenSandboxAndRegisterDpy() {
     // Phase 14B 2K Smart PBR Atlas Baker Pro (1 new; 281 -> 282)
     py_bind(dpy, "bake_pbr_atlas(name='', preset='skin_pro', resolution=1024, color='', secondary_color='', wear=0.35, ao_strength=0.5, detail_scale=4.0, stitch=0.4, high_poly_name='')", dpy_bake_pbr_atlas);
 
+    // Phase 14C World & Nature Pro (3 new; 282 -> 285)
+    py_bind(dpy, "erode_terrain(name='Eroded_Terrain', size=24.0, height=5.5, grid=64, droplets=25000, thermal_steps=8, talus_deg=42.0, seed=42, pos=(0,0,0), bake_biome_pbr=False)", dpy_erode_terrain);
+    py_bind(dpy, "grow_tree_pro(name='Hero_Tree', species='oak', height=5.5, crown_radius=2.4, trunk_radius=0.28, attractors=220, leaf_density=0.85, seed=42, pos=(0,0,0))", dpy_grow_tree_pro);
+    py_bind(dpy, "add_wind_grass(name='Wind_Grass', terrain_name='', width=14.0, depth=14.0, blades=2000, height=0.35, wind_lean=0.35, seed=42, pos=(0,0,0), animate_wind=True)", dpy_add_wind_grass);
+
     // Attach Pythonic _DpyHandle, dpy.get(name), and dpy.active() helpers inside `dpy`
     if (!py_exec(kDpyPythonHelpers, "<dpy_helpers>", EXEC_MODE, dpy)) {
         py_clearexc(nullptr);
@@ -8867,6 +8965,7 @@ std::string executeDraftRigPythonUtf8(
                             "add_arch_or_frame", "add_scatter_zone", "add_building_block",
                             "add_street_segment", "add_storyboard_shots",
                             "sculpt_stroke", "sculpt_path", "sdf_sculpt", "bake_pbr_atlas",
+                            "erode_terrain", "grow_tree_pro", "add_wind_grass",
                             "add_room_shell", "add_furniture_prop", "add_vehicle",
                             "choreograph_character", "apply_palette_theme", "add_nature_cluster",
                             "add_loft_profile", "connect_points_beam", "add_grid_surface",

@@ -224,6 +224,7 @@ add_library(
     subdiv_crease_engine.cpp
     sculpt_field_sdf.cpp
     smart_pbr_atlas_baker.cpp
+    world_nature_pro.cpp
 )
 
 set_source_files_properties(
@@ -255,6 +256,7 @@ set_source_files_properties(
     subdiv_crease_engine.cpp
     sculpt_field_sdf.cpp
     smart_pbr_atlas_baker.cpp
+    world_nature_pro.cpp
     PROPERTIES
     COMPILE_OPTIONS "$<$<NOT:$<CONFIG:Debug>>:-O3>;-Wall;-Wextra;-Werror;-fno-fast-math;-ffunction-sections;-fdata-sections"
 )

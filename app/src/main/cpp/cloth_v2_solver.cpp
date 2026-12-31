@@ -599,6 +599,11 @@ struct ClothV2Workspace {
     std::vector<int> colorOffsets;
     std::vector<int> colorCursor;
     std::vector<int> colorOrder;
+    std::vector<std::vector<int>> stretchNbrs;
+    std::vector<int> aeroTris;          // 3 * triCount
+    std::vector<uint8_t> vertInAeroTri; // N
+    std::vector<float> aeroAccel;       // 3 * N
+    uint64_t windStepCounter = 0;
     SpatialHashGrid innerGrid;
     SpatialHashGrid selfGrid;
 
@@ -607,6 +612,8 @@ struct ClothV2Workspace {
         const size_t n3 = static_cast<size_t>(N) * 3;
         adjCount.assign(n, 0);
         adjOffset.assign(n + 1, 0);
+        aeroAccel.assign(n3, 0.0f);
+        vertInAeroTri.assign(n, 0);
         yInertial.resize(n3);
         xSubStart.resize(n3);
         xVbdOut.resize(n3);
@@ -1085,7 +1092,123 @@ bool stepClothV2(
         xVbdOut[o + 2] = safeNext.z;
     };
 
+    // Reconstruct unique stretch triangles from CSR adjacency only when wind is active
+    const Vec3 windVec{params.windX, params.windY, params.windZ};
+    const float windSpeed = len3(windVec);
+    const bool hasWind = (windSpeed > 1e-4f);
+    const Vec3 windDir = hasWind ? (windVec * (1.0f / windSpeed)) : Vec3{1.0f, 0.0f, 0.0f};
+    auto& aeroTris = ws.aeroTris;
+    auto& vertInAeroTri = ws.vertInAeroTri;
+    auto& aeroAccel = ws.aeroAccel;
+    aeroTris.clear();
+    if (hasWind && buf.edgeCount > 0) {
+        auto& stretchNbrs = ws.stretchNbrs;
+        if (stretchNbrs.size() < static_cast<size_t>(N)) stretchNbrs.resize(static_cast<size_t>(N));
+        for (int i = 0; i < N; ++i) {
+            auto& nbrs = stretchNbrs[static_cast<size_t>(i)];
+            nbrs.clear();
+            const int s = adjOffset[static_cast<size_t>(i)];
+            const int e = adjOffset[static_cast<size_t>(i) + 1];
+            for (int k = s; k < e; ++k) {
+                if (adjList[static_cast<size_t>(k)].edgeId >= 0) {
+                    nbrs.push_back(adjList[static_cast<size_t>(k)].other);
+                }
+            }
+            std::sort(nbrs.begin(), nbrs.end());
+            nbrs.erase(std::unique(nbrs.begin(), nbrs.end()), nbrs.end());
+        }
+        constexpr size_t kMaxAeroTris = 16384u;
+        for (int a = 0; a < N && (aeroTris.size() / 3u) < kMaxAeroTris; ++a) {
+            const auto& nA = stretchNbrs[static_cast<size_t>(a)];
+            for (size_t ib = 0; ib < nA.size() && (aeroTris.size() / 3u) < kMaxAeroTris; ++ib) {
+                const int b = nA[ib];
+                if (b <= a) continue;
+                const auto& nB = stretchNbrs[static_cast<size_t>(b)];
+                for (size_t ic = ib + 1; ic < nA.size() && (aeroTris.size() / 3u) < kMaxAeroTris; ++ic) {
+                    const int c = nA[ic];
+                    if (c <= b) continue;
+                    if (std::binary_search(nB.begin(), nB.end(), c)) {
+                        aeroTris.push_back(a);
+                        aeroTris.push_back(b);
+                        aeroTris.push_back(c);
+                        vertInAeroTri[static_cast<size_t>(a)] = 1;
+                        vertInAeroTri[static_cast<size_t>(b)] = 1;
+                        vertInAeroTri[static_cast<size_t>(c)] = 1;
+                    }
+                }
+            }
+        }
+    }
+    const uint64_t windStepBase = ws.windStepCounter++;
+
     for (int sub = 0; sub < safeSubSteps; ++sub) {
+        // 0. Precompute per-vertex aerodynamic drag + lift + spatially-varying gust acceleration
+        if (hasWind) {
+            std::fill(aeroAccel.begin(), aeroAccel.end(), 0.0f);
+            const float gustPhase = static_cast<float>(windStepBase % 6283u) * 0.14f + static_cast<float>(sub) * 0.08f;
+            const size_t triCount = aeroTris.size() / 3u;
+            constexpr float cDrag = 1.15f;
+            constexpr float cLift = 0.45f;
+            for (size_t t = 0; t < triCount; ++t) {
+                const int ia = aeroTris[t * 3u + 0u];
+                const int ib = aeroTris[t * 3u + 1u];
+                const int ic = aeroTris[t * 3u + 2u];
+                const size_t oa = static_cast<size_t>(ia) * 3u;
+                const size_t ob = static_cast<size_t>(ib) * 3u;
+                const size_t oc = static_cast<size_t>(ic) * 3u;
+                const Vec3 pa{buf.positions[oa], buf.positions[oa + 1u], buf.positions[oa + 2u]};
+                const Vec3 pb{buf.positions[ob], buf.positions[ob + 1u], buf.positions[ob + 2u]};
+                const Vec3 pc{buf.positions[oc], buf.positions[oc + 1u], buf.positions[oc + 2u]};
+                const Vec3 e1 = pb - pa;
+                const Vec3 e2 = pc - pa;
+                const Vec3 cp = cross3(e1, e2);
+                const float dblArea = len3(cp);
+                if (dblArea <= 1e-6f) continue;
+                const float area = 0.5f * dblArea;
+                const Vec3 n = cp * (1.0f / dblArea);
+                const Vec3 centroid = (pa + pb + pc) * (1.0f / 3.0f);
+
+                const Vec3 va = (pa - Vec3{buf.prevPositions[oa], buf.prevPositions[oa + 1u], buf.prevPositions[oa + 2u]}) * (1.0f / h);
+                const Vec3 vb = (pb - Vec3{buf.prevPositions[ob], buf.prevPositions[ob + 1u], buf.prevPositions[ob + 2u]}) * (1.0f / h);
+                const Vec3 vc = (pc - Vec3{buf.prevPositions[oc], buf.prevPositions[oc + 1u], buf.prevPositions[oc + 2u]}) * (1.0f / h);
+                const Vec3 vTri = (va + vb + vc) * (1.0f / 3.0f);
+
+                const float gust = 1.0f + 0.35f * std::sin(dot3(centroid, windDir) * 2.5f + gustPhase);
+                const Vec3 vRel = windVec * gust - vTri;
+                const float vn = dot3(vRel, n);
+                const Vec3 drag = n * (0.5f * cDrag * area * vn);
+                const Vec3 vTang = vRel - n * vn;
+                const Vec3 lift = vTang * (0.15f * cLift * area);
+                const Vec3 fShare = (drag + lift) * (1.0f / 3.0f);
+                if (!isFiniteVec(fShare)) continue;
+
+                aeroAccel[oa] += fShare.x; aeroAccel[oa + 1u] += fShare.y; aeroAccel[oa + 2u] += fShare.z;
+                aeroAccel[ob] += fShare.x; aeroAccel[ob + 1u] += fShare.y; aeroAccel[ob + 2u] += fShare.z;
+                aeroAccel[oc] += fShare.x; aeroAccel[oc + 1u] += fShare.y; aeroAccel[oc + 2u] += fShare.z;
+            }
+            for (int i = 0; i < N; ++i) {
+                const size_t o = static_cast<size_t>(i) * 3u;
+                const float invM = buf.invMass[i];
+                if (invM <= 1e-6f) {
+                    aeroAccel[o] = 0.0f; aeroAccel[o + 1u] = 0.0f; aeroAccel[o + 2u] = 0.0f;
+                    continue;
+                }
+                if (vertInAeroTri[static_cast<size_t>(i)] != 0u) {
+                    Vec3 a{aeroAccel[o] * invM, aeroAccel[o + 1u] * invM, aeroAccel[o + 2u] * invM};
+                    const float aLen = len3(a);
+                    if (aLen > 35.0f) a = a * (35.0f / aLen);
+                    aeroAccel[o] = a.x; aeroAccel[o + 1u] = a.y; aeroAccel[o + 2u] = a.z;
+                } else {
+                    const Vec3 cur{buf.positions[o], buf.positions[o + 1u], buf.positions[o + 2u]};
+                    const float gust = 1.0f + 0.35f * std::sin(dot3(cur, windDir) * 2.5f + gustPhase);
+                    Vec3 a = windVec * (gust * invM * 0.35f);
+                    const float aLen = len3(a);
+                    if (aLen > 35.0f) a = a * (35.0f / aLen);
+                    aeroAccel[o] = a.x; aeroAccel[o + 1u] = a.y; aeroAccel[o + 2u] = a.z;
+                }
+            }
+        }
+
         // 1. Inertial prediction + pinned anchor enforcement + immediate CCD safety filter
         auto predictVertexRange = [&](int iStart, int iEnd, int* ccdCounter) {
             for (int i = iStart; i < iEnd; ++i) {
@@ -1110,12 +1233,9 @@ bool stepClothV2(
                 const float vLen = len3(vel);
                 if (vLen > 24.0f) vel = vel * (24.0f / vLen);
 
-                const float flutter = 1.0f + 0.2f * std::sin(cur.x * 4.5f + cur.y * 3.2f + static_cast<float>(sub) * 1.1f);
-                const Vec3 accel{
-                    params.windX * flutter * buf.invMass[i] * 0.35f,
-                    params.gravityY + params.windY * flutter * buf.invMass[i] * 0.35f,
-                    params.windZ * flutter * buf.invMass[i] * 0.35f
-                };
+                const Vec3 accel = hasWind
+                    ? Vec3{aeroAccel[o], params.gravityY + aeroAccel[o + 1], aeroAccel[o + 2]}
+                    : Vec3{0.0f, params.gravityY, 0.0f};
                 const Vec3 pred = cur + vel * h + accel * h2;
                 yInertial[o] = pred.x;
                 yInertial[o + 1] = pred.y;

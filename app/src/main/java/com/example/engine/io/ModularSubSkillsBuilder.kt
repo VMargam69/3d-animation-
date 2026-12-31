@@ -116,7 +116,8 @@ object ModularSubSkillsBuilder {
                 "set_sky", "add_light", "set_light_mask",
                 "animate_flicker", "apply_studio_lookdev", "set_procedural_hdri",
                 "set_bloom", "set_color_grading", "set_aspect_ratio", "set_green_screen",
-                "set_realism_pass", "set_director_reel_mode"
+                "set_realism_pass", "set_director_reel_mode",
+                "erode_terrain", "add_wind_grass"
             ),
             mistakesTable = listOf(
                 "Calling `dpy.add_point_light(...)`" to "Use `dpy.add_light(kind='POINT'|'DIRECTIONAL'|'SPOT', ...)`",
@@ -132,6 +133,9 @@ object ModularSubSkillsBuilder {
                 ## 3-Point Character Lookdev & Silhouette Separation
                 - Pair a warm **Key Light** (3/4 front-top for form modeling) with a softer cool/sky **Fill Light** (gentle shadow lift, never flat 1:1) and a subtle **Rim Light** (back-edge silhouette separation from background). Keep total lights `<= 8` and `bloom=0.0` for 1:1 Viewport == MP4 Export parity.
                 - Follow lighting setup with `dpy.auto_frame(angle='three_quarter', lens_mm=50.0)` and `dpy.lookdev_audit()` to confirm unobstructed sightlines and balanced light coverage.
+                ## World & Nature Pro (Phase 14C)
+                - `dpy.erode_terrain(name='Eroded_Terrain', size=24.0, height=5.5, grid=64, droplets=25000, thermal_steps=8, talus_deg=42.0, seed=42, pos=(0,0,0), bake_biome_pbr=False)` — hydraulic droplet + thermal talus-slip eroded terrain with biome/gully vertex colors and optional 512px `TERRAIN_BIOME` Smart PBR atlas.
+                - `dpy.add_wind_grass(name='Wind_Grass', terrain_name='Eroded_Terrain', width=14.0, depth=14.0, blades=2000, height=0.35, wind_lean=0.35, seed=42, pos=(0,0,0), animate_wind=True)` — curved 3-segment grass ribbons with terrain heightfield conforming, root-to-tip AO, and optional wind-sway keyframes.
             """
         ),
         buildSubSkill(
@@ -184,6 +188,7 @@ object ModularSubSkillsBuilder {
                 - **Exact Unit-Box Bounds & Curved Garments**: `dpy.add_part` and `dpy.add_batch_parts` normalize volumetric primitives (`sphere`, `uv_sphere`, `cylinder`, `cone`, `pyramid`, `torus`, `capsule`) to exact requested `size=(sx, sy, sz)` world AABB (`cube`, `plane`, `circle` preserve legacy bounds). Build curved garments with `dpy.add_loft_limb` / `dpy.add_curve_tube` instead of flat `kind='cube'` slabs, sculpt contoured wedge/lofted feet instead of detached bead toes, and finish with `dpy.join_parts(prefix='...', name='...', bake_crevice_ao=True)` + `dpy.lint_scene('visual')`.
                 - **SculptField Pro SDF Sculpting (`dpy.sdf_sculpt`)**: Build watertight organic & crisp hard-surface meshes in one call (`dpy.sdf_sculpt(name='Sculpt', ops_csv='kind,op,k,mirrorX,px,py,pz,a[,b,c,d,e];...', resolution=48, smooth_k=0.05, noise_amp=0.0, noise_freq=4.0, roi_csv='', bake_crevice_ao=True)`). Primitives: `sphere`, `ellipsoid`, `capsule`, `round_cone`, `round_box`, `torus`, `cone`. Ops: `union`/`smin`, `sub`, `inter`, `hard`. Use `mirrorX=1` for bilateral symmetry, `roi_csv` for ~2× crack-free detail inside focus regions, and `noise_amp`/`noise_freq` for rocks, bark, and roots.
                 - **2K Smart PBR Atlas Baker (`dpy.bake_pbr_atlas`)**: Bake 5 UV-space PNG maps (`albedo`, OpenGL `+Y` `normal`, `roughness`, `metallic`, `height`) up to `2048×2048` with curvature/cavity AO/thickness smart masks, optional `high_poly_name` BVH normal transfer, and 8px gutter dilation (`preset='skin_pro'|'denim_stitch'|'hair_strands'|'leather_wear'|'wood_bark'|'brick_mortar'|'rock_moss'|'terrain_biome'|'brushed_metal'`).
+                - **World & Nature Pro Trees (`dpy.grow_tree_pro`, Phase 14C)**: Space Colonization + Leonardo Pipe-Model (`r^2.5`) branching trees (`species='oak'|'pine'|'banyan'|'willow'|'palm'`) with root flare, banyan aerial roots, willow hanging drape, curved palm fronds, and double-sided foliage clusters.
             """
         ),
         buildSubSkill(
@@ -318,7 +323,11 @@ object ModularSubSkillsBuilder {
                 "Forgetting to bake after enabling physics" to "Call `dpy.bake_physics()` or `dpy.bake_ragdoll()` so motion records to timeline",
                 "Spawning excessive particle counts" to "Keep `add_vfx_particle_emitter` `count <= 2000` for smooth 60 FPS mobile playback",
                 "Importing external physics engines" to "Use DraftRig's built-in offline rigid-body, ragdoll, and Cloth V2 commands"
-            )
+            ),
+            extraSection = """
+                ## Cloth V2 Aerodynamic Wind & Gusts (Phase 14C)
+                - Cloth V2 computes triangle-normal aerodynamic **Drag + Lift** with spatially-varying sinusoidal gusts (`1 + 0.35 * sin(dot(C, windDir) * 2.5 + phase)`) when wind speed > 0, reconstructed safely from stretch adjacency with zero extra JNI buffers and graceful fallback for loose strands.
+            """
         ),
         buildSubSkill(
             slug = "draftrig-optimization-qa",

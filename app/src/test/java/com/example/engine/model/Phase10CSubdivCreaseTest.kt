@@ -291,7 +291,7 @@ class Phase10CSubdivCreaseTest {
 
     @Test
     fun phase10CGuardrailsPreserveApiSyncSkillsAndNoBrandNames() {
-        assertEquals("dpy API registry must stay at 282", 282, DpyApiRegistry.allCommands.size)
+        assertEquals("dpy API registry must stay at 285", 285, DpyApiRegistry.allCommands.size)
         val root = projectRoot()
         val cppJni = File(root, "app/src/main/cpp/pocketpy_jni.cpp").readText()
         val subdivCpp = File(root, "app/src/main/cpp/subdiv_crease_engine.cpp").readText()
@@ -299,7 +299,7 @@ class Phase10CSubdivCreaseTest {
         val coreText = File(root, "app/src/main/java/com/example/engine/scripting/DraftRigAiKnowledgeCore.kt").readText()
         val skillsText = File(root, "app/src/main/java/com/example/engine/io/ModularSubSkillsBuilder.kt").readText()
 
-        assertEquals("Must preserve exactly 282 py_bind calls", 282, Regex("""\bpy_bind\(""").findAll(cppJni).count())
+        assertEquals("Must preserve exactly 285 py_bind calls", 285, Regex("""\bpy_bind\(""").findAll(cppJni).count())
         assertTrue("pocketpy_jni.cpp missing def subdiv_crease(", cppJni.contains("def subdiv_crease("))
         assertTrue("CMakeLists.txt missing subdiv_crease_engine.cpp", cmake.contains("subdiv_crease_engine.cpp"))
         assertTrue(

@@ -273,9 +273,9 @@ class Phase14BSmartPbrAtlasBakerTest {
 
     @Test
     fun fourWayDpyParityAndDocsIncludeBakePbrAtlas() {
-        assertEquals(282, DpyApiRegistry.allCommands.size)
-        assertEquals(282, DpyApiRegistry.allOps.size)
-        assertEquals(282, DraftRigScriptEngine.SUPPORTED_OPS.size)
+        assertEquals(285, DpyApiRegistry.allCommands.size)
+        assertEquals(285, DpyApiRegistry.allOps.size)
+        assertEquals(285, DraftRigScriptEngine.SUPPORTED_OPS.size)
         assertTrue("Registry missing bake_pbr_atlas", DpyApiRegistry.allOps.contains("bake_pbr_atlas"))
         assertTrue("SUPPORTED_OPS missing bake_pbr_atlas", DraftRigScriptEngine.SUPPORTED_OPS.contains("bake_pbr_atlas"))
 
@@ -284,7 +284,7 @@ class Phase14BSmartPbrAtlasBakerTest {
 
         val coreText = DraftRigAiKnowledgeCore.buildKnowledgeCore(emptyList(), compactForClipboard = false, includePromptFooter = false)
         assertTrue("KnowledgeCore should document bake_pbr_atlas", coreText.contains("bake_pbr_atlas"))
-        assertTrue("KnowledgeCore should report 282 APIs", coreText.contains("282 APIs"))
+        assertTrue("KnowledgeCore should report 285 APIs", coreText.contains("285 APIs"))
 
         val root = projectRoot()
         val subSkillsText = File(root, "app/src/main/java/com/example/engine/io/ModularSubSkillsBuilder.kt").readText()
@@ -295,7 +295,7 @@ class Phase14BSmartPbrAtlasBakerTest {
 
         val jniText = File(root, "app/src/main/cpp/pocketpy_jni.cpp").readText()
         val bindMatches = Regex("""py_bind\(\s*dpy\s*,\s*"([^"]+)"""").findAll(jniText).toList()
-        assertEquals(282, bindMatches.size)
+        assertEquals(285, bindMatches.size)
         val maxBindLen = bindMatches.maxOf { it.groupValues[1].length }
         assertTrue("Max py_bind signature len=$maxBindLen exceeds 244", maxBindLen <= 244)
         assertFalse(

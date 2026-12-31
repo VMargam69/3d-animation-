@@ -234,9 +234,9 @@ class Phase14ASculptFieldSdfTest {
     @Test
     fun dpyRegistryParity_is281UniqueCommandsAndValidSignatures() {
         val all = DpyApiRegistry.allCommands
-        assertEquals("DpyApiRegistry.allCommands count must be 282", 282, all.size)
-        assertEquals("DpyApiRegistry.allOps count must be 282", 282, DpyApiRegistry.allOps.size)
-        assertEquals("DraftRigScriptEngine.SUPPORTED_OPS count must be 282", 282, DraftRigScriptEngine.SUPPORTED_OPS.size)
+        assertEquals("DpyApiRegistry.allCommands count must be 285", 285, all.size)
+        assertEquals("DpyApiRegistry.allOps count must be 285", 285, DpyApiRegistry.allOps.size)
+        assertEquals("DraftRigScriptEngine.SUPPORTED_OPS count must be 285", 285, DraftRigScriptEngine.SUPPORTED_OPS.size)
         assertEquals("DpyApiRegistry ops must equal SUPPORTED_OPS", DpyApiRegistry.allOps, DraftRigScriptEngine.SUPPORTED_OPS)
 
         val sdfSpec = all.first { it.op == "sdf_sculpt" }
@@ -251,8 +251,8 @@ class Phase14ASculptFieldSdfTest {
         val binds = bindMatches.map { it.substringBefore("(") }
         val maxBindSigLen = bindMatches.maxOf { it.length }
         assertTrue("PocketPy py_bind max signature length must be <= 244 (actual=$maxBindSigLen)", maxBindSigLen <= 244)
-        assertEquals("pocketpy_jni.cpp must have exactly 282 py_bind calls", 282, binds.size)
-        assertEquals("pocketpy_jni.cpp must have 282 unique py_bind ops", 282, binds.toSet().size)
+        assertEquals("pocketpy_jni.cpp must have exactly 285 py_bind calls", 285, binds.size)
+        assertEquals("pocketpy_jni.cpp must have 285 unique py_bind ops", 285, binds.toSet().size)
         assertEquals("pocketpy_jni.cpp must match DpyApiRegistry.allOps 1:1", DpyApiRegistry.allOps, binds.toSet())
     }
 

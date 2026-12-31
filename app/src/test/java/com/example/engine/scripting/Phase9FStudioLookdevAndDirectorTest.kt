@@ -314,7 +314,7 @@ class Phase9FStudioLookdevAndDirectorTest {
         val skillsFile = File(root, "app/src/main/java/com/example/engine/io/ModularSubSkillsBuilder.kt")
 
         val pyBindCount = Regex("""\bpy_bind\(""").findAll(cppJni).count()
-        assertEquals("Must preserve exactly 282 py_bind calls", 282, pyBindCount)
+        assertEquals("Must preserve exactly 285 py_bind calls", 285, pyBindCount)
         for (fn in listOf("def studio_lighting(", "def auto_frame(", "def lookdev_audit(")) {
             assertTrue("pocketpy_jni.cpp missing $fn", cppJni.contains(fn))
         }

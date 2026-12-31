@@ -5610,6 +5610,50 @@ object NativePythonBridge {
                     .put("high_poly_name", strArg(9, "high_poly_name", ""))
                 retVal = targetName
             }
+            "erode_terrain" -> {
+                val targetName = strArg(0, "name", "Eroded_Terrain")
+                val (px, py, pz) = vec3Arg(8, "pos", 0.0, 0.0, 0.0)
+                cmd.put("name", targetName)
+                    .put("size", numArg(1, "size", 24.0))
+                    .put("height", numArg(2, "height", 5.5))
+                    .put("grid", intArg(3, "grid", 64L))
+                    .put("droplets", intArg(4, "droplets", 25000L))
+                    .put("thermal_steps", intArg(5, "thermal_steps", 8L))
+                    .put("talus_deg", numArg(6, "talus_deg", 42.0))
+                    .put("seed", intArg(7, "seed", 42L))
+                    .put("px", px).put("py", py).put("pz", pz)
+                    .put("bake_biome_pbr", boolArg(9, "bake_biome_pbr", false))
+                retVal = targetName
+            }
+            "grow_tree_pro" -> {
+                val targetName = strArg(0, "name", "Hero_Tree")
+                val (px, py, pz) = vec3Arg(8, "pos", 0.0, 0.0, 0.0)
+                cmd.put("name", targetName)
+                    .put("species", strArg(1, "species", "oak"))
+                    .put("height", numArg(2, "height", 5.5))
+                    .put("crown_radius", numArg(3, "crown_radius", 2.4))
+                    .put("trunk_radius", numArg(4, "trunk_radius", 0.28))
+                    .put("attractors", intArg(5, "attractors", 220L))
+                    .put("leaf_density", numArg(6, "leaf_density", 0.85))
+                    .put("seed", intArg(7, "seed", 42L))
+                    .put("px", px).put("py", py).put("pz", pz)
+                retVal = targetName
+            }
+            "add_wind_grass" -> {
+                val targetName = strArg(0, "name", "Wind_Grass")
+                val (px, py, pz) = vec3Arg(8, "pos", 0.0, 0.0, 0.0)
+                cmd.put("name", targetName)
+                    .put("terrain_name", strArg(1, "terrain_name", ""))
+                    .put("width", numArg(2, "width", 14.0))
+                    .put("depth", numArg(3, "depth", 14.0))
+                    .put("blades", intArg(4, "blades", 2000L))
+                    .put("height", numArg(5, "height", 0.35))
+                    .put("wind_lean", numArg(6, "wind_lean", 0.35))
+                    .put("seed", intArg(7, "seed", 42L))
+                    .put("px", px).put("py", py).put("pz", pz)
+                    .put("animate_wind", boolArg(9, "animate_wind", true))
+                retVal = targetName
+            }
             "add_room_shell" -> {
                 val prefix = strArg(0, "prefix", "Room")
                 val (px, py, pz) = vec3Arg(5, "pos", 0.0, 0.0, 0.0)

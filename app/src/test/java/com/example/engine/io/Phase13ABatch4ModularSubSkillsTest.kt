@@ -151,8 +151,8 @@ class Phase13ABatch4ModularSubSkillsTest {
 
     @Test
     fun staticGuardrailsUnchanged() {
-        assertEquals(282, DpyApiRegistry.allCommands.size)
-        assertEquals(282, DraftRigScriptEngine.SUPPORTED_OPS.size)
+        assertEquals(285, DpyApiRegistry.allCommands.size)
+        assertEquals(285, DraftRigScriptEngine.SUPPORTED_OPS.size)
         val manifest = File(projectRoot(), "app/src/main/AndroidManifest.xml").readText()
         for (perm in listOf("READ_EXTERNAL_STORAGE", "WRITE_EXTERNAL_STORAGE", "READ_MEDIA_IMAGES", "READ_MEDIA_VIDEO")) {
             assertFalse("Forbidden storage permission found: $perm", manifest.contains(perm))

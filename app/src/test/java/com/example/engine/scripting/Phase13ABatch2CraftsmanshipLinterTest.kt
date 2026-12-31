@@ -265,11 +265,11 @@ class Phase13ABatch2CraftsmanshipLinterTest {
 
     @Test
     fun testStaticGuardrailsBatch13A2() {
-        assertEquals(282, DpyApiRegistry.allCommands.size)
+        assertEquals(285, DpyApiRegistry.allCommands.size)
         val root = projectRoot()
         val cppText = File(root, "app/src/main/cpp/pocketpy_jni.cpp").readText()
         val pyBindCount = Regex("""py_bind\(""").findAll(cppText).count()
-        assertEquals("py_bind count must stay 282", 282, pyBindCount)
+        assertEquals("py_bind count must stay 285", 285, pyBindCount)
 
         val manifest = File(root, "app/src/main/AndroidManifest.xml").readText()
         for (perm in listOf("READ_EXTERNAL_STORAGE", "WRITE_EXTERNAL_STORAGE", "READ_MEDIA_IMAGES", "READ_MEDIA_VIDEO")) {

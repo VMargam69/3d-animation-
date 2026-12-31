@@ -48,15 +48,15 @@ class Phase6ARealismAndDirectorTest {
 
     @Test
     fun verifyStrictFourWaySyncAt273() {
-        assertEquals(282, DpyApiRegistry.allCommands.size)
-        assertEquals(282, DpyApiRegistry.allOps.size)
-        assertEquals(282, DraftRigScriptEngine.SUPPORTED_OPS.size)
+        assertEquals(285, DpyApiRegistry.allCommands.size)
+        assertEquals(285, DpyApiRegistry.allOps.size)
+        assertEquals(285, DraftRigScriptEngine.SUPPORTED_OPS.size)
         assertEquals(DpyApiRegistry.allOps, DraftRigScriptEngine.SUPPORTED_OPS)
 
         val cppText = resolveProjectFile("app/src/main/cpp/pocketpy_jni.cpp").readText()
         val regex = Regex("""py_bind\(\s*dpy\s*,\s*"([^"]+)"\s*,""")
         val matches = regex.findAll(cppText).toList()
-        assertEquals("C++ pocketpy_jni.cpp must bind exactly 282 ops", 282, matches.size)
+        assertEquals("C++ pocketpy_jni.cpp must bind exactly 285 ops", 285, matches.size)
 
         val phase6Ops = setOf("set_realism_pass", "set_glass_water_material", "set_director_reel_mode")
         val boundOps = mutableSetOf<String>()
@@ -253,7 +253,7 @@ class Phase6ARealismAndDirectorTest {
     @Test
     fun verifyPromptsAndModularSkillsUpdated() {
         val prompt = DraftRigAiKnowledgeCore.buildKnowledgeCore(emptyList(), compactForClipboard = true, includePromptFooter = true)
-        assertTrue(prompt.contains("count=\"282\""))
+        assertTrue(prompt.contains("count=\"285\""))
         assertTrue(prompt.contains("set_realism_pass"))
         assertTrue(prompt.contains("set_glass_water_material"))
         assertTrue(prompt.contains("set_director_reel_mode"))

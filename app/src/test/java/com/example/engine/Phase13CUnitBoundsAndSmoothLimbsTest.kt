@@ -301,8 +301,8 @@ class Phase13CUnitBoundsAndSmoothLimbsTest {
     @Test
     fun dpyRegistryParity_remains280UniqueCommands() {
         val all = DpyApiRegistry.allCommands
-        assertEquals("DpyApiRegistry.allCommands count must remain 282", 282, all.size)
+        assertEquals("DpyApiRegistry.allCommands count must remain 285", 285, all.size)
         val uniqueOps = all.map { it.op }.toSet()
-        assertEquals("DpyApiRegistry ops must be 100% unique (282)", 282, uniqueOps.size)
+        assertEquals("DpyApiRegistry ops must be 100% unique (285)", 285, uniqueOps.size)
     }
 }

@@ -417,8 +417,8 @@ class Phase3OpenWorldWeatherTest {
     @Test
     fun dpy155CommandsAre4WaySyncedExecutePhase3EndToEndAndUiIsHygieneClean() {
         // 1. Strict 4-way sync at 276 unique ops
-        assertEquals(282, DpyApiRegistry.allCommands.size)
-        assertEquals(282, DpyApiRegistry.allOps.size)
+        assertEquals(285, DpyApiRegistry.allCommands.size)
+        assertEquals(285, DpyApiRegistry.allOps.size)
         assertEquals(DpyApiRegistry.allOps, DraftRigScriptEngine.SUPPORTED_OPS)
 
         val cppFile = File(projectRoot(), "app/src/main/cpp/pocketpy_jni.cpp")
