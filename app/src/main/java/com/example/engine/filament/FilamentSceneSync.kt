@@ -149,6 +149,46 @@ class FilamentSceneSync {
         }
 
         /**
+         * Allocates and validates a direct float4 tangent-quaternion [ByteBuffer] (`vCount * 16` bytes).
+         * Filament's JNI `SurfaceOrientation.getQuatsAsFloat(qBuf)` writes directly to native memory
+         * WITHOUT advancing Java's `position()`, so calling `flip()` yields a 0-byte buffer and crashes
+         * on Frame 1. This helper explicitly enforces `position(0)` and `limit(expectedBytes)` and falls
+         * back to normal-derived tangent quaternions if native filling fails or produces an unexpected size.
+         */
+        internal fun prepareDirectTangentQuatBuffer(
+            vCount: Int,
+            fallbackNormals: FloatArray,
+            fillNative: ((ByteBuffer) -> Unit)? = null
+        ): ByteBuffer {
+            val expectedBytes = (vCount.coerceAtLeast(0)) * 4 * 4
+            if (expectedBytes == 0) {
+                return ByteBuffer.allocateDirect(0).order(ByteOrder.nativeOrder())
+            }
+            if (fillNative != null) {
+                try {
+                    val qBuf = ByteBuffer.allocateDirect(expectedBytes).order(ByteOrder.nativeOrder())
+                    fillNative(qBuf)
+                    qBuf.position(0)
+                    qBuf.limit(expectedBytes)
+                    if (qBuf.remaining() == expectedBytes) {
+                        return qBuf
+                    }
+                } catch (_: Throwable) {
+                    // Fall through to deterministic normal-derived fallback quaternions
+                }
+            }
+            val fallback = buildFallbackTangentQuaternions(fallbackNormals, vCount)
+            val fBuf = ByteBuffer.allocateDirect(expectedBytes).order(ByteOrder.nativeOrder())
+            val copyCount = minOf(fallback.size, vCount * 4)
+            val fb = fBuf.asFloatBuffer()
+            if (copyCount > 0) fb.put(fallback, 0, copyCount)
+            for (i in copyCount until vCount * 4) fb.put(0f)
+            fBuf.position(0)
+            fBuf.limit(expectedBytes)
+            return fBuf
+        }
+
+        /**
          * Builds packed float4 tangent quaternions directly from vertex normals when
          * `SurfaceOrientation` is unavailable or fails on degenerate meshes.
          */
@@ -609,6 +649,13 @@ class FilamentSceneSync {
         val tanBuf = buildTangentQuaternionBuffer(mesh, safeIndices, vCount)
         val idxBuf = toDirectIntBuffer(safeIndices)
 
+        if (posBuf.remaining() <= 0 || tanBuf.remaining() != vCount * 4 * 4 ||
+            uvBuf.remaining() <= 0 || colBuf.remaining() <= 0 || idxBuf.remaining() <= 0
+        ) {
+            Log.w(TAG, "Skipping node ${node.name}: invalid direct buffer sizes (vCount=$vCount, tanRem=${tanBuf.remaining()})")
+            return null
+        }
+
         val vbBuilder = VertexBuffer.Builder()
             .vertexCount(vCount)
             .bufferCount(if (boneCount > 0) 6 else 4)
@@ -631,37 +678,43 @@ class FilamentSceneSync {
             return null
         }
 
-        vb.setBufferAt(engine, 0, posBuf)
-        vb.setBufferAt(engine, 1, tanBuf)
-        vb.setBufferAt(engine, 2, uvBuf)
-        vb.setBufferAt(engine, 3, colBuf)
-
         var skinBuf: SkinningBuffer? = null
-        if (boneCount > 0) {
-            vb.setBufferAt(engine, 4, toDirectBoneIndicesBuffer(mesh.jointIndices, vCount, boneCount))
-            vb.setBufferAt(engine, 5, toDirectBoneWeightsBuffer(mesh.jointWeights, vCount))
-            skinBuf = try {
-                SkinningBuffer.Builder()
-                    .boneCount(boneCount)
-                    .initialize(true)
-                    .build(engine)
-            } catch (t: Throwable) {
-                Log.w(TAG, "SkinningBuffer fallback for ${node.name}: ${t.message}")
-                null
-            }
-        }
+        val ib: IndexBuffer
+        try {
+            vb.setBufferAt(engine, 0, posBuf)
+            vb.setBufferAt(engine, 1, tanBuf)
+            vb.setBufferAt(engine, 2, uvBuf)
+            vb.setBufferAt(engine, 3, colBuf)
 
-        val ib = try {
-            IndexBuffer.Builder()
+            if (boneCount > 0) {
+                val biBuf = toDirectBoneIndicesBuffer(mesh.jointIndices, vCount, boneCount)
+                val bwBuf = toDirectBoneWeightsBuffer(mesh.jointWeights, vCount)
+                if (biBuf.remaining() > 0 && bwBuf.remaining() > 0) {
+                    vb.setBufferAt(engine, 4, biBuf)
+                    vb.setBufferAt(engine, 5, bwBuf)
+                }
+                skinBuf = try {
+                    SkinningBuffer.Builder()
+                        .boneCount(boneCount)
+                        .initialize(true)
+                        .build(engine)
+                } catch (t: Throwable) {
+                    Log.w(TAG, "SkinningBuffer fallback for ${node.name}: ${t.message}")
+                    null
+                }
+            }
+
+            ib = IndexBuffer.Builder()
                 .indexCount(safeIndices.size)
                 .bufferType(IndexBuffer.Builder.IndexType.UINT)
                 .build(engine)
+            ib.setBuffer(engine, idxBuf)
         } catch (t: Throwable) {
-            engine.destroyVertexBuffer(vb)
-            skinBuf?.let { engine.destroySkinningBuffer(it) }
+            Log.w(TAG, "Buffer upload failed for ${node.name}: ${t.message}")
+            try { engine.destroyVertexBuffer(vb) } catch (_: Throwable) {}
+            skinBuf?.let { try { engine.destroySkinningBuffer(it) } catch (_: Throwable) {} }
             return null
         }
-        ib.setBuffer(engine, idxBuf)
 
         val bounds = mesh.computeLocalBounds()
         val half = Vec3(
@@ -696,7 +749,17 @@ class FilamentSceneSync {
             rmBuilder.enableSkinningBuffers(true)
             rmBuilder.skinning(skinBuf, boneCount, 0)
         }
-        rmBuilder.build(engine, entity)
+        try {
+            rmBuilder.build(engine, entity)
+        } catch (t: Throwable) {
+            Log.w(TAG, "Renderable build failed for ${node.name}: ${t.message}")
+            try { engine.destroyEntity(entity) } catch (_: Throwable) {}
+            try { EntityManager.get().destroy(entity) } catch (_: Throwable) {}
+            try { engine.destroyVertexBuffer(vb) } catch (_: Throwable) {}
+            try { engine.destroyIndexBuffer(ib) } catch (_: Throwable) {}
+            skinBuf?.let { try { engine.destroySkinningBuffer(it) } catch (_: Throwable) {} }
+            return null
+        }
 
         val tm = engine.transformManager
         tm.create(entity)
@@ -728,13 +791,28 @@ class FilamentSceneSync {
     private fun updateBuffersInPlace(engine: Engine, record: NodeSyncRecord, mesh: MeshData) {
         val vCount = mesh.vertexCount
         val safeIndices = sanitizeTriangles(vCount, mesh.indices)
-        if (safeIndices.size < 3) return
-        record.safeIndexCount = safeIndices.size
-        record.vertexBuffer.setBufferAt(engine, 0, toDirectFloatBuffer(mesh.vertices, vCount * 3))
-        record.vertexBuffer.setBufferAt(engine, 1, buildTangentQuaternionBuffer(mesh, safeIndices, vCount))
-        record.vertexBuffer.setBufferAt(engine, 2, toDirectFloatBuffer(mesh.uvs, vCount * 2))
-        record.vertexBuffer.setBufferAt(engine, 3, toDirectUbyte4ColorBuffer(mesh.colors, vCount))
-        record.indexBuffer.setBuffer(engine, toDirectIntBuffer(safeIndices))
+        if (vCount <= 0 || safeIndices.size < 3) return
+        try {
+            val posBuf = toDirectFloatBuffer(mesh.vertices, vCount * 3)
+            val tanBuf = buildTangentQuaternionBuffer(mesh, safeIndices, vCount)
+            val uvBuf = toDirectFloatBuffer(mesh.uvs, vCount * 2)
+            val colBuf = toDirectUbyte4ColorBuffer(mesh.colors, vCount)
+            val idxBuf = toDirectIntBuffer(safeIndices)
+            if (posBuf.remaining() <= 0 || tanBuf.remaining() != vCount * 4 * 4 ||
+                uvBuf.remaining() <= 0 || colBuf.remaining() <= 0 || idxBuf.remaining() <= 0
+            ) {
+                Log.w(TAG, "Skipping in-place update for ${record.nodeId}: invalid direct buffer sizes")
+                return
+            }
+            record.safeIndexCount = safeIndices.size
+            record.vertexBuffer.setBufferAt(engine, 0, posBuf)
+            record.vertexBuffer.setBufferAt(engine, 1, tanBuf)
+            record.vertexBuffer.setBufferAt(engine, 2, uvBuf)
+            record.vertexBuffer.setBufferAt(engine, 3, colBuf)
+            record.indexBuffer.setBuffer(engine, idxBuf)
+        } catch (t: Throwable) {
+            Log.w(TAG, "In-place buffer update failed for ${record.nodeId}: ${t.message}")
+        }
     }
 
     private fun updateSkinning(
@@ -773,50 +851,58 @@ class FilamentSceneSync {
         vCount: Int
     ): ByteBuffer {
         val triCount = safeIndices.size / 3
-        val soQuats = try {
-            val nBuf = toDirectFloatBuffer(mesh.normals, vCount * 3)
-            val pBuf = toDirectFloatBuffer(mesh.vertices, vCount * 3)
-            val uBuf = toDirectFloatBuffer(mesh.uvs, vCount * 2)
-            val iBuf = toDirectIntBuffer(safeIndices)
-            val so = SurfaceOrientation.Builder()
-                .vertexCount(vCount)
-                .normals(nBuf)
-                .positions(pBuf)
-                .uvs(uBuf)
-                .triangleCount(triCount)
-                .triangles_uint32(iBuf)
-                .build()
-            val qBuf = ByteBuffer.allocateDirect(vCount * 4 * 4).order(ByteOrder.nativeOrder())
-            so.getQuatsAsFloat(qBuf)
-            so.destroy()
-            qBuf.flip()
-            qBuf
-        } catch (_: Throwable) {
-            val fallback = buildFallbackTangentQuaternions(mesh.normals, vCount)
-            toDirectFloatBuffer(fallback, vCount * 4)
+        if (vCount <= 0 || triCount <= 0) {
+            return prepareDirectTangentQuatBuffer(vCount, mesh.normals, null)
         }
-        return soQuats
+        return prepareDirectTangentQuatBuffer(
+            vCount = vCount,
+            fallbackNormals = mesh.normals,
+            fillNative = { qBuf ->
+                val nBuf = toDirectFloatBuffer(mesh.normals, vCount * 3)
+                val pBuf = toDirectFloatBuffer(mesh.vertices, vCount * 3)
+                val uBuf = toDirectFloatBuffer(mesh.uvs, vCount * 2)
+                val iBuf = toDirectIntBuffer(safeIndices)
+                val so = SurfaceOrientation.Builder()
+                    .vertexCount(vCount)
+                    .normals(nBuf)
+                    .positions(pBuf)
+                    .uvs(uBuf)
+                    .triangleCount(triCount)
+                    .triangles_uint32(iBuf)
+                    .build()
+                try {
+                    so.getQuatsAsFloat(qBuf)
+                } finally {
+                    try { so.destroy() } catch (_: Throwable) {}
+                }
+            }
+        )
     }
 
     private fun toDirectFloatBuffer(data: FloatArray, expectedCount: Int): ByteBuffer {
-        val buf = ByteBuffer.allocateDirect(expectedCount * 4).order(ByteOrder.nativeOrder())
+        val byteLen = expectedCount * 4
+        val buf = ByteBuffer.allocateDirect(byteLen).order(ByteOrder.nativeOrder())
         val fb = buf.asFloatBuffer()
         val copyCount = minOf(data.size, expectedCount)
         if (copyCount > 0) fb.put(data, 0, copyCount)
         for (i in copyCount until expectedCount) fb.put(0f)
         buf.position(0)
+        buf.limit(byteLen)
         return buf
     }
 
     private fun toDirectIntBuffer(data: IntArray): ByteBuffer {
-        val buf = ByteBuffer.allocateDirect(data.size * 4).order(ByteOrder.nativeOrder())
-        buf.asIntBuffer().put(data)
+        val byteLen = data.size * 4
+        val buf = ByteBuffer.allocateDirect(byteLen).order(ByteOrder.nativeOrder())
+        if (data.isNotEmpty()) buf.asIntBuffer().put(data)
         buf.position(0)
+        buf.limit(byteLen)
         return buf
     }
 
     private fun toDirectUbyte4ColorBuffer(colors: FloatArray, vCount: Int): ByteBuffer {
-        val buf = ByteBuffer.allocateDirect(vCount * 4).order(ByteOrder.nativeOrder())
+        val byteLen = vCount * 4
+        val buf = ByteBuffer.allocateDirect(byteLen).order(ByteOrder.nativeOrder())
         for (i in 0 until vCount) {
             val base = i * 3
             val r = if (base < colors.size) (colors[base].coerceIn(0f, 1f) * 255f).toInt().toByte() else 0xFF.toByte()
@@ -824,23 +910,27 @@ class FilamentSceneSync {
             val b = if (base + 2 < colors.size) (colors[base + 2].coerceIn(0f, 1f) * 255f).toInt().toByte() else 0xFF.toByte()
             buf.put(r).put(g).put(b).put(0xFF.toByte())
         }
-        buf.flip()
+        buf.position(0)
+        buf.limit(byteLen)
         return buf
     }
 
     private fun toDirectBoneIndicesBuffer(indices: IntArray, vCount: Int, boneCount: Int): ByteBuffer {
         val maxIdx = (boneCount - 1).coerceAtLeast(0)
-        val buf = ByteBuffer.allocateDirect(vCount * 4).order(ByteOrder.nativeOrder())
+        val byteLen = vCount * 4
+        val buf = ByteBuffer.allocateDirect(byteLen).order(ByteOrder.nativeOrder())
         for (i in 0 until vCount * 4) {
             val idx = if (i < indices.size) indices[i].coerceIn(0, maxIdx) else 0
             buf.put(idx.toByte())
         }
-        buf.flip()
+        buf.position(0)
+        buf.limit(byteLen)
         return buf
     }
 
     private fun toDirectBoneWeightsBuffer(weights: FloatArray, vCount: Int): ByteBuffer {
-        val buf = ByteBuffer.allocateDirect(vCount * 4 * 4).order(ByteOrder.nativeOrder())
+        val byteLen = vCount * 4 * 4
+        val buf = ByteBuffer.allocateDirect(byteLen).order(ByteOrder.nativeOrder())
         val fb = buf.asFloatBuffer()
         for (v in 0 until vCount) {
             val b = v * 4
@@ -858,6 +948,7 @@ class FilamentSceneSync {
             fb.put(w0).put(w1).put(w2).put(w3)
         }
         buf.position(0)
+        buf.limit(byteLen)
         return buf
     }
 

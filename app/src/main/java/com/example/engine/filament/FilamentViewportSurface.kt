@@ -2,6 +2,7 @@ package com.example.engine.filament
 
 import android.annotation.SuppressLint
 import android.hardware.display.DisplayManager
+import android.util.Log
 import android.view.Choreographer
 import android.view.Display
 import android.view.Surface
@@ -98,6 +99,24 @@ class FilamentFramePacer(
  * - Adaptive 60 FPS active / ~15 FPS idle pacing on 90Hz/120Hz phones (`#7539`)
  * - Headless Robolectric JVM Compose placeholder when native Filament libraries are absent
  */
+/**
+ * Attaches a waiting [Surface] only when the Filament [Engine] is already initialized and the
+ * surface is valid. Shared between `onNativeWindowChanged` and `DisposableEffect` init so a
+ * surface delivered before `controller.initialize()` completes never leaves `swapChain == null`.
+ */
+internal fun <T : Any> attachPendingSurfaceIfReady(
+    pendingSurface: T?,
+    isInitialized: Boolean,
+    isValidSurface: (T) -> Boolean,
+    attach: (T) -> Unit
+): Boolean {
+    if (!isInitialized || pendingSurface == null || !isValidSurface(pendingSurface)) {
+        return false
+    }
+    attach(pendingSurface)
+    return true
+}
+
 @SuppressLint("ClickableViewAccessibility")
 @Composable
 fun FilamentViewportSurface(
@@ -176,6 +195,7 @@ fun FilamentViewportSurface(
     val liveCameraOverride = remember { AtomicReference<ViewportCameraState?>(null) }
     val lastAppliedConfigCamera = remember { AtomicReference<ViewportCameraState?>(null) }
     val activeDragAxisRef = remember { AtomicReference(GizmoAxisHit.NONE) }
+    val pendingSurfaceRef = remember { AtomicReference<Surface?>(null) }
     val viewportSize = remember { intArrayOf(1, 1) }
 
     val fpsState = remember { longArrayOf(0L, 0L) } // [frames, windowStartNs]
@@ -187,116 +207,120 @@ fun FilamentViewportSurface(
     val frameCallback = remember {
         object : Choreographer.FrameCallback {
             override fun doFrame(frameTimeNanos: Long) {
-                if (isDestroyed.get() || !isResumed.get()) return
-                choreographer.postFrameCallback(this)
+                try {
+                    if (isDestroyed.get() || !isResumed.get()) return
+                    choreographer.postFrameCallback(this)
 
-                if (!uiHelper.isReadyToRender || !controller.isInitialized) return
+                    if (!uiHelper.isReadyToRender || !controller.isInitialized) return
 
-                val forceActive = latestPlaying ||
-                    isCameraGestureActive.get() ||
-                    activeDragAxisRef.get() != GizmoAxisHit.NONE ||
-                    latestConfig.sculptModeEnabled
-                if (!framePacer.shouldRenderFrame(frameTimeNanos, forceActive)) return
+                    val forceActive = latestPlaying ||
+                        isCameraGestureActive.get() ||
+                        activeDragAxisRef.get() != GizmoAxisHit.NONE ||
+                        latestConfig.sculptModeEnabled
+                    if (!framePacer.shouldRenderFrame(frameTimeNanos, forceActive)) return
 
-                val eng = controller.engine ?: return
-                val scn = controller.scene ?: return
-                val cam = controller.camera ?: return
+                    val eng = controller.engine ?: return
+                    val scn = controller.scene ?: return
+                    val cam = controller.camera ?: return
 
-                // Live Quality & Bokeh DoF preference sync
-                val qualityPreset = FilamentViewportPreferences.qualityPreset.value
-                val bokehEnabled = FilamentViewportPreferences.bokehDofEnabled.value
-                controller.applyQualityPreset(qualityPreset, bokehEnabled)
+                    // Live Quality & Bokeh DoF preference sync
+                    val qualityPreset = FilamentViewportPreferences.qualityPreset.value
+                    val bokehEnabled = FilamentViewportPreferences.bokehDofEnabled.value
+                    controller.applyQualityPreset(qualityPreset, bokehEnabled)
 
-                // Live HDRI Environment sync
-                val hdriPreset = FilamentViewportPreferences.hdriPreset.value
-                envManager.ensureEnvironment(eng, scn, hdriPreset)
+                    // Live HDRI Environment sync
+                    val hdriPreset = FilamentViewportPreferences.hdriPreset.value
+                    envManager.ensureEnvironment(eng, scn, hdriPreset)
 
-                // Atmospheric fog synced from scene sky config
-                val cfg = latestConfig
-                controller.applyAtmosphericFog(
-                    enabledByScene = cfg.scene.skyConfig.fogEnabled && cfg.scene.skyConfig.fogOpacity > 0.01f,
-                    distance = cfg.scene.skyConfig.fogDistance,
-                    maximumOpacity = cfg.scene.skyConfig.fogOpacity,
-                    colorHex = cfg.scene.skyConfig.preset.fogColorHex
-                )
+                    // Atmospheric fog synced from scene sky config
+                    val cfg = latestConfig
+                    controller.applyAtmosphericFog(
+                        enabledByScene = cfg.scene.skyConfig.fogEnabled && cfg.scene.skyConfig.fogOpacity > 0.01f,
+                        distance = cfg.scene.skyConfig.fogDistance,
+                        maximumOpacity = cfg.scene.skyConfig.fogOpacity,
+                        colorHex = cfg.scene.skyConfig.preset.fogColorHex
+                    )
 
-                // Promote any newly compiled offline .filamat shaders on render thread
-                matLibrary.flushCompiledMaterials(eng)
+                    // Promote any newly compiled offline .filamat shaders on render thread
+                    matLibrary.flushCompiledMaterials(eng)
 
-                // Incremental dirty-hash scene, lights, skinning & camera sync
-                val frameVal = cfg.liveFrameProvider?.invoke() ?: cfg.scene.timeline.currentFrame
-                sceneSync.bindEngineForSkinning(eng)
-                sceneSync.sync(
-                    engine = eng,
-                    scene = scn,
-                    camera = cam,
-                    materialLibrary = matLibrary,
-                    config = cfg,
-                    hdriPreset = hdriPreset,
-                    frame = frameVal,
-                    viewportW = viewportSize[0],
-                    viewportH = viewportSize[1],
-                    liveCameraOverride = liveCameraOverride.get(),
-                    picker = picker
-                )
+                    // Incremental dirty-hash scene, lights, skinning & camera sync
+                    val frameVal = cfg.liveFrameProvider?.invoke() ?: cfg.scene.timeline.currentFrame
+                    sceneSync.bindEngineForSkinning(eng)
+                    sceneSync.sync(
+                        engine = eng,
+                        scene = scn,
+                        camera = cam,
+                        materialLibrary = matLibrary,
+                        config = cfg,
+                        hdriPreset = hdriPreset,
+                        frame = frameVal,
+                        viewportW = viewportSize[0],
+                        viewportH = viewportSize[1],
+                        liveCameraOverride = liveCameraOverride.get(),
+                        picker = picker
+                    )
 
-                // Update floating X/Y/Z axis label coordinates for Compose HUD overlay
-                val selNode = cfg.scene.nodes.firstOrNull { it.id == cfg.selectedNodeId }
-                if (selNode != null && cfg.onGizmoLabelsUpdated != null) {
-                    val eval = AnimationEvaluator.evaluate(cfg.scene, frameVal)
-                    val nodeState = eval.nodeStates[selNode.id]
-                    if (nodeState != null) {
-                        val basis = SceneViewportPicker.computeGizmoBasis(selNode, nodeState, cfg.transformTool)
-                        val aspect = viewportSize[0].toFloat() / viewportSize[1].coerceAtLeast(1).toFloat()
-                        val gizmoScale = SceneViewportPicker.computeGizmoScale(
-                            gizmoOrigin = basis.origin,
-                            cameraPos = picker.lastCameraPos,
-                            orthographic = cfg.scene.viewportCamera.orthographic,
-                            orthoDistance = cfg.scene.viewportCamera.distance,
-                            viewportAspect = aspect
-                        )
-                        val labels = picker.computeGizmoScreenLabels(basis, cfg.transformTool, gizmoScale)
-                        cfg.onGizmoLabelsUpdated.invoke(labels)
-                    }
-                }
-
-                // Native Filament 1.82.0 editor overlays (Infinite Grid, Gizmos, X-Ray Bones, Outline, Onion-Skin, Wireframe)
-                overlayRenderer.syncAndRender(
-                    engine = eng,
-                    scene = scn,
-                    materialLibrary = matLibrary,
-                    sceneSync = sceneSync,
-                    config = cfg,
-                    frame = frameVal,
-                    cameraPos = picker.lastCameraPos,
-                    activeDragAxis = activeDragAxisRef.get()
-                )
-
-                // Single-SurfaceView Multi-View Camera PiP (shares same Engine/Scene/SwapChain; hides LAYER_OVERLAY)
-                val pipView = pipController.preparePipView(
-                    engine = eng,
-                    scene = scn,
-                    config = cfg,
-                    frame = frameVal,
-                    viewportW = viewportSize[0],
-                    viewportH = viewportSize[1]
-                )
-
-                // Render main + optional Camera PiP Filament views in one beginFrame/endFrame pair
-                if (controller.renderFrame(frameTimeNanos, pipView)) {
-                    framePacer.recordFrameRendered(frameTimeNanos)
-                    fpsState[0]++
-                    if (fpsState[1] == 0L) {
-                        fpsState[1] = frameTimeNanos
-                    } else {
-                        val dtNs = frameTimeNanos - fpsState[1]
-                        if (dtNs >= 500_000_000L) {
-                            val fps = ((fpsState[0] * 1_000_000_000L) / dtNs).toInt().coerceIn(0, 120)
-                            cfg.onFpsSample?.invoke(fps)
-                            fpsState[0] = 0L
-                            fpsState[1] = frameTimeNanos
+                    // Update floating X/Y/Z axis label coordinates for Compose HUD overlay
+                    val selNode = cfg.scene.nodes.firstOrNull { it.id == cfg.selectedNodeId }
+                    if (selNode != null && cfg.onGizmoLabelsUpdated != null) {
+                        val eval = AnimationEvaluator.evaluate(cfg.scene, frameVal)
+                        val nodeState = eval.nodeStates[selNode.id]
+                        if (nodeState != null) {
+                            val basis = SceneViewportPicker.computeGizmoBasis(selNode, nodeState, cfg.transformTool)
+                            val aspect = viewportSize[0].toFloat() / viewportSize[1].coerceAtLeast(1).toFloat()
+                            val gizmoScale = SceneViewportPicker.computeGizmoScale(
+                                gizmoOrigin = basis.origin,
+                                cameraPos = picker.lastCameraPos,
+                                orthographic = cfg.scene.viewportCamera.orthographic,
+                                orthoDistance = cfg.scene.viewportCamera.distance,
+                                viewportAspect = aspect
+                            )
+                            val labels = picker.computeGizmoScreenLabels(basis, cfg.transformTool, gizmoScale)
+                            cfg.onGizmoLabelsUpdated.invoke(labels)
                         }
                     }
+
+                    // Native Filament 1.82.0 editor overlays (Infinite Grid, Gizmos, X-Ray Bones, Outline, Onion-Skin, Wireframe)
+                    overlayRenderer.syncAndRender(
+                        engine = eng,
+                        scene = scn,
+                        materialLibrary = matLibrary,
+                        sceneSync = sceneSync,
+                        config = cfg,
+                        frame = frameVal,
+                        cameraPos = picker.lastCameraPos,
+                        activeDragAxis = activeDragAxisRef.get()
+                    )
+
+                    // Single-SurfaceView Multi-View Camera PiP (shares same Engine/Scene/SwapChain; hides LAYER_OVERLAY)
+                    val pipView = pipController.preparePipView(
+                        engine = eng,
+                        scene = scn,
+                        config = cfg,
+                        frame = frameVal,
+                        viewportW = viewportSize[0],
+                        viewportH = viewportSize[1]
+                    )
+
+                    // Render main + optional Camera PiP Filament views in one beginFrame/endFrame pair
+                    if (controller.renderFrame(frameTimeNanos, pipView)) {
+                        framePacer.recordFrameRendered(frameTimeNanos)
+                        fpsState[0]++
+                        if (fpsState[1] == 0L) {
+                            fpsState[1] = frameTimeNanos
+                        } else {
+                            val dtNs = frameTimeNanos - fpsState[1]
+                            if (dtNs >= 500_000_000L) {
+                                val fps = ((fpsState[0] * 1_000_000_000L) / dtNs).toInt().coerceIn(0, 120)
+                                cfg.onFpsSample?.invoke(fps)
+                                fpsState[0] = 0L
+                                fpsState[1] = frameTimeNanos
+                            }
+                        }
+                    }
+                } catch (t: Throwable) {
+                    Log.e("FilamentViewport", "doFrame error", t)
                 }
             }
         }
@@ -308,6 +332,15 @@ fun FilamentViewportSurface(
             val dm = context.getSystemService(DisplayManager::class.java)
             val displayHz = dm?.getDisplay(Display.DEFAULT_DISPLAY)?.refreshRate ?: 60f
             controller.applyDisplayRefreshRate(displayHz)
+            // Attach any Surface that arrived before controller.initialize() finished (SwapChain race fix)
+            attachPendingSurfaceIfReady(
+                pendingSurface = pendingSurfaceRef.get(),
+                isInitialized = true,
+                isValidSurface = { it.isValid },
+                attach = { controller.attachSwapChain(it) }
+            )
+            controller.setViewportSize(viewportSize[0], viewportSize[1])
+            framePacer.markActive(System.nanoTime())
             controller.engine?.let { eng ->
                 matLibrary.warmUpAsync(eng, controller.activeBackend)
             }
@@ -340,6 +373,7 @@ fun FilamentViewportSurface(
             // 1. Flip destroyed guard first so pending UiHelper callbacks become immediate no-ops
             isDestroyed.set(true)
             isResumed.set(false)
+            pendingSurfaceRef.set(null)
             choreographer.removeFrameCallback(frameCallback)
             lifecycleOwner.lifecycle.removeObserver(observer)
             // 2. Clear callback BEFORE detach() so Surface teardown cannot re-enter controller
@@ -375,12 +409,19 @@ fun FilamentViewportSurface(
                 uiHelper.renderCallback = object : UiHelper.RendererCallback {
                     override fun onNativeWindowChanged(surface: Surface) {
                         if (isDestroyed.get()) return
-                        controller.attachSwapChain(surface)
+                        pendingSurfaceRef.set(surface)
+                        attachPendingSurfaceIfReady(
+                            pendingSurface = surface,
+                            isInitialized = controller.isInitialized,
+                            isValidSurface = { it.isValid },
+                            attach = { controller.attachSwapChain(it) }
+                        )
                         framePacer.markActive(System.nanoTime())
                     }
 
                     override fun onDetachedFromSurface() {
                         if (isDestroyed.get()) return
+                        pendingSurfaceRef.set(null)
                         controller.detachSwapChain()
                     }
 

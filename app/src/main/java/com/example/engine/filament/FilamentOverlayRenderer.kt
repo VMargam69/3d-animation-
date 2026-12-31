@@ -131,6 +131,43 @@ class FilamentOverlayRenderer {
         }
 
         /**
+         * Creates an immutable, right-sized direct float3 position [ByteBuffer] snapshot for one
+         * Filament overlay upload so Filament's async backend thread never reads a buffer being
+         * overwritten by the next frame.
+         */
+        internal fun createImmutablePositionBuffer(positions: FloatArray, drawVerts: Int): ByteBuffer {
+            val floatCount = drawVerts.coerceAtLeast(0) * 3
+            val byteLen = floatCount * 4
+            val buf = ByteBuffer.allocateDirect(byteLen).order(ByteOrder.nativeOrder())
+            if (floatCount > 0) {
+                val copyCount = minOf(positions.size, floatCount)
+                val fb = buf.asFloatBuffer()
+                if (copyCount > 0) fb.put(positions, 0, copyCount)
+                for (i in copyCount until floatCount) fb.put(0f)
+            }
+            buf.position(0)
+            buf.limit(byteLen)
+            return buf
+        }
+
+        /**
+         * Creates an immutable, right-sized direct RGBA byte4 color [ByteBuffer] snapshot for one
+         * Filament overlay upload.
+         */
+        internal fun createImmutableColorBuffer(colorsRgba: ByteArray, drawVerts: Int): ByteBuffer {
+            val byteLen = drawVerts.coerceAtLeast(0) * 4
+            val buf = ByteBuffer.allocateDirect(byteLen).order(ByteOrder.nativeOrder())
+            if (byteLen > 0) {
+                val copyCount = minOf(colorsRgba.size, byteLen)
+                if (copyCount > 0) buf.put(colorsRgba, 0, copyCount)
+                for (i in copyCount until byteLen) buf.put(0xFF.toByte())
+            }
+            buf.position(0)
+            buf.limit(byteLen)
+            return buf
+        }
+
+        /**
          * Pure, unit-testable onion-skin frame offset calculator returning `(frame, isPrev)` pairs.
          */
         fun computeOnionSkinFrameOffsets(
@@ -605,8 +642,6 @@ class FilamentOverlayRenderer {
         var vertexBuffer: VertexBuffer,
         var indexBuffer: IndexBuffer,
         var capacityVerts: Int,
-        var positionDirectBuf: ByteBuffer,
-        var colorDirectBuf: ByteBuffer,
         var materialInstance: MaterialInstance,
         var isVisibleInScene: Boolean
     )
@@ -924,30 +959,30 @@ class FilamentOverlayRenderer {
                 .channel(channel)
                 .priority(priority)
                 .build(engine, ent)
-            val posBuf = ByteBuffer.allocateDirect(newCap * 3 * 4).order(ByteOrder.nativeOrder())
-            val colBuf = ByteBuffer.allocateDirect(newCap * 4).order(ByteOrder.nativeOrder())
-            pool = DynamicBatchEntity(primitiveType, ent, vb, ib, newCap, posBuf, colBuf, matInst, false)
+            pool = DynamicBatchEntity(primitiveType, ent, vb, ib, newCap, matInst, false)
         }
 
-        val pBuf = pool.positionDirectBuf
-        pBuf.clear()
-        pBuf.asFloatBuffer().put(batch.positions, 0, drawVerts * 3)
-        pBuf.position(0)
-        pBuf.limit(drawVerts * 3 * 4)
-        val cBuf = pool.colorDirectBuf
-        cBuf.clear()
-        cBuf.put(batch.colorsRgba, 0, drawVerts * 4)
-        cBuf.flip()
-
-        pool.vertexBuffer.setBufferAt(engine, 0, pBuf, 0, drawVerts * 3 * 4)
-        pool.vertexBuffer.setBufferAt(engine, 1, cBuf, 0, drawVerts * 4)
-        val rmInst = engine.renderableManager.getInstance(pool.entity)
-        if (rmInst != 0) {
-            engine.renderableManager.setGeometryAt(rmInst, 0, pool.primitiveType, pool.vertexBuffer, pool.indexBuffer, 0, drawVerts)
-        }
-        if (!pool.isVisibleInScene) {
-            scene.addEntity(pool.entity)
-            pool.isVisibleInScene = true
+        try {
+            val pBuf = createImmutablePositionBuffer(batch.positions, drawVerts)
+            val cBuf = createImmutableColorBuffer(batch.colorsRgba, drawVerts)
+            val expectedPosBytes = drawVerts * 3 * 4
+            val expectedColBytes = drawVerts * 4
+            if (pBuf.remaining() != expectedPosBytes || cBuf.remaining() != expectedColBytes) {
+                Log.w(TAG, "Skipping overlay upload: unexpected buffer sizes (pos=${pBuf.remaining()}, col=${cBuf.remaining()})")
+                return pool
+            }
+            pool.vertexBuffer.setBufferAt(engine, 0, pBuf, 0, expectedPosBytes)
+            pool.vertexBuffer.setBufferAt(engine, 1, cBuf, 0, expectedColBytes)
+            val rmInst = engine.renderableManager.getInstance(pool.entity)
+            if (rmInst != 0) {
+                engine.renderableManager.setGeometryAt(rmInst, 0, pool.primitiveType, pool.vertexBuffer, pool.indexBuffer, 0, drawVerts)
+            }
+            if (!pool.isVisibleInScene) {
+                scene.addEntity(pool.entity)
+                pool.isVisibleInScene = true
+            }
+        } catch (t: Throwable) {
+            Log.w(TAG, "Overlay dynamic pool upload skipped: ${t.message}")
         }
         return pool
     }

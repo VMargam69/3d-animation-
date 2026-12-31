@@ -160,7 +160,7 @@ fun ProjectsHubScreen(
                                         color = TextPrimary
                                     )
                                     Text(
-                                        text = "Offline OpenGL ES 3.0 • IK Rigging • PBR Export",
+                                        text = "Offline Google Filament PBR • IK Rigging • 60 FPS",
                                         style = MaterialTheme.typography.labelSmall,
                                         color = TextSecondary
                                     )

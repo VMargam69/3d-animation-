@@ -5,8 +5,11 @@ import com.example.engine.filament.FilamentEngineController
 import com.example.engine.filament.FilamentFramePacer
 import com.example.engine.filament.FilamentHdriPreset
 import com.example.engine.filament.FilamentOffscreenRenderer
+import com.example.engine.filament.FilamentOverlayRenderer
 import com.example.engine.filament.FilamentQualityPreset
+import com.example.engine.filament.FilamentSceneSync
 import com.example.engine.filament.FilamentShaderKind
+import com.example.engine.filament.attachPendingSurfaceIfReady
 import com.example.engine.gl.RenderConfig
 import com.example.engine.io.VideoExporter
 import com.example.engine.model.AspectRatioPreset
@@ -235,5 +238,114 @@ class Phase15DPureFilamentVerificationTest {
         val (wSmall, hSmall) = VideoExporter.computeExportInternalResolution(1081, 1921, 1.0f, 2048)
         assertEquals(0, wSmall % 2)
         assertEquals(0, hSmall % 2)
+    }
+
+    @Test
+    fun phase15d1_tangentQuaternionDirectBufferNeverZeroBytes() {
+        val vCount = 24 // standard Cube
+        val normals = FloatArray(vCount * 3) { i -> if (i % 3 == 1) 1f else 0f }
+
+        // Simulate Filament JNI SurfaceOrientation.getQuatsAsFloat writing raw native bytes
+        // WITHOUT advancing Java ByteBuffer.position() (the exact Phase 15D Frame-1 crash).
+        val nativeBuf = FilamentSceneSync.prepareDirectTangentQuatBuffer(
+            vCount = vCount,
+            fallbackNormals = normals,
+            fillNative = { qBuf ->
+                qBuf.putFloat(0, 0f)
+                qBuf.putFloat(4, 0f)
+                qBuf.putFloat(8, 0f)
+                qBuf.putFloat(12, 1f)
+                // Deliberately keep qBuf.position() == 0!
+                assertEquals(0, qBuf.position())
+            }
+        )
+        assertEquals(0, nativeBuf.position())
+        assertEquals(vCount * 16, nativeBuf.remaining())
+        assertTrue(nativeBuf.isDirect)
+        assertEquals(1f, nativeBuf.getFloat(12), 1e-6f)
+
+        // Simulate SurfaceOrientation failure -> clean fallback buffer of exact vCount * 16 bytes
+        val fallbackBuf = FilamentSceneSync.prepareDirectTangentQuatBuffer(
+            vCount = vCount,
+            fallbackNormals = normals,
+            fillNative = { throw IllegalStateException("Degenerate mesh") }
+        )
+        assertEquals(0, fallbackBuf.position())
+        assertEquals(vCount * 16, fallbackBuf.remaining())
+        assertTrue(fallbackBuf.isDirect)
+    }
+
+    @Test
+    fun phase15d1_pendingSurfaceAttachesOnceEngineInitializes() {
+        val attached = mutableListOf<String>()
+
+        // 1. Surface arrives BEFORE controller.initialize() finishes -> must NOT attach yet
+        val earlyResult = attachPendingSurfaceIfReady(
+            pendingSurface = "surface_1",
+            isInitialized = false,
+            isValidSurface = { true },
+            attach = { attached.add(it) }
+        )
+        assertFalse(earlyResult)
+        assertTrue(attached.isEmpty())
+
+        // 2. Invalid surface after init -> must NOT attach
+        val invalidResult = attachPendingSurfaceIfReady(
+            pendingSurface = "stale_surface",
+            isInitialized = true,
+            isValidSurface = { false },
+            attach = { attached.add(it) }
+        )
+        assertFalse(invalidResult)
+        assertTrue(attached.isEmpty())
+
+        // 3. Immediately after controller.initialize() returns true -> waiting surface attaches
+        val initResult = attachPendingSurfaceIfReady(
+            pendingSurface = "surface_1",
+            isInitialized = true,
+            isValidSurface = { true },
+            attach = { attached.add(it) }
+        )
+        assertTrue(initResult)
+        assertEquals(listOf("surface_1"), attached)
+
+        // Verify source keeps pendingSurfaceRef + doFrame try/catch + updated Home subtitle
+        val vpSrc = resolveProjectFile("app/src/main/java/com/example/engine/filament/FilamentViewportSurface.kt").readText()
+        assertTrue(vpSrc.contains("pendingSurfaceRef"))
+        assertTrue(vpSrc.contains("Log.e(\"FilamentViewport\", \"doFrame error\", t)"))
+
+        val hubSrc = resolveProjectFile("app/src/main/java/com/example/ui/screens/ProjectsHubScreen.kt").readText()
+        assertFalse(hubSrc.contains("Offline OpenGL ES 3.0"))
+        assertTrue(hubSrc.contains("Offline Google Filament PBR"))
+    }
+
+    @Test
+    fun phase15d1_overlayImmutablePerFrameDirectBuffersHaveExactRemainingBytes() {
+        val drawVerts = 12
+        val positions = FloatArray(drawVerts * 3) { it.toFloat() }
+        val colors = ByteArray(drawVerts * 4) { (it and 0xFF).toByte() }
+
+        val posBuf1 = FilamentOverlayRenderer.createImmutablePositionBuffer(positions, drawVerts)
+        val colBuf1 = FilamentOverlayRenderer.createImmutableColorBuffer(colors, drawVerts)
+
+        assertTrue(posBuf1.isDirect)
+        assertTrue(colBuf1.isDirect)
+        assertEquals(0, posBuf1.position())
+        assertEquals(0, colBuf1.position())
+        assertEquals(drawVerts * 12, posBuf1.remaining())
+        assertEquals(drawVerts * 4, colBuf1.remaining())
+
+        // Next frame creates DISTINCT immutable snapshots so Filament's async backend thread is safe
+        positions[0] = 999f
+        colors[0] = 0x7F.toByte()
+        val posBuf2 = FilamentOverlayRenderer.createImmutablePositionBuffer(positions, drawVerts)
+        val colBuf2 = FilamentOverlayRenderer.createImmutableColorBuffer(colors, drawVerts)
+
+        assertTrue(posBuf1 !== posBuf2)
+        assertTrue(colBuf1 !== colBuf2)
+        assertEquals(0f, posBuf1.getFloat(0), 1e-6f)
+        assertEquals(999f, posBuf2.getFloat(0), 1e-6f)
+        assertEquals(0.toByte(), colBuf1.get(0))
+        assertEquals(0x7F.toByte(), colBuf2.get(0))
     }
 }

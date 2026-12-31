@@ -14,6 +14,7 @@ import com.google.android.filament.SwapChain
 import com.google.android.filament.ToneMapper
 import com.google.android.filament.View
 import com.google.android.filament.Viewport
+import com.google.android.filament.filamat.MaterialBuilder
 import com.google.android.filament.gltfio.Gltfio
 import com.google.android.filament.utils.Utils
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -123,6 +124,11 @@ class FilamentEngineController {
                                 Filament.init()
                                 Gltfio.init()
                                 Utils.init()
+                                try {
+                                    MaterialBuilder.init()
+                                } catch (_: Throwable) {
+                                    // Non-fatal: UbershaderProvider fallback handles shading if filamat init fails
+                                }
                                 true
                             } catch (t: Throwable) {
                                 Log.w(TAG, "Filament native libraries unavailable (JVM/fallback mode): ${t.message}")
@@ -309,6 +315,7 @@ class FilamentEngineController {
 
             v.scene = s
             v.camera = cam
+            v.viewport = Viewport(0, 0, 1, 1)
             v.isShadowingEnabled = true
             v.isPostProcessingEnabled = true
             v.blendMode = View.BlendMode.OPAQUE

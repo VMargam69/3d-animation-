@@ -356,9 +356,11 @@ class FilamentEnvironmentManager {
             // Try custom user .hdr file first via Filament HDRLoader
             if (cleanCustom != null) {
                 val bytes = File(cleanCustom).readBytes()
-                val hdrBuf = ByteBuffer.allocateDirect(bytes.size).order(ByteOrder.nativeOrder())
-                hdrBuf.put(bytes).flip()
-                equirectTex = HDRLoader.createTexture(engine, hdrBuf, HDRLoader.Options())
+                if (bytes.isNotEmpty()) {
+                    val hdrBuf = ByteBuffer.allocateDirect(bytes.size).order(ByteOrder.nativeOrder())
+                    hdrBuf.put(bytes).flip()
+                    equirectTex = HDRLoader.createTexture(engine, hdrBuf, HDRLoader.Options())
+                }
             }
         } catch (t: Throwable) {
             Log.w(TAG, "Custom HDR load failed, falling back to procedural preset: ${t.message}")
@@ -374,6 +376,7 @@ class FilamentEnvironmentManager {
                     .levels(1)
                     .format(Texture.InternalFormat.RGBA16F)
                     .sampler(Texture.Sampler.SAMPLER_2D)
+                    .usage(Texture.Usage.DEFAULT or Texture.Usage.SAMPLEABLE)
                     .build(engine)
                 uploadRgba16fPixelBuffer(equirectTex, engine, rgba16f)
             } catch (t: Throwable) {
@@ -416,19 +419,27 @@ class FilamentEnvironmentManager {
 
         // Guaranteed SH-only IndirectLight + clean color Skybox fallback
         if (indirectLight == null) {
-            indirectLight = IndirectLight.Builder()
-                .irradiance(3, shIrradiance)
-                .intensity(preset.iblIntensity)
-                .build(engine)
+            try {
+                indirectLight = IndirectLight.Builder()
+                    .irradiance(3, shIrradiance)
+                    .intensity(preset.iblIntensity)
+                    .build(engine)
+            } catch (t: Throwable) {
+                Log.w(TAG, "SH IndirectLight fallback failed: ${t.message}")
+            }
         }
         if (skybox == null) {
-            val bg = when (preset) {
-                FilamentHdriPreset.STUDIO_SOFTBOX -> floatArrayOf(0.06f, 0.07f, 0.09f, 1.0f)
-                FilamentHdriPreset.GOLDEN_SUNSET -> floatArrayOf(0.28f, 0.16f, 0.11f, 1.0f)
-                FilamentHdriPreset.OUTDOOR_DAYLIGHT -> floatArrayOf(0.32f, 0.46f, 0.65f, 1.0f)
-                FilamentHdriPreset.NEON_NIGHT -> floatArrayOf(0.02f, 0.025f, 0.055f, 1.0f)
+            try {
+                val bg = when (preset) {
+                    FilamentHdriPreset.STUDIO_SOFTBOX -> floatArrayOf(0.06f, 0.07f, 0.09f, 1.0f)
+                    FilamentHdriPreset.GOLDEN_SUNSET -> floatArrayOf(0.28f, 0.16f, 0.11f, 1.0f)
+                    FilamentHdriPreset.OUTDOOR_DAYLIGHT -> floatArrayOf(0.32f, 0.46f, 0.65f, 1.0f)
+                    FilamentHdriPreset.NEON_NIGHT -> floatArrayOf(0.02f, 0.025f, 0.055f, 1.0f)
+                }
+                skybox = Skybox.Builder().color(bg).build(engine)
+            } catch (t: Throwable) {
+                Log.w(TAG, "Solid Skybox fallback failed: ${t.message}")
             }
-            skybox = Skybox.Builder().color(bg).build(engine)
         }
 
         scene.indirectLight = indirectLight

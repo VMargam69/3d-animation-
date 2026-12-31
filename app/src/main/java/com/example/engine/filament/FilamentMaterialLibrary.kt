@@ -655,9 +655,16 @@ class FilamentMaterialLibrary(
             if (rgbaBmp !== bmp) bmp.recycle()
             val w = rgbaBmp.width
             val h = rgbaBmp.height
-            val pixels = ByteBuffer.allocateDirect(w * h * 4).order(ByteOrder.nativeOrder())
+            val byteLen = w * h * 4
+            if (byteLen <= 0) {
+                rgbaBmp.recycle()
+                failedTexturePaths.add(cacheKey)
+                return null
+            }
+            val pixels = ByteBuffer.allocateDirect(byteLen).order(ByteOrder.nativeOrder())
             rgbaBmp.copyPixelsToBuffer(pixels)
-            pixels.flip()
+            pixels.position(0)
+            pixels.limit(byteLen)
             rgbaBmp.recycle()
 
             val tex = Texture.Builder()
