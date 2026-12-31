@@ -1,5 +1,6 @@
 package com.example.engine.gl
 
+import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
@@ -13,6 +14,8 @@ import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import com.example.data.LibraryAssetEntity
 import com.example.data.StudioRepository
+import com.example.engine.filament.FilamentEngineController
+import com.example.engine.filament.FilamentOffscreenRenderer
 import com.example.engine.model.MaterialData
 import com.example.engine.model.MeshData
 import com.example.engine.model.OrientationFilter
@@ -45,7 +48,8 @@ object CharacterThumbnailRenderer {
     fun renderAssetThumbnail(
         asset: LibraryAssetEntity,
         widthPx: Int = 256,
-        heightPx: Int = 220
+        heightPx: Int = 220,
+        context: Context? = null
     ): ImageBitmap? {
         val key = "${asset.id}:${asset.primaryColorHex}:${asset.secondaryColorHex}:${asset.orientationTag}:${asset.serializedNodePath}:${widthPx}x$heightPx"
         cache.get(key)?.let { return it }
@@ -69,7 +73,8 @@ object CharacterThumbnailRenderer {
             yawDeg = yawDeg,
             pitchDeg = 10f,
             width = widthPx,
-            height = heightPx
+            height = heightPx,
+            context = context
         )
         val imageBitmap = bitmap.asImageBitmap()
         cache.put(key, imageBitmap)
@@ -83,8 +88,20 @@ object CharacterThumbnailRenderer {
         yawDeg: Float = 24f,
         pitchDeg: Float = 10f,
         width: Int = 256,
-        height: Int = 220
+        height: Int = 220,
+        context: Context? = null
     ): Bitmap {
+        if (FilamentEngineController.hasFilamentNative && mesh.vertexCount > 0 && mesh.indices.size >= 3) {
+            FilamentOffscreenRenderer.tryRenderMeshPreview(
+                context = context,
+                mesh = mesh,
+                material = material,
+                width = width,
+                height = height,
+                yawDeg = yawDeg,
+                pitchDeg = pitchDeg
+            )?.let { return it }
+        }
         val bmp = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(bmp)
         val wf = width.toFloat()

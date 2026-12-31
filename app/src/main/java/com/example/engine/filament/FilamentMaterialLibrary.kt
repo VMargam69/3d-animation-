@@ -177,6 +177,53 @@ class FilamentMaterialLibrary(
         }
     }
 
+    /**
+     * Synchronously loads already-cached `.filamat` scene shaders from disk (typically < 5 ms)
+     * without launching a background `MaterialBuilder` compile job. Missing shaders seamlessly
+     * fall back to the shared `UbershaderProvider` pool.
+     */
+    fun warmUpCachedOnlySync(engine: Engine, backendChoice: FilamentBackendChoice) {
+        if (ubershaderProvider == null) {
+            try {
+                ubershaderProvider = UbershaderProvider(engine)
+            } catch (t: Throwable) {
+                Log.w(TAG, "UbershaderProvider init warning: ${t.message}")
+            }
+        }
+        ensureFallbackTextures(engine)
+        val cacheDir = context?.let { File(it.cacheDir, CACHE_DIR_NAME) } ?: return
+        if (!cacheDir.isDirectory) return
+        val sceneKinds = arrayOf(
+            FilamentShaderKind.PBR_LIT_PRO,
+            FilamentShaderKind.SUBSURFACE_SKIN,
+            FilamentShaderKind.CLOTH_SHEEN,
+            FilamentShaderKind.GLASS_REFRACTIVE,
+            FilamentShaderKind.TOON_CEL
+        )
+        var loadedAny = false
+        for (kind in sceneKinds) {
+            if (customMaterials.containsKey(kind)) continue
+            val file = File(cacheDir, buildCacheFileName(kind, backendChoice))
+            if (!file.exists() || file.length() <= 64L) continue
+            try {
+                val bytes = file.readBytes()
+                if (bytes.isEmpty()) continue
+                val direct = ByteBuffer.allocateDirect(bytes.size).order(ByteOrder.nativeOrder())
+                direct.put(bytes).flip()
+                val mat = Material.Builder()
+                    .payload(direct, bytes.size)
+                    .build(engine)
+                customMaterials[kind] = mat
+                loadedAny = true
+            } catch (t: Throwable) {
+                Log.w(TAG, "Cached shader load skipped for ${kind.id}: ${t.message}")
+            }
+        }
+        if (loadedAny) {
+            generationVersion++
+        }
+    }
+
     fun warmUpAsync(engine: Engine, backendChoice: FilamentBackendChoice) {
         if (ubershaderProvider == null) {
             try {

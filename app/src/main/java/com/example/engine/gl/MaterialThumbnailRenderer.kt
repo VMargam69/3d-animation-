@@ -4,6 +4,9 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.util.LruCache
+import com.example.engine.filament.FilamentEngineController
+import com.example.engine.filament.FilamentOffscreenRenderer
+import com.example.engine.model.MeshData
 import com.example.engine.model.NativeTurboBatchBridge
 import com.example.engine.model.StudioVaultMaterial
 import com.example.engine.model.ThumbnailStyle
@@ -354,6 +357,25 @@ object MaterialThumbnailRenderer {
     private val renderDispatcher: CoroutineDispatcher = Dispatchers.Default.limitedParallelism(2)
 
     private val clothMesh: DrapedClothMesh by lazy { DrapedClothMesh.buildDeterministic() }
+    private val previewSphereMeshData: MeshData by lazy { FilamentOffscreenRenderer.buildPreviewSphereMesh() }
+    private val drapedClothMeshData: MeshData by lazy {
+        val m = clothMesh
+        val vc = m.vertexCount
+        val verts = FloatArray(vc * 3)
+        val norms = FloatArray(vc * 3)
+        val uvs = FloatArray(vc * 2)
+        for (i in 0 until vc) {
+            verts[i * 3] = m.posX[i]
+            verts[i * 3 + 1] = m.posY[i]
+            verts[i * 3 + 2] = m.posZ[i]
+            norms[i * 3] = m.normX[i]
+            norms[i * 3 + 1] = m.normY[i]
+            norms[i * 3 + 2] = m.normZ[i]
+            uvs[i * 2] = m.uCoord[i]
+            uvs[i * 2 + 1] = m.vCoord[i]
+        }
+        MeshData(vertices = verts, normals = norms, uvs = uvs, indices = m.indices)
+    }
 
     internal fun getDrapedClothMeshForInspection(): DrapedClothMesh = clothMesh
 
@@ -439,7 +461,17 @@ object MaterialThumbnailRenderer {
 
         val bitmap = when (channel) {
             PbrChannelPreview.SWATCH_3D -> {
-                if (material.thumbnailStyle == ThumbnailStyle.DRAPED_CLOTH) {
+                val isCloth = material.thumbnailStyle == ThumbnailStyle.DRAPED_CLOTH
+                val filamentBmp = if (FilamentEngineController.hasFilamentNative) {
+                    FilamentOffscreenRenderer.tryRenderMaterialPreview(
+                        context = context,
+                        mesh = if (isCloth) drapedClothMeshData else previewSphereMeshData,
+                        params = paramsOverride,
+                        isCloth = isCloth,
+                        sizePx = clampedSize
+                    )
+                } else null
+                filamentBmp ?: if (isCloth) {
                     renderDrapedClothMeshBitmap(baked, paramsOverride, clampedSize)
                 } else {
                     renderLitSphereBitmap(baked, paramsOverride, clampedSize)
