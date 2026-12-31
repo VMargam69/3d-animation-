@@ -278,7 +278,7 @@ private class SafeEglConfigChooser : GLSurfaceView.EGLConfigChooser {
 }
 
 @SuppressLint("ClickableViewAccessibility")
-private fun attachTouchController(
+internal fun attachTouchController(
     view: android.view.View,
     getConfig: () -> RenderConfig,
     getLiveCamera: () -> ViewportCameraState,

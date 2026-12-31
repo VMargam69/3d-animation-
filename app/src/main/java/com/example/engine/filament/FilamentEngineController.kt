@@ -1,0 +1,597 @@
+package com.example.engine.filament
+
+import android.opengl.GLES20
+import android.os.Build
+import android.util.Log
+import com.google.android.filament.AgxToneMapper
+import com.google.android.filament.Camera
+import com.google.android.filament.ColorGrading
+import com.google.android.filament.Engine
+import com.google.android.filament.EntityManager
+import com.google.android.filament.Filament
+import com.google.android.filament.Renderer
+import com.google.android.filament.Scene
+import com.google.android.filament.SwapChain
+import com.google.android.filament.ToneMapper
+import com.google.android.filament.View
+import com.google.android.filament.Viewport
+import com.google.android.filament.gltfio.Gltfio
+import com.google.android.filament.utils.Utils
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import java.util.concurrent.atomic.AtomicBoolean
+
+enum class FilamentBackendChoice(val label: String) {
+    VULKAN("Vulkan"),
+    OPENGL("OpenGL ES 3")
+}
+
+enum class FilamentQualityPreset(val label: String, val shortLabel: String) {
+    PERFORMANCE("Performance", "Perf"),
+    BALANCED("Balanced", "Bal"),
+    CINEMA("Cinema", "Cine")
+}
+
+data class FilamentQualityConfig(
+    val preset: FilamentQualityPreset,
+    val useAgxToneMapper: Boolean,
+    val agxPunchyLook: Boolean,
+    val exposureEv: Float,
+    val dynamicResEnabled: Boolean,
+    val dynamicResMinScale: Float,
+    val dynamicResMaxScale: Float,
+    val dynamicResSharpness: Float,
+    val dynamicResQuality: View.QualityLevel,
+    val shadowType: View.ShadowType,
+    val ssaoEnabled: Boolean,
+    val ssaoQuality: View.QualityLevel,
+    val ssaoIntensity: Float,
+    val ssaoRadius: Float,
+    val contactShadowsEnabled: Boolean,
+    val bloomEnabled: Boolean,
+    val bloomStrength: Float,
+    val fogEnabled: Boolean,
+    val ssrEnabled: Boolean,
+    val dofEnabled: Boolean,
+    val taaEnabled: Boolean,
+    val antiAliasing: View.AntiAliasing,
+    val dithering: View.Dithering,
+    val softShadowPenumbraScale: Float
+)
+
+/**
+ * Shared live viewport rendering preferences for the Filament 1.82.0 Pro Engine.
+ * Decoupled from StudioViewModel so quality & HDRI toggles switch instantaneously.
+ */
+object FilamentViewportPreferences {
+    private val _qualityPreset = MutableStateFlow(FilamentQualityPreset.BALANCED)
+    val qualityPreset: StateFlow<FilamentQualityPreset> = _qualityPreset.asStateFlow()
+
+    private val _hdriPreset = MutableStateFlow(FilamentHdriPreset.STUDIO_SOFTBOX)
+    val hdriPreset: StateFlow<FilamentHdriPreset> = _hdriPreset.asStateFlow()
+
+    private val _bokehDofEnabled = MutableStateFlow(false)
+    val bokehDofEnabled: StateFlow<Boolean> = _bokehDofEnabled.asStateFlow()
+
+    private val _activeBackendLabel = MutableStateFlow("Auto")
+    val activeBackendLabel: StateFlow<String> = _activeBackendLabel.asStateFlow()
+
+    fun setQualityPreset(preset: FilamentQualityPreset) {
+        _qualityPreset.value = preset
+    }
+
+    fun setHdriPreset(preset: FilamentHdriPreset) {
+        _hdriPreset.value = preset
+    }
+
+    fun setBokehDofEnabled(enabled: Boolean) {
+        _bokehDofEnabled.value = enabled
+    }
+
+    internal fun setActiveBackendLabel(label: String) {
+        _activeBackendLabel.value = label
+    }
+}
+
+/**
+ * Core Google Filament 1.82.0 Engine lifecycle controller.
+ *
+ * Handles:
+ * - Safe native library availability detection (`hasFilamentNative`) for JVM/Robolectric tests
+ * - GPU-aware automatic backend selection (`VULKAN` on Adreno API 29+, `OPENGL` on Mali/PowerVR/unknown)
+ *   with automatic OpenGL fallback if Vulkan initialization fails
+ * - 3-tier quality presets (Performance / Balanced / Cinema) with AgX, FSR 1.0 Dynamic Resolution,
+ *   Contact Shadows (SSCT), PCF/PCSS Shadows, Atmospheric Fog, SSR, and Bokeh DoF
+ * - Strict, crash-proof native resource teardown order
+ */
+class FilamentEngineController {
+
+    companion object {
+        private const val TAG = "FilamentEngineCtrl"
+        private val nativeInitAttempted = AtomicBoolean(false)
+        @Volatile
+        private var nativeLoaded: Boolean = false
+
+        val hasFilamentNative: Boolean
+            get() {
+                if (!nativeInitAttempted.get()) {
+                    synchronized(this) {
+                        if (!nativeInitAttempted.getAndSet(true)) {
+                            nativeLoaded = try {
+                                Filament.init()
+                                Gltfio.init()
+                                Utils.init()
+                                true
+                            } catch (t: Throwable) {
+                                Log.w(TAG, "Filament native libraries unavailable (JVM/fallback mode): ${t.message}")
+                                false
+                            }
+                        }
+                    }
+                }
+                return nativeLoaded
+            }
+
+        /**
+         * Pure, unit-testable GPU-aware backend selector.
+         * Prefers Vulkan on Qualcomm Adreno (API 29+) where Filament's Vulkan backend is fastest
+         * and rock-solid; selects OpenGL ES 3.0 on ARM Mali, Imagination PowerVR, emulators,
+         * and unknown GPUs to avoid vendor driver stalls and swapchain bugs.
+         */
+        fun selectBackend(
+            rendererString: String?,
+            hardware: String? = null,
+            socModel: String? = null,
+            sdkInt: Int = Build.VERSION.SDK_INT
+        ): FilamentBackendChoice {
+            if (sdkInt < 29) return FilamentBackendChoice.OPENGL
+            val combined = buildString {
+                if (!rendererString.isNullOrBlank()) append(rendererString).append(' ')
+                if (!hardware.isNullOrBlank()) append(hardware).append(' ')
+                if (!socModel.isNullOrBlank()) append(socModel)
+            }.lowercase()
+
+            if (combined.contains("swiftshader") || combined.contains("emulator") || combined.contains("goldfish")) {
+                return FilamentBackendChoice.OPENGL
+            }
+            if (combined.contains("mali") || combined.contains("powervr") || combined.contains("img")) {
+                return FilamentBackendChoice.OPENGL
+            }
+            if (combined.contains("adreno") || combined.contains("qcom") || combined.contains("snapdragon") || combined.contains("sm8") || combined.contains("sm7")) {
+                return FilamentBackendChoice.VULKAN
+            }
+            return FilamentBackendChoice.OPENGL
+        }
+
+        /**
+         * Pure, unit-testable 3-tier quality configuration builder.
+         */
+        fun buildQualityConfig(
+            preset: FilamentQualityPreset,
+            bokehDofOverride: Boolean = false
+        ): FilamentQualityConfig = when (preset) {
+            FilamentQualityPreset.PERFORMANCE -> FilamentQualityConfig(
+                preset = preset,
+                useAgxToneMapper = true,
+                agxPunchyLook = false,
+                exposureEv = 0.0f,
+                dynamicResEnabled = true,
+                dynamicResMinScale = 0.65f,
+                dynamicResMaxScale = 1.0f,
+                dynamicResSharpness = 0.25f,
+                dynamicResQuality = View.QualityLevel.MEDIUM,
+                shadowType = View.ShadowType.PCF,
+                ssaoEnabled = false,
+                ssaoQuality = View.QualityLevel.LOW,
+                ssaoIntensity = 0.0f,
+                ssaoRadius = 0.25f,
+                contactShadowsEnabled = false,
+                bloomEnabled = false,
+                bloomStrength = 0.0f,
+                fogEnabled = false,
+                ssrEnabled = false,
+                dofEnabled = false,
+                taaEnabled = false,
+                antiAliasing = View.AntiAliasing.FXAA,
+                dithering = View.Dithering.TEMPORAL,
+                softShadowPenumbraScale = 1.0f
+            )
+            FilamentQualityPreset.BALANCED -> FilamentQualityConfig(
+                preset = preset,
+                useAgxToneMapper = true,
+                agxPunchyLook = false,
+                exposureEv = 0.0f,
+                dynamicResEnabled = true,
+                dynamicResMinScale = 0.75f,
+                dynamicResMaxScale = 1.0f,
+                dynamicResSharpness = 0.28f,
+                dynamicResQuality = View.QualityLevel.HIGH,
+                shadowType = View.ShadowType.PCF,
+                ssaoEnabled = true,
+                ssaoQuality = View.QualityLevel.MEDIUM,
+                ssaoIntensity = 1.15f,
+                ssaoRadius = 0.32f,
+                contactShadowsEnabled = true,
+                bloomEnabled = true,
+                bloomStrength = 0.08f,
+                fogEnabled = true,
+                ssrEnabled = false,
+                dofEnabled = bokehDofOverride,
+                taaEnabled = false,
+                antiAliasing = View.AntiAliasing.FXAA,
+                dithering = View.Dithering.TEMPORAL,
+                softShadowPenumbraScale = 1.25f
+            )
+            FilamentQualityPreset.CINEMA -> FilamentQualityConfig(
+                preset = preset,
+                useAgxToneMapper = true,
+                agxPunchyLook = true,
+                exposureEv = 0.05f,
+                dynamicResEnabled = true,
+                dynamicResMinScale = 0.90f,
+                dynamicResMaxScale = 1.0f,
+                dynamicResSharpness = 0.32f,
+                dynamicResQuality = View.QualityLevel.ULTRA,
+                shadowType = View.ShadowType.PCSS,
+                ssaoEnabled = true,
+                ssaoQuality = View.QualityLevel.HIGH,
+                ssaoIntensity = 1.35f,
+                ssaoRadius = 0.38f,
+                contactShadowsEnabled = true,
+                bloomEnabled = true,
+                bloomStrength = 0.12f,
+                fogEnabled = true,
+                ssrEnabled = true,
+                dofEnabled = bokehDofOverride,
+                taaEnabled = true,
+                antiAliasing = View.AntiAliasing.FXAA,
+                dithering = View.Dithering.TEMPORAL,
+                softShadowPenumbraScale = 1.55f
+            )
+        }
+    }
+
+    var engine: Engine? = null
+        private set
+    var renderer: Renderer? = null
+        private set
+    var scene: Scene? = null
+        private set
+    var view: View? = null
+        private set
+    var camera: Camera? = null
+        private set
+    private var cameraEntity: Int = 0
+    var swapChain: SwapChain? = null
+        private set
+    private var colorGrading: ColorGrading? = null
+
+    var activeBackend: FilamentBackendChoice = FilamentBackendChoice.OPENGL
+        private set
+    var isInitialized: Boolean = false
+        private set
+    private var currentQualityPreset: FilamentQualityPreset? = null
+    private var currentBokehOverride: Boolean = false
+    private var lastFogSignature: Int = 0
+
+    fun initialize(): Boolean {
+        if (isInitialized) return true
+        if (!hasFilamentNative) return false
+
+        val glRendererHint = try {
+            GLES20.glGetString(GLES20.GL_RENDERER)
+        } catch (_: Throwable) {
+            null
+        }
+        val socModel = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) Build.SOC_MODEL else null
+        val preferred = selectBackend(
+            rendererString = glRendererHint,
+            hardware = Build.HARDWARE,
+            socModel = socModel,
+            sdkInt = Build.VERSION.SDK_INT
+        )
+
+        val createdEngine = createEngineWithFallback(preferred) ?: return false
+        engine = createdEngine
+
+        return try {
+            val r = createdEngine.createRenderer()
+            r.frameRateOptions = Renderer.FrameRateOptions().apply {
+                headRoomRatio = 0.05f
+                scaleRate = 0.15f
+                history = 12
+                interval = 1
+            }
+            val s = createdEngine.createScene()
+            val v = createdEngine.createView()
+            val camEnt = EntityManager.get().create()
+            val cam = createdEngine.createCamera(camEnt)
+
+            v.scene = s
+            v.camera = cam
+            v.isShadowingEnabled = true
+            v.isPostProcessingEnabled = true
+            v.blendMode = View.BlendMode.OPAQUE
+
+            renderer = r
+            scene = s
+            view = v
+            cameraEntity = camEnt
+            camera = cam
+            isInitialized = true
+
+            applyQualityPreset(
+                preset = FilamentViewportPreferences.qualityPreset.value,
+                bokehDofOverride = FilamentViewportPreferences.bokehDofEnabled.value
+            )
+            FilamentViewportPreferences.setActiveBackendLabel(activeBackend.label)
+            Log.i(TAG, "Filament 1.82.0 initialized on backend=${activeBackend.label}")
+            true
+        } catch (t: Throwable) {
+            Log.e(TAG, "Failed to finish Filament core setup", t)
+            destroy()
+            false
+        }
+    }
+
+    private fun createEngineWithFallback(preferred: FilamentBackendChoice): Engine? {
+        val candidates = if (preferred == FilamentBackendChoice.VULKAN) {
+            listOf(FilamentBackendChoice.VULKAN, FilamentBackendChoice.OPENGL)
+        } else {
+            listOf(FilamentBackendChoice.OPENGL)
+        }
+        for (candidate in candidates) {
+            val backendEnum = when (candidate) {
+                FilamentBackendChoice.VULKAN -> Engine.Backend.VULKAN
+                FilamentBackendChoice.OPENGL -> Engine.Backend.OPENGL
+            }
+            try {
+                val created = Engine.Builder()
+                    .backend(backendEnum)
+                    .build()
+                activeBackend = candidate
+                return created
+            } catch (t: Throwable) {
+                Log.w(TAG, "Filament backend ${candidate.label} creation failed, trying fallback: ${t.message}")
+            }
+        }
+        return null
+    }
+
+    fun attachSwapChain(nativeSurface: Any) {
+        val eng = engine ?: return
+        detachSwapChain()
+        try {
+            swapChain = eng.createSwapChain(nativeSurface)
+        } catch (t: Throwable) {
+            Log.e(TAG, "createSwapChain failed", t)
+        }
+    }
+
+    fun detachSwapChain() {
+        val eng = engine ?: return
+        val sc = swapChain ?: return
+        swapChain = null
+        try {
+            eng.destroySwapChain(sc)
+        } catch (t: Throwable) {
+            Log.w(TAG, "destroySwapChain warning: ${t.message}")
+        }
+    }
+
+    fun setViewportSize(width: Int, height: Int) {
+        val v = view ?: return
+        val safeW = width.coerceAtLeast(1)
+        val safeH = height.coerceAtLeast(1)
+        v.viewport = Viewport(0, 0, safeW, safeH)
+    }
+
+    fun applyQualityPreset(
+        preset: FilamentQualityPreset,
+        bokehDofOverride: Boolean = false
+    ) {
+        val eng = engine ?: return
+        val v = view ?: return
+        if (currentQualityPreset == preset && currentBokehOverride == bokehDofOverride && colorGrading != null) {
+            return
+        }
+        currentQualityPreset = preset
+        currentBokehOverride = bokehDofOverride
+        val cfg = buildQualityConfig(preset, bokehDofOverride)
+
+        // AgX Tone Mapping via ColorGrading
+        try {
+            val oldCg = colorGrading
+            val toneMapper = if (cfg.agxPunchyLook) {
+                ToneMapper.Agx(AgxToneMapper.AgxLook.PUNCHY)
+            } else {
+                ToneMapper.Agx()
+            }
+            val newCg = ColorGrading.Builder()
+                .toneMapper(toneMapper)
+                .exposure(cfg.exposureEv)
+                .luminanceScaling(true)
+                .build(eng)
+            v.colorGrading = newCg
+            colorGrading = newCg
+            if (oldCg != null) {
+                eng.destroyColorGrading(oldCg)
+            }
+        } catch (t: Throwable) {
+            Log.w(TAG, "ColorGrading AgX setup warning: ${t.message}")
+        }
+
+        // FSR 1.0 Edge-Adaptive Dynamic Resolution
+        v.dynamicResolutionOptions = View.DynamicResolutionOptions().apply {
+            enabled = cfg.dynamicResEnabled
+            minScale = cfg.dynamicResMinScale
+            maxScale = cfg.dynamicResMaxScale
+            sharpness = cfg.dynamicResSharpness
+            homogeneousScaling = false
+            quality = cfg.dynamicResQuality
+        }
+
+        // Soft Shadows (PCF / PCSS)
+        v.shadowType = cfg.shadowType
+        v.softShadowOptions = View.SoftShadowOptions().apply {
+            penumbraScale = cfg.softShadowPenumbraScale
+            penumbraRatioScale = 1.0f
+            maxPenumbraRatio = 4.0f
+            maxSearchRadius = 0.03f
+        }
+
+        // SSAO + Screen-Space Contact Shadows (SSCT)
+        v.ambientOcclusionOptions = View.AmbientOcclusionOptions().apply {
+            enabled = cfg.ssaoEnabled
+            quality = cfg.ssaoQuality
+            intensity = cfg.ssaoIntensity
+            radius = cfg.ssaoRadius
+            bentNormals = preset == FilamentQualityPreset.CINEMA
+            ssctEnabled = cfg.contactShadowsEnabled
+            ssctIntensity = 1.0f
+            ssctShadowDistance = 0.3f
+            ssctContactDistanceMax = 1.0f
+            ssctSampleCount = 4
+            ssctRayCount = 1
+        }
+
+        // Subtle HDR Bloom
+        v.bloomOptions = View.BloomOptions().apply {
+            enabled = cfg.bloomEnabled
+            strength = cfg.bloomStrength
+            threshold = true
+            highlight = 1.6f
+            quality = if (preset == FilamentQualityPreset.CINEMA) View.QualityLevel.HIGH else View.QualityLevel.MEDIUM
+        }
+
+        // Screen-Space Reflections (SSR) — Cinema tier
+        v.screenSpaceReflectionsOptions = View.ScreenSpaceReflectionsOptions().apply {
+            enabled = cfg.ssrEnabled
+            thickness = 0.12f
+            bias = 0.01f
+            maxDistance = 4.5f
+            stride = 2.0f
+        }
+
+        // Bokeh Depth of Field (optional toggle)
+        v.depthOfFieldOptions = View.DepthOfFieldOptions().apply {
+            enabled = cfg.dofEnabled
+            cocScale = 1.0f
+            maxApertureDiameter = 0.012f
+            filter = View.DepthOfFieldOptions.Filter.MEDIAN
+            nativeResolution = preset == FilamentQualityPreset.CINEMA
+        }
+
+        // Temporal Anti-Aliasing (Cinema) / FXAA + Temporal Dithering
+        v.temporalAntiAliasingOptions = View.TemporalAntiAliasingOptions().apply {
+            enabled = cfg.taaEnabled
+            filterWidth = 1.0f
+            feedback = 0.12f
+            sharpness = 0.15f
+        }
+        v.antiAliasing = cfg.antiAliasing
+        v.dithering = cfg.dithering
+
+        // Clear fog hash so next frame applies matching fog state
+        lastFogSignature = 0
+    }
+
+    fun applyAtmosphericFog(
+        enabledByScene: Boolean,
+        distance: Float,
+        maximumOpacity: Float,
+        colorHex: Long
+    ) {
+        val v = view ?: return
+        val preset = currentQualityPreset ?: FilamentQualityPreset.BALANCED
+        val allowFog = preset != FilamentQualityPreset.PERFORMANCE && enabledByScene && maximumOpacity > 0.01f
+        val sig = ((if (allowFog) 1 else 0) * 31 + distance.toInt()) * 31 +
+            (maximumOpacity * 100f).toInt() * 31 + colorHex.hashCode()
+        if (sig == lastFogSignature) return
+        lastFogSignature = sig
+
+        val r = ((colorHex shr 16) and 0xFF) / 255f
+        val g = ((colorHex shr 8) and 0xFF) / 255f
+        val b = (colorHex and 0xFF) / 255f
+        v.fogOptions = View.FogOptions().apply {
+            enabled = allowFog
+            this.distance = distance.coerceIn(6f, 200f)
+            cutOffDistance = 240f
+            this.maximumOpacity = maximumOpacity.coerceIn(0f, 0.85f)
+            density = 0.08f
+            height = 0.0f
+            heightFalloff = 0.25f
+            color = floatArrayOf(r * r, g * g, b * b)
+            fogColorFromIbl = true
+        }
+    }
+
+    fun renderFrame(frameTimeNanos: Long): Boolean {
+        val r = renderer ?: return false
+        val sc = swapChain ?: return false
+        val v = view ?: return false
+        if (!isInitialized) return false
+        return try {
+            if (r.beginFrame(sc, frameTimeNanos)) {
+                r.render(v)
+                r.endFrame()
+                true
+            } else {
+                false
+            }
+        } catch (t: Throwable) {
+            Log.w(TAG, "renderFrame skipped: ${t.message}")
+            false
+        }
+    }
+
+    /**
+     * Strict crash-proof Filament teardown sequence.
+     * Callers MUST destroy sceneSync, materialLibrary, and environmentManager BEFORE calling [destroy].
+     */
+    fun destroy() {
+        val eng = engine ?: return
+        isInitialized = false
+        try {
+            eng.flushAndWait()
+        } catch (_: Throwable) {
+        }
+        colorGrading?.let { cg ->
+            try { eng.destroyColorGrading(cg) } catch (_: Throwable) {}
+            colorGrading = null
+        }
+        view?.let { v ->
+            try { eng.destroyView(v) } catch (_: Throwable) {}
+            view = null
+        }
+        scene?.let { s ->
+            try { eng.destroyScene(s) } catch (_: Throwable) {}
+            scene = null
+        }
+        swapChain?.let { sc ->
+            try { eng.destroySwapChain(sc) } catch (_: Throwable) {}
+            swapChain = null
+        }
+        renderer?.let { r ->
+            try { eng.destroyRenderer(r) } catch (_: Throwable) {}
+            renderer = null
+        }
+        if (cameraEntity != 0) {
+            try {
+                eng.destroyCameraComponent(cameraEntity)
+                EntityManager.get().destroy(cameraEntity)
+            } catch (_: Throwable) {}
+            cameraEntity = 0
+            camera = null
+        }
+        try {
+            eng.flushAndWait()
+            eng.destroy()
+        } catch (t: Throwable) {
+            Log.w(TAG, "Engine destroy warning: ${t.message}")
+        }
+        engine = null
+        currentQualityPreset = null
+    }
+}

@@ -56,3 +56,7 @@
 -keepclassmembers class * implements android.os.Parcelable {
     public static final ** CREATOR;
 }
+
+# 4. Preserve Google Filament 1.82.0 native JNI bridge classes
+-keep class com.google.android.filament.** { *; }
+

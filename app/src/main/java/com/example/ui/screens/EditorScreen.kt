@@ -33,7 +33,10 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.wrapContentWidth
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -112,6 +115,12 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.engine.filament.FilamentEngineController
+import com.example.engine.filament.FilamentHdriPreset
+import com.example.engine.filament.FilamentQualityPreset
+import com.example.engine.filament.FilamentViewportPreferences
+import com.example.engine.filament.FilamentViewportSurface
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -499,47 +508,91 @@ fun EditorScreen(
             val compactRightStack = maxHeight < 280.dp
             val topInsetModifier = if (hideStatusBar) Modifier else Modifier.statusBarsPadding()
 
-            // Native OpenGL ES 3.0 PBR Viewport
-            ViewportSurface(
-                renderConfig = renderConfig,
-                isPlaying = isPlaying || state.turntableMode,
-                onOrbit = { dy, dp -> viewModel.orbitCamera(dy, dp) },
-                onPan = { dx, dy -> viewModel.panCamera(dx, dy) },
-                onZoom = { z -> viewModel.zoomCamera(z) },
-                onCommitCamera = viewModel::commitViewportCamera,
-                onSelectNodeOrBone = { nId, bId -> viewModel.selectNode(nId, bId) },
-                onSelectIkLimb = { nId, limb -> viewModel.selectIkLimb(nId, limb) },
-                onDragIkHandle = { nId, limb, worldPos -> viewModel.solveIkHandleTarget(nId, limb, worldPos) },
-                onDragGizmo = viewModel::applyGizmoDrag,
-                onActiveDragAxisChanged = { activeDragAxis = it },
-                onBeginGestureUndo = viewModel::beginGestureUndoSnapshot,
-                onPaintWeightStroke = { hitLocal, dragDir, strokeStart ->
-                    viewModel.paintBoneWeightOnSelected(
-                        centerLocal = hitLocal,
-                        dragDir = dragDir,
-                        strokeStartLocal = strokeStart,
-                        recordUndo = false
-                    )
-                },
-                onPaintTextureStroke = { hitLocal, triIdx, u, v, isStart ->
-                    viewModel.paintTextureStrokeOnSelected(
-                        localPos = hitLocal,
-                        triIndex = triIdx,
-                        u = u,
-                        v = v,
-                        isStrokeStart = isStart
-                    )
-                },
-                onBeginSculptStroke = viewModel::beginSculptStroke,
-                onSculptDrag = viewModel::applyViewportSculptDrag,
-                onEndSculptStroke = viewModel::endSculptStroke,
-                onSculptRingScreenPos = { sx, sy, visible ->
-                    viewModel.updateSculptBrushRingScreenPos(if (visible) Offset(sx, sy) else null)
-                },
-                onDoubleTapFocus = viewModel::focusSelectedObject,
-                onGestureHintChanged = { hint -> gestureHintState.value = hint },
-                playbackFrameFlow = viewModel.playbackFrameFlow
-            )
+            // Google Filament 1.82.0 Pro Viewport (strictly ONE SurfaceView attached at any time;
+            // falls back to legacy OpenGL ES 3.0 ViewportSurface only on JVM/unsupported environments)
+            if (FilamentEngineController.hasFilamentNative) {
+                FilamentViewportSurface(
+                    renderConfig = renderConfig,
+                    isPlaying = isPlaying || state.turntableMode,
+                    onOrbit = { dy, dp -> viewModel.orbitCamera(dy, dp) },
+                    onPan = { dx, dy -> viewModel.panCamera(dx, dy) },
+                    onZoom = { z -> viewModel.zoomCamera(z) },
+                    onCommitCamera = viewModel::commitViewportCamera,
+                    onSelectNodeOrBone = { nId, bId -> viewModel.selectNode(nId, bId) },
+                    onSelectIkLimb = { nId, limb -> viewModel.selectIkLimb(nId, limb) },
+                    onDragIkHandle = { nId, limb, worldPos -> viewModel.solveIkHandleTarget(nId, limb, worldPos) },
+                    onDragGizmo = viewModel::applyGizmoDrag,
+                    onActiveDragAxisChanged = { activeDragAxis = it },
+                    onBeginGestureUndo = viewModel::beginGestureUndoSnapshot,
+                    onPaintWeightStroke = { hitLocal, dragDir, strokeStart ->
+                        viewModel.paintBoneWeightOnSelected(
+                            centerLocal = hitLocal,
+                            dragDir = dragDir,
+                            strokeStartLocal = strokeStart,
+                            recordUndo = false
+                        )
+                    },
+                    onPaintTextureStroke = { hitLocal, triIdx, u, v, isStart ->
+                        viewModel.paintTextureStrokeOnSelected(
+                            localPos = hitLocal,
+                            triIndex = triIdx,
+                            u = u,
+                            v = v,
+                            isStrokeStart = isStart
+                        )
+                    },
+                    onBeginSculptStroke = viewModel::beginSculptStroke,
+                    onSculptDrag = viewModel::applyViewportSculptDrag,
+                    onEndSculptStroke = viewModel::endSculptStroke,
+                    onSculptRingScreenPos = { sx, sy, visible ->
+                        viewModel.updateSculptBrushRingScreenPos(if (visible) Offset(sx, sy) else null)
+                    },
+                    onDoubleTapFocus = viewModel::focusSelectedObject,
+                    onGestureHintChanged = { hint -> gestureHintState.value = hint },
+                    playbackFrameFlow = viewModel.playbackFrameFlow
+                )
+            } else {
+                ViewportSurface(
+                    renderConfig = renderConfig,
+                    isPlaying = isPlaying || state.turntableMode,
+                    onOrbit = { dy, dp -> viewModel.orbitCamera(dy, dp) },
+                    onPan = { dx, dy -> viewModel.panCamera(dx, dy) },
+                    onZoom = { z -> viewModel.zoomCamera(z) },
+                    onCommitCamera = viewModel::commitViewportCamera,
+                    onSelectNodeOrBone = { nId, bId -> viewModel.selectNode(nId, bId) },
+                    onSelectIkLimb = { nId, limb -> viewModel.selectIkLimb(nId, limb) },
+                    onDragIkHandle = { nId, limb, worldPos -> viewModel.solveIkHandleTarget(nId, limb, worldPos) },
+                    onDragGizmo = viewModel::applyGizmoDrag,
+                    onActiveDragAxisChanged = { activeDragAxis = it },
+                    onBeginGestureUndo = viewModel::beginGestureUndoSnapshot,
+                    onPaintWeightStroke = { hitLocal, dragDir, strokeStart ->
+                        viewModel.paintBoneWeightOnSelected(
+                            centerLocal = hitLocal,
+                            dragDir = dragDir,
+                            strokeStartLocal = strokeStart,
+                            recordUndo = false
+                        )
+                    },
+                    onPaintTextureStroke = { hitLocal, triIdx, u, v, isStart ->
+                        viewModel.paintTextureStrokeOnSelected(
+                            localPos = hitLocal,
+                            triIndex = triIdx,
+                            u = u,
+                            v = v,
+                            isStrokeStart = isStart
+                        )
+                    },
+                    onBeginSculptStroke = viewModel::beginSculptStroke,
+                    onSculptDrag = viewModel::applyViewportSculptDrag,
+                    onEndSculptStroke = viewModel::endSculptStroke,
+                    onSculptRingScreenPos = { sx, sy, visible ->
+                        viewModel.updateSculptBrushRingScreenPos(if (visible) Offset(sx, sy) else null)
+                    },
+                    onDoubleTapFocus = viewModel::focusSelectedObject,
+                    onGestureHintChanged = { hint -> gestureHintState.value = hint },
+                    playbackFrameFlow = viewModel.playbackFrameFlow
+                )
+            }
 
             // Live Touch Sculpt Brush Ring (cyan = Add, coral = Subtract; zero blur, touch pass-through)
             val sculptRingPos = state.sculptBrushRingScreenPos
@@ -980,7 +1033,9 @@ fun EditorScreen(
                         .testTag("editor_multi_angle_camera_chips")
                 ) {
                     Row(
-                        modifier = Modifier.padding(horizontal = 4.dp, vertical = 3.dp),
+                        modifier = Modifier
+                            .horizontalScroll(rememberScrollState())
+                            .padding(horizontal = 4.dp, vertical = 3.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(2.dp)
                     ) {
@@ -1037,6 +1092,68 @@ fun EditorScreen(
                                     softWrap = false,
                                     overflow = TextOverflow.Ellipsis
                                 )
+                            }
+                        }
+                        if (FilamentEngineController.hasFilamentNative) {
+                            val qualityPreset by FilamentViewportPreferences.qualityPreset.collectAsStateWithLifecycle()
+                            val hdriPreset by FilamentViewportPreferences.hdriPreset.collectAsStateWithLifecycle()
+                            Surface(
+                                onClick = {
+                                    val next = FilamentQualityPreset.entries[
+                                        (qualityPreset.ordinal + 1) % FilamentQualityPreset.entries.size
+                                    ]
+                                    FilamentViewportPreferences.setQualityPreset(next)
+                                },
+                                shape = RoundedCornerShape(7.dp),
+                                color = if (qualityPreset == FilamentQualityPreset.CINEMA) ElectricIndigo.copy(alpha = 0.30f) else Color.Transparent,
+                                border = BorderStroke(1.dp, StudioCyan.copy(alpha = 0.45f)),
+                                modifier = Modifier
+                                    .height(26.dp)
+                                    .semantics { contentDescription = "Render quality preset: ${qualityPreset.label}" }
+                                    .testTag("filament_quality_preset_chip")
+                            ) {
+                                Box(
+                                    modifier = Modifier.padding(horizontal = 7.dp),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Text(
+                                        text = qualityPreset.shortLabel,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = StudioCyan,
+                                        maxLines = 1,
+                                        softWrap = false,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
+                            Surface(
+                                onClick = {
+                                    val next = FilamentHdriPreset.entries[
+                                        (hdriPreset.ordinal + 1) % FilamentHdriPreset.entries.size
+                                    ]
+                                    FilamentViewportPreferences.setHdriPreset(next)
+                                },
+                                shape = RoundedCornerShape(7.dp),
+                                color = Color.Transparent,
+                                border = BorderStroke(1.dp, KeyframeAmber.copy(alpha = 0.45f)),
+                                modifier = Modifier
+                                    .height(26.dp)
+                                    .semantics { contentDescription = "HDRI environment: ${hdriPreset.label}" }
+                                    .testTag("filament_hdri_preset_chip")
+                            ) {
+                                Box(
+                                    modifier = Modifier.padding(horizontal = 7.dp),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Text(
+                                        text = hdriPreset.shortLabel,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = KeyframeAmber,
+                                        maxLines = 1,
+                                        softWrap = false,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
                             }
                         }
                     }

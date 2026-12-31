@@ -1,0 +1,844 @@
+package com.example.engine.filament
+
+import android.util.Log
+import com.example.engine.animation.AnimationEvaluator
+import com.example.engine.animation.EvaluatedScene
+import com.example.engine.gl.RenderConfig
+import com.example.engine.gl.SceneViewportPicker
+import com.example.engine.model.CameraPreset
+import com.example.engine.model.LightType
+import com.example.engine.model.Math3D
+import com.example.engine.model.MeshData
+import com.example.engine.model.NodeType
+import com.example.engine.model.SceneDocument
+import com.example.engine.model.SceneNode
+import com.example.engine.model.ShadingMode
+import com.example.engine.model.Vec3
+import com.example.engine.model.ViewportCameraState
+import com.google.android.filament.Box
+import com.google.android.filament.Camera
+import com.google.android.filament.Engine
+import com.google.android.filament.EntityManager
+import com.google.android.filament.IndexBuffer
+import com.google.android.filament.LightManager
+import com.google.android.filament.RenderableManager
+import com.google.android.filament.Scene
+import com.google.android.filament.SkinningBuffer
+import com.google.android.filament.SurfaceOrientation
+import com.google.android.filament.VertexBuffer
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import kotlin.math.sqrt
+
+enum class FilamentBufferAction {
+    SKIP_UNCHANGED,
+    REUSE_IN_PLACE,
+    REBUILD_BUFFERS
+}
+
+/**
+ * Dirty-hash incremental scene synchronizer from DraftRig's [SceneDocument] to Google Filament 1.82.0.
+ *
+ * Key guarantees:
+ * - Zero redundant uploads: transform-only dirty fast-path updates only `TransformManager`.
+ * - In-place `VertexBuffer.setBufferAt(...)` updates when vertex & index counts match.
+ * - Strict triangle index bounds sanitization (`#10521`) BEFORE `IndexBuffer` or `SurfaceOrientation`.
+ * - GPU `SkinningBuffer` support (up to 255 bones) + `MorphTargetBuffer` eligibility helpers with safe CPU fallback.
+ * - Exact camera & light synchronization aligned 1:1 with [SceneViewportPicker].
+ */
+class FilamentSceneSync {
+
+    companion object {
+        private const val TAG = "FilamentSceneSync"
+        const val MAX_GPU_BONES = 255
+        const val MAX_GPU_MORPH_TARGETS = 4
+
+        /**
+         * Pure, unit-testable triangle index bounds & degenerate sanitizer (`#10521`).
+         * Drops any triangle referencing a negative index, out-of-range index (`>= vertexCount`),
+         * or degenerate duplicate vertex (`a == b || b == c || a == c`).
+         */
+        fun sanitizeTriangles(vertexCount: Int, rawIndices: IntArray): IntArray {
+            if (vertexCount <= 2 || rawIndices.size < 3) return IntArray(0)
+            val triCount = rawIndices.size / 3
+            val temp = IntArray(triCount * 3)
+            var outIdx = 0
+            for (t in 0 until triCount) {
+                val base = t * 3
+                val a = rawIndices[base]
+                val b = rawIndices[base + 1]
+                val c = rawIndices[base + 2]
+                if (a < 0 || b < 0 || c < 0) continue
+                if (a >= vertexCount || b >= vertexCount || c >= vertexCount) continue
+                if (a == b || b == c || a == c) continue
+                temp[outIdx++] = a
+                temp[outIdx++] = b
+                temp[outIdx++] = c
+            }
+            return if (outIdx == temp.size) temp else temp.copyOf(outIdx)
+        }
+
+        /**
+         * Pure, unit-testable buffer update classifier for incremental scene syncing.
+         */
+        fun classifyBufferUpdate(
+            prevVersion: Long,
+            prevVertexCount: Int,
+            prevIndexCount: Int,
+            newVersion: Long,
+            newVertexCount: Int,
+            newIndexCount: Int
+        ): FilamentBufferAction {
+            if (prevVersion == newVersion && prevVertexCount == newVertexCount && prevIndexCount == newIndexCount) {
+                return FilamentBufferAction.SKIP_UNCHANGED
+            }
+            if (prevVertexCount == newVertexCount && prevIndexCount == newIndexCount && newVertexCount > 0 && newIndexCount > 0) {
+                return FilamentBufferAction.REUSE_IN_PLACE
+            }
+            return FilamentBufferAction.REBUILD_BUFFERS
+        }
+
+        /**
+         * Pure, unit-testable GPU skinning eligibility check (Filament supports up to 255 bones per buffer).
+         */
+        fun isGpuSkinningEligible(
+            boneCount: Int,
+            jointIndicesSize: Int,
+            jointWeightsSize: Int,
+            vertexCount: Int
+        ): Boolean {
+            if (vertexCount <= 0 || boneCount !in 1..MAX_GPU_BONES) return false
+            val required = vertexCount * 4
+            return jointIndicesSize >= required && jointWeightsSize >= required
+        }
+
+        /**
+         * Pure, unit-testable GPU morph target eligibility check.
+         */
+        fun isGpuMorphEligible(targetCount: Int, vertexCount: Int): Boolean {
+            return targetCount in 1..MAX_GPU_MORPH_TARGETS && vertexCount > 0
+        }
+
+        fun computeTransformHash(matrix: FloatArray): Int {
+            var h = 17
+            for (v in matrix) {
+                h = 31 * h + java.lang.Float.floatToIntBits(v)
+            }
+            return h
+        }
+
+        fun computeMaterialHash(node: SceneNode, shadingMode: ShadingMode, matGen: Int): Int {
+            val m = node.material
+            var h = shadingMode.ordinal
+            h = 31 * h + matGen
+            h = 31 * h + m.baseColor.hashCode()
+            h = 31 * h + m.roughness.toBits()
+            h = 31 * h + m.metallic.toBits()
+            h = 31 * h + m.opacity.toBits()
+            h = 31 * h + m.emissionColor.hashCode()
+            h = 31 * h + m.emissionStrength.toBits()
+            h = 31 * h + m.subsurface.toBits()
+            h = 31 * h + m.clearcoat.toBits()
+            h = 31 * h + m.shaderStyle.hashCode()
+            h = 31 * h + (node.bakedAlbedoMapPath ?: m.texturePath).hashCode()
+            h = 31 * h + (node.bakedNormalMapPath ?: m.normalMapPath).hashCode()
+            h = 31 * h + (m.roughnessMapPath).hashCode()
+            h = 31 * h + (m.metallicMapPath).hashCode()
+            h = 31 * h + m.uvScale.toBits()
+            return h
+        }
+
+        /**
+         * Builds packed float4 tangent quaternions directly from vertex normals when
+         * `SurfaceOrientation` is unavailable or fails on degenerate meshes.
+         */
+        fun buildFallbackTangentQuaternions(normals: FloatArray, vertexCount: Int): FloatArray {
+            val out = FloatArray(vertexCount * 4)
+            for (i in 0 until vertexCount) {
+                val base = i * 3
+                val nx = if (base + 2 < normals.size) normals[base] else 0f
+                val ny = if (base + 2 < normals.size) normals[base + 1] else 1f
+                val nz = if (base + 2 < normals.size) normals[base + 2] else 0f
+                val len = sqrt(nx * nx + ny * ny + nz * nz).coerceAtLeast(1e-5f)
+                val ux = nx / len; val uy = ny / len; val uz = nz / len
+
+                // Construct an orthonormal frame (T, B, N)
+                val ax = if (kotlin.math.abs(uy) < 0.9f) 0f else 1f
+                val ay = if (kotlin.math.abs(uy) < 0.9f) 1f else 0f
+                val az = 0f
+                var tx = ay * uz - az * uy
+                var ty = az * ux - ax * uz
+                var tz = ax * uy - ay * ux
+                val tLen = sqrt(tx * tx + ty * ty + tz * tz).coerceAtLeast(1e-5f)
+                tx /= tLen; ty /= tLen; tz /= tLen
+
+                val bx = uy * tz - uz * ty
+                val by = uz * tx - ux * tz
+                val bz = ux * ty - uy * tx
+
+                // Convert 3x3 rotation matrix [T B N] to unit quaternion (x, y, z, w)
+                val trace = tx + by + uz
+                if (trace > 0f) {
+                    val s = sqrt(trace + 1f) * 2f
+                    out[i * 4] = (bz - uy) / s
+                    out[i * 4 + 1] = (ux - tz) / s
+                    out[i * 4 + 2] = (ty - bx) / s
+                    out[i * 4 + 3] = 0.25f * s
+                } else if (tx > by && tx > uz) {
+                    val s = sqrt(1f + tx - by - uz) * 2f
+                    out[i * 4] = 0.25f * s
+                    out[i * 4 + 1] = (bx + ty) / s
+                    out[i * 4 + 2] = (ux + tz) / s
+                    out[i * 4 + 3] = (bz - uy) / s
+                } else if (by > uz) {
+                    val s = sqrt(1f + by - tx - uz) * 2f
+                    out[i * 4] = (bx + ty) / s
+                    out[i * 4 + 1] = 0.25f * s
+                    out[i * 4 + 2] = (uy + bz) / s
+                    out[i * 4 + 3] = (ux - tz) / s
+                } else {
+                    val s = sqrt(1f + uz - tx - by) * 2f
+                    out[i * 4] = (ux + tz) / s
+                    out[i * 4 + 1] = (uy + bz) / s
+                    out[i * 4 + 2] = 0.25f * s
+                    out[i * 4 + 3] = (ty - bx) / s
+                }
+            }
+            return out
+        }
+    }
+
+    private class NodeSyncRecord(
+        val nodeId: String,
+        val entity: Int,
+        var vertexBuffer: VertexBuffer,
+        var indexBuffer: IndexBuffer,
+        var skinningBuffer: SkinningBuffer?,
+        var vertexCount: Int,
+        var indexCount: Int,
+        var meshVersion: Long,
+        var transformHash: Int,
+        var materialHash: Int,
+        var boneCount: Int,
+        var skinPaletteHash: Int,
+        var castShadow: Boolean
+    )
+
+    private val nodeRecords = HashMap<String, NodeSyncRecord>()
+    private val lightEntities = HashMap<String, Int>()
+    private var defaultKeyLightEntity: Int = 0
+    private var lastKeyLightPreset: FilamentHdriPreset? = null
+    private var lastLightHash: Int = 0
+
+    fun sync(
+        engine: Engine,
+        scene: Scene,
+        camera: Camera,
+        materialLibrary: FilamentMaterialLibrary,
+        config: RenderConfig,
+        hdriPreset: FilamentHdriPreset,
+        frame: Float,
+        viewportW: Int,
+        viewportH: Int,
+        liveCameraOverride: ViewportCameraState?,
+        picker: SceneViewportPicker
+    ) {
+        val doc = config.scene
+        val evaluated = AnimationEvaluator.evaluate(doc, frame)
+        val camScene = if (liveCameraOverride != null) doc.copy(viewportCamera = liveCameraOverride) else doc
+
+        // 1. Sync Camera identically to SceneViewportPicker
+        syncCamera(camera, camScene, evaluated, viewportW, viewportH, picker)
+
+        // 2. Sync Scene Lights + Fallback HDRI Key Sun Light
+        syncLights(engine, scene, doc, evaluated, hdriPreset)
+
+        // 3. Sync visible Mesh / Character / Text3D / MediaPlane nodes incrementally
+        val matGen = materialLibrary.customShaderGeneration
+        val activeNodeIds = HashSet<String>(doc.nodes.size)
+        val tm = engine.transformManager
+        val rm = engine.renderableManager
+
+        for (node in doc.nodes) {
+            if (!node.visible || node.layerName in doc.hiddenLayers) continue
+            if (node.nodeType == NodeType.LIGHT || node.nodeType == NodeType.CAMERA || node.nodeType == NodeType.GROUP) {
+                continue
+            }
+            val mesh = node.mesh ?: continue
+            if (mesh.vertexCount <= 2 || mesh.indices.size < 3) continue
+            activeNodeIds.add(node.id)
+
+            val evalState = evaluated.nodeStates[node.id]
+            val worldMatrix = evalState?.worldMatrix ?: node.transform.toMatrix()
+            val transformHash = computeTransformHash(worldMatrix)
+            val materialHash = computeMaterialHash(node, config.shadingMode, matGen)
+
+            val boneList = node.skeleton?.bones
+            val canGpuSkin = boneList != null && isGpuSkinningEligible(
+                boneCount = boneList.size,
+                jointIndicesSize = mesh.jointIndices.size,
+                jointWeightsSize = mesh.jointWeights.size,
+                vertexCount = mesh.vertexCount
+            )
+            val targetBoneCount = if (canGpuSkin) boneList!!.size else 0
+
+            val existing = nodeRecords[node.id]
+            val bufferAction = if (existing == null || existing.boneCount != targetBoneCount) {
+                FilamentBufferAction.REBUILD_BUFFERS
+            } else {
+                classifyBufferUpdate(
+                    prevVersion = existing.meshVersion,
+                    prevVertexCount = existing.vertexCount,
+                    prevIndexCount = existing.indexCount,
+                    newVersion = mesh.version,
+                    newVertexCount = mesh.vertexCount,
+                    newIndexCount = mesh.indices.size
+                )
+            }
+
+            if (existing == null || bufferAction == FilamentBufferAction.REBUILD_BUFFERS) {
+                existing?.let { destroyNodeRecord(engine, scene, it) }
+                val created = createNodeRecord(
+                    engine = engine,
+                    scene = scene,
+                    materialLibrary = materialLibrary,
+                    node = node,
+                    mesh = mesh,
+                    shadingMode = config.shadingMode,
+                    worldMatrix = worldMatrix,
+                    transformHash = transformHash,
+                    materialHash = materialHash,
+                    boneCount = targetBoneCount
+                )
+                if (created != null) {
+                    nodeRecords[node.id] = created
+                    if (canGpuSkin && created.skinningBuffer != null) {
+                        updateSkinning(node, evalState?.boneRotations ?: emptyMap(), created)
+                    }
+                }
+            } else {
+                // Fast-path transform update
+                if (existing.transformHash != transformHash) {
+                    val tmInst = tm.getInstance(existing.entity)
+                    if (tmInst != 0) tm.setTransform(tmInst, worldMatrix)
+                    existing.transformHash = transformHash
+                }
+                // In-place geometry vertex/index buffer update (zero GPU realloc!)
+                if (bufferAction == FilamentBufferAction.REUSE_IN_PLACE) {
+                    updateBuffersInPlace(engine, existing, mesh)
+                    existing.meshVersion = mesh.version
+                }
+                // Material hot-swap / parameter update
+                if (existing.materialHash != materialHash) {
+                    val rmInst = rm.getInstance(existing.entity)
+                    if (rmInst != 0) {
+                        val matInst = materialLibrary.acquireMaterialInstance(
+                            engine = engine,
+                            material = node.material,
+                            shadingMode = config.shadingMode,
+                            useVertexColors = mesh.useVertexColors,
+                            albedoPathOverride = node.bakedAlbedoMapPath ?: node.paintedTexturePath,
+                            normalPathOverride = node.bakedNormalMapPath
+                        )
+                        if (matInst != null) {
+                            rm.setMaterialInstanceAt(rmInst, 0, matInst)
+                        }
+                    }
+                    existing.materialHash = materialHash
+                }
+                // Shadow cast flag sync
+                if (existing.castShadow != node.castShadow) {
+                    val rmInst = rm.getInstance(existing.entity)
+                    if (rmInst != 0) rm.setCastShadows(rmInst, node.castShadow)
+                    existing.castShadow = node.castShadow
+                }
+                // GPU Skinning bone matrix upload
+                if (canGpuSkin && existing.skinningBuffer != null) {
+                    updateSkinning(node, evalState?.boneRotations ?: emptyMap(), existing)
+                }
+            }
+        }
+
+        // 4. Prune removed / hidden entities
+        val toRemove = nodeRecords.keys.filter { it !in activeNodeIds }
+        for (id in toRemove) {
+            nodeRecords.remove(id)?.let { destroyNodeRecord(engine, scene, it) }
+        }
+    }
+
+    private fun syncCamera(
+        camera: Camera,
+        scene: SceneDocument,
+        evaluated: EvaluatedScene,
+        viewportW: Int,
+        viewportH: Int,
+        picker: SceneViewportPicker
+    ) {
+        val safeW = viewportW.coerceAtLeast(1)
+        val safeH = viewportH.coerceAtLeast(1)
+        val aspect = safeW.toFloat() / safeH.toFloat()
+        val viewMat = FloatArray(16)
+        val projMat = FloatArray(16)
+        picker.viewportW = safeW
+        picker.viewportH = safeH
+        val camPos = picker.computeCameraMatrices(
+            scene = scene,
+            evaluated = evaluated,
+            aspect = aspect,
+            forExport = false,
+            viewOut = viewMat,
+            projOut = projMat,
+            commitSnapshot = true
+        )
+        picker.updateCameraSnapshot(viewMat, projMat, camPos, safeW, safeH)
+
+        // Invert view matrix to set Filament camera model matrix (column-major 4x4)
+        val camModel = Math3D.invert(viewMat)
+        camera.setModelMatrix(camModel)
+        val activeCam = scene.nodes.firstOrNull { it.nodeType == NodeType.CAMERA && (it.camera?.isActive == true) }
+        val fov = if (scene.viewportCamera.preset == CameraPreset.CAMERA_VIEW && activeCam != null) {
+            (evaluated.nodeStates[activeCam.id]?.cameraFov ?: activeCam.camera?.fov ?: SceneViewportPicker.CAMERA_FOV_DEG).coerceIn(18f, 105f)
+        } else {
+            SceneViewportPicker.CAMERA_FOV_DEG
+        }
+        val near = SceneViewportPicker.CAMERA_NEAR.toDouble()
+        val far = SceneViewportPicker.CAMERA_FAR.toDouble().coerceAtLeast(150.0)
+        camera.setProjection(fov.toDouble(), aspect.toDouble(), near, far, Camera.Fov.VERTICAL)
+    }
+
+    private fun syncLights(
+        engine: Engine,
+        scene: Scene,
+        doc: SceneDocument,
+        evaluated: EvaluatedScene,
+        hdriPreset: FilamentHdriPreset
+    ) {
+        val sceneLights = doc.nodes.filter {
+            it.nodeType == NodeType.LIGHT && it.visible && it.light != null && it.layerName !in doc.hiddenLayers
+        }
+
+        // Remove default HDRI key light if user explicitly added a directional sun light
+        val hasUserSun = sceneLights.any { it.light?.lightType == LightType.DIRECTIONAL }
+        if (hasUserSun) {
+            if (defaultKeyLightEntity != 0) {
+                scene.remove(defaultKeyLightEntity)
+                engine.destroyEntity(defaultKeyLightEntity)
+                EntityManager.get().destroy(defaultKeyLightEntity)
+                defaultKeyLightEntity = 0
+                lastKeyLightPreset = null
+            }
+        } else if (defaultKeyLightEntity == 0 || lastKeyLightPreset != hdriPreset) {
+            if (defaultKeyLightEntity != 0) {
+                scene.remove(defaultKeyLightEntity)
+                engine.destroyEntity(defaultKeyLightEntity)
+                EntityManager.get().destroy(defaultKeyLightEntity)
+            }
+            val ent = EntityManager.get().create()
+            val (cr, cg, cb) = hdriPreset.sunColorRgb
+            val (dx, dy, dz) = hdriPreset.sunDirection
+            LightManager.Builder(LightManager.Type.SUN)
+                .color(cr, cg, cb)
+                .intensity(hdriPreset.sunLux)
+                .direction(dx, dy, dz)
+                .castShadows(true)
+                .shadowOptions(
+                    LightManager.ShadowOptions().apply {
+                        mapSize = 2048
+                        shadowCascades = 2
+                        constantBias = 0.002f
+                        normalBias = 0.8f
+                        screenSpaceContactShadows = true
+                    }
+                )
+                .build(engine, ent)
+            scene.addEntity(ent)
+            defaultKeyLightEntity = ent
+            lastKeyLightPreset = hdriPreset
+        }
+
+        var lightHash = sceneLights.size
+        for (ln in sceneLights) {
+            val l = ln.light!!
+            lightHash = 31 * lightHash + ln.id.hashCode()
+            lightHash = 31 * lightHash + l.color.hashCode()
+            lightHash = 31 * lightHash + l.intensity.toBits()
+            lightHash = 31 * lightHash + l.range.toBits()
+            lightHash = 31 * lightHash + (if (l.castShadows) 1 else 0)
+            val wm = evaluated.nodeStates[ln.id]?.worldMatrix ?: ln.transform.toMatrix()
+            lightHash = 31 * lightHash + computeTransformHash(wm)
+        }
+        if (lightHash == lastLightHash) return
+        lastLightHash = lightHash
+
+        val activeIds = sceneLights.map { it.id }.toSet()
+        val staleIds = lightEntities.keys.filter { it !in activeIds }
+        for (id in staleIds) {
+            lightEntities.remove(id)?.let { ent ->
+                scene.remove(ent)
+                engine.destroyEntity(ent)
+                EntityManager.get().destroy(ent)
+            }
+        }
+
+        for (ln in sceneLights) {
+            val l = ln.light!!
+            val wm = evaluated.nodeStates[ln.id]?.worldMatrix ?: ln.transform.toMatrix()
+            val px = wm[12]; val py = wm[13]; val pz = wm[14]
+            val fx = -wm[8]; val fy = -wm[9]; val fz = -wm[10]
+            val r = FilamentMaterialLibrary.srgbChannelToLinear(((l.color shr 16) and 0xFF) / 255f)
+            val g = FilamentMaterialLibrary.srgbChannelToLinear(((l.color shr 8) and 0xFF) / 255f)
+            val b = FilamentMaterialLibrary.srgbChannelToLinear((l.color and 0xFF) / 255f)
+
+            val prev = lightEntities.remove(ln.id)
+            if (prev != null) {
+                scene.remove(prev)
+                engine.destroyEntity(prev)
+                EntityManager.get().destroy(prev)
+            }
+
+            val ent = EntityManager.get().create()
+            val filamentType = when (l.lightType) {
+                LightType.DIRECTIONAL -> LightManager.Type.DIRECTIONAL
+                LightType.SPOT -> LightManager.Type.FOCUSED_SPOT
+                LightType.POINT -> LightManager.Type.POINT
+            }
+            val builder = LightManager.Builder(filamentType)
+                .color(r, g, b)
+                .position(px, py, pz)
+                .direction(fx, fy, fz)
+                .castShadows(l.castShadows)
+
+            when (l.lightType) {
+                LightType.DIRECTIONAL -> {
+                    builder.intensity((l.intensity * 45_000f).coerceIn(500f, 180_000f))
+                    if (l.castShadows) {
+                        builder.shadowOptions(
+                            LightManager.ShadowOptions().apply {
+                                mapSize = 2048
+                                shadowCascades = 2
+                                screenSpaceContactShadows = true
+                            }
+                        )
+                    }
+                }
+                LightType.POINT -> {
+                    builder.intensityCandela((l.intensity * 240f).coerceIn(10f, 50_000f))
+                    builder.falloff(l.range.coerceIn(1f, 80f))
+                }
+                LightType.SPOT -> {
+                    builder.intensityCandela((l.intensity * 420f).coerceIn(10f, 80_000f))
+                    builder.falloff(l.range.coerceIn(1f, 80f))
+                    val inner = Math.toRadians(l.spotInnerDeg.coerceIn(2f, 80f).toDouble()).toFloat()
+                    val outer = Math.toRadians(l.spotOuterDeg.coerceIn(l.spotInnerDeg + 1f, 88f).toDouble()).toFloat()
+                    builder.spotLightCone(inner, outer)
+                }
+            }
+            builder.build(engine, ent)
+            scene.addEntity(ent)
+            lightEntities[ln.id] = ent
+        }
+    }
+
+    private fun createNodeRecord(
+        engine: Engine,
+        scene: Scene,
+        materialLibrary: FilamentMaterialLibrary,
+        node: SceneNode,
+        mesh: MeshData,
+        shadingMode: ShadingMode,
+        worldMatrix: FloatArray,
+        transformHash: Int,
+        materialHash: Int,
+        boneCount: Int
+    ): NodeSyncRecord? {
+        val vCount = mesh.vertexCount
+        val safeIndices = sanitizeTriangles(vCount, mesh.indices)
+        if (safeIndices.size < 3) return null
+
+        val posBuf = toDirectFloatBuffer(mesh.vertices, vCount * 3)
+        val uvBuf = toDirectFloatBuffer(mesh.uvs, vCount * 2)
+        val colBuf = toDirectUbyte4ColorBuffer(mesh.colors, vCount)
+        val tanBuf = buildTangentQuaternionBuffer(mesh, safeIndices, vCount)
+        val idxBuf = toDirectIntBuffer(safeIndices)
+
+        val vbBuilder = VertexBuffer.Builder()
+            .vertexCount(vCount)
+            .bufferCount(if (boneCount > 0) 6 else 4)
+            .attribute(VertexBuffer.VertexAttribute.POSITION, 0, VertexBuffer.AttributeType.FLOAT3)
+            .attribute(VertexBuffer.VertexAttribute.TANGENTS, 1, VertexBuffer.AttributeType.FLOAT4)
+            .attribute(VertexBuffer.VertexAttribute.UV0, 2, VertexBuffer.AttributeType.FLOAT2)
+            .attribute(VertexBuffer.VertexAttribute.COLOR, 3, VertexBuffer.AttributeType.UBYTE4)
+            .normalized(VertexBuffer.VertexAttribute.COLOR)
+
+        if (boneCount > 0) {
+            vbBuilder
+                .attribute(VertexBuffer.VertexAttribute.BONE_INDICES, 4, VertexBuffer.AttributeType.UBYTE4)
+                .attribute(VertexBuffer.VertexAttribute.BONE_WEIGHTS, 5, VertexBuffer.AttributeType.FLOAT4)
+        }
+
+        val vb = try {
+            vbBuilder.build(engine)
+        } catch (t: Throwable) {
+            Log.w(TAG, "VertexBuffer build failed for ${node.name}: ${t.message}")
+            return null
+        }
+
+        vb.setBufferAt(engine, 0, posBuf)
+        vb.setBufferAt(engine, 1, tanBuf)
+        vb.setBufferAt(engine, 2, uvBuf)
+        vb.setBufferAt(engine, 3, colBuf)
+
+        var skinBuf: SkinningBuffer? = null
+        if (boneCount > 0) {
+            vb.setBufferAt(engine, 4, toDirectBoneIndicesBuffer(mesh.jointIndices, vCount, boneCount))
+            vb.setBufferAt(engine, 5, toDirectBoneWeightsBuffer(mesh.jointWeights, vCount))
+            skinBuf = try {
+                SkinningBuffer.Builder()
+                    .boneCount(boneCount)
+                    .initialize(true)
+                    .build(engine)
+            } catch (t: Throwable) {
+                Log.w(TAG, "SkinningBuffer fallback for ${node.name}: ${t.message}")
+                null
+            }
+        }
+
+        val ib = try {
+            IndexBuffer.Builder()
+                .indexCount(safeIndices.size)
+                .bufferType(IndexBuffer.Builder.IndexType.UINT)
+                .build(engine)
+        } catch (t: Throwable) {
+            engine.destroyVertexBuffer(vb)
+            skinBuf?.let { engine.destroySkinningBuffer(it) }
+            return null
+        }
+        ib.setBuffer(engine, idxBuf)
+
+        val bounds = mesh.computeLocalBounds()
+        val half = Vec3(
+            ((bounds.max.x - bounds.min.x) * 0.5f).coerceAtLeast(0.05f),
+            ((bounds.max.y - bounds.min.y) * 0.5f).coerceAtLeast(0.05f),
+            ((bounds.max.z - bounds.min.z) * 0.5f).coerceAtLeast(0.05f)
+        )
+        val center = (bounds.min + bounds.max) * 0.5f
+
+        val entity = EntityManager.get().create()
+        val matInst = materialLibrary.acquireMaterialInstance(
+            engine = engine,
+            material = node.material,
+            shadingMode = shadingMode,
+            useVertexColors = mesh.useVertexColors,
+            albedoPathOverride = node.bakedAlbedoMapPath ?: node.paintedTexturePath,
+            normalPathOverride = node.bakedNormalMapPath
+        )
+
+        val rmBuilder = RenderableManager.Builder(1)
+            .boundingBox(Box(center.x, center.y, center.z, half.x, half.y, half.z))
+            .geometry(0, RenderableManager.PrimitiveType.TRIANGLES, vb, ib, 0, safeIndices.size)
+            .castShadows(node.castShadow)
+            .receiveShadows(true)
+            .culling(false)
+
+        if (matInst != null) {
+            rmBuilder.material(0, matInst)
+        }
+        if (skinBuf != null) {
+            rmBuilder.enableSkinningBuffers(true)
+            rmBuilder.skinning(skinBuf, boneCount, 0)
+        }
+        rmBuilder.build(engine, entity)
+
+        val tm = engine.transformManager
+        tm.create(entity)
+        val tmInst = tm.getInstance(entity)
+        if (tmInst != 0) tm.setTransform(tmInst, worldMatrix)
+
+        scene.addEntity(entity)
+
+        return NodeSyncRecord(
+            nodeId = node.id,
+            entity = entity,
+            vertexBuffer = vb,
+            indexBuffer = ib,
+            skinningBuffer = skinBuf,
+            vertexCount = vCount,
+            indexCount = mesh.indices.size,
+            meshVersion = mesh.version,
+            transformHash = transformHash,
+            materialHash = materialHash,
+            boneCount = boneCount,
+            skinPaletteHash = 0,
+            castShadow = node.castShadow
+        )
+    }
+
+    private fun updateBuffersInPlace(engine: Engine, record: NodeSyncRecord, mesh: MeshData) {
+        val vCount = mesh.vertexCount
+        val safeIndices = sanitizeTriangles(vCount, mesh.indices)
+        if (safeIndices.size < 3) return
+        record.vertexBuffer.setBufferAt(engine, 0, toDirectFloatBuffer(mesh.vertices, vCount * 3))
+        record.vertexBuffer.setBufferAt(engine, 1, buildTangentQuaternionBuffer(mesh, safeIndices, vCount))
+        record.vertexBuffer.setBufferAt(engine, 2, toDirectFloatBuffer(mesh.uvs, vCount * 2))
+        record.vertexBuffer.setBufferAt(engine, 3, toDirectUbyte4ColorBuffer(mesh.colors, vCount))
+        record.indexBuffer.setBuffer(engine, toDirectIntBuffer(safeIndices))
+    }
+
+    private fun updateSkinning(
+        node: SceneNode,
+        poseOverrides: Map<String, Vec3>,
+        record: NodeSyncRecord
+    ) {
+        val skel = node.skeleton ?: return
+        val sb = record.skinningBuffer ?: return
+        try {
+            val palette = skel.computeSkinningPalette(poseOverrides)
+            val hash = palette.contentHashCode()
+            if (hash == record.skinPaletteHash) return
+            record.skinPaletteHash = hash
+            val bonesToUpload = minOf(record.boneCount, palette.size / 16)
+            if (bonesToUpload > 0) {
+                val buf = ByteBuffer.allocateDirect(bonesToUpload * 16 * 4).order(ByteOrder.nativeOrder()).asFloatBuffer()
+                buf.put(palette, 0, bonesToUpload * 16).flip()
+                // SkinningBuffer uploads directly through setBonesAsMatrices
+                sb.setBonesAsMatrices(engineRefForSkinning ?: return, buf, bonesToUpload, 0)
+            }
+        } catch (t: Throwable) {
+            Log.w(TAG, "GPU skinning update skipped for ${node.name}: ${t.message}")
+        }
+    }
+
+    private var engineRefForSkinning: Engine? = null
+
+    fun bindEngineForSkinning(engine: Engine?) {
+        engineRefForSkinning = engine
+    }
+
+    private fun buildTangentQuaternionBuffer(
+        mesh: MeshData,
+        safeIndices: IntArray,
+        vCount: Int
+    ): ByteBuffer {
+        val triCount = safeIndices.size / 3
+        val soQuats = try {
+            val nBuf = toDirectFloatBuffer(mesh.normals, vCount * 3)
+            val pBuf = toDirectFloatBuffer(mesh.vertices, vCount * 3)
+            val uBuf = toDirectFloatBuffer(mesh.uvs, vCount * 2)
+            val iBuf = toDirectIntBuffer(safeIndices)
+            val so = SurfaceOrientation.Builder()
+                .vertexCount(vCount)
+                .normals(nBuf)
+                .positions(pBuf)
+                .uvs(uBuf)
+                .triangleCount(triCount)
+                .triangles_uint32(iBuf)
+                .build()
+            val qBuf = ByteBuffer.allocateDirect(vCount * 4 * 4).order(ByteOrder.nativeOrder())
+            so.getQuatsAsFloat(qBuf)
+            so.destroy()
+            qBuf.flip()
+            qBuf
+        } catch (_: Throwable) {
+            val fallback = buildFallbackTangentQuaternions(mesh.normals, vCount)
+            toDirectFloatBuffer(fallback, vCount * 4)
+        }
+        return soQuats
+    }
+
+    private fun toDirectFloatBuffer(data: FloatArray, expectedCount: Int): ByteBuffer {
+        val buf = ByteBuffer.allocateDirect(expectedCount * 4).order(ByteOrder.nativeOrder())
+        val fb = buf.asFloatBuffer()
+        val copyCount = minOf(data.size, expectedCount)
+        if (copyCount > 0) fb.put(data, 0, copyCount)
+        for (i in copyCount until expectedCount) fb.put(0f)
+        buf.position(0)
+        return buf
+    }
+
+    private fun toDirectIntBuffer(data: IntArray): ByteBuffer {
+        val buf = ByteBuffer.allocateDirect(data.size * 4).order(ByteOrder.nativeOrder())
+        buf.asIntBuffer().put(data)
+        buf.position(0)
+        return buf
+    }
+
+    private fun toDirectUbyte4ColorBuffer(colors: FloatArray, vCount: Int): ByteBuffer {
+        val buf = ByteBuffer.allocateDirect(vCount * 4).order(ByteOrder.nativeOrder())
+        for (i in 0 until vCount) {
+            val base = i * 3
+            val r = if (base < colors.size) (colors[base].coerceIn(0f, 1f) * 255f).toInt().toByte() else 0xFF.toByte()
+            val g = if (base + 1 < colors.size) (colors[base + 1].coerceIn(0f, 1f) * 255f).toInt().toByte() else 0xFF.toByte()
+            val b = if (base + 2 < colors.size) (colors[base + 2].coerceIn(0f, 1f) * 255f).toInt().toByte() else 0xFF.toByte()
+            buf.put(r).put(g).put(b).put(0xFF.toByte())
+        }
+        buf.flip()
+        return buf
+    }
+
+    private fun toDirectBoneIndicesBuffer(indices: IntArray, vCount: Int, boneCount: Int): ByteBuffer {
+        val maxIdx = (boneCount - 1).coerceAtLeast(0)
+        val buf = ByteBuffer.allocateDirect(vCount * 4).order(ByteOrder.nativeOrder())
+        for (i in 0 until vCount * 4) {
+            val idx = if (i < indices.size) indices[i].coerceIn(0, maxIdx) else 0
+            buf.put(idx.toByte())
+        }
+        buf.flip()
+        return buf
+    }
+
+    private fun toDirectBoneWeightsBuffer(weights: FloatArray, vCount: Int): ByteBuffer {
+        val buf = ByteBuffer.allocateDirect(vCount * 4 * 4).order(ByteOrder.nativeOrder())
+        val fb = buf.asFloatBuffer()
+        for (v in 0 until vCount) {
+            val b = v * 4
+            var w0 = if (b < weights.size) weights[b].coerceAtLeast(0f) else 1f
+            var w1 = if (b + 1 < weights.size) weights[b + 1].coerceAtLeast(0f) else 0f
+            var w2 = if (b + 2 < weights.size) weights[b + 2].coerceAtLeast(0f) else 0f
+            var w3 = if (b + 3 < weights.size) weights[b + 3].coerceAtLeast(0f) else 0f
+            val sum = w0 + w1 + w2 + w3
+            if (sum > 1e-5f) {
+                val inv = 1f / sum
+                w0 *= inv; w1 *= inv; w2 *= inv; w3 *= inv
+            } else {
+                w0 = 1f; w1 = 0f; w2 = 0f; w3 = 0f
+            }
+            fb.put(w0).put(w1).put(w2).put(w3)
+        }
+        buf.position(0)
+        return buf
+    }
+
+    private fun destroyNodeRecord(engine: Engine, scene: Scene, record: NodeSyncRecord) {
+        try { scene.remove(record.entity) } catch (_: Throwable) {}
+        try { engine.destroyEntity(record.entity) } catch (_: Throwable) {}
+        try { EntityManager.get().destroy(record.entity) } catch (_: Throwable) {}
+        try { engine.destroyVertexBuffer(record.vertexBuffer) } catch (_: Throwable) {}
+        try { engine.destroyIndexBuffer(record.indexBuffer) } catch (_: Throwable) {}
+        record.skinningBuffer?.let {
+            try { engine.destroySkinningBuffer(it) } catch (_: Throwable) {}
+        }
+    }
+
+    fun destroy(engine: Engine, scene: Scene) {
+        val records = nodeRecords.values.toList()
+        nodeRecords.clear()
+        for (r in records) {
+            destroyNodeRecord(engine, scene, r)
+        }
+        for (ent in lightEntities.values) {
+            try { scene.remove(ent) } catch (_: Throwable) {}
+            try { engine.destroyEntity(ent) } catch (_: Throwable) {}
+            try { EntityManager.get().destroy(ent) } catch (_: Throwable) {}
+        }
+        lightEntities.clear()
+        if (defaultKeyLightEntity != 0) {
+            try { scene.remove(defaultKeyLightEntity) } catch (_: Throwable) {}
+            try { engine.destroyEntity(defaultKeyLightEntity) } catch (_: Throwable) {}
+            try { EntityManager.get().destroy(defaultKeyLightEntity) } catch (_: Throwable) {}
+            defaultKeyLightEntity = 0
+        }
+        lastKeyLightPreset = null
+        lastLightHash = 0
+        engineRefForSkinning = null
+    }
+}

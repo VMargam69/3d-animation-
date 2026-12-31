@@ -10,7 +10,7 @@ plugins {
 
 android {
   namespace = "com.example"
-  compileSdk { version = release(36) { minorApiLevel = 1 } }
+  compileSdk { version = release(37) }
   ndkVersion = "27.2.12479018"
 
   defaultConfig {
@@ -182,6 +182,11 @@ dependencies {
   // implementation(libs.firebase.appcheck.debug)
   implementation(libs.kotlinx.coroutines.android)
   implementation(libs.kotlinx.coroutines.core)
+  // Google Filament 1.82.0 PBR Rendering Engine (100% offline, disk-cached filamat shaders)
+  implementation("com.google.android.filament:filament-android:1.82.0")
+  implementation("com.google.android.filament:gltfio-android:1.82.0")
+  implementation("com.google.android.filament:filament-utils-android:1.82.0")
+  implementation("com.google.android.filament:filamat-android:1.82.0")
   // implementation(libs.logging.interceptor)
   // implementation(libs.moshi.kotlin)
   // implementation(libs.okhttp)
