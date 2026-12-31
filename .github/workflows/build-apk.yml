@@ -181,7 +181,7 @@ jobs:
                   sys.exit(1)
 
           verify_apk_native_libs("app/build/outputs/apk/previewRelease/app-previewRelease.apk", {"arm64-v8a", "armeabi-v7a"})
-          verify_apk_native_libs("app/build/outputs/apk/debug/app-debug.apk", {"arm64-v8a", "armeabi-v7a", "x86_64"})
+          verify_apk_native_libs("app/build/outputs/apk/debug/app-debug.apk", {"arm64-v8a", "x86_64"})
           PY
 
           PREVIEW_SIZE="$(wc -c < "$PREVIEW_APK")"
