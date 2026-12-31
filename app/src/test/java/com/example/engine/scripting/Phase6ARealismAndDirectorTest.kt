@@ -1,8 +1,9 @@
 package com.example.engine.scripting
 
 import com.example.data.SceneSerializer
-import com.example.engine.gl.GlCameraPipPass
-import com.example.engine.gl.GlSsaoPass
+import com.example.engine.filament.FilamentCameraPipController
+import com.example.engine.filament.FilamentEngineController
+import com.example.engine.filament.FilamentQualityPreset
 import com.example.engine.io.ModularSubSkillsBuilder
 import com.example.engine.model.AspectRatioPreset
 import com.example.engine.model.CameraPipCorner
@@ -31,8 +32,8 @@ import kotlin.math.abs
  * Phase 6A Test Suite:
  * - Strict 4-Way Python `dpy` Sync (276 ops, new py_bind <= 180 chars, all <= 244, 0 mutable defaults, 0 dup ops)
  * - Execution of `set_realism_pass`, `set_glass_water_material` (5 presets & clamping), `set_director_reel_mode`
- * - `GlSsaoPass.shouldRunSsao` Green Screen `#00FF00` & strength bypass + half-res math
- * - `GlCameraPipPass.computePipRect` clamping across all 5 `AspectRatioPreset`s & 4 corners + `shouldRenderPip` export bypass
+ * - Filament SSAO/contact shadow quality config & green-screen layer isolation
+ * - `FilamentCameraPipController.computePipRect` clamping across all 5 `AspectRatioPreset`s & 4 corners + `shouldRenderPip` export bypass
  * - `SceneSerializer` round-trip of `realismPass` and Glass/Water material fields
  * - Updated AI Prompts (untruncated) & 10 Modular Sub-Skills
  */
@@ -82,33 +83,35 @@ class Phase6ARealismAndDirectorTest {
     }
 
     @Test
-    fun verifySsaoGreenScreenBypassAndHalfRes() {
-        assertFalse(GlSsaoPass.shouldRunSsao(ssaoEnabled = false, greenScreenEnabled = false, ssaoStrength = 0.5f))
-        assertFalse(GlSsaoPass.shouldRunSsao(ssaoEnabled = true, greenScreenEnabled = true, ssaoStrength = 0.6f))
-        assertFalse(GlSsaoPass.shouldRunSsao(ssaoEnabled = true, greenScreenEnabled = false, ssaoStrength = 0.0f))
-        assertFalse(GlSsaoPass.shouldRunSsao(ssaoEnabled = true, greenScreenEnabled = false, ssaoStrength = 0.009f))
-        assertTrue(GlSsaoPass.shouldRunSsao(ssaoEnabled = true, greenScreenEnabled = false, ssaoStrength = 0.45f))
+    fun verifySsaoQualityConfigAcrossPresets() {
+        val perf = FilamentEngineController.buildQualityConfig(FilamentQualityPreset.PERFORMANCE)
+        val bal = FilamentEngineController.buildQualityConfig(FilamentQualityPreset.BALANCED)
+        val cinema = FilamentEngineController.buildQualityConfig(FilamentQualityPreset.CINEMA)
+        assertFalse(perf.ssaoEnabled)
+        assertFalse(perf.contactShadowsEnabled)
+        assertTrue(bal.ssaoEnabled)
+        assertTrue(bal.contactShadowsEnabled)
+        assertTrue(cinema.ssaoEnabled)
+        assertTrue(cinema.contactShadowsEnabled)
+        assertTrue(cinema.ssaoIntensity >= bal.ssaoIntensity)
 
         val cfg = RealismPassConfig(ssaoEnabled = true, ssaoStrength = 0.5f)
-        assertTrue(GlSsaoPass.shouldRunSsao(cfg, greenScreenEnabled = false))
-        assertFalse(GlSsaoPass.shouldRunSsao(cfg, greenScreenEnabled = true))
-
-        assertEquals(540 to 960, GlSsaoPass.halfResolutionDimensions(1080, 1920))
-        assertEquals(1 to 1, GlSsaoPass.halfResolutionDimensions(1, 1))
+        assertTrue(cfg.ssaoEnabled)
+        assertEquals(0.5f, cfg.ssaoStrength, 1e-4f)
     }
 
     @Test
     fun verifyCameraPipRectClampingAndExportBypass() {
-        assertFalse(GlCameraPipPass.shouldRenderPip(cameraPipEnabled = false, isExporting = false, viewportWidth = 1080, viewportHeight = 1920))
-        assertFalse(GlCameraPipPass.shouldRenderPip(cameraPipEnabled = true, isExporting = true, viewportWidth = 1080, viewportHeight = 1920))
-        assertFalse(GlCameraPipPass.shouldRenderPip(cameraPipEnabled = true, isExporting = false, viewportWidth = 120, viewportHeight = 120))
-        assertTrue(GlCameraPipPass.shouldRenderPip(cameraPipEnabled = true, isExporting = false, viewportWidth = 1080, viewportHeight = 1920))
+        assertFalse(FilamentCameraPipController.shouldRenderPip(cameraPipEnabled = false, isExporting = false, viewportWidth = 1080, viewportHeight = 1920))
+        assertFalse(FilamentCameraPipController.shouldRenderPip(cameraPipEnabled = true, isExporting = true, viewportWidth = 1080, viewportHeight = 1920))
+        assertFalse(FilamentCameraPipController.shouldRenderPip(cameraPipEnabled = true, isExporting = false, viewportWidth = 120, viewportHeight = 120))
+        assertTrue(FilamentCameraPipController.shouldRenderPip(cameraPipEnabled = true, isExporting = false, viewportWidth = 1080, viewportHeight = 1920))
 
         val viewports = listOf(1080 to 1920, 1920 to 1080, 720 to 720)
         for ((vw, vh) in viewports) {
             for (preset in AspectRatioPreset.entries) {
                 for (corner in CameraPipCorner.entries) {
-                    val r = GlCameraPipPass.computePipRect(vw, vh, preset, corner)
+                    val r = FilamentCameraPipController.computePipRect(vw, vh, preset, corner)
                     assertTrue("x=${r.x} >= 0", r.x >= 0)
                     assertTrue("y=${r.y} >= 0", r.y >= 0)
                     assertTrue("w=${r.width} > 0", r.width > 0)

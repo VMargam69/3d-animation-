@@ -637,7 +637,7 @@ object ProceduralGeometryNodes {
     /**
      * 5. GPU-Instanced Particle Effect Baker (RAIN, FLOWER_PETALS, FIREFLIES, SNOW):
      * All particle nodes share ONE identical [MeshData] & [MaterialData] instance so
-     * [InstancedBatchPlanner] batches them into a single GPU instanced draw call!
+     * FilamentSceneSync batches them into GPU-friendly renderables!
      */
     fun createParticleEffectNodes(
         preset: ParticlePreset,

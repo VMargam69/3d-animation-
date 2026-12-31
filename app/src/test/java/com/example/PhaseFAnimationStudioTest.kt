@@ -184,14 +184,15 @@ class PhaseFAnimationStudioTest {
         assertEquals(0.85f, os.opacity, 1e-4f)
         assertEquals(1, os.frameStep)
 
-        val rendererSrc = resolveProjectFile("app/src/main/java/com/example/engine/gl/GlSceneRenderer.kt").readText()
+        val overlaySrc = resolveProjectFile("app/src/main/java/com/example/engine/filament/FilamentOverlayRenderer.kt").readText()
+        val offscreenSrc = resolveProjectFile("app/src/main/java/com/example/engine/filament/FilamentOffscreenRenderer.kt").readText()
         assertTrue(
-            "Onion skinning must be hidden during export and greenScreenEnabled",
-            rendererSrc.contains("!forExport && !effectiveSky.greenScreenEnabled")
+            "Onion skinning must stay on LAYER_OVERLAY and be hidden during export (LAYER_SCENE only)",
+            overlaySrc.contains("LAYER_OVERLAY") && offscreenSrc.contains("setVisibleLayers(0xFF, FilamentEngineController.LAYER_SCENE)")
         )
         assertTrue(
-            "Onion skinning must draw Cool Cyan prev ghosts and Warm Orange next ghosts",
-            rendererSrc.contains("0.13f, 0.83f, 0.93f") && rendererSrc.contains("0.96f, 0.55f, 0.08f")
+            "Onion skinning must draw Cool Cyan prev ghosts and Warm Amber next ghosts",
+            overlaySrc.contains("0.18f, 0.86f, 0.98f") && overlaySrc.contains("0.98f, 0.72f, 0.16f")
         )
     }
 

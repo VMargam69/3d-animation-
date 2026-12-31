@@ -9,24 +9,15 @@ import android.media.MediaCodecList
 import android.media.MediaFormat
 import android.media.MediaMuxer
 import android.net.Uri
-import android.opengl.EGL14
-import android.opengl.EGLConfig
-import android.opengl.EGLContext
-import android.opengl.EGLDisplay
-import android.opengl.EGLExt
-import android.opengl.EGLSurface
-import android.opengl.GLES30
 import android.os.Build
 import android.os.Environment
 import android.provider.MediaStore
 import android.view.Surface
-import com.example.engine.animation.AnimationEvaluator
 import com.example.engine.audio.TimelineAudioManager
 import com.example.engine.filament.FilamentEngineController
 import com.example.engine.filament.FilamentOffscreenRenderer
 import com.example.engine.filament.FilamentOffscreenSession
 import com.example.engine.filament.FilamentViewportPreferences
-import com.example.engine.gl.GlSceneRenderer
 import com.example.engine.gl.RenderConfig
 import com.example.engine.model.AspectRatioPreset
 import com.example.engine.model.ExportResolution
@@ -44,8 +35,6 @@ import java.io.BufferedOutputStream
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileOutputStream
-import java.nio.ByteBuffer
-import java.nio.ByteOrder
 import java.util.Locale
 import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
@@ -148,8 +137,7 @@ object VideoExporter {
     const val MAX_TIMELINE_FRAMES = 18_000
     val DURATION_PRESET_SECONDS = listOf(10, 30, 60, 180, 300)
 
-    private const val EGL_RECORDABLE_ANDROID = 0x3142
-    private const val EGL_OPENGL_ES3_BIT_KHR = 0x0040
+    private const val MAX_EXPORT_DIM = 4096
     private const val EOS_DRAIN_TIMEOUT_MS = 5_500L
     internal const val SOFTWARE_AVC_CODEC_C2 = "c2.android.avc.encoder"
     internal const val SOFTWARE_AVC_CODEC_OMX = "OMX.google.h264.encoder"
@@ -192,6 +180,33 @@ object VideoExporter {
         RenderAlgorithmMode.BALANCED -> minOf(quality.supersampleScale, algorithmMode.maxSupersample).coerceIn(1.0f, 1.5f)
         RenderAlgorithmMode.CINEMA_PRO -> maxOf(quality.supersampleScale, 1.75f).coerceIn(1.5f, 2.0f)
         RenderAlgorithmMode.ULTRA_MASTER -> 2.0f
+    }
+
+    /**
+     * Pure internal export resolution calculator (preserved from legacy renderer removal).
+     */
+    internal fun computeExportInternalResolution(
+        outWidth: Int,
+        outHeight: Int,
+        requestedScale: Float,
+        maxGpuDim: Int = MAX_EXPORT_DIM
+    ): Pair<Int, Int> {
+        val safeOutW = outWidth.coerceAtLeast(64)
+        val safeOutH = outHeight.coerceAtLeast(64)
+        val hwCap = maxGpuDim.coerceIn(1024, MAX_EXPORT_DIM)
+        val outMax = maxOf(safeOutW, safeOutH)
+        val ssaaCap = if (outMax >= 3840) outMax.coerceAtMost(hwCap) else minOf(hwCap, 3840)
+        val scale = requestedScale.coerceIn(1.0f, 2.0f)
+        var targetW = ((safeOutW * scale) + 0.5f).toInt().coerceAtLeast(safeOutW)
+        var targetH = ((safeOutH * scale) + 0.5f).toInt().coerceAtLeast(safeOutH)
+        if (targetW > ssaaCap || targetH > ssaaCap) {
+            val down = minOf(ssaaCap.toFloat() / targetW.toFloat(), ssaaCap.toFloat() / targetH.toFloat())
+            targetW = ((targetW * down) + 0.5f).toInt().coerceAtLeast(safeOutW.coerceAtMost(hwCap))
+            targetH = ((targetH * down) + 0.5f).toInt().coerceAtLeast(safeOutH.coerceAtMost(hwCap))
+        }
+        targetW = ((targetW / 2) * 2).coerceAtLeast(64)
+        targetH = ((targetH / 2) * 2).coerceAtLeast(64)
+        return targetW to targetH
     }
 
     /**
@@ -371,9 +386,9 @@ object VideoExporter {
     }
 
     /**
-     * Genuine offline hardware-accelerated MP4 (H.264) exporter using offscreen EGL14 + OpenGL ES 3.0
-     * with true offscreen 4x MSAA + Supersampled FBO rendering, 2048px soft shadows, Contrast-Adaptive
-     * Sharpening (CAS), anti-banding dithering, BT.709 full-range color metadata, and High Profile VBR encoding.
+     * Offline hardware-accelerated MP4 exporter powered by Google Filament 1.82.0 headless
+     * readable SwapChain (`SwapChainFlags.CONFIG_READABLE`, avoiding `google/filament#10698`)
+     * + `MediaCodec` High Profile VBR encoding with automatic 4-tier hardware->software fallback.
      */
     suspend fun exportToMp4(
         context: Context,
@@ -384,144 +399,112 @@ object VideoExporter {
     ): Result<Pair<Uri, String>> = withContext(Dispatchers.Default) {
         try {
             Result.success(run {
-            val fps = request.fps.coerceIn(15, 60)
-            val startF = request.startFrame.coerceIn(0, MAX_TIMELINE_FRAMES - 1)
-            val endF = request.endFrame.coerceIn(startF + 1, MAX_TIMELINE_FRAMES)
-            val totalFrames = (endF - startF + 1).coerceAtLeast(1)
-            val progressTracker = StreamingExportProgressTracker(totalFrames)
+                val fps = request.fps.coerceIn(15, 60)
+                val startF = request.startFrame.coerceIn(0, MAX_TIMELINE_FRAMES - 1)
+                val endF = request.endFrame.coerceIn(startF + 1, MAX_TIMELINE_FRAMES)
+                val totalFrames = (endF - startF + 1).coerceAtLeast(1)
+                val progressTracker = StreamingExportProgressTracker(totalFrames)
 
-            val tempFile = File(context.cacheDir, "export_${System.currentTimeMillis()}.mp4")
-            val muxedTempFile = File(context.cacheDir, "export_mux_${System.currentTimeMillis()}.mp4")
-            try {
-                val (encoder, configuredFormat) = createAndConfigureBestEncoder(request, fps)
-                val effectiveFps = if (configuredFormat.containsKey(MediaFormat.KEY_FRAME_RATE)) {
-                    configuredFormat.getInteger(MediaFormat.KEY_FRAME_RATE).coerceIn(15, 60)
-                } else {
-                    fps
-                }
-                var inputSurface: Surface? = null
-                var muxer: MediaMuxer? = null
-                var eglDisplay: EGLDisplay = EGL14.EGL_NO_DISPLAY
-                var eglContext: EGLContext = EGL14.EGL_NO_CONTEXT
-                var eglSurface: EGLSurface = EGL14.EGL_NO_SURFACE
-                var filamentSession: FilamentOffscreenSession? = null
-                var filamentBitmap: Bitmap? = null
-                val glRenderer = GlSceneRenderer()
-                var useFilament = false
-
+                val tempFile = File(context.cacheDir, "export_${System.currentTimeMillis()}.mp4")
+                val muxedTempFile = File(context.cacheDir, "export_mux_${System.currentTimeMillis()}.mp4")
                 try {
-                    val encWidth = configuredFormat.getInteger(MediaFormat.KEY_WIDTH)
-                    val encHeight = configuredFormat.getInteger(MediaFormat.KEY_HEIGHT)
+                    val (encoder, configuredFormat) = createAndConfigureBestEncoder(request, fps)
+                    val effectiveFps = if (configuredFormat.containsKey(MediaFormat.KEY_FRAME_RATE)) {
+                        configuredFormat.getInteger(MediaFormat.KEY_FRAME_RATE).coerceIn(15, 60)
+                    } else {
+                        fps
+                    }
+                    var inputSurface: Surface? = null
+                    var muxer: MediaMuxer? = null
+                    var filamentSession: FilamentOffscreenSession? = null
+                    var filamentBitmap: Bitmap? = null
 
-                    inputSurface = encoder.createInputSurface()
-                    encoder.start()
+                    try {
+                        val encWidth = configuredFormat.getInteger(MediaFormat.KEY_WIDTH)
+                        val encHeight = configuredFormat.getInteger(MediaFormat.KEY_HEIGHT)
 
-                    // Try crash-proof headless Filament 1.82.0 SwapChainFlags.CONFIG_READABLE first
-                    // (avoids google/filament#10698 SIGABRT from passing MediaCodec Surface to createSwapChain).
-                    if (FilamentEngineController.hasFilamentNative) {
-                        val candidate = FilamentOffscreenSession(
+                        if (!FilamentEngineController.hasFilamentNative) {
+                            error("Google Filament native renderer is unavailable on this runtime")
+                        }
+
+                        inputSurface = encoder.createInputSurface()
+                        encoder.start()
+
+                        // Crash-proof headless Filament 1.82.0 SwapChainFlags.CONFIG_READABLE
+                        // (avoids google/filament#10698 SIGABRT from passing MediaCodec Surface to createSwapChain).
+                        val session = FilamentOffscreenSession(
                             context = context,
                             requestedWidth = encWidth,
                             requestedHeight = encHeight,
                             qualityPreset = FilamentOffscreenRenderer.mapExportQualityPreset(request.quality),
                             hdriPreset = FilamentViewportPreferences.hdriPreset.value
                         )
-                        if (candidate.initialize()) {
-                            filamentSession = candidate
-                            filamentBitmap = Bitmap.createBitmap(candidate.width, candidate.height, Bitmap.Config.ARGB_8888)
-                            useFilament = true
-                        } else {
-                            candidate.close()
+                        if (!session.initialize()) {
+                            session.close()
+                            error("Failed to initialize Google Filament offscreen export session")
                         }
-                    }
+                        filamentSession = session
+                        filamentBitmap = Bitmap.createBitmap(session.width, session.height, Bitmap.Config.ARGB_8888)
 
-                    if (!useFilament) {
-                        // Legacy EGL14 + OpenGL ES 3.0 fallback (removed in Phase 15D)
-                        eglDisplay = EGL14.eglGetDisplay(EGL14.EGL_DEFAULT_DISPLAY)
-                        val version = IntArray(2)
-                        if (!EGL14.eglInitialize(eglDisplay, version, 0, version, 1)) {
-                            error("Failed to initialize offscreen EGL14 display")
-                        }
-                        val eglConfig = chooseBestOffscreenEglConfig(eglDisplay, forRecordableWindow = true)
-                            ?: error("Unable to find recordable EGL config for video export")
-                        val ctxAttribs = intArrayOf(EGL14.EGL_CONTEXT_CLIENT_VERSION, 3, EGL14.EGL_NONE)
-                        eglContext = EGL14.eglCreateContext(eglDisplay, eglConfig, EGL14.EGL_NO_CONTEXT, ctxAttribs, 0)
-                        if (eglContext == EGL14.EGL_NO_CONTEXT) error("Failed to create OpenGL ES 3.0 export context")
-                        eglSurface = EGL14.eglCreateWindowSurface(eglDisplay, eglConfig, inputSurface, intArrayOf(EGL14.EGL_NONE), 0)
-                        if (eglSurface == EGL14.EGL_NO_SURFACE) error("Failed to create encoder EGL window surface")
-                        if (!EGL14.eglMakeCurrent(eglDisplay, eglSurface, eglSurface, eglContext)) {
-                            error("Failed to bind offscreen EGL surface")
-                        }
-                        glRenderer.exportHighQuality = true
-                        glRenderer.exportSupersampleScale = resolveExportSupersampleScale(request.quality, request.algorithmMode)
-                        glRenderer.exportSharpness = request.sharpness.coerceIn(0f, 1.0f)
-                        glRenderer.exportDetailClarity = request.detailClarity.coerceIn(0f, 1.0f)
-                        glRenderer.exportCinemaTone = request.cinemaTone
-                        glRenderer.exportShadowMapTarget = request.algorithmMode.shadowMapTarget
-                        glRenderer.initGl()
-                    }
+                        val activeMuxer = MediaMuxer(tempFile.absolutePath, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
+                        muxer = activeMuxer
+                        var trackIndex = -1
+                        var muxerStarted = false
+                        val bufferInfo = MediaCodec.BufferInfo()
 
-                    val activeMuxer = MediaMuxer(tempFile.absolutePath, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
-                    muxer = activeMuxer
-                    var trackIndex = -1
-                    var muxerStarted = false
-                    val bufferInfo = MediaCodec.BufferInfo()
+                        fun drainEncoder(endOfStream: Boolean) {
+                            if (endOfStream) encoder.signalEndOfInputStream()
+                            val drainStartMs = System.currentTimeMillis()
+                            var emptyRetries = 0
 
-                    fun drainEncoder(endOfStream: Boolean) {
-                        if (endOfStream) encoder.signalEndOfInputStream()
-                        val drainStartMs = System.currentTimeMillis()
-                        var emptyRetries = 0
-
-                        while (true) {
-                            val outIdx = encoder.dequeueOutputBuffer(bufferInfo, 10_000)
-                            when {
-                                outIdx == MediaCodec.INFO_TRY_AGAIN_LATER -> {
-                                    if (!endOfStream) break
-                                    emptyRetries++
-                                    if (System.currentTimeMillis() - drainStartMs > EOS_DRAIN_TIMEOUT_MS || emptyRetries > 300) {
-                                        break
+                            while (true) {
+                                val outIdx = encoder.dequeueOutputBuffer(bufferInfo, 10_000)
+                                when {
+                                    outIdx == MediaCodec.INFO_TRY_AGAIN_LATER -> {
+                                        if (!endOfStream) break
+                                        emptyRetries++
+                                        if (System.currentTimeMillis() - drainStartMs > EOS_DRAIN_TIMEOUT_MS || emptyRetries > 300) {
+                                            break
+                                        }
                                     }
-                                }
-                                outIdx == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> {
-                                    if (!muxerStarted) {
-                                        trackIndex = activeMuxer.addTrack(encoder.outputFormat)
-                                        activeMuxer.start()
-                                        muxerStarted = true
+                                    outIdx == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> {
+                                        if (!muxerStarted) {
+                                            trackIndex = activeMuxer.addTrack(encoder.outputFormat)
+                                            activeMuxer.start()
+                                            muxerStarted = true
+                                        }
                                     }
-                                }
-                                outIdx >= 0 -> {
-                                    emptyRetries = 0
-                                    val encodedData = encoder.getOutputBuffer(outIdx)
-                                    if (encodedData != null && bufferInfo.size > 0 && muxerStarted &&
-                                        (bufferInfo.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG) == 0
-                                    ) {
-                                        encodedData.position(bufferInfo.offset)
-                                        encodedData.limit(bufferInfo.offset + bufferInfo.size)
-                                        activeMuxer.writeSampleData(trackIndex, encodedData, bufferInfo)
+                                    outIdx >= 0 -> {
+                                        emptyRetries = 0
+                                        val encodedData = encoder.getOutputBuffer(outIdx)
+                                        if (encodedData != null && bufferInfo.size > 0 && muxerStarted &&
+                                            (bufferInfo.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG) == 0
+                                        ) {
+                                            encodedData.position(bufferInfo.offset)
+                                            encodedData.limit(bufferInfo.offset + bufferInfo.size)
+                                            activeMuxer.writeSampleData(trackIndex, encodedData, bufferInfo)
+                                        }
+                                        encoder.releaseOutputBuffer(outIdx, false)
+                                        if ((bufferInfo.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0) break
                                     }
-                                    encoder.releaseOutputBuffer(outIdx, false)
-                                    if ((bufferInfo.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0) break
                                 }
                             }
                         }
-                    }
 
-                    val baseConfig = RenderConfig(
-                        scene = scene,
-                        shadingMode = request.shadingMode,
-                        showGrid = false,
-                        showSkeleton = false,
-                        showGizmo = false
-                    )
-                    val nsPerFrame = 1_000_000_000L / effectiveFps
-                    val dstRect = android.graphics.Rect(0, 0, encWidth, encHeight)
-                    val drawPaint = android.graphics.Paint(android.graphics.Paint.FILTER_BITMAP_FLAG)
+                        val baseConfig = RenderConfig(
+                            scene = scene,
+                            shadingMode = request.shadingMode,
+                            showGrid = false,
+                            showSkeleton = false,
+                            showGizmo = false
+                        )
+                        val dstRect = android.graphics.Rect(0, 0, encWidth, encHeight)
+                        val drawPaint = android.graphics.Paint(android.graphics.Paint.FILTER_BITMAP_FLAG)
 
-                    for (i in 0 until totalFrames) {
-                        coroutineContext.ensureActive()
-                        val frameNum = (startF + i).toFloat()
-                        if (useFilament && filamentSession != null && inputSurface != null) {
-                            val rendered = filamentSession.renderFrameToBitmap(
+                        for (i in 0 until totalFrames) {
+                            coroutineContext.ensureActive()
+                            val frameNum = (startF + i).toFloat()
+                            val rendered = session.renderFrameToBitmap(
                                 config = baseConfig,
                                 frame = frameNum,
                                 outBitmap = filamentBitmap
@@ -544,54 +527,37 @@ object VideoExporter {
                             } finally {
                                 inputSurface.unlockCanvasAndPost(canvas)
                             }
-                        } else {
-                            val evaluated = AnimationEvaluator.evaluate(scene, frameNum)
-                            val ptsNs = i * nsPerFrame
-                            glRenderer.renderSceneFrame(encWidth, encHeight, baseConfig, evaluated, forExport = true)
-                            EGLExt.eglPresentationTimeANDROID(eglDisplay, eglSurface, ptsNs)
-                            EGL14.eglSwapBuffers(eglDisplay, eglSurface)
+                            drainEncoder(false)
+                            val info = progressTracker.recordFrame(i + 1)
+                            onProgress(info.fraction)
+                            onProgressInfo?.invoke(info)
                         }
-                        drainEncoder(false)
-                        val info = progressTracker.recordFrame(i + 1)
-                        onProgress(info.fraction)
-                        onProgressInfo?.invoke(info)
+                        drainEncoder(true)
+                    } finally {
+                        runCatching { filamentBitmap?.recycle() }
+                        runCatching { filamentSession?.close() }
+                        runCatching { encoder.stop() }
+                        runCatching { encoder.release() }
+                        runCatching { inputSurface?.release() }
+                        runCatching { muxer?.stop() }
+                        runCatching { muxer?.release() }
                     }
-                    drainEncoder(true)
+
+                    val totalDurationUs = (totalFrames.toLong() * 1_000_000L) / effectiveFps.coerceAtLeast(1)
+                    val finalFile = if (TimelineAudioManager.tryMuxAudioIntoMp4(tempFile, scene.audioTrack, muxedTempFile, totalDurationUs)) {
+                        muxedTempFile
+                    } else {
+                        tempFile
+                    }
+
+                    val safeTitle = scene.projectName.replace(Regex("[^a-zA-Z0-9_-]"), "_").ifBlank { "draftrig_anim" }
+                    val fileName = "${safeTitle}_${System.currentTimeMillis()}.mp4"
+                    val outUri = publishVideoToMediaStore(context, finalFile, fileName)
+                    outUri to fileName
                 } finally {
-                    runCatching { filamentBitmap?.recycle() }
-                    runCatching { filamentSession?.close() }
-                    if (!useFilament) {
-                        glRenderer.releaseGl()
-                        if (eglDisplay != EGL14.EGL_NO_DISPLAY) {
-                            EGL14.eglMakeCurrent(eglDisplay, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_CONTEXT)
-                            if (eglSurface != EGL14.EGL_NO_SURFACE) EGL14.eglDestroySurface(eglDisplay, eglSurface)
-                            if (eglContext != EGL14.EGL_NO_CONTEXT) EGL14.eglDestroyContext(eglDisplay, eglContext)
-                            EGL14.eglTerminate(eglDisplay)
-                        }
-                    }
-                    runCatching { encoder.stop() }
-                    runCatching { encoder.release() }
-                    runCatching { inputSurface?.release() }
-                    runCatching { muxer?.stop() }
-                    runCatching { muxer?.release() }
+                    runCatching { if (tempFile.exists()) tempFile.delete() }
+                    runCatching { if (muxedTempFile.exists()) muxedTempFile.delete() }
                 }
-
-                // Optionally mux AAC audio track into exported MP4 when Timeline Audio is active
-                val totalDurationUs = (totalFrames.toLong() * 1_000_000L) / effectiveFps.coerceAtLeast(1)
-                val finalFile = if (TimelineAudioManager.tryMuxAudioIntoMp4(tempFile, scene.audioTrack, muxedTempFile, totalDurationUs)) {
-                    muxedTempFile
-                } else {
-                    tempFile
-                }
-
-                val safeTitle = scene.projectName.replace(Regex("[^a-zA-Z0-9_-]"), "_").ifBlank { "draftrig_anim" }
-                val fileName = "${safeTitle}_${System.currentTimeMillis()}.mp4"
-                val outUri = publishVideoToMediaStore(context, finalFile, fileName)
-                outUri to fileName
-            } finally {
-                runCatching { if (tempFile.exists()) tempFile.delete() }
-                runCatching { if (muxedTempFile.exists()) muxedTempFile.delete() }
-            }
             })
         } catch (ce: CancellationException) {
             throw ce
@@ -601,8 +567,8 @@ object VideoExporter {
     }
 
     /**
-     * Renders every frame in the requested range via offscreen EGL Pbuffer (24-bit depth + 4x MSAA fallback)
-     * and packages numbered high-quality images (JPEG / WebP / PNG) into an offline ZIP archive.
+     * Renders every frame in the requested range via Google Filament 1.82.0 headless readable
+     * SwapChain and packages numbered high-quality images (JPEG / WebP / PNG) into a ZIP archive.
      */
     suspend fun exportToImageSequence(
         context: Context,
@@ -613,219 +579,98 @@ object VideoExporter {
     ): Result<Pair<Uri, String>> = withContext(Dispatchers.Default) {
         try {
             Result.success(run {
-            val (width, height) = resolveTargetDimensions(request)
-            val startF = request.startFrame.coerceIn(0, MAX_TIMELINE_FRAMES - 1)
-            val endF = request.endFrame.coerceIn(startF, MAX_TIMELINE_FRAMES)
-            val totalFrames = (endF - startF + 1).coerceAtLeast(1)
-            val progressTracker = StreamingExportProgressTracker(totalFrames)
+                val (width, height) = resolveTargetDimensions(request)
+                val startF = request.startFrame.coerceIn(0, MAX_TIMELINE_FRAMES - 1)
+                val endF = request.endFrame.coerceIn(startF, MAX_TIMELINE_FRAMES)
+                val totalFrames = (endF - startF + 1).coerceAtLeast(1)
+                val progressTracker = StreamingExportProgressTracker(totalFrames)
 
-            val tempZip = File(context.cacheDir, "seq_${System.currentTimeMillis()}.zip")
-            try {
-                var eglDisplay: EGLDisplay = EGL14.EGL_NO_DISPLAY
-                var eglContext: EGLContext = EGL14.EGL_NO_CONTEXT
-                var eglSurface: EGLSurface = EGL14.EGL_NO_SURFACE
-                var filamentSession: FilamentOffscreenSession? = null
-                val renderer = GlSceneRenderer()
-                var useFilament = false
-
+                val tempZip = File(context.cacheDir, "seq_${System.currentTimeMillis()}.zip")
                 try {
-                if (FilamentEngineController.hasFilamentNative) {
-                    val candidate = FilamentOffscreenSession(
-                        context = context,
-                        requestedWidth = width,
-                        requestedHeight = height,
-                        qualityPreset = FilamentOffscreenRenderer.mapExportQualityPreset(request.quality),
-                        hdriPreset = FilamentViewportPreferences.hdriPreset.value
-                    )
-                    if (candidate.initialize()) {
-                        filamentSession = candidate
-                        useFilament = true
-                    } else {
-                        candidate.close()
-                    }
-                }
-
-                if (!useFilament) {
-                    eglDisplay = EGL14.eglGetDisplay(EGL14.EGL_DEFAULT_DISPLAY)
-                    val version = IntArray(2)
-                    if (!EGL14.eglInitialize(eglDisplay, version, 0, version, 1)) {
-                        error("Failed to initialize offscreen EGL14 display")
-                    }
-
-                    val eglConfig = chooseBestOffscreenEglConfig(eglDisplay, forRecordableWindow = false)
-                        ?: error("Unable to find Pbuffer EGL config for image sequence export")
-
-                    val ctxAttribs = intArrayOf(EGL14.EGL_CONTEXT_CLIENT_VERSION, 3, EGL14.EGL_NONE)
-                    eglContext = EGL14.eglCreateContext(eglDisplay, eglConfig, EGL14.EGL_NO_CONTEXT, ctxAttribs, 0)
-                    val pbufferAttribs = intArrayOf(
-                        EGL14.EGL_WIDTH, width,
-                        EGL14.EGL_HEIGHT, height,
-                        EGL14.EGL_NONE
-                    )
-                    eglSurface = EGL14.eglCreatePbufferSurface(eglDisplay, eglConfig, pbufferAttribs, 0)
-                    if (!EGL14.eglMakeCurrent(eglDisplay, eglSurface, eglSurface, eglContext)) {
-                        error("Failed to bind offscreen Pbuffer surface")
-                    }
-
-                    renderer.exportHighQuality = true
-                    renderer.exportSupersampleScale = resolveExportSupersampleScale(request.quality, request.algorithmMode)
-                    renderer.exportSharpness = request.sharpness.coerceIn(0f, 1.0f)
-                    renderer.exportDetailClarity = request.detailClarity.coerceIn(0f, 1.0f)
-                    renderer.exportCinemaTone = request.cinemaTone
-                    renderer.exportShadowMapTarget = request.algorithmMode.shadowMapTarget
-                    renderer.initGl()
-                }
-
-                val baseConfig = RenderConfig(
-                    scene = scene,
-                    shadingMode = request.shadingMode,
-                    showGrid = false,
-                    showSkeleton = false,
-                    showGizmo = false
-                )
-                val renderW = filamentSession?.width ?: width
-                val renderH = filamentSession?.height ?: height
-                val pixelBuf = if (!useFilament) ByteBuffer.allocateDirect(width * height * 4).order(ByteOrder.nativeOrder()) else null
-                val rawRowBytes = if (!useFilament) ByteArray(width * 4) else null
-                val flippedPixels = if (!useFilament) IntArray(width * height) else null
-                val bitmap = Bitmap.createBitmap(renderW, renderH, Bitmap.Config.ARGB_8888)
-                val compressFormat = when (request.imageCodec) {
-                    ImageSequenceCodec.JPEG -> Bitmap.CompressFormat.JPEG
-                    ImageSequenceCodec.WEBP -> if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                        Bitmap.CompressFormat.WEBP_LOSSY
-                    } else {
-                        @Suppress("DEPRECATION")
-                        Bitmap.CompressFormat.WEBP
-                    }
-                    ImageSequenceCodec.PNG -> Bitmap.CompressFormat.PNG
-                }
-                val imgQuality = request.quality.jpegQuality.coerceIn(60, 100)
-                val imgBytesOut = ByteArrayOutputStream(renderW * renderH / 2)
-
-                try {
-                    ZipOutputStream(BufferedOutputStream(FileOutputStream(tempZip))).use { zos ->
-                        for (i in 0 until totalFrames) {
-                            coroutineContext.ensureActive()
-                            val frameNum = (startF + i).toFloat()
-                            if (useFilament && filamentSession != null) {
-                                filamentSession.renderFrameToBitmap(
-                                    config = baseConfig,
-                                    frame = frameNum,
-                                    outBitmap = bitmap
-                                ) ?: error("Filament offscreen sequence frame $i returned null")
-                            } else if (pixelBuf != null && rawRowBytes != null && flippedPixels != null) {
-                                val evaluated = AnimationEvaluator.evaluate(scene, frameNum)
-                                renderer.renderSceneFrame(width, height, baseConfig, evaluated, forExport = true)
-                                GLES30.glFinish()
-
-                                pixelBuf.rewind()
-                                GLES30.glReadPixels(0, 0, width, height, GLES30.GL_RGBA, GLES30.GL_UNSIGNED_BYTE, pixelBuf)
-                                pixelBuf.rewind()
-
-                                // Vertical flip RGBA -> ARGB packed ints
-                                for (y in 0 until height) {
-                                    pixelBuf.get(rawRowBytes)
-                                    val dstRow = (height - 1 - y) * width
-                                    var p = 0
-                                    for (x in 0 until width) {
-                                        val r = rawRowBytes[p].toInt() and 0xFF
-                                        val g = rawRowBytes[p + 1].toInt() and 0xFF
-                                        val b = rawRowBytes[p + 2].toInt() and 0xFF
-                                        val a = rawRowBytes[p + 3].toInt() and 0xFF
-                                        flippedPixels[dstRow + x] = (a shl 24) or (r shl 16) or (g shl 8) or b
-                                        p += 4
-                                    }
-                                }
-                                bitmap.setPixels(flippedPixels, 0, width, 0, 0, width, height)
-                            }
-
-                            imgBytesOut.reset()
-                            bitmap.compress(compressFormat, imgQuality, imgBytesOut)
-                            val entryName = String.format(Locale.US, "frame_%05d.%s", startF + i, request.imageCodec.extension)
-                            zos.putNextEntry(ZipEntry(entryName))
-                            zos.write(imgBytesOut.toByteArray())
-                            zos.closeEntry()
-
-                            val info = progressTracker.recordFrame(i + 1)
-                            onProgress(info.fraction)
-                            onProgressInfo?.invoke(info)
+                    var filamentSession: FilamentOffscreenSession? = null
+                    try {
+                        if (!FilamentEngineController.hasFilamentNative) {
+                            error("Google Filament native renderer is unavailable on this runtime")
                         }
-                    }
-                } finally {
-                    bitmap.recycle()
-                }
-            } finally {
-                runCatching { filamentSession?.close() }
-                if (!useFilament) {
-                    renderer.releaseGl()
-                    if (eglDisplay != EGL14.EGL_NO_DISPLAY) {
-                        EGL14.eglMakeCurrent(eglDisplay, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_CONTEXT)
-                        if (eglSurface != EGL14.EGL_NO_SURFACE) EGL14.eglDestroySurface(eglDisplay, eglSurface)
-                        if (eglContext != EGL14.EGL_NO_CONTEXT) EGL14.eglDestroyContext(eglDisplay, eglContext)
-                        EGL14.eglTerminate(eglDisplay)
-                    }
-                }
-            }
+                        val session = FilamentOffscreenSession(
+                            context = context,
+                            requestedWidth = width,
+                            requestedHeight = height,
+                            qualityPreset = FilamentOffscreenRenderer.mapExportQualityPreset(request.quality),
+                            hdriPreset = FilamentViewportPreferences.hdriPreset.value
+                        )
+                        if (!session.initialize()) {
+                            session.close()
+                            error("Failed to initialize Google Filament offscreen sequence session")
+                        }
+                        filamentSession = session
 
-                val safeTitle = scene.projectName.replace(Regex("[^a-zA-Z0-9_-]"), "_").ifBlank { "draftrig_seq" }
-                val fileName = "${safeTitle}_frames_${System.currentTimeMillis()}.zip"
-                val outUri = publishZipToDownloads(context, tempZip, fileName)
-                outUri to fileName
-            } finally {
-                runCatching { if (tempZip.exists()) tempZip.delete() }
-            }
+                        val baseConfig = RenderConfig(
+                            scene = scene,
+                            shadingMode = request.shadingMode,
+                            showGrid = false,
+                            showSkeleton = false,
+                            showGizmo = false
+                        )
+                        val renderW = session.width
+                        val renderH = session.height
+                        val bitmap = Bitmap.createBitmap(renderW, renderH, Bitmap.Config.ARGB_8888)
+                        val compressFormat = when (request.imageCodec) {
+                            ImageSequenceCodec.JPEG -> Bitmap.CompressFormat.JPEG
+                            ImageSequenceCodec.WEBP -> if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                                Bitmap.CompressFormat.WEBP_LOSSY
+                            } else {
+                                @Suppress("DEPRECATION")
+                                Bitmap.CompressFormat.WEBP
+                            }
+                            ImageSequenceCodec.PNG -> Bitmap.CompressFormat.PNG
+                        }
+                        val imgQuality = request.quality.jpegQuality.coerceIn(60, 100)
+                        val imgBytesOut = ByteArrayOutputStream(renderW * renderH / 2)
+
+                        try {
+                            ZipOutputStream(BufferedOutputStream(FileOutputStream(tempZip))).use { zos ->
+                                for (i in 0 until totalFrames) {
+                                    coroutineContext.ensureActive()
+                                    val frameNum = (startF + i).toFloat()
+                                    session.renderFrameToBitmap(
+                                        config = baseConfig,
+                                        frame = frameNum,
+                                        outBitmap = bitmap
+                                    ) ?: error("Filament offscreen sequence frame $i returned null")
+
+                                    imgBytesOut.reset()
+                                    bitmap.compress(compressFormat, imgQuality, imgBytesOut)
+                                    val entryName = String.format(Locale.US, "frame_%05d.%s", startF + i, request.imageCodec.extension)
+                                    zos.putNextEntry(ZipEntry(entryName))
+                                    zos.write(imgBytesOut.toByteArray())
+                                    zos.closeEntry()
+
+                                    val info = progressTracker.recordFrame(i + 1)
+                                    onProgress(info.fraction)
+                                    onProgressInfo?.invoke(info)
+                                }
+                            }
+                        } finally {
+                            bitmap.recycle()
+                        }
+                    } finally {
+                        runCatching { filamentSession?.close() }
+                    }
+
+                    val safeTitle = scene.projectName.replace(Regex("[^a-zA-Z0-9_-]"), "_").ifBlank { "draftrig_seq" }
+                    val fileName = "${safeTitle}_frames_${System.currentTimeMillis()}.zip"
+                    val outUri = publishZipToDownloads(context, tempZip, fileName)
+                    outUri to fileName
+                } finally {
+                    runCatching { if (tempZip.exists()) tempZip.delete() }
+                }
             })
         } catch (ce: CancellationException) {
             throw ce
         } catch (t: Throwable) {
             Result.failure(t)
         }
-    }
-
-    /**
-     * Selects the highest-quality EGLConfig available, preferring 24-bit depth + 4x MSAA
-     * with clean fallbacks down to 2x MSAA / no MSAA / 16-bit depth.
-     */
-    private fun chooseBestOffscreenEglConfig(display: EGLDisplay, forRecordableWindow: Boolean): EGLConfig? {
-        val surfaceType = if (forRecordableWindow) EGL14.EGL_WINDOW_BIT else EGL14.EGL_PBUFFER_BIT
-        val attempts = listOf(
-            Triple(24, 1, 4), // Ideal: 24-bit depth + 4x MSAA
-            Triple(24, 1, 2), // Fallback 1: 24-bit depth + 2x MSAA
-            Triple(24, 0, 0), // Fallback 2: 24-bit depth, no MSAA
-            Triple(16, 1, 4), // Fallback 3: 16-bit depth + 4x MSAA
-            Triple(16, 0, 0)  // Fallback 4: universal 16-bit depth
-        )
-        val renderableFlags = listOf(EGL_OPENGL_ES3_BIT_KHR, EGL14.EGL_OPENGL_ES2_BIT)
-
-        for (renderable in renderableFlags) {
-            for ((depthBits, sampleBuffers, samples) in attempts) {
-                val list = ArrayList<Int>(24).apply {
-                    add(EGL14.EGL_RED_SIZE); add(8)
-                    add(EGL14.EGL_GREEN_SIZE); add(8)
-                    add(EGL14.EGL_BLUE_SIZE); add(8)
-                    add(EGL14.EGL_ALPHA_SIZE); add(8)
-                    add(EGL14.EGL_DEPTH_SIZE); add(depthBits)
-                    add(EGL14.EGL_SURFACE_TYPE); add(surfaceType)
-                    add(EGL14.EGL_RENDERABLE_TYPE); add(renderable)
-                    if (sampleBuffers > 0) {
-                        add(EGL14.EGL_SAMPLE_BUFFERS); add(sampleBuffers)
-                        add(EGL14.EGL_SAMPLES); add(samples)
-                    }
-                    if (forRecordableWindow) {
-                        add(EGL_RECORDABLE_ANDROID); add(1)
-                    }
-                    add(EGL14.EGL_NONE)
-                }
-                val configs = arrayOfNulls<EGLConfig>(1)
-                val numConfigs = IntArray(1)
-                if (EGL14.eglChooseConfig(display, list.toIntArray(), 0, configs, 0, 1, numConfigs, 0) &&
-                    numConfigs[0] > 0 && configs[0] != null
-                ) {
-                    return configs[0]
-                }
-            }
-        }
-        return null
     }
 
     /**

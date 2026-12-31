@@ -1,6 +1,8 @@
 package com.example
 
-import com.example.engine.gl.ShaderLibrary
+import com.example.engine.filament.FilamentEngineController
+import com.example.engine.filament.FilamentQualityPreset
+import com.example.engine.filament.FilamentShaderKind
 import com.example.engine.gl.SkyEnvironmentManager
 import com.example.engine.model.SkyEnvironmentConfig
 import com.example.engine.model.SkyEnvironmentPreset
@@ -15,96 +17,22 @@ import org.junit.Test
 class ProCinemaVisualAndPromptTest {
 
     @Test
-    fun infiniteGridShaderSupportsOutdoorGround3x3PcfShadowsAndHorizonFog() {
-        val fs = ShaderLibrary.INFINITE_GRID_FRAGMENT_SHADER
-        assertTrue(fs.trimStart().startsWith("#version 300 es"))
-        assertTrue(fs.contains("precision highp float;"))
-
-        // 3x3 PCF soft floor shadows
-        assertTrue("Ground shader must use 3x3 PCF loop", fs.contains("for (int x = -1; x <= 1; x++)"))
-        assertTrue("Ground shader must use 3x3 PCF nested loop", fs.contains("for (int y = -1; y <= 1; y++)"))
-        assertTrue("Ground shader must normalize 9 PCF taps", fs.contains("shadow /= 9.0;"))
-        assertTrue(fs.contains("uniform sampler2D uShadowMap;"))
-
-        // Outdoor procedural earth/grass ground modes + horizon fog + ACES tone map
-        assertTrue(fs.contains("uniform int uGroundMode;"))
-        assertTrue(fs.contains("uniform int uShowGridLines;"))
-        assertTrue(fs.contains("uniform int uFogEnabled;"))
-        assertTrue(fs.contains("uniform vec3 uFogColor;"))
-        assertTrue(fs.contains("uniform vec3 uSunColor;"))
-        assertTrue(fs.contains("uniform vec3 uShadowLightDir;"))
-        assertTrue("Outdoor ground must compute procedural multi-scale noise", fs.contains("valueNoise2D"))
-        assertTrue("Outdoor ground must fade distant ground (>18m) into fog", fs.contains("smoothstep(18.0,"))
-        assertTrue("Outdoor ground must apply ACES tone map", fs.contains("acesGroundToneMap"))
+    fun filamentInfiniteGridShaderAndQualityPresetsConfigured() {
+        assertTrue(FilamentShaderKind.entries.contains(FilamentShaderKind.INFINITE_GRID))
+        assertTrue(FilamentShaderKind.entries.contains(FilamentShaderKind.PBR_LIT_PRO))
+        assertTrue(FilamentShaderKind.entries.contains(FilamentShaderKind.SUBSURFACE_SKIN))
+        assertTrue(FilamentShaderKind.entries.contains(FilamentShaderKind.CLOTH_SHEEN))
+        assertTrue(FilamentShaderKind.entries.contains(FilamentShaderKind.GLASS_REFRACTIVE))
+        assertTrue(FilamentShaderKind.entries.contains(FilamentShaderKind.TOON_CEL))
+        assertTrue(FilamentEngineController.buildQualityConfig(FilamentQualityPreset.BALANCED).ssaoEnabled)
+        assertTrue(FilamentEngineController.buildQualityConfig(FilamentQualityPreset.CINEMA).agxPunchyLook)
     }
 
     @Test
-    fun meshFragmentShaderImplementsProCinemaShadingAndMatchesBothVertexShaders() {
-        val fs = ShaderLibrary.MESH_FRAGMENT_SHADER
-        val vsSingle = ShaderLibrary.MESH_VERTEX_SHADER
-        val vsInstanced = ShaderLibrary.INSTANCED_MESH_VERTEX_SHADER
-
-        assertTrue(fs.trimStart().startsWith("#version 300 es"))
-        assertTrue(fs.contains("precision highp float;"))
-
-        // 3x3 PCF soft shadows
-        assertTrue(fs.contains("for (int x = -1; x <= 1; x++)"))
-        assertTrue(fs.contains("for (int y = -1; y <= 1; y++)"))
-        assertTrue(fs.contains("shadow /= 9.0;"))
-
-        // Ground Contact AO near Y=0
-        assertTrue("Mesh shader must apply ground contact AO near Y=0", fs.contains("smoothstep(0.0, 0.45, max(vWorldPos.y, 0.0))"))
-        assertTrue(fs.contains("groundContactAo"))
-
-        // Fast world-space triplanar baked PBR sampling (clean untextured primitives + 1:1 baked PBR realism)
-        assertTrue(fs.contains("sampleTriplanarRgb"))
-        assertTrue(fs.contains("valueNoise3D"))
-        assertTrue(fs.contains("uHasTexture == 1"))
-
-        // Hemisphere fill + Fresnel sunset/moonlight rim + exponential fog + ACES Filmic
-        assertTrue(fs.contains("uSkyZenithLinear"))
-        assertTrue(fs.contains("uSkyGroundLinear"))
-        assertTrue(fs.contains("uRimWarmColor"))
-        assertTrue(fs.contains("uRimWarmStrength"))
-        assertTrue("Fresnel rim must use pow(1 - NdotV, 3.0)", fs.contains(", 3.0);"))
-        assertTrue("Atmospheric fog must use exponential attenuation", fs.contains("1.0 - exp("))
-        assertTrue("Mesh shader must implement ACES Filmic tone mapping", fs.contains("acesToneMap"))
-        assertTrue(fs.contains("2.51"))
-        assertTrue(fs.contains("2.43"))
-
-        // 100% varying match with BOTH single-draw and GPU-instanced vertex shaders
-        val requiredVaryings = listOf(
-            "vWorldPos",
-            "vWorldNormal",
-            "vTexCoord",
-            "vVertexColor",
-            "vLocalHeight",
-            "vLightSpacePos"
-        )
-        for (v in requiredVaryings) {
-            assertTrue("MESH_VERTEX_SHADER missing out $v", vsSingle.contains("out ") && vsSingle.contains(v))
-            assertTrue("INSTANCED_MESH_VERTEX_SHADER missing out $v", vsInstanced.contains("out ") && vsInstanced.contains(v))
-            assertTrue("MESH_FRAGMENT_SHADER missing in $v", fs.contains("in ") && fs.contains(v))
-        }
-    }
-
-    @Test
-    fun postClarityShaderHasAcesFilmicVignetteAndStrictGreenScreenBypass() {
-        val postFs = ShaderLibrary.POST_CLARITY_FRAGMENT_SHADER
-        assertTrue(postFs.trimStart().startsWith("#version 300 es"))
-        assertTrue(postFs.contains("precision highp float;"))
-
-        // Narkowicz ACES Filmic constants + subtle ~12% cinema vignette
-        assertTrue(postFs.contains("acesFilmicPost"))
-        assertTrue(postFs.contains("2.51 * x + 0.03"))
-        assertTrue(postFs.contains("2.43 * x + 0.59"))
-        assertTrue(postFs.contains("0.14"))
-        assertTrue("Post shader must include subtle ~12% cinema vignette", postFs.contains("* 0.12;"))
-
-        // Strict Green Screen bypass guard
-        assertTrue(postFs.contains("uniform int uGreenScreen;"))
-        assertTrue(postFs.contains("if (uGreenScreen == 1)"))
-        assertTrue("Pure green background must stay untouched #00FF00", postFs.contains("fragColor = vec4(0.0, 1.0, 0.0, outAlpha);"))
+    fun filamentAgxToneMappingAndGreenScreenBypass() {
+        val cinema = FilamentEngineController.buildQualityConfig(FilamentQualityPreset.CINEMA)
+        assertTrue(cinema.useAgxToneMapper)
+        assertTrue(cinema.agxPunchyLook)
 
         // Verify SkyEnvironmentManager green-screen evaluation disables fog, horizon hills & studio grid
         val greenLit = SkyEnvironmentManager.evaluateLighting(

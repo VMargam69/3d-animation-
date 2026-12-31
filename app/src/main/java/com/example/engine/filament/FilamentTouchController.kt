@@ -1,285 +1,31 @@
-package com.example.engine.gl
+package com.example.engine.filament
 
 import android.annotation.SuppressLint
-import android.opengl.GLSurfaceView
 import android.view.MotionEvent
+import android.view.View
 import android.view.ViewConfiguration
-import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
-import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberUpdatedState
-import kotlinx.coroutines.flow.StateFlow
-import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.viewinterop.AndroidView
-import androidx.lifecycle.Lifecycle
-import androidx.lifecycle.LifecycleEventObserver
-import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.example.engine.animation.AnimationEvaluator
+import com.example.engine.gl.GizmoAxisHit
+import com.example.engine.gl.GizmoBasis
+import com.example.engine.gl.RenderConfig
+import com.example.engine.gl.SceneViewportPicker
+import com.example.engine.gl.ViewportCameraMath
 import com.example.engine.model.IkLimb
-import com.example.engine.model.NodeType
 import com.example.engine.model.TransformTool
 import com.example.engine.model.Vec3
 import com.example.engine.model.ViewportCameraState
-import java.util.concurrent.atomic.AtomicBoolean
-import java.util.concurrent.atomic.AtomicReference
-import javax.microedition.khronos.egl.EGL10
-import javax.microedition.khronos.egl.EGLConfig
-import javax.microedition.khronos.egl.EGLDisplay
 import kotlin.math.abs
 import kotlin.math.hypot
 import kotlin.math.pow
 
 /**
- * Lightweight, native OpenGL ES 3.0 3D Viewport Surface backed by [GlSceneRenderer].
- * Handles EGL context preservation/recovery across lifecycle pauses & rotation and full
- * multi-touch viewport camera + 3D Gizmo + IK manipulation.
- *
- * Touch gesture contract:
- * - 1-finger tap: Pick object / bone / IK handle
- * - 1-finger drag on 3D Move/Rotate/Scale Gizmo axis: Exact 1:1 axis-constrained transform
- * - 1-finger drag on IK Handle (Pose mode) / Ground Root Ring / Eye Look-At: Live 3D pose manipulation
- * - 1-finger drag on empty space: Density-normalized Orbit camera
- * - 2-finger pinch + drag: Direct zero-lag Pinch-to-Zoom & 1:1 Screen-Plane Pan simultaneously
- * - 3-finger drag: 1:1 Screen-Plane Pan camera
- * - Double-tap: Frame selected object
+ * Pure Android View multi-touch orbit, pan, pinch-zoom, gizmo-drag, IK-drag, sculpt,
+ * weight-paint, texture-paint, and tap-pick gesture controller for Google Filament viewports.
+ * Zero legacy view / OpenGL ES imports.
  */
-@SuppressLint("ClickableViewAccessibility")
-@Composable
-fun ViewportSurface(
-    renderConfig: RenderConfig,
-    isPlaying: Boolean,
-    onOrbit: (deltaYaw: Float, deltaPitch: Float) -> Unit,
-    onPan: (normDeltaX: Float, normDeltaY: Float) -> Unit,
-    onZoom: (factor: Float) -> Unit,
-    onCommitCamera: ((ViewportCameraState) -> Unit)? = null,
-    onSelectNodeOrBone: (nodeId: String?, boneId: String?) -> Unit,
-    onSelectIkLimb: (nodeId: String, limb: IkLimb) -> Unit = { _, _ -> },
-    onDragIkHandle: (nodeId: String, limb: IkLimb, worldTarget: Vec3) -> Unit = { _, _, _ -> },
-    onDragGizmo: (axis: GizmoAxisHit, tool: TransformTool, worldDelta: Vec3, dpDx: Float, dpDy: Float, rotateAngleDeg: Float) -> Unit = { _, _, _, _, _, _ -> },
-    onActiveDragAxisChanged: (GizmoAxisHit) -> Unit = {},
-    onBeginGestureUndo: () -> Unit = {},
-    onPaintWeightStroke: (localHit: Vec3, dragDir: Vec3, strokeStart: Vec3) -> Unit = { _, _, _ -> },
-    onPaintTextureStroke: (localHit: Vec3, triIndex: Int, u: Float, v: Float, isStrokeStart: Boolean) -> Unit = { _, _, _, _, _ -> },
-    onBeginSculptStroke: () -> Unit = {},
-    onSculptDrag: (hitLocalPos: Vec3, deltaLocal: Vec3) -> Unit = { _, _ -> },
-    onEndSculptStroke: () -> Unit = {},
-    onSculptRingScreenPos: (screenX: Float, screenY: Float, visible: Boolean) -> Unit = { _, _, _ -> },
-    onDoubleTapFocus: () -> Unit,
-    onGestureHintChanged: (String?) -> Unit = {},
-    playbackFrameFlow: StateFlow<Float>? = null,
-    modifier: Modifier = Modifier
-) {
-    val latestOrbit by rememberUpdatedState(onOrbit)
-    val latestPan by rememberUpdatedState(onPan)
-    val latestZoom by rememberUpdatedState(onZoom)
-    val latestCommitCamera by rememberUpdatedState(onCommitCamera)
-    val latestSelect by rememberUpdatedState(onSelectNodeOrBone)
-    val latestSelectIk by rememberUpdatedState(onSelectIkLimb)
-    val latestDragIk by rememberUpdatedState(onDragIkHandle)
-    val latestDragGizmo by rememberUpdatedState(onDragGizmo)
-    val latestActiveAxis by rememberUpdatedState(onActiveDragAxisChanged)
-    val latestBeginUndo by rememberUpdatedState(onBeginGestureUndo)
-    val latestPaintWeight by rememberUpdatedState(onPaintWeightStroke)
-    val latestPaintTexture by rememberUpdatedState(onPaintTextureStroke)
-    val latestBeginSculpt by rememberUpdatedState(onBeginSculptStroke)
-    val latestSculptDrag by rememberUpdatedState(onSculptDrag)
-    val latestEndSculpt by rememberUpdatedState(onEndSculptStroke)
-    val latestSculptRing by rememberUpdatedState(onSculptRingScreenPos)
-    val latestDoubleTap by rememberUpdatedState(onDoubleTapFocus)
-    val latestGestureHint by rememberUpdatedState(onGestureHintChanged)
-    val latestConfig by rememberUpdatedState(renderConfig)
-    val latestPlaying by rememberUpdatedState(isPlaying)
-    val lifecycleOwner = LocalLifecycleOwner.current
-
-    val glRenderer = remember { GlSceneRenderer() }
-    val glSurfaceHolder = remember { AtomicReference<GLSurfaceView?>(null) }
-    val isCameraGestureActive = remember { AtomicBoolean(false) }
-    val lastAppliedConfigCamera = remember { AtomicReference<ViewportCameraState?>(null) }
-
-    DisposableEffect(lifecycleOwner) {
-        val observer = LifecycleEventObserver { _, event ->
-            val surface = glSurfaceHolder.get() ?: return@LifecycleEventObserver
-            when (event) {
-                Lifecycle.Event.ON_RESUME -> {
-                    surface.onResume()
-                    surface.requestRender()
-                }
-                Lifecycle.Event.ON_PAUSE -> surface.onPause()
-                else -> Unit
-            }
-        }
-        lifecycleOwner.lifecycle.addObserver(observer)
-        onDispose {
-            lifecycleOwner.lifecycle.removeObserver(observer)
-            val surface = glSurfaceHolder.getAndSet(null)
-            surface?.queueEvent { glRenderer.releaseGl() }
-            surface?.onPause()
-        }
-    }
-
-    LaunchedEffect(playbackFrameFlow) {
-        playbackFrameFlow?.collect {
-            if (!latestPlaying && !isCameraGestureActive.get()) {
-                glSurfaceHolder.get()?.requestRender()
-            }
-        }
-    }
-
-    AndroidView(
-        modifier = modifier
-            .fillMaxSize()
-            .testTag("viewport_3d_surface"),
-        factory = { ctx ->
-            glRenderer.config = latestConfig
-            lastAppliedConfigCamera.set(latestConfig.scene.viewportCamera)
-            GLSurfaceView(ctx).apply {
-                setEGLContextClientVersion(3)
-                setEGLConfigChooser(SafeEglConfigChooser())
-                preserveEGLContextOnPause = true
-                setRenderer(glRenderer)
-                renderMode = if (isPlaying) {
-                    GLSurfaceView.RENDERMODE_CONTINUOUSLY
-                } else {
-                    GLSurfaceView.RENDERMODE_WHEN_DIRTY
-                }
-                attachTouchController(
-                    view = this,
-                    getConfig = { latestConfig },
-                    getLiveCamera = { glRenderer.liveCameraOverride ?: latestConfig.scene.viewportCamera },
-                    setLiveCamera = { cam -> glRenderer.liveCameraOverride = cam },
-                    setCameraGestureActive = { active ->
-                        val prev = isCameraGestureActive.getAndSet(active)
-                        if (prev != active) {
-                            renderMode = if (active || latestPlaying) {
-                                GLSurfaceView.RENDERMODE_CONTINUOUSLY
-                            } else {
-                                GLSurfaceView.RENDERMODE_WHEN_DIRTY
-                            }
-                            if (!active) requestRender()
-                        }
-                    },
-                    hasDirectCameraCommit = { latestCommitCamera != null },
-                    onCommitCamera = { cam -> latestCommitCamera?.invoke(cam) },
-                    pickGizmoAxis = { x, y -> glRenderer.pickGizmoAxisAtScreenPoint(x, y) },
-                    getGizmoBasis = { glRenderer.computeSelectedGizmoBasis() },
-                    pickIk = { x, y -> glRenderer.pickIkHandleAtScreenPoint(x, y) },
-                    getIkWorldPos = { nId, limb -> glRenderer.getIkHandleWorldPos(nId, limb) },
-                    pickObject = { x, y -> glRenderer.pickAtScreenPoint(x, y) },
-                    projectScreenDrag = { anchor, dx, dy -> glRenderer.projectScreenDragToWorldPoint(anchor, dx, dy) },
-                    projectAxisDrag = { anchor, axis, dx, dy -> glRenderer.projectAxisDragDelta(anchor, axis, dx, dy) },
-                    computeRotateAngle = { basis, axis, px, py, cx, cy ->
-                        glRenderer.computeRotateAxisAngleDeltaDeg(basis, axis, px, py, cx, cy)
-                    },
-                    onActiveAxisChanged = { axis ->
-                        glRenderer.activeDragAxisOverride = axis
-                        latestActiveAxis(axis)
-                    },
-                    onOrbit = { dy, dp -> latestOrbit(dy, dp) },
-                    onPan = { nx, ny -> latestPan(nx, ny) },
-                    onZoom = { z -> latestZoom(z) },
-                    onSelect = { nId, bId -> latestSelect(nId, bId) },
-                    onSelectIk = { nId, limb -> latestSelectIk(nId, limb) },
-                    onDragIk = { nId, limb, target -> latestDragIk(nId, limb, target) },
-                    onDragGizmo = { axis, tool, wDelta, dpDx, dpDy, rotDeg ->
-                        latestDragGizmo(axis, tool, wDelta, dpDx, dpDy, rotDeg)
-                    },
-                    onBeginUndo = { latestBeginUndo() },
-                    raycastSelectedMesh = { x, y -> glRenderer.raycastSelectedMeshLocalPoint(x, y) },
-                    raycastSelectedMeshSurface = { x, y -> glRenderer.raycastSelectedMeshSurfaceHit(x, y) },
-                    onPaintWeight = { hit, dir, start -> latestPaintWeight(hit, dir, start) },
-                    onPaintTexture = { hit, tri, u, v, isStart -> latestPaintTexture(hit, tri, u, v, isStart) },
-                    onBeginSculpt = { latestBeginSculpt() },
-                    onSculptDrag = { hit, delta -> latestSculptDrag(hit, delta) },
-                    onEndSculpt = { latestEndSculpt() },
-                    onSculptRing = { sx, sy, vis -> latestSculptRing(sx, sy, vis) },
-                    onDoubleTap = { latestDoubleTap() },
-                    onHint = { latestGestureHint(it) },
-                    requestRender = { requestRender() }
-                )
-                glSurfaceHolder.set(this)
-            }
-        },
-        update = { view ->
-            glRenderer.config = renderConfig
-            val incomingCam = renderConfig.scene.viewportCamera
-            if (incomingCam != lastAppliedConfigCamera.get()) {
-                lastAppliedConfigCamera.set(incomingCam)
-                if (!isCameraGestureActive.get()) {
-                    glRenderer.liveCameraOverride = null
-                }
-            }
-            val shouldBeContinuous = isPlaying || isCameraGestureActive.get()
-            view.renderMode = if (shouldBeContinuous) {
-                GLSurfaceView.RENDERMODE_CONTINUOUSLY
-            } else {
-                GLSurfaceView.RENDERMODE_WHEN_DIRTY
-            }
-            if (!shouldBeContinuous) {
-                view.requestRender()
-            }
-        }
-    )
-}
-
-/**
- * Resilient EGLConfigChooser for OpenGL ES 3.0 viewports that gracefully falls back across
- * 24-bit and 16-bit depth buffers and RGBA8888 / RGB888 / RGB565 surfaces so emulators and
- * budget Android GPUs never throw `IllegalArgumentException: No config chosen`.
- */
-private class SafeEglConfigChooser : GLSurfaceView.EGLConfigChooser {
-    override fun chooseConfig(egl: EGL10, display: EGLDisplay): EGLConfig {
-        val eglOpenglEs3Bit = 0x0040
-        val eglOpenglEs2Bit = 0x0004
-        val candidates = listOf(
-            intArrayOf(
-                EGL10.EGL_RED_SIZE, 8, EGL10.EGL_GREEN_SIZE, 8, EGL10.EGL_BLUE_SIZE, 8, EGL10.EGL_ALPHA_SIZE, 8,
-                EGL10.EGL_DEPTH_SIZE, 24, EGL10.EGL_RENDERABLE_TYPE, eglOpenglEs3Bit, EGL10.EGL_NONE
-            ),
-            intArrayOf(
-                EGL10.EGL_RED_SIZE, 8, EGL10.EGL_GREEN_SIZE, 8, EGL10.EGL_BLUE_SIZE, 8, EGL10.EGL_ALPHA_SIZE, 8,
-                EGL10.EGL_DEPTH_SIZE, 16, EGL10.EGL_RENDERABLE_TYPE, eglOpenglEs3Bit, EGL10.EGL_NONE
-            ),
-            intArrayOf(
-                EGL10.EGL_RED_SIZE, 8, EGL10.EGL_GREEN_SIZE, 8, EGL10.EGL_BLUE_SIZE, 8,
-                EGL10.EGL_DEPTH_SIZE, 24, EGL10.EGL_RENDERABLE_TYPE, eglOpenglEs3Bit, EGL10.EGL_NONE
-            ),
-            intArrayOf(
-                EGL10.EGL_RED_SIZE, 8, EGL10.EGL_GREEN_SIZE, 8, EGL10.EGL_BLUE_SIZE, 8,
-                EGL10.EGL_DEPTH_SIZE, 16, EGL10.EGL_RENDERABLE_TYPE, eglOpenglEs3Bit, EGL10.EGL_NONE
-            ),
-            intArrayOf(
-                EGL10.EGL_RED_SIZE, 8, EGL10.EGL_GREEN_SIZE, 8, EGL10.EGL_BLUE_SIZE, 8,
-                EGL10.EGL_DEPTH_SIZE, 16, EGL10.EGL_RENDERABLE_TYPE, eglOpenglEs2Bit, EGL10.EGL_NONE
-            ),
-            intArrayOf(
-                EGL10.EGL_RED_SIZE, 5, EGL10.EGL_GREEN_SIZE, 6, EGL10.EGL_BLUE_SIZE, 5,
-                EGL10.EGL_DEPTH_SIZE, 16, EGL10.EGL_RENDERABLE_TYPE, eglOpenglEs2Bit, EGL10.EGL_NONE
-            ),
-            intArrayOf(
-                EGL10.EGL_DEPTH_SIZE, 16, EGL10.EGL_NONE
-            ),
-            intArrayOf(EGL10.EGL_NONE)
-        )
-        val numConfig = IntArray(1)
-        val configs = arrayOfNulls<EGLConfig>(1)
-        for (spec in candidates) {
-            if (egl.eglChooseConfig(display, spec, configs, 1, numConfig) &&
-                numConfig[0] > 0 && configs[0] != null
-            ) {
-                return configs[0]!!
-            }
-        }
-        throw IllegalStateException("No compatible OpenGL ES EGLConfig available on this device")
-    }
-}
-
 @SuppressLint("ClickableViewAccessibility")
 internal fun attachTouchController(
-    view: android.view.View,
+    view: View,
     getConfig: () -> RenderConfig,
     getLiveCamera: () -> ViewportCameraState,
     setLiveCamera: (ViewportCameraState) -> Unit,
@@ -314,12 +60,12 @@ internal fun attachTouchController(
     onDoubleTap: () -> Unit,
     onHint: (String?) -> Unit,
     requestRender: () -> Unit,
-    onTapPickOverride: ((Float, Float) -> Unit)? = null
+    onTapPickOverride: ((Float, Float) -> Unit)? = null,
+    onUserInteraction: (() -> Unit)? = null
 ) {
     val density = view.resources.displayMetrics.density.coerceAtLeast(1f)
     val touchSlop = ViewConfiguration.get(view.context).scaledTouchSlop.toFloat().coerceIn(8f * density, 24f * density)
     val doubleTapRadiusPx = 38f * density
-    // Small safe denominator floor so pinching fingers tightly together NEVER freezes or locks zoom
     val minPinchSpanPx = 4f * density
 
     var lastX = 0f
@@ -426,6 +172,7 @@ internal fun attachTouchController(
     var weightPaintLastLocal: Vec3? = null
 
     view.setOnTouchListener { _, ev ->
+        onUserInteraction?.invoke()
         val pointerCount = ev.pointerCount
 
         when (ev.actionMasked) {
@@ -614,8 +361,6 @@ internal fun attachTouchController(
                             )
                             targetDist = res.distance
                             didZoom = abs(targetDist - curCam.distance) > 1e-4f
-                            // Auto re-anchor whenever clamped at MIN/MAX zoom OR fingers pinch tightly closed
-                            // so reversing direction responds on the VERY FIRST millimeter with zero dead zone!
                             if (res.hitClamp || rawSpan < minPinchSpanPx) {
                                 pinchAnchorSpan = safeCurSpan
                                 pinchAnchorDistance = res.distance
@@ -630,8 +375,6 @@ internal fun attachTouchController(
                             )
                             liveGestureCam = updated
                             liveCameraDirty = true
-                            // Atomic volatile write — GLSurfaceView runs VSync-locked RENDERMODE_CONTINUOUSLY
-                            // during active camera gestures, so zero requestRender() lock contention!
                             setLiveCamera(updated)
                             if (didPan) {
                                 lastMultiX = cx
@@ -841,8 +584,6 @@ internal fun attachTouchController(
                         onSelectIk(tappedIkNode, tappedIkLimb)
                         requestRender()
                     } else if (hadAxis) {
-                        // Tapping a gizmo arrow, rotate arc, or X/Y/Z badge keeps the current object selected
-                        // instead of ray-picking empty space behind the handle and accidentally deselecting.
                         requestRender()
                     } else {
                         val now = System.currentTimeMillis()

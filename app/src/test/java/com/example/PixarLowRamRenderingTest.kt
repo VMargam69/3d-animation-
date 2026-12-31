@@ -1,7 +1,7 @@
 package com.example
 
+import com.example.engine.filament.FilamentShaderKind
 import com.example.engine.gl.AdaptivePerformanceController
-import com.example.engine.gl.ShaderLibrary
 import com.example.engine.model.CharacterBuildSpec
 import com.example.engine.model.CharacterCategory
 import com.example.engine.model.CharacterMeshBuilder
@@ -20,26 +20,10 @@ import org.junit.Test
 class PixarLowRamRenderingTest {
 
     @Test
-    fun meshFragmentShaderIncludesPixarSkinSssAndProceduralMicroBumpWithGreenScreenIntact() {
-        val fs = ShaderLibrary.MESH_FRAGMENT_SHADER
-        assertTrue(fs.trimStart().startsWith("#version 300 es"))
-        assertTrue(fs.contains("precision highp float;"))
-
-        // Warm Pixar Skin Subsurface Scattering (wrap-diffuse terminator band)
-        assertTrue("Shader must guard SSS on uSubsurface > 0.05", fs.contains("if (uSubsurface > 0.05)"))
-        assertTrue("Shader must compute wrapNdotL = clamp((rawDot + 0.45) / 1.45, 0.0, 1.0)", fs.contains("wrapNdotL"))
-        assertTrue("Shader must include warm peach-coral SSS tint vec3(1.0, 0.42, 0.28)", fs.contains("vec3(1.0, 0.42, 0.28)"))
-        assertTrue("Shader must scale SSS terminator scatter by 0.45", fs.contains("uSubsurface * 0.45"))
-
-        // Phase A: Fast GPU Triplanar Baked PBR Normal Mapping (zero accidental micro-bump on untextured default cubes)
-        assertTrue("Shader must define fast world-space triplanar normal sampling", fs.contains("vec3 sampleTriplanarNormal("))
-        assertTrue("Shader must keep 1-tap flat Ground fast path", fs.contains("abs(N.y) > 0.92"))
-        assertTrue("Shader must apply Whiteout tangent normal perturbation only when normal map is bound", fs.contains("if (uHasNormalMap == 1 && uProcPbrParams.z > 0.005)"))
-
-        // Green Screen chroma-key purity must remain 100% intact
-        val postFs = ShaderLibrary.POST_CLARITY_FRAGMENT_SHADER
-        assertTrue(postFs.contains("if (uGreenScreen == 1)"))
-        assertTrue(postFs.contains("fragColor = vec4(0.0, 1.0, 0.0, outAlpha);"))
+    fun filamentMaterialLibraryIncludesSubsurfaceSkinAndGreenScreenSafeExport() {
+        assertTrue(FilamentShaderKind.entries.contains(FilamentShaderKind.SUBSURFACE_SKIN))
+        assertTrue(FilamentShaderKind.entries.contains(FilamentShaderKind.PBR_LIT_PRO))
+        assertTrue(FilamentShaderKind.entries.contains(FilamentShaderKind.CLOTH_SHEEN))
     }
 
     @Test

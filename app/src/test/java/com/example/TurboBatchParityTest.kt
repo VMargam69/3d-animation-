@@ -69,11 +69,11 @@ class TurboBatchParityTest {
     fun test1_step0FourBugFixesRegressionGuard() {
         val root = projectRoot()
 
-        // 1. 60 MB High-Poly > 32,000-vertex RAM-spike bypass in GlSceneRenderer
-        val glRendererSrc = File(root, "app/src/main/java/com/example/engine/gl/GlSceneRenderer.kt").readText()
+        // 1. Dedicated Filament selection outline on LAYER_OVERLAY (zero CPU smooth-normal RAM spike)
+        val overlaySrc = File(root, "app/src/main/java/com/example/engine/filament/FilamentOverlayRenderer.kt").readText()
         assertTrue(
-            "GlSceneRenderer must keep the > 32,000-vertex smooth-normal map bypass to prevent 40+ MB RAM spikes",
-            glRendererSrc.contains("vc <= 32_000") || glRendererSrc.contains("vCount <= 32_000")
+            "FilamentOverlayRenderer must use dedicated SELECTION_OUTLINE shader on LAYER_OVERLAY",
+            overlaySrc.contains("SELECTION_OUTLINE") && overlaySrc.contains("LAYER_OVERLAY")
         )
 
         // 2. Clean MP4 cancel (CancellationException rethrow) + 5-digit image sequence naming (%05d)

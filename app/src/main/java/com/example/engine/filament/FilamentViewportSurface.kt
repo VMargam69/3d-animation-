@@ -1,9 +1,12 @@
 package com.example.engine.filament
 
 import android.annotation.SuppressLint
+import android.hardware.display.DisplayManager
 import android.view.Choreographer
+import android.view.Display
 import android.view.Surface
 import android.view.SurfaceView
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -23,7 +26,6 @@ import com.example.engine.gl.GizmoAxisHit
 import com.example.engine.gl.GizmoBasis
 import com.example.engine.gl.RenderConfig
 import com.example.engine.gl.SceneViewportPicker
-import com.example.engine.gl.attachTouchController
 import com.example.engine.model.IkLimb
 import com.example.engine.model.TransformTool
 import com.example.engine.model.Vec3
@@ -31,16 +33,70 @@ import com.example.engine.model.ViewportCameraState
 import com.google.android.filament.android.UiHelper
 import kotlinx.coroutines.flow.StateFlow
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
+
+/**
+ * Pure, unit-testable adaptive frame pacer for cool 60 FPS battery-friendly rendering on
+ * 90Hz / 120Hz phones (`google/filament#7539`).
+ *
+ * - Active (playing, turntable, gestures, sculpting, or within [activeWindowMs] of interaction
+ *   or scene change): caps cleanly to **60 FPS** (`16_000_000L` ns minimum interval).
+ * - Idle (static viewport beyond [activeWindowMs]): throttles smoothly to **~15 FPS**
+ *   (`66_000_000L` ns minimum interval) and wakes instantaneously on the next touch or update.
+ */
+class FilamentFramePacer(
+    val activeWindowMs: Long = 600L,
+    val activeMinIntervalNs: Long = 16_000_000L,
+    val idleMinIntervalNs: Long = 66_000_000L
+) {
+    private val activeWindowNs: Long = activeWindowMs * 1_000_000L
+    private val lastActiveNs = AtomicLong(0L)
+    private val lastRenderedNs = AtomicLong(0L)
+
+    fun markActive(nowNs: Long) {
+        lastActiveNs.set(nowNs)
+    }
+
+    fun isInActiveWindow(nowNs: Long, forceActive: Boolean = false): Boolean {
+        if (forceActive) return true
+        val prev = lastActiveNs.get()
+        if (prev == 0L) return true
+        val elapsed = nowNs - prev
+        return elapsed < 0L || elapsed <= activeWindowNs
+    }
+
+    fun shouldRenderFrame(nowNs: Long, forceActive: Boolean = false): Boolean {
+        val prevRender = lastRenderedNs.get()
+        if (prevRender == 0L) return true
+        val minInterval = if (isInActiveWindow(nowNs, forceActive)) {
+            activeMinIntervalNs
+        } else {
+            idleMinIntervalNs
+        }
+        val elapsed = nowNs - prevRender
+        return elapsed < 0L || elapsed >= minInterval
+    }
+
+    fun recordFrameRendered(nowNs: Long) {
+        lastRenderedNs.set(nowNs)
+    }
+
+    fun reset() {
+        lastActiveNs.set(0L)
+        lastRenderedNs.set(0L)
+    }
+}
 
 /**
  * Pure Google Filament 1.82.0 Main Viewport backed by a single default Z-order [SurfaceView]
  * (never TextureView), [UiHelper], and [Choreographer.FrameCallback].
  *
- * Preserves 100% of [com.example.engine.gl.ViewportSurface]'s callback & multi-touch contract
- * while running 100% native Filament 1.82.0 editor overlays ([FilamentOverlayRenderer]),
- * hardware GPU `View.pick()` ([FilamentGpuPicker]), and single-SurfaceView Multi-View Camera
- * PiP ([FilamentCameraPipController]).
+ * Includes all 4 community production hardenings:
+ * - Screen-switch SurfaceView detach race guard (`#4724`)
+ * - Zero `DisplayHelper` background NPEs (`#9352`)
+ * - Adaptive 60 FPS active / ~15 FPS idle pacing on 90Hz/120Hz phones (`#7539`)
+ * - Headless Robolectric JVM Compose placeholder when native Filament libraries are absent
  */
 @SuppressLint("ClickableViewAccessibility")
 @Composable
@@ -68,6 +124,16 @@ fun FilamentViewportSurface(
     playbackFrameFlow: StateFlow<Float>? = null,
     modifier: Modifier = Modifier
 ) {
+    // Headless Robolectric JVM test placeholder when Filament native .so libraries are unavailable
+    if (!FilamentEngineController.hasFilamentNative) {
+        Box(
+            modifier = modifier
+                .fillMaxSize()
+                .testTag("viewport_3d_surface")
+        )
+        return
+    }
+
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
 
@@ -100,6 +166,7 @@ fun FilamentViewportSurface(
     val gpuPicker = remember { FilamentGpuPicker() }
     val pipController = remember { FilamentCameraPipController() }
     val picker = remember { SceneViewportPicker() }
+    val framePacer = remember { FilamentFramePacer() }
     val uiHelper = remember { UiHelper(UiHelper.ContextErrorPolicy.DONT_CHECK) }
 
     val choreographer = remember { Choreographer.getInstance() }
@@ -113,6 +180,10 @@ fun FilamentViewportSurface(
 
     val fpsState = remember { longArrayOf(0L, 0L) } // [frames, windowStartNs]
 
+    LaunchedEffect(renderConfig, isPlaying) {
+        framePacer.markActive(System.nanoTime())
+    }
+
     val frameCallback = remember {
         object : Choreographer.FrameCallback {
             override fun doFrame(frameTimeNanos: Long) {
@@ -120,6 +191,13 @@ fun FilamentViewportSurface(
                 choreographer.postFrameCallback(this)
 
                 if (!uiHelper.isReadyToRender || !controller.isInitialized) return
+
+                val forceActive = latestPlaying ||
+                    isCameraGestureActive.get() ||
+                    activeDragAxisRef.get() != GizmoAxisHit.NONE ||
+                    latestConfig.sculptModeEnabled
+                if (!framePacer.shouldRenderFrame(frameTimeNanos, forceActive)) return
+
                 val eng = controller.engine ?: return
                 val scn = controller.scene ?: return
                 val cam = controller.camera ?: return
@@ -206,6 +284,7 @@ fun FilamentViewportSurface(
 
                 // Render main + optional Camera PiP Filament views in one beginFrame/endFrame pair
                 if (controller.renderFrame(frameTimeNanos, pipView)) {
+                    framePacer.recordFrameRendered(frameTimeNanos)
                     fpsState[0]++
                     if (fpsState[1] == 0L) {
                         fpsState[1] = frameTimeNanos
@@ -225,6 +304,10 @@ fun FilamentViewportSurface(
 
     DisposableEffect(lifecycleOwner) {
         if (controller.initialize()) {
+            // Read active display refresh rate safely via DisplayManager (zero DisplayHelper NPE #9352)
+            val dm = context.getSystemService(DisplayManager::class.java)
+            val displayHz = dm?.getDisplay(Display.DEFAULT_DISPLAY)?.refreshRate ?: 60f
+            controller.applyDisplayRefreshRate(displayHz)
             controller.engine?.let { eng ->
                 matLibrary.warmUpAsync(eng, controller.activeBackend)
             }
@@ -234,6 +317,7 @@ fun FilamentViewportSurface(
             when (event) {
                 Lifecycle.Event.ON_RESUME -> {
                     isResumed.set(true)
+                    framePacer.markActive(System.nanoTime())
                     choreographer.removeFrameCallback(frameCallback)
                     choreographer.postFrameCallback(frameCallback)
                 }
@@ -252,12 +336,16 @@ fun FilamentViewportSurface(
         }
 
         onDispose {
+            // Screen-switch SurfaceView detach race guard (#4724):
+            // 1. Flip destroyed guard first so pending UiHelper callbacks become immediate no-ops
             isDestroyed.set(true)
             isResumed.set(false)
             choreographer.removeFrameCallback(frameCallback)
             lifecycleOwner.lifecycle.removeObserver(observer)
+            // 2. Clear callback BEFORE detach() so Surface teardown cannot re-enter controller
+            uiHelper.renderCallback = null
             uiHelper.detach()
-            // Strict crash-proof Filament teardown order
+            // 3. Strict crash-proof Filament teardown order
             val eng = controller.engine
             val scn = controller.scene
             if (eng != null && scn != null) {
@@ -273,7 +361,7 @@ fun FilamentViewportSurface(
 
     LaunchedEffect(playbackFrameFlow) {
         playbackFrameFlow?.collect {
-            // Choreographer already drives smooth frames while resumed; collecting keeps contract parity
+            framePacer.markActive(System.nanoTime())
         }
     }
 
@@ -286,17 +374,22 @@ fun FilamentViewportSurface(
             SurfaceView(ctx).apply {
                 uiHelper.renderCallback = object : UiHelper.RendererCallback {
                     override fun onNativeWindowChanged(surface: Surface) {
+                        if (isDestroyed.get()) return
                         controller.attachSwapChain(surface)
+                        framePacer.markActive(System.nanoTime())
                     }
 
                     override fun onDetachedFromSurface() {
+                        if (isDestroyed.get()) return
                         controller.detachSwapChain()
                     }
 
                     override fun onResized(width: Int, height: Int) {
+                        if (isDestroyed.get()) return
                         viewportSize[0] = width.coerceAtLeast(1)
                         viewportSize[1] = height.coerceAtLeast(1)
                         controller.setViewportSize(viewportSize[0], viewportSize[1])
+                        framePacer.markActive(System.nanoTime())
                     }
                 }
                 uiHelper.isOpaque = true
@@ -316,7 +409,10 @@ fun FilamentViewportSurface(
                     getConfig = { latestConfig },
                     getLiveCamera = { liveCameraOverride.get() ?: latestConfig.scene.viewportCamera },
                     setLiveCamera = { cam -> liveCameraOverride.set(cam) },
-                    setCameraGestureActive = { active -> isCameraGestureActive.set(active) },
+                    setCameraGestureActive = { active ->
+                        isCameraGestureActive.set(active)
+                        if (active) framePacer.markActive(System.nanoTime())
+                    },
                     hasDirectCameraCommit = { latestCommitCamera != null },
                     onCommitCamera = { cam -> latestCommitCamera?.invoke(cam) },
                     pickGizmoAxis = { x, y -> picker.pickGizmoAxisAtScreenPoint(latestConfig, x, y) },
@@ -383,7 +479,7 @@ fun FilamentViewportSurface(
                     },
                     onDoubleTap = { latestDoubleTap() },
                     onHint = { latestGestureHint(it) },
-                    requestRender = { /* Choreographer loop drives continuous Filament frames */ },
+                    requestRender = { framePacer.markActive(System.nanoTime()) },
                     onTapPickOverride = { sx, sy ->
                         val cfg = latestConfig
                         val (_, boneHit) = picker.pickAtScreenPoint(cfg, sx, sy)
@@ -402,11 +498,13 @@ fun FilamentViewportSurface(
                                 onResult = { nId, bId -> latestSelect(nId, bId) }
                             )
                         }
-                    }
+                    },
+                    onUserInteraction = { framePacer.markActive(System.nanoTime()) }
                 )
             }
         },
         update = { _ ->
+            framePacer.markActive(System.nanoTime())
             val incomingCam = renderConfig.scene.viewportCamera
             if (incomingCam != lastAppliedConfigCamera.get()) {
                 lastAppliedConfigCamera.set(incomingCam)

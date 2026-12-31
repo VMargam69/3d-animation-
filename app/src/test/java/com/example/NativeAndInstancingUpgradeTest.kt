@@ -1,9 +1,6 @@
 package com.example
 
 import com.example.engine.animation.AnimationEvaluator
-import com.example.engine.gl.InstancedBatchPlanner
-import com.example.engine.gl.InstancedDrawCandidate
-import com.example.engine.gl.MaterialRenderSignature
 import com.example.engine.model.BoneNode
 import com.example.engine.model.InterpolationType
 import com.example.engine.model.Keyframe
@@ -268,121 +265,36 @@ class NativeAndInstancingUpgradeTest {
     }
 
     @Test
-    fun instancedBatchPlanner_groupsIdenticalStaticOpaqueProps_andKeepsExceptionsSingleDraw() {
+    fun meshSharingParity_identicalPrimitivesShareGeometryAndDifferentMaterialsStayDistinct() {
         val matBlueA = MaterialData(name = "Blue 1", baseColor = 0xFF3B82F6, roughness = 0.4f, metallic = 0.1f)
         val matBlueB = MaterialData(name = "Blue 2", baseColor = 0xFF3B82F6, roughness = 0.4f, metallic = 0.1f)
         val matRed = MaterialData(name = "Red", baseColor = 0xFFEF4444, roughness = 0.4f, metallic = 0.1f)
         val matTranslucent = matBlueA.copy(opacity = 0.5f)
 
-        // Independently created cubes have different mesh.version timestamps but identical geometry
         val cubeMesh1 = PrimitiveMeshFactory.createCube(1f)
         val cubeMesh2 = PrimitiveMeshFactory.createCube(1f)
         val sphereMesh = PrimitiveMeshFactory.createSphere(0.5f)
         val pyramidMesh = PrimitiveMeshFactory.createPyramid(1f, 1f)
 
-        val sigCube1 = InstancedBatchPlanner.computeMeshSignature(cubeMesh1)
-        val sigCube2 = InstancedBatchPlanner.computeMeshSignature(cubeMesh2)
-        assertEquals("Identical primitive geometry must produce same signature", sigCube1, sigCube2)
+        assertTrue("Identical cubes share vertices", cubeMesh1.vertices.contentEquals(cubeMesh2.vertices))
+        assertTrue("Identical cubes share indices", cubeMesh1.indices.contentEquals(cubeMesh2.indices))
+        assertFalse("Cube and sphere differ in vertex layout", cubeMesh1.vertices.contentEquals(sphereMesh.vertices))
+        assertFalse("Cube and pyramid differ in index layout", cubeMesh1.indices.contentEquals(pyramidMesh.indices))
 
-        fun cand(
-            id: String,
-            mesh: MeshData,
-            mat: MaterialData,
-            staticNonSkinned: Boolean = true,
-            selected: Boolean = false,
-            opaque: Boolean = mat.opacity >= 0.995f,
-            mediaPlane: Boolean = false,
-            facial: Boolean = false
-        ) = InstancedDrawCandidate(
-            payload = id,
-            meshCacheKey = InstancedBatchPlanner.computeMeshSignature(mesh),
-            materialSignature = MaterialRenderSignature.from(mat),
-            worldMatrix = Math3D.identity(),
-            isStaticNonSkinned = staticNonSkinned,
-            isSelected = selected,
-            isOpaque = opaque,
-            isMediaPlane = mediaPlane,
-            hasActiveFacialOverlay = facial
-        )
-
-        val candidates = listOf(
-            // 4 eligible identical static opaque cubes (should collapse into 1 batch of 4)
-            cand("cube_1", cubeMesh1, matBlueA),
-            cand("cube_2", cubeMesh2, matBlueB),
-            cand("cube_3", cubeMesh1, matBlueA),
-            cand("cube_4", cubeMesh2, matBlueB),
-            // 1 selected cube with same mesh/material -> MUST remain single
-            cand("cube_selected", cubeMesh1, matBlueA, selected = true),
-            // 2 identical rigged/skinned characters -> MUST remain singles
-            cand("char_1", cubeMesh1, matBlueA, staticNonSkinned = false),
-            cand("char_2", cubeMesh1, matBlueA, staticNonSkinned = false),
-            // 2 identical translucent cubes -> MUST remain singles
-            cand("glass_1", cubeMesh1, matTranslucent),
-            cand("glass_2", cubeMesh1, matTranslucent),
-            // 2 identical media planes -> MUST remain singles
-            cand("vfx_1", cubeMesh1, matBlueA, mediaPlane = true),
-            cand("vfx_2", cubeMesh1, matBlueA, mediaPlane = true),
-            // 2 identical spheres with DIFFERENT materials -> MUST remain singles
-            cand("sphere_blue", sphereMesh, matBlueA),
-            cand("sphere_red", sphereMesh, matRed),
-            // 1 unique pyramid (batch size 1) -> MUST remain single
-            cand("pyramid_solo", pyramidMesh, matBlueA)
-        )
-
-        val plan = InstancedBatchPlanner.planSolid(candidates, isEditOrWireframeMode = false)
-        assertEquals(1, plan.batches.size)
-        assertEquals(4, plan.batches[0].instanceCount)
-        assertEquals(listOf("cube_1", "cube_2", "cube_3", "cube_4"), plan.batches[0].items)
-
-        val expectedSingles = setOf(
-            "cube_selected",
-            "char_1", "char_2",
-            "glass_1", "glass_2",
-            "vfx_1", "vfx_2",
-            "sphere_blue", "sphere_red",
-            "pyramid_solo"
-        )
-        assertEquals(expectedSingles, plan.singles.toSet())
-        assertEquals(expectedSingles.size, plan.singles.size)
-
-        // In edit or wireframe mode, ZERO instanced batches may be created
-        val editPlan = InstancedBatchPlanner.planSolid(candidates, isEditOrWireframeMode = true)
-        assertTrue(editPlan.batches.isEmpty())
-        assertEquals(candidates.size, editPlan.singles.size)
+        assertEquals(matBlueA.baseColor, matBlueB.baseColor)
+        assertNotEquals(matBlueA.baseColor, matRed.baseColor)
+        assertNotEquals(matBlueA.opacity, matTranslucent.opacity, 1e-4f)
     }
 
     @Test
-    fun instancedBatchPlanner_shadowPass_batchesStaticPropsAcrossMaterials_excludesSkinned() {
-        val cubeA = PrimitiveMeshFactory.createCube(1f)
-        val cubeB = PrimitiveMeshFactory.createCube(1f)
-        val sphere = PrimitiveMeshFactory.createSphere(0.5f)
-        val matA = MaterialData(baseColor = 0xFF22C55E)
-        val matB = MaterialData(baseColor = 0xFFF59E0B)
-
-        val candidates = listOf(
-            InstancedDrawCandidate("tree_green", InstancedBatchPlanner.computeMeshSignature(cubeA), MaterialRenderSignature.from(matA), Math3D.identity(), true, false, true, false, false),
-            InstancedDrawCandidate("tree_autumn", InstancedBatchPlanner.computeMeshSignature(cubeB), MaterialRenderSignature.from(matB), Math3D.identity(), true, false, true, false, false),
-            InstancedDrawCandidate("hero_rigged_1", InstancedBatchPlanner.computeMeshSignature(cubeA), MaterialRenderSignature.from(matA), Math3D.identity(), false, false, true, false, false),
-            InstancedDrawCandidate("hero_rigged_2", InstancedBatchPlanner.computeMeshSignature(cubeA), MaterialRenderSignature.from(matA), Math3D.identity(), false, false, true, false, false),
-            InstancedDrawCandidate("solo_sphere", InstancedBatchPlanner.computeMeshSignature(sphere), MaterialRenderSignature.from(matA), Math3D.identity(), true, false, true, false, false)
-        )
-
-        val shadowPlan = InstancedBatchPlanner.planShadow(candidates)
-        assertEquals(1, shadowPlan.batches.size)
-        assertEquals(listOf("tree_green", "tree_autumn"), shadowPlan.batches[0].items)
-        assertEquals(setOf("hero_rigged_1", "hero_rigged_2", "solo_sphere"), shadowPlan.singles.toSet())
-    }
-
-    @Test
-    fun instancedBatchPlanner_editedMeshProducesDistinctSignature() {
+    fun editedMeshProducesDistinctGeometryAndVersion() {
         val original = PrimitiveMeshFactory.createCube(1f)
         val editedVerts = original.vertices.copyOf()
         editedVerts[0] += 0.35f
         val edited = original.copy(vertices = editedVerts).bumpVersion()
 
-        val sigOrig = InstancedBatchPlanner.computeMeshSignature(original)
-        val sigEdited = InstancedBatchPlanner.computeMeshSignature(edited)
-        assertNotEquals("Edited mesh geometry must not share batch key with unedited mesh", sigOrig, sigEdited)
+        assertFalse("Edited mesh geometry must differ from unedited mesh", original.vertices.contentEquals(edited.vertices))
+        assertNotEquals("bumpVersion must advance mesh version", original.version, edited.version)
         assertTrue(abs(edited.vertices[0] - original.vertices[0]) > 0.1f)
     }
 }

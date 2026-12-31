@@ -154,7 +154,6 @@ import com.example.engine.animation.AnimationEvaluator
 import com.example.engine.gl.GizmoAxisHit
 import com.example.engine.gl.GizmoScreenLabels
 import com.example.engine.gl.RenderConfig
-import com.example.engine.gl.ViewportSurface
 import com.example.engine.model.AspectRatioPreset
 import com.example.engine.model.CameraPreset
 import com.example.engine.model.EditSubMode
@@ -508,91 +507,48 @@ fun EditorScreen(
             val compactRightStack = maxHeight < 280.dp
             val topInsetModifier = if (hideStatusBar) Modifier else Modifier.statusBarsPadding()
 
-            // Google Filament 1.82.0 Pro Viewport (strictly ONE SurfaceView attached at any time;
-            // falls back to legacy OpenGL ES 3.0 ViewportSurface only on JVM/unsupported environments)
-            if (FilamentEngineController.hasFilamentNative) {
-                FilamentViewportSurface(
-                    renderConfig = renderConfig,
-                    isPlaying = isPlaying || state.turntableMode,
-                    onOrbit = { dy, dp -> viewModel.orbitCamera(dy, dp) },
-                    onPan = { dx, dy -> viewModel.panCamera(dx, dy) },
-                    onZoom = { z -> viewModel.zoomCamera(z) },
-                    onCommitCamera = viewModel::commitViewportCamera,
-                    onSelectNodeOrBone = { nId, bId -> viewModel.selectNode(nId, bId) },
-                    onSelectIkLimb = { nId, limb -> viewModel.selectIkLimb(nId, limb) },
-                    onDragIkHandle = { nId, limb, worldPos -> viewModel.solveIkHandleTarget(nId, limb, worldPos) },
-                    onDragGizmo = viewModel::applyGizmoDrag,
-                    onActiveDragAxisChanged = { activeDragAxis = it },
-                    onBeginGestureUndo = viewModel::beginGestureUndoSnapshot,
-                    onPaintWeightStroke = { hitLocal, dragDir, strokeStart ->
-                        viewModel.paintBoneWeightOnSelected(
-                            centerLocal = hitLocal,
-                            dragDir = dragDir,
-                            strokeStartLocal = strokeStart,
-                            recordUndo = false
-                        )
-                    },
-                    onPaintTextureStroke = { hitLocal, triIdx, u, v, isStart ->
-                        viewModel.paintTextureStrokeOnSelected(
-                            localPos = hitLocal,
-                            triIndex = triIdx,
-                            u = u,
-                            v = v,
-                            isStrokeStart = isStart
-                        )
-                    },
-                    onBeginSculptStroke = viewModel::beginSculptStroke,
-                    onSculptDrag = viewModel::applyViewportSculptDrag,
-                    onEndSculptStroke = viewModel::endSculptStroke,
-                    onSculptRingScreenPos = { sx, sy, visible ->
-                        viewModel.updateSculptBrushRingScreenPos(if (visible) Offset(sx, sy) else null)
-                    },
-                    onDoubleTapFocus = viewModel::focusSelectedObject,
-                    onGestureHintChanged = { hint -> gestureHintState.value = hint },
-                    playbackFrameFlow = viewModel.playbackFrameFlow
-                )
-            } else {
-                ViewportSurface(
-                    renderConfig = renderConfig,
-                    isPlaying = isPlaying || state.turntableMode,
-                    onOrbit = { dy, dp -> viewModel.orbitCamera(dy, dp) },
-                    onPan = { dx, dy -> viewModel.panCamera(dx, dy) },
-                    onZoom = { z -> viewModel.zoomCamera(z) },
-                    onCommitCamera = viewModel::commitViewportCamera,
-                    onSelectNodeOrBone = { nId, bId -> viewModel.selectNode(nId, bId) },
-                    onSelectIkLimb = { nId, limb -> viewModel.selectIkLimb(nId, limb) },
-                    onDragIkHandle = { nId, limb, worldPos -> viewModel.solveIkHandleTarget(nId, limb, worldPos) },
-                    onDragGizmo = viewModel::applyGizmoDrag,
-                    onActiveDragAxisChanged = { activeDragAxis = it },
-                    onBeginGestureUndo = viewModel::beginGestureUndoSnapshot,
-                    onPaintWeightStroke = { hitLocal, dragDir, strokeStart ->
-                        viewModel.paintBoneWeightOnSelected(
-                            centerLocal = hitLocal,
-                            dragDir = dragDir,
-                            strokeStartLocal = strokeStart,
-                            recordUndo = false
-                        )
-                    },
-                    onPaintTextureStroke = { hitLocal, triIdx, u, v, isStart ->
-                        viewModel.paintTextureStrokeOnSelected(
-                            localPos = hitLocal,
-                            triIndex = triIdx,
-                            u = u,
-                            v = v,
-                            isStrokeStart = isStart
-                        )
-                    },
-                    onBeginSculptStroke = viewModel::beginSculptStroke,
-                    onSculptDrag = viewModel::applyViewportSculptDrag,
-                    onEndSculptStroke = viewModel::endSculptStroke,
-                    onSculptRingScreenPos = { sx, sy, visible ->
-                        viewModel.updateSculptBrushRingScreenPos(if (visible) Offset(sx, sy) else null)
-                    },
-                    onDoubleTapFocus = viewModel::focusSelectedObject,
-                    onGestureHintChanged = { hint -> gestureHintState.value = hint },
-                    playbackFrameFlow = viewModel.playbackFrameFlow
-                )
-            }
+            // 100% Pure Google Filament 1.82.0 Pro Viewport (strictly ONE SurfaceView attached at any time;
+            // renders a lightweight Compose placeholder on headless JVM tests)
+            FilamentViewportSurface(
+                renderConfig = renderConfig,
+                isPlaying = isPlaying || state.turntableMode,
+                onOrbit = { dy, dp -> viewModel.orbitCamera(dy, dp) },
+                onPan = { dx, dy -> viewModel.panCamera(dx, dy) },
+                onZoom = { z -> viewModel.zoomCamera(z) },
+                onCommitCamera = viewModel::commitViewportCamera,
+                onSelectNodeOrBone = { nId, bId -> viewModel.selectNode(nId, bId) },
+                onSelectIkLimb = { nId, limb -> viewModel.selectIkLimb(nId, limb) },
+                onDragIkHandle = { nId, limb, worldPos -> viewModel.solveIkHandleTarget(nId, limb, worldPos) },
+                onDragGizmo = viewModel::applyGizmoDrag,
+                onActiveDragAxisChanged = { activeDragAxis = it },
+                onBeginGestureUndo = viewModel::beginGestureUndoSnapshot,
+                onPaintWeightStroke = { hitLocal, dragDir, strokeStart ->
+                    viewModel.paintBoneWeightOnSelected(
+                        centerLocal = hitLocal,
+                        dragDir = dragDir,
+                        strokeStartLocal = strokeStart,
+                        recordUndo = false
+                    )
+                },
+                onPaintTextureStroke = { hitLocal, triIdx, u, v, isStart ->
+                    viewModel.paintTextureStrokeOnSelected(
+                        localPos = hitLocal,
+                        triIndex = triIdx,
+                        u = u,
+                        v = v,
+                        isStrokeStart = isStart
+                    )
+                },
+                onBeginSculptStroke = viewModel::beginSculptStroke,
+                onSculptDrag = viewModel::applyViewportSculptDrag,
+                onEndSculptStroke = viewModel::endSculptStroke,
+                onSculptRingScreenPos = { sx, sy, visible ->
+                    viewModel.updateSculptBrushRingScreenPos(if (visible) Offset(sx, sy) else null)
+                },
+                onDoubleTapFocus = viewModel::focusSelectedObject,
+                onGestureHintChanged = { hint -> gestureHintState.value = hint },
+                playbackFrameFlow = viewModel.playbackFrameFlow
+            )
 
             // Live Touch Sculpt Brush Ring (cyan = Add, coral = Subtract; zero blur, touch pass-through)
             val sculptRingPos = state.sculptBrushRingScreenPos

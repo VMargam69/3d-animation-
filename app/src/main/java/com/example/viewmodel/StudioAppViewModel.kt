@@ -565,7 +565,7 @@ class StudioAppViewModel(application: Application) : AndroidViewModel(applicatio
 
     /**
      * Pans the viewport camera along the true screen plane (camera right & pitch-aware camera up).
-     * [normDeltaX] and [normDeltaY] are normalized screen-height fractions from [ViewportSurface]
+     * [normDeltaX] and [normDeltaY] are normalized screen-height fractions from [com.example.engine.filament.FilamentViewportSurface]
      * so dragging across the viewport moves the scene 1:1 under the user's fingers at every zoom level.
      */
     fun panCamera(normDeltaX: Float, normDeltaY: Float) {

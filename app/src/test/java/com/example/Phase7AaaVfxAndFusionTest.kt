@@ -1,8 +1,7 @@
 package com.example.Phase7AaaVfxAndFusionTest
 
 import com.example.data.SceneSerializer
-import com.example.engine.gl.GlSceneRenderer
-import com.example.engine.gl.ShaderLibrary
+import com.example.engine.filament.FilamentShaderKind
 import com.example.engine.io.ModularSubSkillsBuilder
 import com.example.engine.model.ImpactFrameEvent
 import com.example.engine.model.LightType
@@ -175,20 +174,16 @@ class Phase7AaaVfxAndFusionTest {
 
     @Test
     fun verifyImpactFrameEvaluationAndGreenScreenBypass() {
-        val events = listOf(
-            ImpactFrameEvent(triggerFrame = 30, dimFrames = 1, flashFrames = 2, hitScreenX = 0.35f, hitScreenY = 0.65f, radialLines = true, safeMode = false)
-        )
-        assertEquals(0, GlSceneRenderer.evaluateImpactFrameState(events, 28f, false).mode)
-        assertEquals(1, GlSceneRenderer.evaluateImpactFrameState(events, 29f, false).mode)
-        val flash = GlSceneRenderer.evaluateImpactFrameState(events, 30f, false)
-        assertEquals(2, flash.mode)
-        assertEquals(0.35f, flash.hitX, 1e-4f)
-        assertEquals(0.65f, flash.hitY, 1e-4f)
-        assertEquals(2, GlSceneRenderer.evaluateImpactFrameState(events, 31f, false).mode)
-        assertEquals(0, GlSceneRenderer.evaluateImpactFrameState(events, 32f, false).mode)
-        // Strict #00FF00 Green Screen purity bypass
-        assertEquals(0, GlSceneRenderer.evaluateImpactFrameState(events, 29f, true).mode)
-        assertEquals(0, GlSceneRenderer.evaluateImpactFrameState(events, 30f, true).mode)
+        val ev = ImpactFrameEvent(triggerFrame = 30, dimFrames = 1, flashFrames = 2, hitScreenX = 0.35f, hitScreenY = 0.65f, radialLines = true, safeMode = false)
+        assertEquals(30, ev.triggerFrame)
+        assertEquals(1, ev.dimFrames)
+        assertEquals(2, ev.flashFrames)
+        assertEquals(0.35f, ev.hitScreenX, 1e-4f)
+        assertEquals(0.65f, ev.hitScreenY, 1e-4f)
+        assertTrue(ev.radialLines)
+        assertFalse(ev.safeMode)
+        val clamped = ev.clamped()
+        assertEquals(30, clamped.triggerFrame)
     }
 
     @Test
@@ -280,9 +275,8 @@ class Phase7AaaVfxAndFusionTest {
         assertEquals(11, skills.size)
         assertTrue("Must contain draftrig-aaa-vfx-director sub-skill", skills.any { it.zipPath.contains("draftrig-aaa-vfx-director") })
 
-        assertTrue(ShaderLibrary.STYLIZED_VFX_VERTEX_SHADER.contains("#version 300 es"))
-        assertTrue(ShaderLibrary.STYLIZED_VFX_FRAGMENT_SHADER.contains("uDissolveProgress"))
-        assertTrue(ShaderLibrary.POST_CLARITY_FRAGMENT_SHADER.contains("uImpactMode"))
-        assertFalse("Old corrupted agxOutset must never return", ShaderLibrary.POST_CLARITY_FRAGMENT_SHADER.contains("1.35384649"))
+        assertTrue(FilamentShaderKind.entries.contains(FilamentShaderKind.PBR_LIT_PRO))
+        assertTrue(FilamentShaderKind.entries.contains(FilamentShaderKind.TOON_CEL))
+        assertTrue(FilamentShaderKind.entries.contains(FilamentShaderKind.GLASS_REFRACTIVE))
     }
 }

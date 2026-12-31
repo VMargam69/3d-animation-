@@ -24,7 +24,7 @@ import kotlin.math.sqrt
  * (or exact deterministic Kotlin mirror when running under host JVM Robolectric tests).
  *
  * Shared 1:1 between:
- *  - OpenGL ES 3.0 Viewport (`GlTextureManager` -> `512×512` mipmapped anisotropic `GL_TEXTURE_2D`)
+ *  - Google Filament 1.82.0 Viewport (`FilamentMaterialLibrary` -> `512×512` mipmapped textures)
  *  - Studio Material Vault 3D Draped Cloth & 3D Lit Sphere Thumbnails (`MaterialThumbnailRenderer`)
  *  - Studio Material Vault 5-channel PBR inspector swatches (Albedo, Normal, Roughness, Height, AO)
  */
@@ -226,7 +226,7 @@ object NativePbrBakerBridge {
 
 /**
  * High-level LRU + disk-cached PBR texture baker shared 1:1 by the OpenGL ES 3.0 Viewport
- * (`GlTextureManager`) and the Studio Material Vault thumbnails (`MaterialThumbnailRenderer`).
+ * (`FilamentMaterialLibrary`) and the Studio Material Vault thumbnails (`MaterialThumbnailRenderer`).
  */
 object StudioPbrTextureBaker {
 

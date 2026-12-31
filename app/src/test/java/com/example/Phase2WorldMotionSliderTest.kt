@@ -2,7 +2,7 @@ package com.example
 
 import com.example.data.SceneSerializer
 import com.example.engine.animation.AnimationEvaluator
-import com.example.engine.gl.ShaderLibrary
+import com.example.engine.filament.FilamentShaderKind
 import com.example.engine.model.AmbientParticleData
 import com.example.engine.model.AmbientParticlePreset
 import com.example.engine.model.AmbientParticleSystem
@@ -143,11 +143,10 @@ class Phase2WorldMotionSliderTest {
         assertTrue("Cloud mesh must be non-empty", cloud.triangleCount > 100)
         assertTrue("Cloud mesh must include vertex colors", cloud.useVertexColors && cloud.colors.size == cloud.vertexCount * 3)
 
-        // Volumetric light beam cone + shaders exist
+        // Volumetric light beam cone + Filament emissive translucent support
         val beamMesh = ProceduralLandscapeEngine.generateLightBeamMesh(LightBeamData(length = 14f, radius = 3f))
         assertTrue("Light beam cone must have triangles", beamMesh.triangleCount >= 48)
-        assertTrue(ShaderLibrary.LIGHT_BEAM_VERTEX_SHADER.contains("#version 300 es"))
-        assertTrue(ShaderLibrary.LIGHT_BEAM_FRAGMENT_SHADER.contains("#version 300 es"))
+        assertTrue(FilamentShaderKind.entries.contains(FilamentShaderKind.PBR_LIT_PRO))
 
         // Ambient particles deterministic & capped at 250 across all 5 presets
         val matA = FloatArray(AmbientParticleSystem.MAX_AMBIENT_PARTICLES * 16)

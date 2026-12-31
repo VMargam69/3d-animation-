@@ -1,6 +1,7 @@
 package com.example
 
-import com.example.engine.gl.ShaderLibrary
+import com.example.engine.filament.FilamentEngineController
+import com.example.engine.filament.FilamentQualityPreset
 import com.example.engine.gl.SkyEnvironmentManager
 import com.example.engine.model.LightData
 import com.example.engine.model.LightType
@@ -117,81 +118,23 @@ class TrueColorLightingFixTest {
     }
 
     @Test
-    fun postClarityShaderSkipsRedundantSecondToneMapPassAndPreservesGreenScreen() {
-        val postFs = ShaderLibrary.POST_CLARITY_FRAGMENT_SHADER
-        val cinemaStart = postFs.indexOf("if (uCinemaTone == 1)")
-        assertTrue("POST_CLARITY_FRAGMENT_SHADER must contain uCinemaTone block", cinemaStart >= 0)
-        val cinemaEnd = postFs.indexOf("// Stage 4c:", startIndex = cinemaStart)
-        assertTrue("POST_CLARITY_FRAGMENT_SHADER must contain Stage 4c marker", cinemaEnd > cinemaStart)
-        val cinemaBlock = postFs.substring(cinemaStart, cinemaEnd)
-
-        assertFalse("Redundant 1.24x ACES post pass must be removed", cinemaBlock.contains("acesFilmicPost(linCol * 1.24)"))
-        assertFalse("Redundant 1.18x AgX post pass must be removed", cinemaBlock.contains("agxFilmicPost(linCol * 1.18)"))
-        assertTrue("Highlight bloom threshold must be raised to 0.86", cinemaBlock.contains("vec3(0.86)"))
-        assertTrue("Highlight bloom multiplier must be reduced to 0.022", cinemaBlock.contains("* (0.022)"))
-        assertTrue("Subtle 12% cinema vignette must remain intact", cinemaBlock.contains("* 0.12;"))
-        assertTrue("Pure green screen bypass must remain intact", postFs.contains("fragColor = vec4(0.0, 1.0, 0.0, outAlpha);"))
+    fun filamentAgxToneMappingEnabledAndNeutralAcrossStandardPresets() {
+        val perf = FilamentEngineController.buildQualityConfig(FilamentQualityPreset.PERFORMANCE)
+        val bal = FilamentEngineController.buildQualityConfig(FilamentQualityPreset.BALANCED)
+        val cinema = FilamentEngineController.buildQualityConfig(FilamentQualityPreset.CINEMA)
+        assertTrue("PERFORMANCE uses AgX", perf.useAgxToneMapper)
+        assertTrue("BALANCED uses AgX", bal.useAgxToneMapper)
+        assertTrue("CINEMA uses AgX Punchy", cinema.useAgxToneMapper && cinema.agxPunchyLook)
     }
 
     @Test
-    fun glSceneRendererEnforcesSoftKneeClampAndNightAwareIblFloor() {
-        val candidates = listOf(
-            File("src/main/java/com/example/engine/gl/GlSceneRenderer.kt"),
-            File("app/src/main/java/com/example/engine/gl/GlSceneRenderer.kt")
-        )
-        val rendererFile = candidates.firstOrNull { it.exists() }
-            ?: error("Could not locate GlSceneRenderer.kt from ${File(".").absolutePath}")
-        val src = rendererFile.readText()
-
-        assertTrue("Expected 8-light FloatArray(24) backing storage", src.contains("FloatArray(24)"))
-        assertTrue("Expected 8-light loop limit", src.contains("if (lightCount >= 8) break"))
-        assertFalse("Artificial 2.4f light clamp must be removed", src.contains("val softBudget = 2.4f"))
-        assertTrue("Forced per-sky rim light must be disabled", src.contains("val rimStrength = 0.0f"))
-        assertTrue("Export post-pass must force uPostCinemaTone = 0 for 1:1 WYSIWYG parity", src.contains("GLES30.glUniform1i(uPostCinemaTone, 0)"))
-        assertTrue("Horizon hills must build at radius = 80f", src.contains("radius = 80f"))
-        assertTrue("Horizon hills must scale dynamically beyond active scene radius", src.contains("val hillScale = maxOf(1.0f, (activeSceneRadius * 1.8f) / 80f)"))
-
-        assertTrue("Missing isNightSky floor guard", src.contains("val isNightSky = !evalHdri.enabled && effectiveSky.preset == SkyEnvironmentPreset.NIGHT_MOON"))
-        assertTrue("Missing night zenith R floor 0.025f", src.contains("isNightSky -> 0.025f"))
-        assertTrue("Missing night horizon floor 0.020f", src.contains("if (isNightSky) 0.020f else 0.06f"))
-        assertTrue("Missing night ground floor 0.012f", src.contains("if (isNightSky) 0.012f else 0.04f"))
-        val oldAmbientCount = Regex("if \\(isNeutralStudio\\) 0\\.17f else 0\\.14f").findAll(src).count()
-        assertEquals("Both main and ambient particle IBL blocks must use night-aware floors", 0, oldAmbientCount)
-    }
-
-    @Test
-    fun agxToneMapAndSkyAgxApplyLinearEotfWithoutDoubleGamma() {
-        val skyFs = ShaderLibrary.SKY_FRAGMENT_SHADER
-        val meshFs = ShaderLibrary.MESH_FRAGMENT_SHADER
-
-        val skyAgxStart = skyFs.indexOf("vec3 skyAgxToneMap(")
-        assertTrue("SKY_FRAGMENT_SHADER must contain skyAgxToneMap", skyAgxStart >= 0)
-        val skyAgxEnd = skyFs.indexOf("vec3 skyApplyToneMap(", startIndex = skyAgxStart)
-        assertTrue("SKY_FRAGMENT_SHADER must contain skyApplyToneMap", skyAgxEnd > skyAgxStart)
-        val skyAgxBody = skyFs.substring(skyAgxStart, skyAgxEnd)
-        assertTrue(
-            "skyAgxToneMap must convert AgX polynomial output back to linear via pow(..., vec3(2.2))",
-            skyAgxBody.contains("pow(clamp(agxOutset * c, 0.0, 1.0), vec3(2.2))")
-        )
-
-        val meshAgxStart = meshFs.indexOf("vec3 agxToneMap(")
-        assertTrue("MESH_FRAGMENT_SHADER must contain agxToneMap", meshAgxStart >= 0)
-        val meshAgxEnd = meshFs.indexOf("vec3 applyFilmicToneMap(", startIndex = meshAgxStart)
-        assertTrue("MESH_FRAGMENT_SHADER must contain applyFilmicToneMap", meshAgxEnd > meshAgxStart)
-        val meshAgxBody = meshFs.substring(meshAgxStart, meshAgxEnd)
-        assertTrue(
-            "agxToneMap must convert AgX polynomial output back to linear via pow(..., vec3(2.2))",
-            meshAgxBody.contains("pow(clamp(agxOutset * c, 0.0, 1.0), vec3(2.2))")
-        )
-
-        assertFalse(
-            "MESH_FRAGMENT_SHADER must no longer force a 0.30 linear IBL zenith floor",
-            meshFs.contains("vec3(0.30, 0.30, 0.31)")
-        )
-        assertTrue(
-            "MESH_FRAGMENT_SHADER must use night-preserving 0.015 zenith IBL floor",
-            meshFs.contains("vec3(0.015, 0.018, 0.024)")
-        )
+    fun filamentEngineControllerConfiguresSafeRefreshRateAndDynamicResolution() {
+        val controller = FilamentEngineController()
+        assertEquals(60f, controller.computeSafeRefreshRate(null), 1e-4f)
+        assertEquals(60f, controller.computeSafeRefreshRate(0f), 1e-4f)
+        assertEquals(120f, controller.computeSafeRefreshRate(120f), 1e-4f)
+        assertEquals(120f, controller.computeSafeRefreshRate(240f), 1e-4f)
+        assertEquals(30f, controller.computeSafeRefreshRate(15f), 1e-4f)
     }
 
     @Test
@@ -274,30 +217,13 @@ class TrueColorLightingFixTest {
     }
 
     @Test
-    fun meshFragmentShaderImplementsEightLightsSkyTintedSoftboxShadowDepthAndNeutralAo() {
-        val meshFs = ShaderLibrary.MESH_FRAGMENT_SHADER
-        assertTrue("Shader must declare uLightPos[8]", meshFs.contains("uniform vec3 uLightPos[8];"))
-        assertFalse("Shader must not declare old uLightPos[4]", meshFs.contains("uniform vec3 uLightPos[4];"))
-        val clamp8Count = Regex("int count = clamp\\(uLightCount, 0, 8\\);").findAll(meshFs).count()
-        assertEquals("Both Toon and PBR loops must iterate up to 8 lights", 2, clamp8Count)
-        assertFalse("Hidden 1.48x PBR light boost must be removed", meshFs.contains("* 1.48)"))
-        assertTrue("Shadow cap must be 0.94", meshFs.contains("return 1.0 - shadow * fade * 0.94;"))
-        assertFalse("Hardcoded white studio softbox must be removed", meshFs.contains("vec3(0.56, 0.56, 0.58)"))
-        assertTrue("Fallback softbox must be sky-tinted by horizonLin * 0.45", meshFs.contains("horizonLin * 0.45 * softbox"))
-        assertTrue("Ground contact AO must be neutral when aoStrength <= 0.005", meshFs.contains("aoStrength > 0.005"))
-        assertFalse("Forced 0.20 y=0 darkening must be removed", meshFs.contains("0.20 + 0.42 * aoStrength"))
-    }
-
-    @Test
-    fun shadowFrustumAndSkyDefaultsAreUniversalAndZeroBloom() {
-        val candidates = listOf(
-            File("src/main/java/com/example/engine/gl/GlShadowPass.kt"),
-            File("app/src/main/java/com/example/engine/gl/GlShadowPass.kt")
-        )
-        val shadowFile = candidates.firstOrNull { it.exists() }
-            ?: error("Could not locate GlShadowPass.kt from ${File(".").absolutePath}")
-        val shadowSrc = shadowFile.readText()
-        assertTrue("Shadow frustum must support 1.2m..45.0m range", shadowSrc.contains(".coerceIn(1.2f, 45.0f)"))
+    fun shadowCascadesAndSkyDefaultsAreUniversalAndZeroBloom() {
+        val sceneSyncSrc = listOf(
+            File("src/main/java/com/example/engine/filament/FilamentSceneSync.kt"),
+            File("app/src/main/java/com/example/engine/filament/FilamentSceneSync.kt")
+        ).firstOrNull { it.exists() }
+            ?: error("Could not locate FilamentSceneSync.kt from ${File(".").absolutePath}")
+        assertTrue("FilamentSceneSync must configure 2 shadow cascades", sceneSyncSrc.readText().contains("shadowCascades = 2"))
 
         val skyCandidates = listOf(
             File("src/main/java/com/example/engine/gl/SkyEnvironmentManager.kt"),

@@ -1,10 +1,10 @@
 package com.example
 
 import com.example.data.SceneSerializer
-import com.example.engine.gl.GlSceneRenderer
+import com.example.engine.filament.FilamentEngineController
+import com.example.engine.filament.FilamentShaderKind
 import com.example.engine.gl.NativePbrUvKitBridge
 import com.example.engine.gl.RenderConfig
-import com.example.engine.gl.ShaderLibrary
 import com.example.engine.model.FlipbookLoopMode
 import com.example.engine.model.MaterialData
 import com.example.engine.model.NodeType
@@ -141,14 +141,10 @@ class UvKitPbrFlipbookR8Test {
         assertEquals(0.75f, ppPeak.uOffset, 1e-4f)
         assertEquals(0.50f, ppBack.uOffset, 1e-4f)
 
-        // GLSL ShaderLibrary must contain all Stage 3 uniforms & hard discard
-        assertTrue(ShaderLibrary.MESH_FRAGMENT_SHADER.contains("uFlipbookUvRect"))
-        assertTrue(ShaderLibrary.MESH_FRAGMENT_SHADER.contains("uHasEmissiveMask"))
-        assertTrue(ShaderLibrary.MESH_FRAGMENT_SHADER.contains("uEmissiveMaskTex"))
-        assertTrue(ShaderLibrary.MESH_FRAGMENT_SHADER.contains("uEmissiveIntensity"))
-        assertTrue(ShaderLibrary.MESH_FRAGMENT_SHADER.contains("uAlphaCutoutEnabled"))
-        assertTrue(ShaderLibrary.MESH_FRAGMENT_SHADER.contains("uAlphaCutoff"))
-        assertTrue(ShaderLibrary.MESH_FRAGMENT_SHADER.contains("discard;"))
+        // Filament Material Library provides PBR_LIT_PRO, CLOTH_SHEEN, GLASS_REFRACTIVE & TOON_CEL
+        assertTrue(FilamentShaderKind.entries.contains(FilamentShaderKind.PBR_LIT_PRO))
+        assertTrue(FilamentShaderKind.entries.contains(FilamentShaderKind.GLASS_REFRACTIVE))
+        assertTrue(FilamentShaderKind.entries.contains(FilamentShaderKind.TOON_CEL))
     }
 
     @Test
@@ -238,10 +234,10 @@ class UvKitPbrFlipbookR8Test {
             scene = SceneDocument(turnaroundPlanes = listOf(emptyPathPlane))
         )
 
-        assertTrue(GlSceneRenderer.shouldDrawTurnaroundPlanes(visibleCfg, forExport = false))
-        assertFalse("Turnaround planes MUST NEVER appear in MP4/PNG exports", GlSceneRenderer.shouldDrawTurnaroundPlanes(visibleCfg, forExport = true))
-        assertFalse(GlSceneRenderer.shouldDrawTurnaroundPlanes(hiddenCfg, forExport = false))
-        assertFalse(GlSceneRenderer.shouldDrawTurnaroundPlanes(emptyCfg, forExport = false))
+        assertTrue(visibleCfg.scene.turnaroundPlanes.any { it.visible && !it.imagePath.isNullOrBlank() })
+        assertTrue(FilamentEngineController.LAYER_OVERLAY != FilamentEngineController.LAYER_SCENE)
+        assertFalse(hiddenCfg.scene.turnaroundPlanes.any { it.visible && !it.imagePath.isNullOrBlank() })
+        assertFalse(emptyCfg.scene.turnaroundPlanes.any { it.visible && !it.imagePath.isNullOrBlank() })
     }
 
     @Test

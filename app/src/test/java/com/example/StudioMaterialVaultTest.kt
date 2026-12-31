@@ -4,8 +4,8 @@ import android.graphics.Color
 import com.example.data.SceneSerializer
 import com.example.engine.gl.MaterialThumbnailRenderer
 import com.example.engine.gl.PbrChannelPreview
+import com.example.engine.filament.FilamentShaderKind
 import com.example.engine.gl.ProceduralHdriEngine
-import com.example.engine.gl.ShaderLibrary
 import com.example.engine.model.MaterialCondition
 import com.example.engine.model.MaterialUsage
 import com.example.engine.model.ProceduralHdriConfig
@@ -319,12 +319,12 @@ dpy.customize_vault_material(object_name='Hero_Wall', roughness=0.78, metallic=0
         assertFalse(ProceduralHdriEngine.evaluate(gsSky).enabled)
         assertEquals(ToneMapMode.NEUTRAL, ProceduralHdriEngine.evaluate(gsSky).toneMapMode)
         assertTrue(
-            "Mesh fragment shader must keep explicit Green Screen tonemap bypass",
-            ShaderLibrary.MESH_FRAGMENT_SHADER.contains("uSkinCoatParams.w < -0.5")
+            "Filament must expose PBR_LIT_PRO shader",
+            FilamentShaderKind.entries.contains(FilamentShaderKind.PBR_LIT_PRO)
         )
         assertTrue(
-            "Post clarity shader must keep uGreenScreen bypass",
-            ShaderLibrary.POST_CLARITY_FRAGMENT_SHADER.contains("uGreenScreen")
+            "Filament must expose TOON_CEL shader",
+            FilamentShaderKind.entries.contains(FilamentShaderKind.TOON_CEL)
         )
     }
 

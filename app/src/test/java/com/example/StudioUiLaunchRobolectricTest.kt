@@ -59,7 +59,7 @@ class StudioUiLaunchRobolectricTest {
         composeRule.onNodeWithTag("shading_toggle_button").performClick()
         composeRule.waitForIdle()
 
-        // 5. Return cleanly to Hub (verifies ViewportSurface DisposableEffect cleanup does not crash)
+        // 5. Return cleanly to Hub (verifies FilamentViewportSurface DisposableEffect cleanup does not crash)
         composeRule.onNodeWithTag("editor_back_button").performClick()
         composeRule.waitUntil(timeoutMillis = 5_000L) {
             composeRule.onAllNodesWithTag("quick_start_scene_button").fetchSemanticsNodes().isNotEmpty()

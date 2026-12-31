@@ -156,7 +156,7 @@ class FilamentOverlayRenderer {
 
         /**
          * Pure, unit-testable 3D Transform Gizmo geometry generator (Translate / Rotate / Scale)
-         * matching `GlGizmoOverlayRenderer` colors, shapes, and active-axis highlighting.
+         * with crisp studio colors, shapes, and active-axis highlighting.
          */
         fun appendTransformGizmo(
             triBatch: OverlayVertexBatch,

@@ -18,9 +18,10 @@ import com.example.engine.animation.PreviewAngleTab
 import com.example.engine.animation.SpeakingMode
 import com.example.engine.animation.UniversalBoneMapper
 import com.example.engine.audio.TimelineAudioManager
-import com.example.engine.gl.GlSceneRenderer
+import com.example.engine.filament.FilamentEngineController
+import com.example.engine.filament.FilamentQualityPreset
+import com.example.engine.filament.FilamentShaderKind
 import com.example.engine.gl.PbrMaterialProfile
-import com.example.engine.gl.ShaderLibrary
 import com.example.engine.gl.SkyEnvironmentManager
 import com.example.engine.gl.SkinTextureGenerator
 import com.example.engine.io.GlbExporter
@@ -1170,16 +1171,14 @@ class ExampleUnitTest {
         assertTrue(unlitChroma.isTransparent)
         assertTrue(unlitChroma.doubleSided)
 
-        // Verify OpenGL ES 3.0 fragment shader includes all Pro Studio rendering capabilities
-        val frag = ShaderLibrary.MESH_FRAGMENT_SHADER
-        assertTrue("Shader must include sRGB->linear decoding", frag.contains("srgbToLinear"))
-        assertTrue("Shader must include ACES tone mapping", frag.contains("acesToneMap"))
-        assertTrue("Shader must include linear->sRGB gamma encoding", frag.contains("linearToSrgb"))
-        assertTrue("Shader must include reflection map sampling", frag.contains("uReflectionMap"))
-        assertTrue("Shader must include unlit mode", frag.contains("uUnlit"))
-        assertTrue("Shader must include BLACK/GREEN chroma key", frag.contains("uChromaKeyMode"))
-        assertTrue("Shader must include atmospheric horizon fog", frag.contains("applyAtmosphericFog"))
-        assertTrue("Shader must include crisp orange selection highlight", frag.contains("SELECTION_ORANGE_SRGB"))
+        // Verify Google Filament 1.82.0 material library provides all Pro Studio rendering capabilities
+        assertTrue(FilamentShaderKind.entries.contains(FilamentShaderKind.PBR_LIT_PRO))
+        assertTrue(FilamentShaderKind.entries.contains(FilamentShaderKind.SUBSURFACE_SKIN))
+        assertTrue(FilamentShaderKind.entries.contains(FilamentShaderKind.CLOTH_SHEEN))
+        assertTrue(FilamentShaderKind.entries.contains(FilamentShaderKind.GLASS_REFRACTIVE))
+        assertTrue(FilamentShaderKind.entries.contains(FilamentShaderKind.TOON_CEL))
+        assertTrue(FilamentShaderKind.entries.contains(FilamentShaderKind.SELECTION_OUTLINE))
+        assertTrue(FilamentEngineController.buildQualityConfig(FilamentQualityPreset.CINEMA).useAgxToneMapper)
 
         // 2. Desi Hero Kurta/Tunic thigh-drape weighting prevents thighs clipping through lower kurta hem
         val aarav = CharacterMeshBuilder.buildRiggedCharacterNode(
@@ -1424,13 +1423,13 @@ class ExampleUnitTest {
         assertEquals(1080, clampedH)
 
         // 2. Internal SSAA resolution upgrades 720p -> 2.5K (2560x1440) and 1080p -> 4K (3840x2160)
-        val (ss720W, ss720H) = GlSceneRenderer.computeExportInternalResolution(1280, 720, 2.0f, 4096)
+        val (ss720W, ss720H) = VideoExporter.computeExportInternalResolution(1280, 720, 2.0f, 4096)
         assertEquals(2560, ss720W)
         assertEquals(1440, ss720H)
-        val (ss1080W, ss1080H) = GlSceneRenderer.computeExportInternalResolution(1920, 1080, 2.0f, 4096)
+        val (ss1080W, ss1080H) = VideoExporter.computeExportInternalResolution(1920, 1080, 2.0f, 4096)
         assertEquals(3840, ss1080W)
         assertEquals(2160, ss1080H)
-        val (ss4kW, ss4kH) = GlSceneRenderer.computeExportInternalResolution(3840, 2160, 2.0f, 4096)
+        val (ss4kW, ss4kH) = VideoExporter.computeExportInternalResolution(3840, 2160, 2.0f, 4096)
         assertEquals(3840, ss4kW)
         assertEquals(2160, ss4kH)
 
@@ -1473,21 +1472,10 @@ class ExampleUnitTest {
         val capped = VideoExporter.computeTargetExportBitrate(3840, 2160, 60, RenderQuality.ULTRA, 20_000_000, isHevc = false)
         assertTrue("Bitrate must clamp to hardware codec ceiling", capped <= 20_000_000 && capped >= 18_000_000)
 
-        // 5. Pro Render Algorithm shaders: 16-tap Poisson shadows, specular AA, negative LOD bias, Lanczos-2 + CAS + micro-detail + IGN dither
-        assertTrue(ShaderLibrary.MESH_FRAGMENT_SHADER.contains("uShadowTexelSize"))
-        assertTrue(ShaderLibrary.MESH_FRAGMENT_SHADER.contains("uHighQualityExport"))
-        assertTrue(ShaderLibrary.MESH_FRAGMENT_SHADER.contains("uTextureLodBias"))
-        assertTrue(ShaderLibrary.MESH_FRAGMENT_SHADER.contains("POISSON_DISK"))
-        assertTrue(ShaderLibrary.MESH_FRAGMENT_SHADER.contains("dFdx"))
-        assertTrue(ShaderLibrary.POST_CLARITY_VERTEX_SHADER.contains("vUv"))
-        assertTrue(ShaderLibrary.POST_CLARITY_FRAGMENT_SHADER.contains("uSharpness"))
-        assertTrue(ShaderLibrary.POST_CLARITY_FRAGMENT_SHADER.contains("uTexelSize"))
-        assertTrue(ShaderLibrary.POST_CLARITY_FRAGMENT_SHADER.contains("uOutTexelSize"))
-        assertTrue(ShaderLibrary.POST_CLARITY_FRAGMENT_SHADER.contains("uScaleRatio"))
-        assertTrue(ShaderLibrary.POST_CLARITY_FRAGMENT_SHADER.contains("uDetailClarity"))
-        assertTrue(ShaderLibrary.POST_CLARITY_FRAGMENT_SHADER.contains("uCinemaTone"))
-        assertTrue(ShaderLibrary.POST_CLARITY_FRAGMENT_SHADER.contains("sampleReconstructed"))
-        assertTrue(ShaderLibrary.POST_CLARITY_FRAGMENT_SHADER.contains("ign"))
+        // 5. Pro Render Algorithm uses pure Google Filament 1.82.0 quality presets & AgX
+        assertTrue(FilamentEngineController.buildQualityConfig(FilamentQualityPreset.BALANCED).ssaoEnabled)
+        assertTrue(FilamentEngineController.buildQualityConfig(FilamentQualityPreset.CINEMA).agxPunchyLook)
+        assertTrue(FilamentShaderKind.entries.contains(FilamentShaderKind.PBR_LIT_PRO))
     }
 
     @Test

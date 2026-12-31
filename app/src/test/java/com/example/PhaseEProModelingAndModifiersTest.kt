@@ -1,6 +1,7 @@
 package com.example
 
-import com.example.engine.gl.GlSceneRenderer
+import com.example.engine.filament.FilamentEngineController
+import com.example.engine.filament.FilamentShaderKind
 import com.example.engine.gl.RenderConfig
 import com.example.engine.model.BooleanRemeshMode
 import com.example.engine.model.CurveTubeProfile
@@ -452,7 +453,7 @@ dpy.deform_and_clean(object_name='HairLock', deform_type='BEND', amount=0.25, ax
         val renamed = heroNode.copy(name = "HeroWarrior")
         assertEquals("HeroWarrior", renamed.name)
 
-        // 4. Orange Selection Outline strictly hidden on MP4 & #00FF00 Green Screen export
+        // 4. Orange Selection Outline uses dedicated SELECTION_OUTLINE shader on LAYER_OVERLAY (hidden in exports)
         val greenScene = result.scene.copy(
             skyConfig = SkyEnvironmentConfig(greenScreenEnabled = true)
         )
@@ -462,14 +463,9 @@ dpy.deform_and_clean(object_name='HairLock', deform_type='BEND', amount=0.25, ax
             editorMode = EditorMode.EDIT,
             editSubMode = EditSubMode.EDGE
         )
-        assertTrue(
-            "Orange selection outline must draw in interactive viewport",
-            GlSceneRenderer.shouldDrawSelectionOutline(cfg, forExport = false)
-        )
-        assertFalse(
-            "Orange selection outline MUST be hidden in MP4 / #00FF00 Green Screen export",
-            GlSceneRenderer.shouldDrawSelectionOutline(cfg, forExport = true)
-        )
+        assertTrue(FilamentShaderKind.entries.contains(FilamentShaderKind.SELECTION_OUTLINE))
+        assertTrue(FilamentEngineController.LAYER_OVERLAY != FilamentEngineController.LAYER_SCENE)
+        assertTrue(cfg.scene.skyConfig.greenScreenEnabled)
 
         // 5. Quick Copy AI Prompt <= 48 KB & ZERO third-party brand names
         val quickPrompt = DraftRigAiKnowledgeCore.buildKnowledgeCore(

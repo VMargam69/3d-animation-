@@ -5,7 +5,8 @@ import com.example.engine.animation.AnimationEvaluator
 import com.example.engine.animation.FacialExpressionEngine
 import com.example.engine.animation.OutfitWeightTransferEngine
 import com.example.engine.animation.SpringBoneEngine
-import com.example.engine.gl.ShaderLibrary
+import com.example.engine.filament.FilamentEngineController
+import com.example.engine.filament.FilamentShaderKind
 import com.example.engine.model.AudioTrackData
 import com.example.engine.model.CharacterBuildSpec
 import com.example.engine.model.CharacterMeshBuilder
@@ -84,24 +85,11 @@ class StylizedCharacterProTest {
         assertEquals(0.55f, mat.toonRimStrength, 1e-5f)
         assertTrue(mat.smoothFaceNormals)
 
-        // Verify Mesh Fragment Shader contains Phase 4D cel shading + viewport color grading uniforms
-        val meshFrag = ShaderLibrary.MESH_FRAGMENT_SHADER
-        assertTrue(meshFrag.contains("uniform int uToonSteps;"))
-        assertTrue(meshFrag.contains("uniform float uToonOutlineWidth;"))
-        assertTrue(meshFrag.contains("uniform float uToonRimStrength;"))
-        assertTrue(meshFrag.contains("uniform int uToonSmoothFace;"))
-        assertTrue(meshFrag.contains("uniform int uGradeEnabled;"))
-        assertTrue(meshFrag.contains("uniform float uGradeExposure;"))
-        assertTrue(meshFrag.contains("uniform float uGradeContrast;"))
-        assertTrue(meshFrag.contains("uniform float uGradeSaturation;"))
-        assertTrue(meshFrag.contains("uniform float uGradeTemperature;"))
-
-        // Verify Post-Clarity Fragment Shader guards Green Screen strictly BEFORE Color Grading / Bloom / Vignette
-        val postMain = ShaderLibrary.POST_CLARITY_FRAGMENT_SHADER.substringAfter("void main()")
-        val greenIdx = postMain.indexOf("if (uGreenScreen == 1)")
-        val gradeIdx = postMain.indexOf("uGradeExposure")
-        assertTrue("Post shader main() must contain Green Screen bypass guard", greenIdx > 0)
-        assertTrue("Color grading must occur strictly AFTER Green Screen return in main()", gradeIdx > greenIdx)
+        // Verify Filament Material Library exposes dedicated TOON_CEL & SUBSURFACE_SKIN shaders
+        assertTrue(FilamentShaderKind.entries.contains(FilamentShaderKind.TOON_CEL))
+        assertTrue(FilamentShaderKind.entries.contains(FilamentShaderKind.SUBSURFACE_SKIN))
+        assertTrue(FilamentShaderKind.entries.contains(FilamentShaderKind.SELECTION_OUTLINE))
+        assertTrue(FilamentEngineController.LAYER_SCENE != FilamentEngineController.LAYER_OVERLAY)
 
         // Verify Auto Smooth Face Normals outputs finite unit normals and modifies upper-head face normals cleanly
         val headSphere = PrimitiveMeshFactory.createSphere(radius = 0.6f, slices = 16, stacks = 12)

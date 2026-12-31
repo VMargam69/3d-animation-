@@ -141,7 +141,8 @@ class ClothV2SolverTest {
         val cpp = resolveSourceFile("src/main/cpp/cloth_v2_solver.cpp").readText()
         val jniBridge = resolveSourceFile("src/main/cpp/cloth_vbd_dat.cpp").readText()
         val cmake = resolveSourceFile("src/main/cpp/CMakeLists.txt").readText()
-        val renderer = resolveSourceFile("src/main/java/com/example/engine/gl/GlSceneRenderer.kt").readText()
+        val overlaySrc = resolveSourceFile("src/main/java/com/example/engine/filament/FilamentOverlayRenderer.kt").readText()
+        val offscreenSrc = resolveSourceFile("src/main/java/com/example/engine/filament/FilamentOffscreenRenderer.kt").readText()
 
         assertTrue(header.contains("stepClothV2"))
         assertTrue(header.contains("computeAdaptiveIterations"))
@@ -157,11 +158,12 @@ class ClothV2SolverTest {
         assertTrue(cmake.contains("draftrig_py_transpiler.cpp"))
         assertTrue(cmake.contains("-Werror"))
 
-        // Body capsule colliders strictly hidden during export (!forExport)
-        val idxOverlay = renderer.indexOf("drawBodyCollidersOverlay")
-        assertTrue("drawBodyCollidersOverlay must exist in GlSceneRenderer", idxOverlay > 0)
-        val contextBefore = renderer.substring(maxOf(0, idxOverlay - 3500), idxOverlay)
-        assertTrue("Body collider wireframe must be strictly gated behind !forExport", contextBefore.contains("!forExport"))
+        // Editor overlays (including colliders/selection) stay on LAYER_OVERLAY, hidden from offscreen export (LAYER_SCENE only)
+        assertTrue("FilamentOverlayRenderer must tag overlays with LAYER_OVERLAY", overlaySrc.contains("LAYER_OVERLAY"))
+        assertTrue(
+            "FilamentOffscreenRenderer must render LAYER_SCENE only so overlays are hidden during export",
+            offscreenSrc.contains("setVisibleLayers(0xFF, FilamentEngineController.LAYER_SCENE)")
+        )
     }
 
     @Test

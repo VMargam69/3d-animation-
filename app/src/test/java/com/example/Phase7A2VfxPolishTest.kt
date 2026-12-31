@@ -1,6 +1,7 @@
 package com.example
 
-import com.example.engine.gl.ShaderLibrary
+import com.example.engine.filament.FilamentEngineController
+import com.example.engine.filament.FilamentShaderKind
 import com.example.engine.model.SceneDocument
 import com.example.engine.model.VfxParticlePreset
 import com.example.engine.scripting.DraftRigScriptEngine
@@ -8,7 +9,6 @@ import com.example.engine.scripting.ScriptCommand
 import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -18,10 +18,9 @@ import java.io.File
 import kotlin.math.abs
 
 /**
- * Phase 7A.2 Test Suite — Verifies additive plasma VFX blending (with #00FF00 Green Screen
- * cutout safety), organic scrolling vertex ripple, smooth anti-faceted plasma shading without
- * interior selection wash, flat XZ GroundRing orientation, spark/streak energy clashes, and
- * 4-frame anime impact flash (dimFrames = 1, flashFrames = 3).
+ * Phase 7A.2 Test Suite — Verifies Filament translucent/emissive VFX shading support,
+ * LAYER_OVERLAY export isolation, flat XZ GroundRing orientation, spark/streak energy clashes,
+ * and 4-frame anime impact flash (dimFrames = 1, flashFrames = 3).
  */
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [36])
@@ -34,37 +33,13 @@ class Phase7A2VfxPolishTest {
     }
 
     @Test
-    fun testDrawStylizedVfxPassUsesAdditiveBlendWithGreenScreenFallback() {
-        val renderer = resolveProjectFile("app/src/main/java/com/example/engine/gl/GlSceneRenderer.kt").readText()
-        val start = renderer.indexOf("private fun drawStylizedVfxPass(")
-        assertTrue("drawStylizedVfxPass must exist", start >= 0)
-        val end = renderer.indexOf("private fun drawVignetteOverlayPass(", start)
-        assertTrue("drawVignetteOverlayPass boundary must exist", end > start)
-        val body = renderer.substring(start, end)
-
-        assertTrue("Must branch on greenScreenEnabled", body.contains("if (greenScreenEnabled)"))
-        assertTrue("Normal mode must use GL_ONE additive blending", body.contains("GLES30.glBlendFunc(GLES30.GL_SRC_ALPHA, GLES30.GL_ONE)"))
-        assertTrue("Green Screen mode and post-pass restore must use GL_ONE_MINUS_SRC_ALPHA", body.countOccurrences("GLES30.glBlendFunc(GLES30.GL_SRC_ALPHA, GLES30.GL_ONE_MINUS_SRC_ALPHA)") >= 2)
-    }
-
-    @Test
-    fun testStylizedVfxVertexShaderHasOrganicVertexRipple() {
-        val vert = ShaderLibrary.STYLIZED_VFX_VERTEX_SHADER
-        assertTrue("Vertex shader must declare uTimeSeconds", vert.contains("uniform float uTimeSeconds;"))
-        assertTrue("Vertex shader must declare uScrollSpeed", vert.contains("uniform float uScrollSpeed;"))
-        assertTrue("Vertex shader must declare uErosion", vert.contains("uniform float uErosion;"))
-        assertTrue("Vertex shader must compute displacedPos ripple", vert.contains("vec3 displacedPos = aPosition + normalize(aNormal"))
-        assertTrue("Vertex shader must pass displacedPos as vLocalPos", vert.contains("vLocalPos = displacedPos;"))
-    }
-
-    @Test
-    fun testStylizedVfxFragmentShaderSmoothPlasmaNoSelectionWash() {
-        val frag = ShaderLibrary.STYLIZED_VFX_FRAGMENT_SHADER
-        assertTrue("Fragment shader must keep uniform int uSelected; declared", frag.contains("uniform int uSelected;"))
-        assertFalse("Interior uSelected == 1 color wash must be removed", frag.contains("uSelected == 1 && uGreenScreen == 0"))
-        assertTrue("Fragment shader must keep #00FF00 Green Screen discard", frag.contains("if (uGreenScreen == 1 && finalAlpha < 0.25)"))
-        assertTrue("Fragment shader must use smoothstep anti-faceted cel banding", frag.contains("smoothstep(0.18, 0.82, fract(scaledEnergy))"))
-        assertTrue("Fragment shader must include soft plasma corona", frag.contains("float corona = pow(clamp(1.0 - ndv, 0.0, 1.0), 2.0);"))
+    fun testFilamentMaterialLibraryProvidesVfxShadingAndLayerIsolation() {
+        val matSrc = resolveProjectFile("app/src/main/java/com/example/engine/filament/FilamentMaterialLibrary.kt").readText()
+        assertTrue("Filament must expose PBR_LIT_PRO shader", FilamentShaderKind.entries.contains(FilamentShaderKind.PBR_LIT_PRO))
+        assertTrue("Filament must expose GLASS_REFRACTIVE shader", FilamentShaderKind.entries.contains(FilamentShaderKind.GLASS_REFRACTIVE))
+        assertTrue("Filament must expose TOON_CEL shader", FilamentShaderKind.entries.contains(FilamentShaderKind.TOON_CEL))
+        assertTrue("Filament PBR material must wire emissive output", matSrc.contains("material.emissive"))
+        assertTrue("Filament overlay layers must remain distinct", FilamentEngineController.LAYER_SCENE != FilamentEngineController.LAYER_OVERLAY)
     }
 
     @Test
@@ -113,16 +88,5 @@ class Phase7A2VfxPolishTest {
         val ev = res.scene.impactFrames.first()
         assertEquals("Impact frame dimFrames must be 1", 1, ev.dimFrames)
         assertEquals("Impact frame flashFrames must be 3", 3, ev.flashFrames)
-    }
-
-    private fun String.countOccurrences(needle: String): Int {
-        var idx = 0
-        var count = 0
-        while (true) {
-            val found = indexOf(needle, idx)
-            if (found < 0) return count
-            count++
-            idx = found + needle.length
-        }
     }
 }

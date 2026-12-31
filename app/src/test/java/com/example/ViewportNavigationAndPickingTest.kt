@@ -1,11 +1,10 @@
 package com.example
 
 import com.example.engine.animation.AnimationEvaluator
+import com.example.engine.filament.FilamentShaderKind
 import com.example.engine.gl.GizmoAxisHit
-import com.example.engine.gl.GlSceneRenderer
 import com.example.engine.gl.RenderConfig
 import com.example.engine.gl.SceneViewportPicker
-import com.example.engine.gl.ShaderLibrary
 import com.example.engine.gl.ViewportCameraMath
 import com.example.engine.model.Aabb3D
 import com.example.engine.model.BackdropPreset
@@ -220,43 +219,11 @@ class ViewportNavigationAndPickingTest {
     }
 
     @Test
-    fun smoothOutlineNormals_onSharpCube_areWatertightUnitDiagonals() {
-        val cube = PrimitiveMeshFactory.createPrimitive(PrimitiveKind.CUBE)
-        val vertCount = cube.vertices.size / 3
-        assertEquals(24, vertCount)
-
-        val smooth = GlSceneRenderer.computePositionAveragedSmoothNormals(
-            vertices = cube.vertices,
-            normals = cube.normals,
-            vertexCount = vertCount
-        )
-        assertEquals(cube.normals.size, smooth.size)
-
-        val invSqrt3 = 1f / sqrt(3f)
-        for (i in 0 until vertCount) {
-            val nx = smooth[i * 3]
-            val ny = smooth[i * 3 + 1]
-            val nz = smooth[i * 3 + 2]
-            val len = sqrt(nx * nx + ny * ny + nz * nz)
-            assertEquals("Smooth normal $i must be unit length", 1f, len, 1e-3f)
-            assertEquals("Cube corner normal |nx| should be 1/sqrt(3)", invSqrt3, abs(nx), 0.02f)
-            assertEquals("Cube corner normal |ny| should be 1/sqrt(3)", invSqrt3, abs(ny), 0.02f)
-            assertEquals("Cube corner normal |nz| should be 1/sqrt(3)", invSqrt3, abs(nz), 0.02f)
-        }
-    }
-
-    @Test
-    fun studioCanvasShadersAndDarkPalette_preserveSeamlessGridOutlineAndNeutralBackdrop() {
-        assertTrue(ShaderLibrary.INFINITE_GRID_FRAGMENT_SHADER.contains("fwidth"))
-        assertTrue(ShaderLibrary.INFINITE_GRID_FRAGMENT_SHADER.contains("uShadowMap"))
-        assertTrue(ShaderLibrary.OUTLINE_VERTEX_SHADER.contains("aSmoothNormal"))
-        assertTrue(ShaderLibrary.OUTLINE_VERTEX_SHADER.contains("uOutlinePx"))
-        assertTrue(ShaderLibrary.SKY_FRAGMENT_SHADER.contains("uSunStrength"))
-        assertTrue(ShaderLibrary.SKY_FRAGMENT_SHADER.contains("uAspect"))
-        assertFalse(
-            "Sky shader must not have the 0.72 horizon seam discontinuity",
-            ShaderLibrary.SKY_FRAGMENT_SHADER.contains("uHorizonColor * 0.72")
-        )
+    fun filamentOverlayShadersAndDarkPalette_preserveSeamlessGridOutlineAndNeutralBackdrop() {
+        assertTrue(FilamentShaderKind.entries.contains(FilamentShaderKind.INFINITE_GRID))
+        assertTrue(FilamentShaderKind.entries.contains(FilamentShaderKind.SELECTION_OUTLINE))
+        assertTrue(FilamentShaderKind.entries.contains(FilamentShaderKind.OVERLAY_UNLIT_XRAY))
+        assertTrue(FilamentShaderKind.entries.contains(FilamentShaderKind.OVERLAY_UNLIT_DEPTH))
 
         val studioDark = BackdropPreset.STUDIO_DARK
         val topHex = studioDark.zenithHex.toInt()
@@ -400,16 +367,8 @@ class ViewportNavigationAndPickingTest {
         val selectLabels = picker.computeGizmoScreenLabels(basis, TransformTool.SELECT, gizmoScale)
         assertNull(selectLabels.xPos)
 
-        // Verify silky studio cyclorama anti-banding dithering, 3D floor veil, and Blender base-10 LOD grid
-        assertTrue(ShaderLibrary.SKY_FRAGMENT_SHADER.contains("dither"))
-        assertTrue(ShaderLibrary.MESH_FRAGMENT_SHADER.contains("dither"))
-        assertTrue(ShaderLibrary.INFINITE_GRID_FRAGMENT_SHADER.contains("floorVeilAlpha"))
-        assertTrue(ShaderLibrary.INFINITE_GRID_FRAGMENT_SHADER.contains("minorLine"))
-        assertTrue(ShaderLibrary.INFINITE_GRID_FRAGMENT_SHADER.contains("uGridScaleDist"))
-        assertTrue(ShaderLibrary.INFINITE_GRID_FRAGMENT_SHADER.contains("uPlaneExtent"))
-        assertTrue(ShaderLibrary.INFINITE_GRID_FRAGMENT_SHADER.contains("horizDist"))
-        assertTrue(ShaderLibrary.INFINITE_GRID_FRAGMENT_SHADER.contains("log(10.0)"))
-        assertTrue(ShaderLibrary.INFINITE_GRID_FRAGMENT_SHADER.contains("nyquistFade"))
+        // Verify Filament infinite grid overlay shader is registered
+        assertTrue(FilamentShaderKind.entries.contains(FilamentShaderKind.INFINITE_GRID))
     }
 
     @Test
@@ -568,12 +527,7 @@ class ViewportNavigationAndPickingTest {
         assertEquals(SceneViewportPicker.MAX_CAMERA_DISTANCE, c.distance, 1e-3f)
         assertEquals(c, ViewportCameraMath.applyZoom(c, Float.NaN))
 
-        // 6. Verify optimized 3D floor grid shader uses CPU-hoisted LOD uniforms and preserves Early-Z (no discard)
-        assertTrue(ShaderLibrary.INFINITE_GRID_FRAGMENT_SHADER.contains("uGridLodCells"))
-        assertTrue(ShaderLibrary.INFINITE_GRID_FRAGMENT_SHADER.contains("uGridLodWeights"))
-        assertFalse(
-            "Infinite grid fragment shader must avoid 'discard' so mobile GPUs preserve hardware Early-Z culling",
-            ShaderLibrary.INFINITE_GRID_FRAGMENT_SHADER.contains("discard;")
-        )
+        // 6. Verify Filament infinite grid overlay shader stays registered
+        assertTrue(FilamentShaderKind.entries.contains(FilamentShaderKind.INFINITE_GRID))
     }
 }

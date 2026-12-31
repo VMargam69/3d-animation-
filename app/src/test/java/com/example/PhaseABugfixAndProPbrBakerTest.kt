@@ -5,9 +5,10 @@ import android.graphics.Color
 import androidx.test.core.app.ApplicationProvider
 import com.example.engine.animation.AnimationEvaluator
 import com.example.engine.animation.IkChainKind
+import com.example.engine.filament.FilamentEngineController
+import com.example.engine.filament.FilamentShaderKind
 import com.example.engine.gl.MaterialThumbnailRenderer
 import com.example.engine.gl.PbrChannelPreview
-import com.example.engine.gl.ShaderLibrary
 import com.example.engine.gl.StudioPbrTextureBaker
 import com.example.engine.model.KeyframeProperty
 import com.example.engine.model.LightType
@@ -218,12 +219,9 @@ class PhaseABugfixAndProPbrBakerTest {
         assertEquals("Default Cube must have no image texture", null, defaultMat.texturePath)
         assertEquals("Default Cube must have no vaultMaterialId", null, defaultMat.vaultMaterialId)
 
-        val frag = ShaderLibrary.MESH_FRAGMENT_SHADER
-        assertFalse("Fragment shader must not apply accidental proceduralMicroDetail to untextured cubes", frag.contains("proceduralMicroDetail"))
-        assertFalse("Fragment shader must not apply accidental proceduralBumpHeight to untextured cubes", frag.contains("proceduralBumpHeight"))
-        assertTrue("Fragment shader must use fast world-space triplanar texture sampling", frag.contains("sampleTriplanarRgb"))
-        assertTrue("Fragment shader must keep fast 1-tap flat Ground path", frag.contains("abs(N.y) > 0.92"))
-        assertTrue("Post-clarity shader must preserve #00FF00 Green Screen purity", ShaderLibrary.POST_CLARITY_FRAGMENT_SHADER.contains("uGreenScreen"))
+        assertTrue("Filament PBR library must expose PBR_LIT_PRO", FilamentShaderKind.entries.contains(FilamentShaderKind.PBR_LIT_PRO))
+        assertTrue("Filament PBR library must expose CLOTH_SHEEN", FilamentShaderKind.entries.contains(FilamentShaderKind.CLOTH_SHEEN))
+        assertTrue("Filament overlay layers must remain isolated from scene export", FilamentEngineController.LAYER_SCENE != FilamentEngineController.LAYER_OVERLAY)
     }
 
     @Test

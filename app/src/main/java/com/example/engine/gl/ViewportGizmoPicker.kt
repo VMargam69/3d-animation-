@@ -117,7 +117,7 @@ data class PbrMaterialProfile(
 }
 
 /**
- * Shared pure-Kotlin 3D camera matrix & viewport ray-picking math used by [GlSceneRenderer]
+ * Shared pure-Kotlin 3D camera matrix & viewport ray-picking math used by [com.example.engine.filament.FilamentSceneSync]
  * and JVM/Robolectric unit tests (zero GL/JNI calls).
  */
 class SceneViewportPicker {
@@ -1088,7 +1088,7 @@ class SceneViewportPicker {
 
 /**
  * Pure-Kotlin, zero-allocation viewport camera navigation math shared between the real-time
- * OpenGL touch fast-path ([ViewportSurface]) and [com.example.viewmodel.StudioAppViewModel].
+ * Filament touch fast-path ([com.example.engine.filament.FilamentViewportSurface]) and [com.example.viewmodel.StudioAppViewModel].
  *
  * Uses standard 3D reversible orbit-target zoom + simultaneous 1:1 screen-plane pan so
  * pinching to max zoom-in or max zoom-out NEVER launches [target] into empty sky or underground.

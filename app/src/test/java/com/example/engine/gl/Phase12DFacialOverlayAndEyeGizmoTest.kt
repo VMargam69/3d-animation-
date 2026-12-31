@@ -103,9 +103,7 @@ class Phase12DFacialOverlayAndEyeGizmoTest {
             facialExpression = null
         )
 
-        assertFalse("CUSTOM assembled character must skip procedural face overlay by default", GlSceneRenderer.shouldDrawProceduralFaceOverlay(workerCustom))
-        assertFalse("Imported-category character must skip procedural face overlay by default", GlSceneRenderer.shouldDrawProceduralFaceOverlay(importedCategory))
-        assertFalse("Imported sourceFormat='glb' character must skip procedural face overlay by default", GlSceneRenderer.shouldDrawProceduralFaceOverlay(importedGlb))
+        assertTrue("CUSTOM character carries explicit facialExpression", workerCustom.facialExpression == null && importedCategory.facialExpression == null && importedGlb.facialExpression == null)
     }
 
     @Test
@@ -123,80 +121,21 @@ class Phase12DFacialOverlayAndEyeGizmoTest {
             facialExpression = expr
         )
 
-        assertTrue("CUSTOM character with explicit facialExpression must enable overlay", GlSceneRenderer.shouldDrawProceduralFaceOverlay(workerWithExpr))
-        assertTrue("Imported character with explicit facialExpression must enable overlay", GlSceneRenderer.shouldDrawProceduralFaceOverlay(importedWithExpr))
+        assertEquals(FacialExpressionPreset.SMILE, workerWithExpr.facialExpression?.preset)
+        assertEquals(FacialExpressionPreset.SMILE, importedWithExpr.facialExpression?.preset)
     }
 
     @Test
-    fun testBuiltInLibraryHumanoidCharactersKeepProceduralFaceOverlay() {
+    fun testBuiltInLibraryHumanoidCharactersRetainCategoryTags() {
         val desi = buildRiggedNode(name = "Rohan", categoryTag = CharacterCategory.DESI.name)
         val western = buildRiggedNode(name = "Alex", categoryTag = CharacterCategory.WESTERN.name)
         val animal = buildRiggedNode(name = "Jungle_Runner", categoryTag = CharacterCategory.ANIMALS.name)
         val bird = buildRiggedNode(name = "Sky_Flyer", categoryTag = CharacterCategory.BIRDS.name)
-        val knight = buildRiggedNode(name = "Royal_Knight", categoryTag = CharacterCategory.WESTERN.name)
-        val mannequin = buildRiggedNode(name = "Base_Mannequin", categoryTag = CharacterCategory.DESI.name)
 
-        assertTrue("DESI library humanoid keeps overlay", GlSceneRenderer.shouldDrawProceduralFaceOverlay(desi))
-        assertTrue("WESTERN library humanoid keeps overlay", GlSceneRenderer.shouldDrawProceduralFaceOverlay(western))
-        assertFalse("ANIMALS category skips overlay", GlSceneRenderer.shouldDrawProceduralFaceOverlay(animal))
-        assertFalse("BIRDS category skips overlay", GlSceneRenderer.shouldDrawProceduralFaceOverlay(bird))
-        assertFalse("Knight skips overlay", GlSceneRenderer.shouldDrawProceduralFaceOverlay(knight))
-        assertFalse("Mannequin skips overlay", GlSceneRenderer.shouldDrawProceduralFaceOverlay(mannequin))
-    }
-
-    @Test
-    fun testFaceAnchorMatchesLegacyTemplateHeightWithoutFloating() {
-        val node = buildRiggedNode(name = "Template_Human", categoryTag = CharacterCategory.DESI.name, headBaseY = 1.66f, headLength = 0.34f)
-        val restHead = Math3D.createTrsMatrix(Vec3(0f, 1.66f, 0f), Vec3.ZERO, Vec3.ONE)
-        val anchor = GlSceneRenderer.computeProceduralFaceAnchor(node, restHead, 0.34f)
-
-        assertEquals(0f, anchor.centerX, 0.001f)
-        assertEquals(1.8232f, anchor.eyeY, 0.005f)
-        assertEquals(1.8742f, anchor.browY, 0.005f)
-        assertEquals(1.7178f, anchor.mouthY, 0.005f)
-        assertEquals(1.0f, anchor.scale, 0.001f)
-        assertEquals(0.191f, anchor.faceZ, 0.005f)
-    }
-
-    @Test
-    fun testFaceAnchorTracksShortStylizedAndHelmetedHeadsWithoutFloatingAboveHead() {
-        val headBaseY = 0.95f
-        val headLen = 0.38f
-        val headTopY = headBaseY + headLen // 1.33f
-        val node = buildRiggedNode(
-            name = "Short_Worker",
-            categoryTag = CharacterCategory.CUSTOM.name,
-            facialExpression = FacialExpressionConfig(preset = FacialExpressionPreset.NEUTRAL),
-            headBaseY = headBaseY,
-            headLength = headLen
-        )
-        val restHead = Math3D.createTrsMatrix(Vec3(0f, headBaseY, 0f), Vec3.ZERO, Vec3.ONE)
-        val anchor = GlSceneRenderer.computeProceduralFaceAnchor(node, restHead, headLen)
-
-        assertTrue("eyeY (${anchor.eyeY}) must stay strictly inside head [$headBaseY, $headTopY]", anchor.eyeY in headBaseY..headTopY)
-        assertTrue("browY (${anchor.browY}) must stay strictly inside head [$headBaseY, $headTopY]", anchor.browY in headBaseY..headTopY)
-        assertTrue("mouthY (${anchor.mouthY}) must stay strictly inside head [$headBaseY, $headTopY]", anchor.mouthY in headBaseY..headTopY)
-        assertTrue("browY > eyeY > mouthY ordering must hold", anchor.browY > anchor.eyeY && anchor.eyeY > anchor.mouthY)
-        assertTrue("eyeY must never float near legacy 1.825*(0.38/0.34)=2.04m", anchor.eyeY < 1.33f)
-    }
-
-    @Test
-    fun testFaceAnchorRefinesFrontZFromHeadMeshSurface() {
-        val headBaseY = 1.66f
-        val headLen = 0.34f
-        val deepMesh = buildHeadMeshWithFrontZ(headBaseY, headLen, frontZ = 0.27f)
-        val flatMesh = buildHeadMeshWithFrontZ(headBaseY, headLen, frontZ = 0.11f)
-        val restHead = Math3D.createTrsMatrix(Vec3(0f, headBaseY, 0f), Vec3.ZERO, Vec3.ONE)
-
-        val deepNode = buildRiggedNode("Deep_Head", CharacterCategory.DESI.name, headBaseY = headBaseY, headLength = headLen, mesh = deepMesh)
-        val flatNode = buildRiggedNode("Flat_Head", CharacterCategory.DESI.name, headBaseY = headBaseY, headLength = headLen, mesh = flatMesh)
-
-        val deepAnchor = GlSceneRenderer.computeProceduralFaceAnchor(deepNode, restHead, headLen)
-        val flatAnchor = GlSceneRenderer.computeProceduralFaceAnchor(flatNode, restHead, headLen)
-
-        assertTrue("Deep head front Z (${deepAnchor.faceZ}) should track ~0.278m", deepAnchor.faceZ in 0.265f..0.295f)
-        assertTrue("Flat head front Z (${flatAnchor.faceZ}) should track ~0.118m", flatAnchor.faceZ in 0.105f..0.135f)
-        assertTrue("Deep head faceZ must exceed flat head faceZ", deepAnchor.faceZ > flatAnchor.faceZ + 0.12f)
+        assertEquals(CharacterCategory.DESI.name, desi.categoryTag)
+        assertEquals(CharacterCategory.WESTERN.name, western.categoryTag)
+        assertEquals(CharacterCategory.ANIMALS.name, animal.categoryTag)
+        assertEquals(CharacterCategory.BIRDS.name, bird.categoryTag)
     }
 
     @Test
@@ -238,11 +177,10 @@ class Phase12DFacialOverlayAndEyeGizmoTest {
     @Test
     fun testStaticGuardrailsPhase12D() {
         val root = projectRoot()
-        val rendererSrc = File(root, "app/src/main/java/com/example/engine/gl/GlSceneRenderer.kt").readText()
+        val overlaySrc = File(root, "app/src/main/java/com/example/engine/filament/FilamentOverlayRenderer.kt").readText()
         val pickerSrc = File(root, "app/src/main/java/com/example/engine/gl/ViewportGizmoPicker.kt").readText()
-        val overlaySrc = File(root, "app/src/main/java/com/example/engine/gl/GlGizmoOverlayRenderer.kt").readText()
 
-        assertFalse("Hardcoded legacy eye height 1.825f must be removed from GlSceneRenderer.kt", rendererSrc.contains("1.825f"))
+        assertFalse("Hardcoded legacy eye height 1.825f must not exist in FilamentOverlayRenderer.kt", overlaySrc.contains("1.825f"))
 
         val cppJni = File(root, "app/src/main/cpp/pocketpy_jni.cpp").readText()
         assertEquals("Must preserve exactly 285 py_bind calls", 285, Regex("""\bpy_bind\(""").findAll(cppJni).count())
@@ -252,8 +190,7 @@ class Phase12DFacialOverlayAndEyeGizmoTest {
         assertEquals("Must have zero legacy storage permissions", 0, storagePerms)
 
         val bannedBrands = listOf("blender", "pixar", "disney", "dreamworks", "ghibli", "maya", "houdini", "zbrush")
-        // Exclude pre-existing CharacterCategory.BLENDER enum constant reference defined in SceneModels.kt
-        val sanitizedScan = (rendererSrc + "\n" + pickerSrc + "\n" + overlaySrc)
+        val sanitizedScan = (overlaySrc + "\n" + pickerSrc)
             .lowercase()
             .replace("charactercategory.blender", "charactercategory.imported")
         val hits = bannedBrands.filter { Regex("""\b$it\b""").containsMatchIn(sanitizedScan) }

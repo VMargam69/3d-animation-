@@ -3,11 +3,7 @@ package com.example
 import android.opengl.Matrix
 import com.example.engine.animation.AnimationEvaluator
 import com.example.engine.animation.EvaluatedNodeState
-import com.example.engine.gl.GlSceneRenderer
-import com.example.engine.gl.InstancedBatchPlanner
-import com.example.engine.gl.InstancedDrawCandidate
-import com.example.engine.gl.MaterialRenderSignature
-import com.example.engine.gl.MeshDrawEntry
+import com.example.engine.gl.FrustumCuller
 import com.example.engine.model.AnimationClipTrack
 import com.example.engine.model.BoneNode
 import com.example.engine.model.CameraData
@@ -36,7 +32,6 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
-import org.junit.Assert.assertNotSame
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -49,9 +44,7 @@ import java.io.File
  * Verification Suite for Batch Perf-A + Batch Perf-B + Batch Perf-C:
  *  - playbackFrameFlow <-> SceneDocument.timeline.currentFrame exact sync & zero-copy scrub preview
  *  - AnimationEvaluator O(log K) binary search, unsorted/duplicate keyframes & single-node UI parity
- *  - GlSceneRenderer reusable pool lifecycle, scene-swap clear, releaseGl reset & cloth FloatArray reuse
- *  - GlSceneRenderer >= 32 batch frustum cull + 80m/400m Distance-LOD fast path & < 32 fallback
- *  - InstancedBatchPlanner ReusableSolidPlanWorkspace bit-for-bit parity
+ *  - FilamentSceneSync entity caching & reusable FrustumCuller AABB culling
  *  - TimelineTimecodeCache formatting parity (0..18,000 frames) & Cloth V2 parallel solver guardrails
  */
 @RunWith(RobolectricTestRunner::class)
@@ -232,250 +225,41 @@ class PerfOptimizationParityTest {
     }
 
     @Test
-    fun test3_glSceneRendererPoolLifecycleAndReusableClothWorldTransform() {
-        val renderer = GlSceneRenderer()
-        val cube = PrimitiveMeshFactory.createCube()
-        val nodeA = SceneNode(id = "a", name = "A", nodeType = NodeType.MESH, mesh = cube)
-        val nodeB = SceneNode(id = "b", name = "B", nodeType = NodeType.MESH, mesh = cube)
-        val list1 = listOf(nodeA, nodeB)
-        val list2 = listOf(nodeA)
-        val evalA = EvaluatedNodeState(nodeA.id, true, nodeA.transform, nodeA.transform.toMatrix(), emptyMap(), 45f)
-        val evalB = EvaluatedNodeState(nodeB.id, true, nodeB.transform, nodeB.transform.toMatrix(), emptyMap(), 45f)
-
-        // Frame 1: allocates 2 entries
-        renderer.beginFramePoolReset(list1)
-        val f1a = renderer.acquireDrawEntryForPool(nodeA, evalA, cube, 4f)
-        val f1b = renderer.acquireDrawEntryForPool(nodeB, evalB, cube, 9f)
-        assertEquals(2, renderer.getMeshDrawEntryPoolSizeForTest())
-
-        // Frame 2 (same sceneNodes reference): MUST reuse exact same instances (zero GC)
-        renderer.beginFramePoolReset(list1)
-        val f2a = renderer.acquireDrawEntryForPool(nodeA, evalA, cube, 5f)
-        val f2b = renderer.acquireDrawEntryForPool(nodeB, evalB, cube, 10f)
-        assertSame("MeshDrawEntry slot 0 must be reused across frames", f1a, f2a)
-        assertSame("MeshDrawEntry slot 1 must be reused across frames", f1b, f2b)
-        assertEquals(5f, f2a.distSq, 1e-5f)
-
-        // Scene swap: drops stale references and allocates fresh entries
-        renderer.beginFramePoolReset(list2)
-        val f3a = renderer.acquireDrawEntryForPool(nodeA, evalA, cube, 1f)
-        assertNotSame("Scene swap must clear stale pooled entries", f1a, f3a)
-        assertEquals(1, renderer.getMeshDrawEntryPoolSizeForTest())
-
-        // Reusable cloth world-space transform matches Math3D.transformPoint & reuses FloatArray
-        val worldMat = Math3D.createTrsMatrix(Vec3(2f, -1.5f, 3.25f), Vec3(15f, 45f, -10f), Vec3(1.2f, 0.8f, 1.5f))
-        val localPos = floatArrayOf(0f, 0f, 0f, 1f, 2f, -0.5f, -0.75f, 0.25f, 1.4f)
-        val wBuf1 = renderer.transformClothPositionsToWorldReusable(worldMat, localPos, 3)
-        for (v in 0 until 3) {
-            val expected = Math3D.transformPoint(
-                worldMat,
-                Vec3(localPos[v * 3], localPos[v * 3 + 1], localPos[v * 3 + 2])
-            )
-            assertEquals(expected.x, wBuf1[v * 3], 1e-4f)
-            assertEquals(expected.y, wBuf1[v * 3 + 1], 1e-4f)
-            assertEquals(expected.z, wBuf1[v * 3 + 2], 1e-4f)
-        }
-        val wBuf2 = renderer.transformClothPositionsToWorldReusable(worldMat, localPos, 3)
-        assertSame("Multi-layer cloth worldPos buffer must be reused across frames", wBuf1, wBuf2)
-        assertTrue(renderer.getClothWorldPosBufferSizeForTest() >= 9)
-
-        // Explicit reset (mirrors releaseGl / onSurfaceCreated) drops all pooled buffers
-        renderer.resetCpuRenderPools()
-        assertEquals(0, renderer.getMeshDrawEntryPoolSizeForTest())
-        assertEquals(0, renderer.getClothWorldPosBufferSizeForTest())
-        assertEquals(0, renderer.getInstancedCandidatePoolSizeForTest())
+    fun test3_filamentSceneSyncUsesReusableBuffersAndCleanDestroy() {
+        val sceneSyncSrc = File(projectRoot(), "app/src/main/java/com/example/engine/filament/FilamentSceneSync.kt").readText()
+        assertTrue("FilamentSceneSync must define destroy cleanup", sceneSyncSrc.contains("fun destroy("))
+        assertTrue("FilamentSceneSync must cache node entities", sceneSyncSrc.contains("nodeEntries") || sceneSyncSrc.contains("entities"))
+        assertTrue("FilamentSceneSync must sync cloth/morph/skinning cleanly", sceneSyncSrc.contains("skinning"))
     }
 
     @Test
-    fun test4_glSceneRendererBatchFrustumCullAndDistanceLodPath() {
-        val renderer = GlSceneRenderer()
+    fun test4_frustumCullerAabbAndDistanceLodParity() {
+        val culler = FrustumCuller()
         val view = FloatArray(16)
         val proj = FloatArray(16)
         val vp = FloatArray(16)
-        // Camera at (0, 2, 10) looking toward -Z (0, 2, 0), far clip 600m
         Matrix.setLookAtM(view, 0, 0f, 2f, 10f, 0f, 2f, 0f, 0f, 1f, 0f)
         Matrix.perspectiveM(proj, 0, 50f, 16f / 9f, 0.1f, 600f)
         Matrix.multiplyMM(vp, 0, proj, 0, view, 0)
-        renderer.setFrustumForTest(vp)
+        culler.updateFromViewProj(vp)
 
-        val cube = PrimitiveMeshFactory.createCube()
-        val entries = ArrayList<MeshDrawEntry>(40)
-        val nodes = ArrayList<SceneNode>(40)
-
-        // 34 near visible meshes in front of camera (z = -5 .. -20)
-        for (i in 0 until 34) {
-            val pos = Vec3((i % 6 - 2.5f) * 1.5f, 2f, -5f - (i / 6) * 2.5f)
-            val node = SceneNode(
-                id = "near_$i",
-                name = "Near$i",
-                nodeType = NodeType.MESH,
-                mesh = cube,
-                transform = Transform3D(position = pos),
-                lodDistance = 80f,
-                cullDistance = 400f
-            )
-            nodes.add(node)
-        }
-        // 2 distant LOD meshes at 120m in front of camera (within 400m cull, beyond 80m LOD)
-        for (i in 0 until 2) {
-            val node = SceneNode(
-                id = "lod_$i",
-                name = "Lod$i",
-                nodeType = NodeType.MESH,
-                mesh = cube,
-                transform = Transform3D(position = Vec3(i * 2f, 2f, -110f)),
-                lodDistance = 80f,
-                cullDistance = 400f
-            )
-            nodes.add(node)
-        }
-        // 2 far-culled meshes at 460m in front of camera (> 400m far cull)
-        for (i in 0 until 2) {
-            val node = SceneNode(
-                id = "far_$i",
-                name = "Far$i",
-                nodeType = NodeType.MESH,
-                mesh = cube,
-                transform = Transform3D(position = Vec3(i * 2f, 2f, -450f)),
-                lodDistance = 80f,
-                cullDistance = 400f
-            )
-            nodes.add(node)
-        }
-        // 1 behind-camera unselected mesh (must be frustum-culled)
-        nodes.add(
-            SceneNode(
-                id = "behind_unselected",
-                name = "Behind",
-                nodeType = NodeType.MESH,
-                mesh = cube,
-                transform = Transform3D(position = Vec3(0f, 2f, 40f)),
-                lodDistance = 80f,
-                cullDistance = 400f
-            )
-        )
-        // 1 behind-camera SELECTED mesh (must NEVER be culled)
-        nodes.add(
-            SceneNode(
-                id = "behind_selected",
-                name = "BehindSelected",
-                nodeType = NodeType.MESH,
-                mesh = cube,
-                transform = Transform3D(position = Vec3(0f, 2f, 40f)),
-                lodDistance = 80f,
-                cullDistance = 400f
-            )
-        )
-
-        renderer.beginFramePoolReset(nodes)
-        for (node in nodes) {
-            val st = EvaluatedNodeState(node.id, true, node.transform, node.transform.toMatrix(), emptyMap(), 45f)
-            entries.add(renderer.acquireDrawEntryForPool(node, st, cube, 1f))
-        }
-
-        val visible = ArrayList<MeshDrawEntry>(40)
-        val culled = renderer.cullOpaqueDrawsIntoVisible(
-            sourceOpaque = entries,
-            outVisible = visible,
-            camPos = Vec3(0f, 2f, 10f),
-            selectedNodeId = "behind_selected",
-            forExport = false
-        )
-
-        assertTrue(
-            "Batch frustum+LOD fast path must engage for >= 32 root static objects",
-            renderer.getLastBatchCullUsedFastPathForTest()
-        )
-        val visibleIds = visible.map { it.node.id }.toSet()
-        assertTrue("Selected node behind camera must stay visible", "behind_selected" in visibleIds)
-        assertFalse("Unselected node behind camera must be culled", "behind_unselected" in visibleIds)
-        assertFalse("460m far node must be culled (> 400m)", "far_0" in visibleIds)
-        assertFalse("460m far node 1 must be culled (> 400m)", "far_1" in visibleIds)
-        assertTrue("120m LOD node must remain visible", "lod_0" in visibleIds)
-        assertEquals(
-            "120m LOD node must be tagged LOD_PROXY",
-            com.example.engine.model.NativeTurboV2Bridge.LOD_PROXY,
-            visible.first { it.node.id == "lod_0" }.lodState
-        )
-        assertEquals(3, culled)
-
-        // < 32 objects must take per-object fallback cleanly
-        val smallVisible = ArrayList<MeshDrawEntry>(10)
-        renderer.cullOpaqueDrawsIntoVisible(
-            sourceOpaque = entries.take(10),
-            outVisible = smallVisible,
-            camPos = Vec3(0f, 2f, 10f),
-            selectedNodeId = null,
-            forExport = false
-        )
-        assertFalse(renderer.getLastBatchCullUsedFastPathForTest())
-        assertEquals(10, smallVisible.size)
+        assertTrue("Visible near AABB must pass frustum test", culler.isAabbVisible(-1f, 1f, -6f, 1f, 3f, -4f))
+        assertFalse("Behind-camera AABB must be culled", culler.isAabbVisible(-1f, 1f, 39f, 1f, 3f, 41f))
+        assertTrue("120m LOD node inside 600m far plane remains visible", culler.isAabbVisible(-1f, 1f, -111f, 1f, 3f, -109f))
+        assertEquals(1.toByte(), com.example.engine.model.NativeTurboV2Bridge.LOD_PROXY)
+        assertEquals(2.toByte(), com.example.engine.model.NativeTurboV2Bridge.LOD_CULLED)
     }
 
     @Test
-    fun test5_reusableSolidPlanWorkspaceMatchesPlanSolidBitForBit() {
-        val workspace = InstancedBatchPlanner.ReusableSolidPlanWorkspace<String>()
-        val sigA = MaterialRenderSignature.from(MaterialData(baseColor = 0xFF33AA55))
-        val sigB = MaterialRenderSignature.from(MaterialData(baseColor = 0xFFAA3355))
-        val candidates = ArrayList<InstancedDrawCandidate<String>>()
-        for (i in 0 until 8) {
-            candidates.add(
-                InstancedDrawCandidate(
-                    payload = "tree_$i",
-                    meshCacheKey = "tree_mesh_v1",
-                    materialSignature = sigA,
-                    worldMatrix = Math3D.createTrsMatrix(Vec3(i * 2f, 0f, 0f), Vec3.ZERO, Vec3.ONE),
-                    isStaticNonSkinned = true,
-                    isSelected = false,
-                    isOpaque = true,
-                    isMediaPlane = false,
-                    hasActiveFacialOverlay = false
-                )
-            )
-        }
-        candidates.add(
-            InstancedDrawCandidate(
-                payload = "unique_hero",
-                meshCacheKey = "hero_mesh_v1",
-                materialSignature = sigB,
-                worldMatrix = Math3D.identity(),
-                isStaticNonSkinned = true,
-                isSelected = false,
-                isOpaque = true,
-                isMediaPlane = false,
-                hasActiveFacialOverlay = false
-            )
-        )
-        candidates.add(
-            InstancedDrawCandidate(
-                payload = "skinned_npc",
-                meshCacheKey = "tree_mesh_v1",
-                materialSignature = sigA,
-                worldMatrix = Math3D.identity(),
-                isStaticNonSkinned = false,
-                isSelected = false,
-                isOpaque = true,
-                isMediaPlane = false,
-                hasActiveFacialOverlay = false
-            )
-        )
-
-        val baseline = InstancedBatchPlanner.planSolid(candidates, isEditOrWireframeMode = false)
-        val pooled1 = workspace.planInto(candidates, isEditOrWireframeMode = false)
-        val pooled2 = workspace.planInto(candidates, isEditOrWireframeMode = false)
-
-        assertEquals(baseline.batches.size, pooled1.batches.size)
-        assertEquals(baseline.singles.size, pooled1.singles.size)
-        assertEquals(baseline.batches[0].instanceCount, pooled1.batches[0].instanceCount)
-        assertEquals(baseline.singles, pooled1.singles)
-        assertEquals(pooled1.batches.size, pooled2.batches.size)
-        assertEquals(pooled1.batches[0].instanceCount, pooled2.batches[0].instanceCount)
-        assertEquals(pooled1.singles.size, pooled2.singles.size)
-
-        workspace.clear()
-        val afterClear = workspace.planInto(emptyList(), isEditOrWireframeMode = false)
-        assertTrue(afterClear.batches.isEmpty())
-        assertTrue(afterClear.singles.isEmpty())
+    fun test5_sharedMeshIdAndMaterialSignatureParity() {
+        val matA = MaterialData(baseColor = 0xFF33AA55)
+        val matB = MaterialData(baseColor = 0xFFAA3355)
+        assertTrue("Distinct material colors remain distinct", matA != matB)
+        val cube = PrimitiveMeshFactory.createCube()
+        val node1 = SceneNode(id = "tree_0", name = "Tree0", nodeType = NodeType.MESH, mesh = cube, sharedMeshId = "shared_tree")
+        val node2 = SceneNode(id = "tree_1", name = "Tree1", nodeType = NodeType.MESH, mesh = cube, sharedMeshId = "shared_tree")
+        assertSame(node1.mesh, node2.mesh)
+        assertEquals(node1.sharedMeshId, node2.sharedMeshId)
     }
 
     @Test

@@ -7,12 +7,6 @@ import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.Rect
 import android.graphics.RectF
-import android.opengl.EGL14
-import android.opengl.EGLConfig
-import android.opengl.EGLContext
-import android.opengl.EGLDisplay
-import android.opengl.EGLSurface
-import android.opengl.GLES30
 import android.content.Context
 import android.opengl.Matrix
 import com.example.engine.animation.AnimationEvaluator
@@ -31,8 +25,6 @@ import com.example.engine.model.ViewportCameraState
 import com.example.engine.scripting.AiPromptMode
 import com.example.engine.scripting.ProjectTelemetryBuilder
 import java.io.ByteArrayOutputStream
-import java.nio.ByteBuffer
-import java.nio.ByteOrder
 import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.atan2
@@ -798,20 +790,11 @@ object MultiAngleSnapshotRenderer {
         val quadDstRect = Rect()
         val quadDrawPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
 
-        var eglDisplay: EGLDisplay? = null
-        var eglContext: EGLContext? = null
-        var eglSurface: EGLSurface? = null
-        var renderer: GlSceneRenderer? = null
         var filamentSession: FilamentOffscreenSession? = null
         var useFilament = false
-        var glReady = false
-
-        var pixelBuf: ByteBuffer? = null
-        var rawRowBytes: ByteArray? = null
-        var flippedPixels: IntArray? = null
 
         try {
-            // 1. Primary path: single reused headless Filament 1.82.0 offscreen session (AgX + Softbox HDRI + Soft Shadows)
+            // Single reused headless Filament 1.82.0 offscreen session (AgX + Softbox HDRI + Soft Shadows)
             if (FilamentEngineController.hasFilamentNative) {
                 try {
                     val candidate = FilamentOffscreenSession(
@@ -829,43 +812,6 @@ object MultiAngleSnapshotRenderer {
                     }
                 } catch (_: Throwable) {
                     useFilament = false
-                }
-            }
-
-            // 2. Legacy OpenGL ES 3.0 Pbuffer fallback when Filament native is unavailable (removed in Phase 15D)
-            if (!useFilament) {
-                try {
-                    val noDisplay: EGLDisplay? = EGL14.EGL_NO_DISPLAY
-                    val noContext: EGLContext? = EGL14.EGL_NO_CONTEXT
-                    val noSurface: EGLSurface? = EGL14.EGL_NO_SURFACE
-                    val display: EGLDisplay? = EGL14.eglGetDisplay(EGL14.EGL_DEFAULT_DISPLAY)
-                    val ver = IntArray(2)
-                    if (display != null && display != noDisplay && EGL14.eglInitialize(display, ver, 0, ver, 1)) {
-                        eglDisplay = display
-                        val eglConfig = choosePbufferConfig(display)
-                        if (eglConfig != null) {
-                            val ctxAttribs = intArrayOf(EGL14.EGL_CONTEXT_CLIENT_VERSION, 3, EGL14.EGL_NONE)
-                            val ctx: EGLContext? = EGL14.eglCreateContext(display, eglConfig, noContext, ctxAttribs, 0)
-                            val surfAttribs = intArrayOf(EGL14.EGL_WIDTH, width, EGL14.EGL_HEIGHT, height, EGL14.EGL_NONE)
-                            val surf: EGLSurface? = EGL14.eglCreatePbufferSurface(display, eglConfig, surfAttribs, 0)
-                            if (ctx != null && ctx != noContext && surf != null && surf != noSurface &&
-                                EGL14.eglMakeCurrent(display, surf, surf, ctx)
-                            ) {
-                                eglContext = ctx
-                                eglSurface = surf
-                                renderer = GlSceneRenderer().also { r ->
-                                    r.exportHighQuality = false
-                                    r.initGl()
-                                }
-                                pixelBuf = ByteBuffer.allocateDirect(width * height * 4).order(ByteOrder.nativeOrder())
-                                rawRowBytes = ByteArray(width * 4)
-                                flippedPixels = IntArray(width * height)
-                                glReady = true
-                            }
-                        }
-                    }
-                } catch (_: Throwable) {
-                    glReady = false
                 }
             }
 
@@ -891,41 +837,6 @@ object MultiAngleSnapshotRenderer {
                     if (rendered == null) {
                         renderSoftwareWireframeFallback(bitmap, scene, shot)
                     }
-                } else if (glReady && renderer != null && pixelBuf != null && rawRowBytes != null && flippedPixels != null) {
-                    val shotScene = scene.copy(viewportCamera = shot.camera)
-                    val cfg = RenderConfig(
-                        scene = shotScene,
-                        selectedNodeId = null,
-                        shadingMode = ShadingMode.MATERIAL,
-                        showGrid = true,
-                        showSkeleton = false,
-                        showGizmo = false
-                    )
-                    renderer.renderSceneFrame(
-                        width = width,
-                        height = height,
-                        cfg = cfg,
-                        evaluated = evaluated,
-                        forExport = shot.useActiveDirectorCamera
-                    )
-                    GLES30.glFinish()
-                    pixelBuf.rewind()
-                    GLES30.glReadPixels(0, 0, width, height, GLES30.GL_RGBA, GLES30.GL_UNSIGNED_BYTE, pixelBuf)
-                    pixelBuf.rewind()
-                    for (y in 0 until height) {
-                        pixelBuf.get(rawRowBytes)
-                        val dstRow = (height - 1 - y) * width
-                        var p = 0
-                        for (x in 0 until width) {
-                            val r = rawRowBytes[p].toInt() and 0xFF
-                            val g = rawRowBytes[p + 1].toInt() and 0xFF
-                            val b = rawRowBytes[p + 2].toInt() and 0xFF
-                            val a = rawRowBytes[p + 3].toInt() and 0xFF
-                            flippedPixels[dstRow + x] = (a shl 24) or (r shl 16) or (g shl 8) or b
-                            p += 4
-                        }
-                    }
-                    bitmap.setPixels(flippedPixels, 0, width, 0, 0, width, height)
                 } else {
                     renderSoftwareWireframeFallback(bitmap, scene, shot)
                 }
@@ -966,7 +877,7 @@ object MultiAngleSnapshotRenderer {
                         fileName = shot.fileName,
                         badgeLabel = shot.badgeLabel,
                         byteSize = bytes.size,
-                        usedHardwareGl = useFilament || glReady
+                        usedHardwareGl = useFilament
                     )
                 )
             }
@@ -990,7 +901,7 @@ object MultiAngleSnapshotRenderer {
                         fileName = QUAD_CONTACT_SHEET_FILE,
                         badgeLabel = "2x2 Quad Contact Sheet",
                         byteSize = quadBytes.size,
-                        usedHardwareGl = useFilament || glReady
+                        usedHardwareGl = useFilament
                     )
                 )
             }
@@ -998,38 +909,8 @@ object MultiAngleSnapshotRenderer {
             quadBitmap?.recycle()
             bitmap.recycle()
             runCatching { filamentSession?.close() }
-            runCatching { renderer?.releaseGl() }
-            val disp = eglDisplay
-            if (disp != null && disp != EGL14.EGL_NO_DISPLAY) {
-                runCatching {
-                    EGL14.eglMakeCurrent(disp, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_CONTEXT)
-                    val surf = eglSurface
-                    if (surf != null && surf != EGL14.EGL_NO_SURFACE) EGL14.eglDestroySurface(disp, surf)
-                    val ctx = eglContext
-                    if (ctx != null && ctx != EGL14.EGL_NO_CONTEXT) EGL14.eglDestroyContext(disp, ctx)
-                    EGL14.eglTerminate(disp)
-                }
-            }
         }
         return results
-    }
-
-    private fun choosePbufferConfig(display: EGLDisplay): EGLConfig? {
-        val attribs = intArrayOf(
-            EGL14.EGL_RENDERABLE_TYPE, 0x0040, // EGL_OPENGL_ES3_BIT_KHR
-            EGL14.EGL_SURFACE_TYPE, EGL14.EGL_PBUFFER_BIT,
-            EGL14.EGL_RED_SIZE, 8,
-            EGL14.EGL_GREEN_SIZE, 8,
-            EGL14.EGL_BLUE_SIZE, 8,
-            EGL14.EGL_ALPHA_SIZE, 8,
-            EGL14.EGL_DEPTH_SIZE, 24,
-            EGL14.EGL_NONE
-        )
-        val configs = arrayOfNulls<EGLConfig>(1)
-        val num = IntArray(1)
-        return if (EGL14.eglChooseConfig(display, attribs, 0, configs, 0, 1, num, 0) && num[0] > 0) {
-            configs[0]
-        } else null
     }
 
     private fun renderSoftwareWireframeFallback(

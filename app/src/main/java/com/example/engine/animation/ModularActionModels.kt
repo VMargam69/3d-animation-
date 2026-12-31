@@ -132,7 +132,7 @@ data class ModularControlSelection(
 }
 
 /**
- * Evaluated facial state passed from AnimationEvaluator to GlSceneRenderer
+ * Evaluated facial state passed from AnimationEvaluator to FilamentSceneSync
  * to drive procedural 3D eyelid blink, wide eyes, brows, and speaking mouth on built-in humanoid characters.
  */
 @Immutable

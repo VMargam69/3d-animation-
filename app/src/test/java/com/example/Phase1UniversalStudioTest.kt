@@ -2,9 +2,6 @@ package com.example
 
 import com.example.data.SceneSerializer
 import com.example.engine.animation.AnimationEvaluator
-import com.example.engine.gl.InstancedBatchPlanner
-import com.example.engine.gl.InstancedDrawCandidate
-import com.example.engine.gl.MaterialRenderSignature
 import com.example.engine.gl.SkyEnvironmentManager
 import com.example.engine.io.VideoExportRequest
 import com.example.engine.io.VideoExporter
@@ -123,29 +120,14 @@ class Phase1UniversalStudioTest {
         assertSame("Deserialized linked nodes must share exact MeshData reference", rHero.mesh, rLinked1.mesh)
         assertSame("Deserialized linked nodes must share exact MeshData reference", rHero.mesh, rLinked2.mesh)
 
-        // InstancedBatchPlanner splits by lightMask & wetness while grouping sharedMeshId
-        val sigA = MaterialRenderSignature.from(MaterialData(wetness = 0.0f))
-        val sigWet = MaterialRenderSignature.from(MaterialData(wetness = 0.75f))
-        assertNotEquals("Different wetness values must produce distinct instancing signatures", sigA, sigWet)
-
-        val candidates = listOf(rHero, rLinked1, rLinked2).map { node ->
-            InstancedDrawCandidate(
-                payload = node.id,
-                meshCacheKey = "shared:${node.sharedMeshId}",
-                materialSignature = sigA,
-                worldMatrix = node.transform.toMatrix(),
-                isStaticNonSkinned = true,
-                isSelected = false,
-                isOpaque = true,
-                isMediaPlane = false,
-                hasActiveFacialOverlay = false,
-                lightMask = node.lightMask
-            )
-        }
-        val plan = InstancedBatchPlanner.planSolid(candidates, isEditOrWireframeMode = false)
-        assertEquals(1, plan.batches.size)
-        assertEquals(3, plan.batches.first().instanceCount)
-        assertTrue(plan.singles.isEmpty())
+        // Linked nodes retain identical sharedMeshId, geometry buffers, and distinct material wetness
+        val matDry = MaterialData(wetness = 0.0f)
+        val matWet = MaterialData(wetness = 0.75f)
+        assertNotEquals("Different wetness values must produce distinct material states", matDry, matWet)
+        val sharedIds = listOf(rHero, rLinked1, rLinked2).map { it.sharedMeshId }.toSet()
+        assertEquals(1, sharedIds.size)
+        assertTrue(rHero.mesh!!.vertices.contentEquals(rLinked1.mesh!!.vertices))
+        assertTrue(rHero.mesh!!.indices.contentEquals(rLinked2.mesh!!.indices))
     }
 
     @Test

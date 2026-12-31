@@ -1,41 +1,55 @@
 package com.example
 
-import com.example.engine.gl.ShaderLibrary
+import com.example.engine.filament.FilamentShaderKind
 import com.example.engine.gl.SkyEnvironmentManager
 import com.example.engine.model.SkyEnvironmentPreset
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.io.File
 import kotlin.math.abs
 
 /**
- * Verifies Blender-style true-color selection (no interior orange wash),
- * Material (PBR) custom-light brightness parity with Toon, clean foreground fog falloff,
+ * Verifies Blender-style true-color selection (dedicated SELECTION_OUTLINE shader with zero
+ * interior wash), Filament physically based shading + atmospheric fog clearance,
  * and neutral-balanced VILLAGE_SUNSET SH irradiance.
  */
 class MaterialClarityAndSelectionTest {
 
-    @Test
-    fun testSelectionHasNoInteriorOrangeWash() {
-        val frag = ShaderLibrary.MESH_FRAGMENT_SHADER
-        assertTrue("uIsSelected uniform must remain declared for GL binding stability", frag.contains("uniform int uIsSelected;"))
-        assertFalse("Interior selectionOrange face tint must be removed from all branches", frag.contains("+= selectionOrange"))
-        assertFalse("Unused local selectionOrange declaration should be removed", frag.contains("vec3 selectionOrange"))
+    private fun resolveProjectFile(relative: String): File {
+        val candidates = listOf(File(relative), File("..", relative), File("../..", relative))
+        return candidates.firstOrNull { it.exists() }
+            ?: error("Could not locate $relative from ${File(".").absolutePath}")
     }
 
     @Test
-    fun testPbrCustomLightDiffuseGainMatchesToonParity() {
-        val frag = ShaderLibrary.MESH_FRAGMENT_SHADER
-        assertTrue("PBR custom-light loop must define pbrDirectGain = 2.35", frag.contains("const float pbrDirectGain = 2.35;"))
-        assertTrue("PBR custom-light loop must apply (pbrDirectGain / PI)", frag.contains("kD * albedo * (pbrDirectGain / PI)"))
+    fun testSelectionHasNoInteriorOrangeWash() {
+        val matSrc = resolveProjectFile("app/src/main/java/com/example/engine/filament/FilamentMaterialLibrary.kt").readText()
+        assertTrue(
+            "Filament must expose dedicated SELECTION_OUTLINE shader kind",
+            FilamentShaderKind.entries.contains(FilamentShaderKind.SELECTION_OUTLINE)
+        )
+        assertTrue(
+            "SELECTION_OUTLINE must render emissive silhouette border without interior wash",
+            matSrc.contains("SELECTION_OUTLINE_FRAGMENT_GLSL") && matSrc.contains("material.emissive = vec4(materialParams.outlineColor.rgb")
+        )
+        assertFalse("Interior selectionOrange face tint must not exist in Filament shaders", matSrc.contains("+= selectionOrange"))
+    }
+
+    @Test
+    fun testPbrUsesFilamentPhysicallyBasedShading() {
+        val matSrc = resolveProjectFile("app/src/main/java/com/example/engine/filament/FilamentMaterialLibrary.kt").readText()
+        assertTrue("Filament PBR library must define PBR_LIT_PRO shader kind", FilamentShaderKind.entries.contains(FilamentShaderKind.PBR_LIT_PRO))
+        assertTrue("Filament PBR library must use ShadingModel.LIT", matSrc.contains("Shading.LIT"))
+        assertTrue("Filament PBR material must wire roughness/metallic/baseColor", matSrc.contains("material.roughness") && matSrc.contains("material.metallic"))
     }
 
     @Test
     fun testAtmosphericFogClearsForegroundSubjects() {
-        val frag = ShaderLibrary.MESH_FRAGMENT_SHADER
-        assertTrue("Distance fog must start at uFogDistance * 0.38", frag.contains("uFogDistance * 0.38"))
-        assertTrue("Height fog distance factor must start at 10.0m", frag.contains("dist - 10.0"))
-        assertTrue("Height fog must cap at 0.38", frag.contains("0.0, 0.38"))
+        val controllerSrc = resolveProjectFile("app/src/main/java/com/example/engine/filament/FilamentEngineController.kt").readText()
+        assertTrue("Atmospheric fog must start at >= 6m to clear foreground subjects", controllerSrc.contains("distance.coerceIn(6f, 200f)"))
+        assertTrue("Atmospheric fog must cap maximumOpacity at 0.85f", controllerSrc.contains("maximumOpacity.coerceIn(0f, 0.85f)"))
+        assertTrue("Atmospheric fog must disable in PERFORMANCE preset", controllerSrc.contains("preset != FilamentQualityPreset.PERFORMANCE"))
     }
 
     @Test

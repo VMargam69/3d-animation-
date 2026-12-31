@@ -2,7 +2,6 @@ package com.example
 
 import android.app.Application
 import androidx.test.core.app.ApplicationProvider
-import com.example.engine.gl.InstancedBatchPlanner
 import com.example.engine.model.DeformMode
 import com.example.engine.model.KeyframeProperty
 import com.example.engine.model.LathePreset
@@ -225,16 +224,19 @@ class BlenderModifiersAndGeoNodesTest {
             assertEquals(16, bake.nodes.size)
             assertTrue("${preset.label} must bake animated keyframes", bake.keyframes.size >= 16 * 5)
 
-            val expectedSig = InstancedBatchPlanner.computeMeshSignature(bake.nodes.first().mesh!!)
+            val firstMesh = bake.nodes.first().mesh!!
             val expectedColor = bake.nodes.first().material.baseColor
             for (n in bake.nodes) {
                 val pMesh = n.mesh
                 assertNotNull(pMesh)
                 assertValidMesh("Particle ${preset.label}", pMesh!!)
-                assertEquals(
-                    "All ${preset.label} particles must share identical MeshSignature for GPU instancing",
-                    expectedSig,
-                    InstancedBatchPlanner.computeMeshSignature(pMesh)
+                assertTrue(
+                    "All ${preset.label} particles must share identical vertices for Filament GPU instancing",
+                    firstMesh.vertices.contentEquals(pMesh.vertices)
+                )
+                assertTrue(
+                    "All ${preset.label} particles must share identical indices for Filament GPU instancing",
+                    firstMesh.indices.contentEquals(pMesh.indices)
                 )
                 assertEquals(expectedColor, n.material.baseColor)
                 assertEquals(1.0f, n.material.opacity, 1e-4f)

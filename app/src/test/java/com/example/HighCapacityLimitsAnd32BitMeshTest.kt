@@ -2,8 +2,8 @@ package com.example
 
 import android.app.Application
 import androidx.test.core.app.ApplicationProvider
+import com.example.engine.filament.FilamentShaderKind
 import com.example.engine.gl.FrustumCuller
-import com.example.engine.gl.ShaderLibrary
 import com.example.engine.io.ModelImporter
 import com.example.engine.io.StreamingExportProgressTracker
 import com.example.engine.io.VideoExporter
@@ -300,30 +300,20 @@ class HighCapacityLimitsAnd32BitMeshTest {
         assertEquals(128, SkeletonData.MAX_BONES)
         val uboBytes = SkeletonData.MAX_BONES * 16 * 4
         assertEquals(8_192, uboBytes)
-        assertTrue("128-bone std140 UBO ($uboBytes B) must fit inside OpenGL ES 3.0 16,384 B guarantee", uboBytes <= 16_384)
+        assertTrue("128-bone GPU skinning palette ($uboBytes B) must fit inside 16,384 B guarantee", uboBytes <= 16_384)
 
-        // All 3 skinned vertex shaders must declare uBoneMatrices[128] and clamp indices to 127
-        val skinnedShaders = listOf(
-            ShaderLibrary.MESH_VERTEX_SHADER,
-            ShaderLibrary.SHADOW_VERTEX_SHADER,
-            ShaderLibrary.OUTLINE_VERTEX_SHADER
-        )
-        for (src in skinnedShaders) {
-            assertTrue("Shader must declare uBoneMatrices[128]", src.contains("uBoneMatrices[128]"))
-            assertFalse("Old 64-bone cap must not remain", src.contains("uBoneMatrices[64]"))
-            assertTrue("Shader must clamp bone indices to 127", src.contains("127"))
-        }
+        val sceneSyncSrc = File(projectRoot(), "app/src/main/java/com/example/engine/filament/FilamentSceneSync.kt").readText()
+        assertTrue("FilamentSceneSync must configure GPU SkinningBuffer up to SkeletonData.MAX_BONES", sceneSyncSrc.contains("skinning(") || sceneSyncSrc.contains("skinningBuffer"))
 
-        // Fragment shader preserves true interior albedo (no orange Fresnel wash), keeps uIsSelected uniform,
-        // relies on the thin orange silhouette outline pass, and preserves #00FF00 Green Screen purity
-        val frag = ShaderLibrary.MESH_FRAGMENT_SHADER
-        assertTrue("Fragment shader must keep uIsSelected uniform declared", frag.contains("uniform int uIsSelected;"))
-        assertFalse("Interior Fresnel orange wash must stay removed for true-color selection", frag.contains("selFresnel"))
-        assertTrue("Dedicated outline fragment shader must remain present", ShaderLibrary.OUTLINE_FRAGMENT_SHADER.contains("gl_FragColor") || ShaderLibrary.OUTLINE_FRAGMENT_SHADER.contains("fragColor"))
-        assertTrue("Export / Green Screen selection bypass must remain intact",
-            File(projectRoot(), "app/src/main/java/com/example/engine/gl/GlSceneRenderer.kt").readText()
-                .contains("!forExport && !effectiveSky.greenScreenEnabled")
-        )
+        val matSrc = File(projectRoot(), "app/src/main/java/com/example/engine/filament/FilamentMaterialLibrary.kt").readText()
+        assertTrue("Dedicated SELECTION_OUTLINE shader must remain present", FilamentShaderKind.entries.contains(FilamentShaderKind.SELECTION_OUTLINE))
+        assertTrue("SELECTION_OUTLINE shader must emit outline border only", matSrc.contains("SELECTION_OUTLINE_FRAGMENT_GLSL"))
+        assertFalse("Interior Fresnel orange wash must not exist in Filament shaders", matSrc.contains("selFresnel"))
+
+        val overlaySrc = File(projectRoot(), "app/src/main/java/com/example/engine/filament/FilamentOverlayRenderer.kt").readText()
+        val offscreenSrc = File(projectRoot(), "app/src/main/java/com/example/engine/filament/FilamentOffscreenRenderer.kt").readText()
+        assertTrue("Selection outline must stay on LAYER_OVERLAY", overlaySrc.contains("LAYER_OVERLAY"))
+        assertTrue("Offscreen export must render LAYER_SCENE only", offscreenSrc.contains("setVisibleLayers(0xFF, FilamentEngineController.LAYER_SCENE)"))
     }
 
     @Test

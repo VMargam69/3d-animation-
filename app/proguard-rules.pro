@@ -57,6 +57,7 @@
     public static final ** CREATOR;
 }
 
-# 4. Preserve Google Filament 1.82.0 native JNI bridge classes
+# 4. Preserve Google Filament 1.82.0 native JNI bridge classes & inner fields (e.g. Renderer$FrameInfo #10756)
 -keep class com.google.android.filament.** { *; }
+-keepclassmembers class com.google.android.filament.** { *; }
 

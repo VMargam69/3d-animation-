@@ -46,7 +46,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import com.example.engine.gl.RenderConfig
-import com.example.engine.gl.ViewportSurface
+import com.example.engine.filament.FilamentViewportSurface
 import com.example.engine.model.AccessoryKind
 import com.example.engine.model.AnimationClipTrack
 import com.example.engine.model.CharacterArchetype
@@ -192,7 +192,7 @@ fun CharacterCreatorScreen(
             .fillMaxSize()
             .background(CharcoalCanvas)
     ) {
-        // Live Genuine OpenGL ES 3.0 Character Turntable Preview
+        // Live Pure Google Filament 1.82.0 Character Turntable Preview
         Box(
             modifier = Modifier
                 .fillMaxWidth()
@@ -201,7 +201,7 @@ fun CharacterCreatorScreen(
                 .clip(RoundedCornerShape(14.dp))
                 .border(1.dp, ElectricIndigo.copy(alpha = 0.5f), RoundedCornerShape(14.dp))
         ) {
-            ViewportSurface(
+            FilamentViewportSurface(
                 renderConfig = previewConfig,
                 isPlaying = previewAnimId != null,
                 onOrbit = { dy, dp ->

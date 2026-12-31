@@ -49,7 +49,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.data.PanelStyle
-import com.example.engine.gl.GlSceneRenderer
 import com.example.engine.io.VideoExporter
 import com.example.engine.model.AspectRatioPreset
 import com.example.engine.model.ExportFormat
@@ -657,7 +656,7 @@ fun ExportStudioDialog(
                                 ) {
                                     val (targetW, targetH) = aspectRatioPreset.resolveAlignedDimensions(state.resolution)
                                     val ssScale = VideoExporter.resolveExportSupersampleScale(state.quality, state.algorithmMode)
-                                    val (intW, intH) = GlSceneRenderer.computeExportInternalResolution(
+                                    val (intW, intH) = VideoExporter.computeExportInternalResolution(
                                         targetW,
                                         targetH,
                                         ssScale

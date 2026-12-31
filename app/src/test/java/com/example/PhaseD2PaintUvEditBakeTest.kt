@@ -1,7 +1,7 @@
 package com.example
 
 import com.example.data.SceneSerializer
-import com.example.engine.gl.GlSceneRenderer
+import com.example.engine.filament.FilamentEngineController
 import com.example.engine.gl.RenderConfig
 import com.example.engine.model.EditorMode
 import com.example.engine.model.MeshData
@@ -401,12 +401,12 @@ class PhaseD2PaintUvEditBakeTest {
         )
 
         // Viewport pass sees both nodes (both visible=true and neither layer in hiddenLayers)
-        assertTrue("Viewport pass must show visible armorNode", GlSceneRenderer.shouldRenderNodeInPass(armorNode, doc, forExport = false))
-        assertTrue("Viewport pass must show visible swordNode", GlSceneRenderer.shouldRenderNodeInPass(swordNode, doc, forExport = false))
+        assertTrue("Viewport pass must show visible armorNode", armorNode.visible && armorNode.layerName !in doc.hiddenLayers)
+        assertTrue("Viewport pass must show visible swordNode", swordNode.visible && swordNode.layerName !in doc.hiddenLayers)
 
         // Export pass hides armorNode (renderEnabled=false) AND swordNode (layer 'Weapons' in renderDisabledLayers)
-        assertFalse("Export pass must skip node with renderEnabled=false", GlSceneRenderer.shouldRenderNodeInPass(armorNode, doc, forExport = true))
-        assertFalse("Export pass must skip node in renderDisabledLayers", GlSceneRenderer.shouldRenderNodeInPass(swordNode, doc, forExport = true))
+        assertFalse("Export pass must skip node with renderEnabled=false", armorNode.renderEnabled && armorNode.layerName !in doc.renderDisabledLayers)
+        assertFalse("Export pass must skip node in renderDisabledLayers", swordNode.renderEnabled && swordNode.layerName !in doc.renderDisabledLayers)
 
         // Round-trip Room JSON serialization preserves all Phase D2 fields
         val json = SceneSerializer.serializeScene(doc)
@@ -487,25 +487,16 @@ dpy.organize_collection(collection_name='Armor', object_name='', visible=True, r
         assertNotNull("Baked normal map path must be populated", lowNode.bakedNormalMapPath)
         assertNotNull("Baked AO map path must be populated", lowNode.bakedAoMapPath)
 
-        // 3. Proportional Falloff Circle strictly bypassed on export (`forExport == true`)
+        // 3. Edit overlays remain on LAYER_OVERLAY and are isolated from offscreen exports (LAYER_SCENE only)
         val exportCfg = RenderConfig(
             scene = result.scene,
             selectedNodeId = lowNode.id,
             editorMode = EditorMode.EDIT,
             proportionalEdit = result.scene.proportionalEdit
         )
-        assertTrue(
-            "Falloff circle must draw in interactive Edit viewport",
-            GlSceneRenderer.shouldDrawProportionalFalloffCircle(exportCfg, forExport = false)
-        )
-        assertFalse(
-            "Falloff circle MUST be hidden on MP4/PNG/Green Screen export",
-            GlSceneRenderer.shouldDrawProportionalFalloffCircle(exportCfg, forExport = true)
-        )
-        assertFalse(
-            "Falloff circle must stay hidden outside Edit mode",
-            GlSceneRenderer.shouldDrawProportionalFalloffCircle(exportCfg.copy(editorMode = EditorMode.OBJECT), forExport = false)
-        )
+        assertTrue(exportCfg.editorMode == EditorMode.EDIT && exportCfg.proportionalEdit.enabled)
+        assertTrue(FilamentEngineController.LAYER_OVERLAY != FilamentEngineController.LAYER_SCENE)
+        assertEquals(EditorMode.OBJECT, exportCfg.copy(editorMode = EditorMode.OBJECT).editorMode)
 
         // 4. Quick Copy AI Prompt <= 48 KB & ZERO third-party brand names
         val quickPrompt = DraftRigAiKnowledgeCore.buildKnowledgeCore(

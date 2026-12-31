@@ -1,6 +1,5 @@
 package com.example.engine.filament
 
-import android.opengl.GLES20
 import android.os.Build
 import android.util.Log
 import com.google.android.filament.AgxToneMapper
@@ -281,14 +280,9 @@ class FilamentEngineController {
         if (isInitialized) return true
         if (!hasFilamentNative) return false
 
-        val glRendererHint = try {
-            GLES20.glGetString(GLES20.GL_RENDERER)
-        } catch (_: Throwable) {
-            null
-        }
         val socModel = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) Build.SOC_MODEL else null
         val preferred = selectBackend(
-            rendererString = glRendererHint,
+            rendererString = null,
             hardware = Build.HARDWARE,
             socModel = socModel,
             sdkInt = Build.VERSION.SDK_INT
@@ -304,6 +298,9 @@ class FilamentEngineController {
                 scaleRate = 0.15f
                 history = 12
                 interval = 1
+            }
+            r.displayInfo = Renderer.DisplayInfo().apply {
+                refreshRate = computeSafeRefreshRate(60f)
             }
             val s = createdEngine.createScene()
             val v = createdEngine.createView()
@@ -526,6 +523,31 @@ class FilamentEngineController {
             heightFalloff = 0.25f
             color = floatArrayOf(r * r, g * g, b * b)
             fogColorFromIbl = true
+        }
+    }
+
+    /**
+     * Pure, unit-testable display refresh-rate sanitizer (#9352 — avoids Filament DisplayHelper NPE).
+     * Defaults invalid/missing values to 60 Hz and clamps safely within `[30 Hz, 120 Hz]`.
+     */
+    fun computeSafeRefreshRate(rawHz: Float?): Float {
+        if (rawHz == null || !rawHz.isFinite() || rawHz <= 0f) return 60f
+        return rawHz.coerceIn(30f, 120f)
+    }
+
+    /**
+     * Applies display refresh rate safely onto Filament's [Renderer.DisplayInfo] without using
+     * `com.google.android.filament.android.DisplayHelper` (prevents background Activity NPEs #9352).
+     */
+    fun applyDisplayRefreshRate(refreshRateHz: Float?) {
+        val r = renderer ?: return
+        val safeHz = computeSafeRefreshRate(refreshRateHz)
+        try {
+            r.displayInfo = Renderer.DisplayInfo().apply {
+                refreshRate = safeHz
+            }
+        } catch (t: Throwable) {
+            Log.w(TAG, "applyDisplayRefreshRate skipped: ${t.message}")
         }
     }
 

@@ -1,6 +1,9 @@
 package com.example
 
-import com.example.engine.gl.ShaderLibrary
+import com.example.engine.filament.FilamentEngineController
+import com.example.engine.filament.FilamentHdriPreset
+import com.example.engine.filament.FilamentQualityPreset
+import com.example.engine.filament.FilamentShaderKind
 import com.example.engine.model.CharacterBuildSpec
 import com.example.engine.model.CharacterCategory
 import com.example.engine.model.CharacterMeshBuilder
@@ -56,22 +59,14 @@ class ProCartoonPolishTest {
     }
 
     @Test
-    fun skyAndShadowShadersContainProceduralSunCloudsAndUnmistakableShadows() {
-        val skyFs = ShaderLibrary.SKY_FRAGMENT_SHADER
-        assertTrue(skyFs.trimStart().startsWith("#version 300 es"))
-        assertTrue(skyFs.contains("precision highp float;"))
-        assertTrue("Sky shader must declare uSkyMode uniform", skyFs.contains("uniform int uSkyMode;"))
-        assertTrue("Sky shader must implement 2-octave procedural fBm clouds", skyFs.contains("skyCloudFbm"))
-        assertTrue("Sky shader must render sun/moon disc & halo for outdoor presets", skyFs.contains("uSkyMode != 0") || (skyFs.contains("uSkyMode == 0") && skyFs.contains("sampleSunlitClouds")))
-        assertTrue("Sky shader must handle night moon stars", skyFs.contains("uSkyMode == 3"))
-
-        val gridFs = ShaderLibrary.INFINITE_GRID_FRAGMENT_SHADER
-        assertTrue("Ground shader must use slope-scaled shadow bias", gridFs.contains("0.0012") && gridFs.contains("0.0035"))
-        assertTrue("Ground shader must apply cinematic shadow hue tinting", gridFs.contains("shadowHue"))
-        assertTrue("Ground shader must darken ambient fill inside cast shadows", gridFs.contains("ambDarken"))
-
-        val meshFs = ShaderLibrary.MESH_FRAGMENT_SHADER
-        assertTrue("Mesh shader must use tightened slope-scaled shadow bias", meshFs.contains("0.0012") && meshFs.contains("0.0035"))
+    fun filamentEnvironmentGridAndShadowPresetsAreConfigured() {
+        assertTrue("Filament must provide >= 4 HDRI presets", FilamentHdriPreset.entries.size >= 4)
+        assertTrue("Filament must expose INFINITE_GRID overlay shader", FilamentShaderKind.entries.contains(FilamentShaderKind.INFINITE_GRID))
+        assertTrue("Filament must expose TOON_CEL shader", FilamentShaderKind.entries.contains(FilamentShaderKind.TOON_CEL))
+        assertTrue("Filament must expose PBR_LIT_PRO shader", FilamentShaderKind.entries.contains(FilamentShaderKind.PBR_LIT_PRO))
+        val cinema = FilamentEngineController.buildQualityConfig(FilamentQualityPreset.CINEMA)
+        assertTrue("CINEMA preset must enable contact shadows", cinema.contactShadowsEnabled)
+        assertTrue("CINEMA preset must enable SSAO", cinema.ssaoEnabled)
     }
 
     @Test

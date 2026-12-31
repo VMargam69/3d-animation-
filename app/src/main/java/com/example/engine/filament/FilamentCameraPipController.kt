@@ -1,20 +1,31 @@
 package com.example.engine.filament
 
 import com.example.engine.animation.AnimationEvaluator
-import com.example.engine.gl.GlCameraPipPass
-import com.example.engine.gl.PipViewportRect
 import com.example.engine.gl.RenderConfig
 import com.example.engine.gl.SceneViewportPicker
 import com.example.engine.model.AspectRatioPreset
 import com.example.engine.model.CameraPipCorner
 import com.example.engine.model.Math3D
 import com.example.engine.model.NodeType
+import com.example.engine.model.Vec3
 import com.google.android.filament.Camera
 import com.google.android.filament.Engine
 import com.google.android.filament.EntityManager
 import com.google.android.filament.Scene
 import com.google.android.filament.View
 import com.google.android.filament.Viewport
+import kotlin.math.roundToInt
+
+/**
+ * Pixel-space rectangle inside the Filament viewport for the Live Cinema Camera PiP inset.
+ * Origin `(x, y)` uses bottom-left coordinates matching Filament's [Viewport].
+ */
+data class PipViewportRect(
+    val x: Int,
+    val y: Int,
+    val width: Int,
+    val height: Int
+)
 
 /**
  * Single-SurfaceView Multi-View Camera PiP controller for Google Filament 1.82.0.
@@ -27,24 +38,76 @@ import com.google.android.filament.Viewport
 class FilamentCameraPipController {
 
     companion object {
+        fun shouldRenderPip(
+            cameraPipEnabled: Boolean,
+            isExporting: Boolean,
+            viewportWidth: Int,
+            viewportHeight: Int
+        ): Boolean = cameraPipEnabled && !isExporting && viewportWidth >= 180 && viewportHeight >= 180
+
         fun shouldShowPip(
             cameraPipEnabled: Boolean,
             isExporting: Boolean,
             viewportWidth: Int,
             viewportHeight: Int
-        ): Boolean = GlCameraPipPass.shouldRenderPip(
+        ): Boolean = shouldRenderPip(
             cameraPipEnabled = cameraPipEnabled,
             isExporting = isExporting,
             viewportWidth = viewportWidth,
             viewportHeight = viewportHeight
         )
 
+        /**
+         * Pure math helper computing an aspect-matched corner PiP rect in bottom-left viewport coords,
+         * guaranteed to stay strictly clamped inside `[0..viewportW] x [0..viewportH]`.
+         */
+        fun computePipRect(
+            viewportW: Int,
+            viewportH: Int,
+            aspectPreset: AspectRatioPreset,
+            corner: CameraPipCorner,
+            marginPx: Int = 18,
+            maxFraction: Float = 0.28f
+        ): PipViewportRect {
+            val safeW = viewportW.coerceAtLeast(1)
+            val safeH = viewportH.coerceAtLeast(1)
+            val targetRatio = aspectPreset.ratio.coerceIn(0.4f, 3.0f)
+            val clampedMargin = marginPx.coerceIn(4, minOf(safeW, safeH) / 8)
+            val maxW = (safeW * maxFraction.coerceIn(0.15f, 0.45f)).roundToInt()
+                .coerceAtMost((safeW - clampedMargin * 2).coerceAtLeast(1))
+            val maxH = (safeH * maxFraction.coerceIn(0.15f, 0.45f)).roundToInt()
+                .coerceAtMost((safeH - clampedMargin * 2).coerceAtLeast(1))
+
+            var w = maxW
+            var h = (w / targetRatio).roundToInt().coerceAtLeast(1)
+            if (h > maxH) {
+                h = maxH
+                w = (h * targetRatio).roundToInt().coerceAtLeast(1)
+            }
+            w = w.coerceIn(1, safeW)
+            h = h.coerceIn(1, safeH)
+
+            val x = when (corner) {
+                CameraPipCorner.TOP_RIGHT, CameraPipCorner.BOTTOM_RIGHT ->
+                    (safeW - w - clampedMargin).coerceIn(0, safeW - w)
+                CameraPipCorner.TOP_LEFT, CameraPipCorner.BOTTOM_LEFT ->
+                    clampedMargin.coerceIn(0, safeW - w)
+            }
+            val y = when (corner) {
+                CameraPipCorner.TOP_RIGHT, CameraPipCorner.TOP_LEFT ->
+                    (safeH - h - clampedMargin - (safeH * 0.08f).roundToInt()).coerceIn(0, safeH - h)
+                CameraPipCorner.BOTTOM_RIGHT, CameraPipCorner.BOTTOM_LEFT ->
+                    (clampedMargin + (safeH * 0.08f).roundToInt()).coerceIn(0, safeH - h)
+            }
+            return PipViewportRect(x = x, y = y, width = w, height = h)
+        }
+
         fun computeRect(
             viewportW: Int,
             viewportH: Int,
             aspectPreset: AspectRatioPreset,
             corner: CameraPipCorner
-        ): PipViewportRect = GlCameraPipPass.computePipRect(
+        ): PipViewportRect = computePipRect(
             viewportW = viewportW,
             viewportH = viewportH,
             aspectPreset = aspectPreset,
@@ -62,10 +125,6 @@ class FilamentCameraPipController {
     private var pipCamera: Camera? = null
     private var pipCameraEntity: Int = 0
 
-    /**
-     * Updates and returns the secondary [View] to render inside the same `beginFrame()`/`endFrame()`
-     * pair, or `null` when PiP is disabled, viewport is too small, or no active Scene Camera exists.
-     */
     fun preparePipView(
         engine: Engine,
         scene: Scene,
@@ -96,9 +155,9 @@ class FilamentCameraPipController {
         val evaluated = AnimationEvaluator.evaluate(config.scene, frame)
         val camState = evaluated.nodeStates[activeCam.id]
         val worldMat = camState?.worldMatrix ?: activeCam.transform.toMatrix()
-        val pos = com.example.engine.model.Vec3(worldMat[12], worldMat[13], worldMat[14])
-        val fwd = com.example.engine.model.Vec3(-worldMat[8], -worldMat[9], -worldMat[10]).normalized()
-        val up = com.example.engine.model.Vec3(worldMat[4], worldMat[5], worldMat[6]).normalized()
+        val pos = Vec3(worldMat[12], worldMat[13], worldMat[14])
+        val fwd = Vec3(-worldMat[8], -worldMat[9], -worldMat[10]).normalized()
+        val up = Vec3(worldMat[4], worldMat[5], worldMat[6]).normalized()
         val viewMat = FloatArray(16)
         SceneViewportPicker.setLookAt(viewMat, pos, pos + fwd, up)
         cam.setModelMatrix(Math3D.invert(viewMat))

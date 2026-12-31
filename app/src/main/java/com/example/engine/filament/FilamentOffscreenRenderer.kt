@@ -2,7 +2,6 @@ package com.example.engine.filament
 
 import android.content.Context
 import android.graphics.Bitmap
-import android.opengl.GLES20
 import android.os.Build
 import android.util.Log
 import com.example.engine.gl.RenderConfig
@@ -114,14 +113,9 @@ class FilamentOffscreenSession(
         if (isInitialized) return true
         if (isClosed || !FilamentEngineController.hasFilamentNative) return false
 
-        val glHint = try {
-            GLES20.glGetString(GLES20.GL_RENDERER)
-        } catch (_: Throwable) {
-            null
-        }
         val socModel = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) Build.SOC_MODEL else null
         val preferred = FilamentEngineController.selectBackend(
-            rendererString = glHint,
+            rendererString = null,
             hardware = Build.HARDWARE,
             socModel = socModel,
             sdkInt = Build.VERSION.SDK_INT
