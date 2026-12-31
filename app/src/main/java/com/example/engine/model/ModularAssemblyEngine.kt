@@ -174,7 +174,7 @@ object ModularAssemblyEngine {
     ): SceneNode {
         val safeR1 = (if (r1.isFinite()) r1 else 0.08f).coerceIn(0.005f, 10f)
         val safeR2 = (if (r2.isFinite()) r2 else 0.06f).coerceIn(0.005f, 10f)
-        val seg = segments.coerceIn(6, 24)
+        val seg = segments.coerceIn(8, 32)
 
         val diff = p2 - p1
         val rawLen = diff.length()
@@ -191,7 +191,7 @@ object ModularAssemblyEngine {
             halfLen = rawLen * 0.5f
         }
 
-        // Build clean orthonormal frame (u, v, dir)
+        // Build clean right-handed orthonormal frame (u, v, dir): u x v = dir
         val ref = if (abs(dir.y) < 0.92f) Vec3(0f, 1f, 0f) else Vec3(1f, 0f, 0f)
         val u = dir.cross(ref).normalized()
         val v = dir.cross(u).normalized()
@@ -199,28 +199,47 @@ object ModularAssemblyEngine {
         val localStart = dir * (-halfLen)
         val localEnd = dir * halfLen
 
-        // 5-ring tapered capsule-like profile for smooth organic silhouette
-        val tVals = floatArrayOf(0f, 0.08f, 0.5f, 0.92f, 1f)
-        val rVals = floatArrayOf(
-            safeR1 * 0.72f,
-            safeR1,
-            (safeR1 + safeR2) * 0.5f,
-            safeR2,
-            safeR2 * 0.72f
+        // Smooth capsule profile: 4 start-hemisphere rings + start equator + 3 shaft rings
+        // + end equator + 4 end-hemisphere rings (13 rings + 2 hemisphere poles).
+        val hemiAnglesRad = floatArrayOf(
+            Math.toRadians(18.0).toFloat(),
+            Math.toRadians(38.0).toFloat(),
+            Math.toRadians(60.0).toFloat(),
+            Math.toRadians(82.0).toFloat()
         )
+        val totalMinAxial = -halfLen - safeR1
+        val totalMaxAxial = halfLen + safeR2
+        val totalSpan = (totalMaxAxial - totalMinAxial).coerceAtLeast(1e-4f)
 
-        val verts = ArrayList<Float>()
-        val uvs = ArrayList<Float>()
-        val indices = ArrayList<Int>()
+        val ringAxials = ArrayList<Float>(13)
+        val ringRadii = ArrayList<Float>(13)
+        for (phi in hemiAnglesRad) {
+            ringAxials.add(-halfLen - safeR1 * cos(phi))
+            ringRadii.add(safeR1 * sin(phi))
+        }
+        ringAxials.add(-halfLen)
+        ringRadii.add(safeR1)
+        for (t in floatArrayOf(0.25f, 0.50f, 0.75f)) {
+            ringAxials.add(-halfLen + (2f * halfLen) * t)
+            ringRadii.add(safeR1 + (safeR2 - safeR1) * t)
+        }
+        ringAxials.add(halfLen)
+        ringRadii.add(safeR2)
+        for (idx in hemiAnglesRad.lastIndex downTo 0) {
+            val phi = hemiAnglesRad[idx]
+            ringAxials.add(halfLen + safeR2 * cos(phi))
+            ringRadii.add(safeR2 * sin(phi))
+        }
 
-        for (ri in tVals.indices) {
-            val t = tVals[ri]
-            val rad = rVals[ri]
-            val center = Vec3(
-                localStart.x + (localEnd.x - localStart.x) * t,
-                localStart.y + (localEnd.y - localStart.y) * t,
-                localStart.z + (localEnd.z - localStart.z) * t
-            )
+        val verts = ArrayList<Float>((ringAxials.size * seg + 2) * 3)
+        val uvs = ArrayList<Float>((ringAxials.size * seg + 2) * 2)
+        val indices = ArrayList<Int>(((ringAxials.size - 1) * seg * 2 + seg * 2) * 3)
+
+        for (ri in ringAxials.indices) {
+            val axial = ringAxials[ri]
+            val rad = ringRadii[ri]
+            val center = dir * axial
+            val vCoord = ((axial - totalMinAxial) / totalSpan).coerceIn(0f, 1f)
             for (s in 0 until seg) {
                 val theta = (s.toFloat() / seg.toFloat()) * (2.0 * PI)
                 val ct = cos(theta).toFloat()
@@ -229,11 +248,12 @@ object ModularAssemblyEngine {
                 val py = center.y + (u.y * ct + v.y * st) * rad
                 val pz = center.z + (u.z * ct + v.z * st) * rad
                 verts.add(px); verts.add(py); verts.add(pz)
-                uvs.add(s.toFloat() / seg.toFloat()); uvs.add(t)
+                uvs.add(s.toFloat() / seg.toFloat()); uvs.add(vCoord)
             }
         }
 
-        for (ri in 0 until tVals.size - 1) {
+        // CCW outward winding for right-handed (u, v, dir): e1 = c - a, e2 = d - a => outward
+        for (ri in 0 until ringAxials.size - 1) {
             val row0 = ri * seg
             val row1 = (ri + 1) * seg
             for (s in 0 until seg) {
@@ -242,29 +262,29 @@ object ModularAssemblyEngine {
                 val b = row0 + next
                 val c = row1 + next
                 val d = row1 + s
-                indices.add(a); indices.add(d); indices.add(c)
-                indices.add(a); indices.add(c); indices.add(b)
+                indices.add(a); indices.add(c); indices.add(d)
+                indices.add(a); indices.add(b); indices.add(c)
             }
         }
 
-        // Start & end rounded tips
+        // Start & end hemisphere poles (CCW outward winding)
         val startTipIdx = verts.size / 3
-        val startTip = localStart - dir * (safeR1 * 0.35f)
+        val startTip = localStart - dir * safeR1
         verts.add(startTip.x); verts.add(startTip.y); verts.add(startTip.z)
         uvs.add(0.5f); uvs.add(0f)
         for (s in 0 until seg) {
             val next = (s + 1) % seg
-            indices.add(startTipIdx); indices.add(s); indices.add(next)
+            indices.add(startTipIdx); indices.add(next); indices.add(s)
         }
 
-        val endRingStart = (tVals.size - 1) * seg
+        val endRingStart = (ringAxials.size - 1) * seg
         val endTipIdx = verts.size / 3
-        val endTip = localEnd + dir * (safeR2 * 0.35f)
+        val endTip = localEnd + dir * safeR2
         verts.add(endTip.x); verts.add(endTip.y); verts.add(endTip.z)
         uvs.add(0.5f); uvs.add(1f)
         for (s in 0 until seg) {
             val next = (s + 1) % seg
-            indices.add(endTipIdx); indices.add(endRingStart + next); indices.add(endRingStart + s)
+            indices.add(endTipIdx); indices.add(endRingStart + s); indices.add(endRingStart + next)
         }
 
         val vArr = verts.toFloatArray()

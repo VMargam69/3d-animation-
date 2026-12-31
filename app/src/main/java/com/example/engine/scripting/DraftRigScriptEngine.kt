@@ -5623,12 +5623,13 @@ object DraftRigScriptEngine {
                 val baseMesh = PrimitiveMeshFactory.createPrimitive(kind)
                 val finalMesh = if (facet > 0f) MeshModifiersAdvanced.applyLowPolyFacet(baseMesh, facet) else baseMesh
                 val finalKind = if (facet > 0f) PrimitiveKind.CUSTOM else kind
+                val normalizedScale = normalizeVolumetricPrimitiveScale(kind, baseMesh, size)
                 var partNode = SceneNode(
                     name = nodeName,
                     nodeType = NodeType.MESH,
                     primitiveKind = finalKind,
                     parentId = parentId,
-                    transform = Transform3D(position = pos, rotation = rot, scale = size),
+                    transform = Transform3D(position = pos, rotation = rot, scale = normalizedScale),
                     mesh = finalMesh,
                     material = MaterialData(
                         name = "$nodeName Mat",
@@ -5693,12 +5694,13 @@ object DraftRigScriptEngine {
                     val sy = (cols.getOrNull(5)?.toFloatOrNull() ?: 1f).coerceIn(0.01f, 200f)
                     val sz = (cols.getOrNull(6)?.toFloatOrNull() ?: 1f).coerceIn(0.01f, 200f)
                     val colorHex = parseColorHex(cols.getOrNull(7)?.takeIf { it.isNotEmpty() } ?: "#94A3B8")
+                    val normalizedScale = normalizeVolumetricPrimitiveScale(kind, baseMesh, Vec3(sx, sy, sz))
                     nodes.add(
                         SceneNode(
                             name = partName,
                             nodeType = NodeType.MESH,
                             primitiveKind = finalKind,
-                            transform = Transform3D(position = Vec3(px, py, pz), scale = Vec3(sx, sy, sz)),
+                            transform = Transform3D(position = Vec3(px, py, pz), scale = normalizedScale),
                             mesh = finalMesh,
                             material = MaterialData(name = "$partName Mat", baseColor = colorHex, metallic = metallic, roughness = roughness)
                         )
@@ -9588,5 +9590,63 @@ object DraftRigScriptEngine {
             }
         }
         return currentOnionSkin
+    }
+
+    private fun normalizeVolumetricPrimitiveScale(
+        kind: PrimitiveKind,
+        baseMesh: MeshData,
+        requestedSize: Vec3
+    ): Vec3 {
+        val shouldNormalize = when (kind) {
+            PrimitiveKind.SPHERE,
+            PrimitiveKind.UV_SPHERE,
+            PrimitiveKind.CYLINDER,
+            PrimitiveKind.CONE,
+            PrimitiveKind.PYRAMID,
+            PrimitiveKind.TORUS,
+            PrimitiveKind.CAPSULE -> true
+            PrimitiveKind.CUBE,
+            PrimitiveKind.PLANE,
+            PrimitiveKind.CIRCLE,
+            PrimitiveKind.CUSTOM -> false
+        }
+        if (!shouldNormalize) return requestedSize
+        val verts = baseMesh.vertices
+        if (verts.size < 3) return requestedSize
+        var minX = Float.POSITIVE_INFINITY
+        var minY = Float.POSITIVE_INFINITY
+        var minZ = Float.POSITIVE_INFINITY
+        var maxX = Float.NEGATIVE_INFINITY
+        var maxY = Float.NEGATIVE_INFINITY
+        var maxZ = Float.NEGATIVE_INFINITY
+        var hasFinite = false
+        var i = 0
+        while (i + 2 < verts.size) {
+            val vx = verts[i]
+            val vy = verts[i + 1]
+            val vz = verts[i + 2]
+            if (vx.isFinite() && vy.isFinite() && vz.isFinite()) {
+                hasFinite = true
+                if (vx < minX) minX = vx
+                if (vy < minY) minY = vy
+                if (vz < minZ) minZ = vz
+                if (vx > maxX) maxX = vx
+                if (vy > maxY) maxY = vy
+                if (vz > maxZ) maxZ = vz
+            }
+            i += 3
+        }
+        if (!hasFinite) return requestedSize
+        val ex = maxX - minX
+        val ey = maxY - minY
+        val ez = maxZ - minZ
+        val sx = if (ex.isFinite() && ex > 1e-4f) requestedSize.x / ex else requestedSize.x
+        val sy = if (ey.isFinite() && ey > 1e-4f) requestedSize.y / ey else requestedSize.y
+        val sz = if (ez.isFinite() && ez > 1e-4f) requestedSize.z / ez else requestedSize.z
+        return Vec3(
+            x = if (sx.isFinite()) sx else requestedSize.x,
+            y = if (sy.isFinite()) sy else requestedSize.y,
+            z = if (sz.isFinite()) sz else requestedSize.z
+        )
     }
 }

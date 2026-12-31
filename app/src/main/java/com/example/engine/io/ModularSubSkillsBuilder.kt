@@ -181,6 +181,7 @@ object ModularSubSkillsBuilder {
                 ## Geometry Tiers & PocketPy Hygiene
                 - **Silhouette Before Form, Form Before Detail**: Establish organic primary silhouettes (`add_loft_limb`, `add_loft_profile`, `add_curve_tube`, `subdivide_smooth`) before adding secondary trim, buttons, or bolts so `8+` raw primitive assemblies never trigger `PRIMITIVE_ONLY_ASSEMBLY`.
                 - **Explicit `+` String Joining**: In PocketPy 2.2.0, always join multi-line string/CSV literals using explicit `+` (never adjacent string literals inside parentheses).
+                - **Exact Unit-Box Bounds & Curved Garments**: `dpy.add_part` and `dpy.add_batch_parts` normalize volumetric primitives (`sphere`, `uv_sphere`, `cylinder`, `cone`, `pyramid`, `torus`, `capsule`) to exact requested `size=(sx, sy, sz)` world AABB (`cube`, `plane`, `circle` preserve legacy bounds). Build curved garments with `dpy.add_loft_limb` / `dpy.add_curve_tube` instead of flat `kind='cube'` slabs, sculpt contoured wedge/lofted feet instead of detached bead toes, and finish with `dpy.join_parts(prefix='...', name='...', bake_crevice_ao=True)` + `dpy.lint_scene('visual')`.
             """
         ),
         buildSubSkill(
@@ -223,6 +224,7 @@ object ModularSubSkillsBuilder {
                 - **3D Ellipsoidal Surface Math**: Keep `face_z = head_z + head_size_z * 0.5` at center apex (`dx=0, dy=0`); project all off-center eyes, brows, cheeks, and mouth corners onto `surf_z(dx, dy) = head_z + rz * math.sqrt(max(0.0, 1.0 - (dx / rx)**2 - (dy / ry)**2))`.
                 - **Head-Count Proportion Dial & Silhouette First**: Set head-count scale before blocking (`4.0–4.5` compact stylized, `5.5–6.5` heroic stylized, `7.0–7.5` realistic adult); separate ribcage and tapered pelvis (no wide diaper-box pelvis); follow *silhouette before form, form before detail, topology before texture, bind before animation*.
                 - **Articulated Hands, Layered Hair Locks & Auto Crevice AO**: Build trapezoidal palm + thumb + 4 tapered 2-segment slightly curled fingers (`add_limb_between`), `6–12` directional tapered hair locks (`create_hair_strand` / `add_curve_tube`) over a skull cap, and unify multi-part rigs with `dpy.join_parts(...)` / `dpy.auto_rig_assembly(...)` which automatically bakes multi-bounce colored crevice & inter-part contact AO (`bake_crevice_ao=True`, protecting eyes/teeth/emissive parts).
+                - **Exact Unit-Box Normalized Heads & Contoured Forms**: `dpy.add_part` and `dpy.add_batch_parts` normalize volumetric primitives so requested `size=(sx, sy, sz)` matches exact world AABB and `surf_z(dx, dy)` facial details stay flush outside the head. Use `add_loft_limb` / `add_curve_tube` for curved garments (not flat `kind='cube'` slabs), contoured lofted/wedge feet (not detached bead toes), and finish with `dpy.join_parts(..., bake_crevice_ao=True)` + `dpy.lint_scene('visual')`.
             """
         ),
         buildSubSkill(
