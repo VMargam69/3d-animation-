@@ -245,7 +245,7 @@ class Phase12DFacialOverlayAndEyeGizmoTest {
         assertFalse("Hardcoded legacy eye height 1.825f must be removed from GlSceneRenderer.kt", rendererSrc.contains("1.825f"))
 
         val cppJni = File(root, "app/src/main/cpp/pocketpy_jni.cpp").readText()
-        assertEquals("Must preserve exactly 281 py_bind calls", 281, Regex("""\bpy_bind\(""").findAll(cppJni).count())
+        assertEquals("Must preserve exactly 282 py_bind calls", 282, Regex("""\bpy_bind\(""").findAll(cppJni).count())
 
         val manifest = File(root, "app/src/main/AndroidManifest.xml").readText()
         val storagePerms = Regex("""READ_EXTERNAL_STORAGE|WRITE_EXTERNAL_STORAGE|READ_MEDIA_IMAGES|READ_MEDIA_VIDEO""").findAll(manifest).count()

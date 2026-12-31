@@ -183,6 +183,7 @@ object ModularSubSkillsBuilder {
                 - **Explicit `+` String Joining**: In PocketPy 2.2.0, always join multi-line string/CSV literals using explicit `+` (never adjacent string literals inside parentheses).
                 - **Exact Unit-Box Bounds & Curved Garments**: `dpy.add_part` and `dpy.add_batch_parts` normalize volumetric primitives (`sphere`, `uv_sphere`, `cylinder`, `cone`, `pyramid`, `torus`, `capsule`) to exact requested `size=(sx, sy, sz)` world AABB (`cube`, `plane`, `circle` preserve legacy bounds). Build curved garments with `dpy.add_loft_limb` / `dpy.add_curve_tube` instead of flat `kind='cube'` slabs, sculpt contoured wedge/lofted feet instead of detached bead toes, and finish with `dpy.join_parts(prefix='...', name='...', bake_crevice_ao=True)` + `dpy.lint_scene('visual')`.
                 - **SculptField Pro SDF Sculpting (`dpy.sdf_sculpt`)**: Build watertight organic & crisp hard-surface meshes in one call (`dpy.sdf_sculpt(name='Sculpt', ops_csv='kind,op,k,mirrorX,px,py,pz,a[,b,c,d,e];...', resolution=48, smooth_k=0.05, noise_amp=0.0, noise_freq=4.0, roi_csv='', bake_crevice_ao=True)`). Primitives: `sphere`, `ellipsoid`, `capsule`, `round_cone`, `round_box`, `torus`, `cone`. Ops: `union`/`smin`, `sub`, `inter`, `hard`. Use `mirrorX=1` for bilateral symmetry, `roi_csv` for ~2× crack-free detail inside focus regions, and `noise_amp`/`noise_freq` for rocks, bark, and roots.
+                - **2K Smart PBR Atlas Baker (`dpy.bake_pbr_atlas`)**: Bake 5 UV-space PNG maps (`albedo`, OpenGL `+Y` `normal`, `roughness`, `metallic`, `height`) up to `2048×2048` with curvature/cavity AO/thickness smart masks, optional `high_poly_name` BVH normal transfer, and 8px gutter dilation (`preset='skin_pro'|'denim_stitch'|'hair_strands'|'leather_wear'|'wood_bark'|'brick_mortar'|'rock_moss'|'terrain_biome'|'brushed_metal'`).
             """
         ),
         buildSubSkill(
@@ -227,6 +228,7 @@ object ModularSubSkillsBuilder {
                 - **Articulated Hands, Layered Hair Locks & Auto Crevice AO**: Build trapezoidal palm + thumb + 4 tapered 2-segment slightly curled fingers (`add_limb_between`), `6–12` directional tapered hair locks (`create_hair_strand` / `add_curve_tube`) over a skull cap, and unify multi-part rigs with `dpy.join_parts(...)` / `dpy.auto_rig_assembly(...)` which automatically bakes multi-bounce colored crevice & inter-part contact AO (`bake_crevice_ao=True`, protecting eyes/teeth/emissive parts).
                 - **Exact Unit-Box Normalized Heads & Contoured Forms**: `dpy.add_part` and `dpy.add_batch_parts` normalize volumetric primitives so requested `size=(sx, sy, sz)` matches exact world AABB and `surf_z(dx, dy)` facial details stay flush outside the head. Use `add_loft_limb` / `add_curve_tube` for curved garments (not flat `kind='cube'` slabs), contoured lofted/wedge feet (not detached bead toes), and finish with `dpy.join_parts(..., bake_crevice_ao=True)` + `dpy.lint_scene('visual')`.
                 - **Seamless SDF Characters, Heads & Hands (`dpy.sdf_sculpt`)**: Blend `ellipsoid`, `capsule`, `round_cone`, `sphere`, `round_box`, `torus`, and `cone` with `smin`/`sub`/`mirrorX=1` in `dpy.sdf_sculpt(name='Hero_Body', ops_csv='...', resolution=56, smooth_k=0.04, roi_csv='...', bake_crevice_ao=True)` for zero-seam organic torsos/heads/hands with optional ~2× Adaptive ROI density on facial features and auto multi-bounce crevice AO.
+                - **Character Smart PBR Atlas (`dpy.bake_pbr_atlas`)**: Bake hero skin, denim, hair, leather, or armor maps directly onto character meshes (`resolution=1024` iterate / `2048` final) with `preset='skin_pro'|'denim_stitch'|'hair_strands'|'leather_wear'|'brushed_metal'` and optional `high_poly_name` normal transfer.
             """
         ),
         buildSubSkill(
@@ -272,7 +274,7 @@ object ModularSubSkillsBuilder {
                 "list_vault_materials", "apply_vault_material",
                 "set_procedural_pbr", "set_advanced_skin_mat", "set_toon_shader",
                 "auto_uv_pack", "unwrap_uv_xatlas", "paint_texture_3d", "generate_pbr_from_albedo",
-                "bake_high_to_low", "set_material_flipbook_and_cutout",
+                "bake_high_to_low", "bake_pbr_atlas", "set_material_flipbook_and_cutout",
                 "set_glass_water_material"
             ),
             mistakesTable = listOf(

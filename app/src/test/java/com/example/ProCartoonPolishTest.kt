@@ -222,7 +222,7 @@ class ProCartoonPolishTest {
 
     @Test
     fun aiPromptIncludesWalkingLocomotionRuleAndPreserves108CommandSync() {
-        assertEquals(281, DpyApiRegistry.allOps.size)
+        assertEquals(282, DpyApiRegistry.allOps.size)
         assertEquals(DpyApiRegistry.allOps, DraftRigScriptEngine.SUPPORTED_OPS)
 
         val prompt = DpyApiRegistry.buildDynamicAiStoryPrompt()

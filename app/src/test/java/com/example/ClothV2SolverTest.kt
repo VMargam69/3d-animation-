@@ -438,14 +438,14 @@ class ClothV2SolverTest {
     @Test
     fun test7_dpyClothV2CommandsEndToEndAnd222FourWaySync() {
         // 1. Strict 4-Way Sync at 276 commands
-        assertEquals(281, DpyApiRegistry.allCommands.size)
-        assertEquals(281, DpyApiRegistry.allOps.size)
-        assertEquals(281, DraftRigScriptEngine.SUPPORTED_OPS.size)
+        assertEquals(282, DpyApiRegistry.allCommands.size)
+        assertEquals(282, DpyApiRegistry.allOps.size)
+        assertEquals(282, DraftRigScriptEngine.SUPPORTED_OPS.size)
         assertEquals(DpyApiRegistry.allOps, DraftRigScriptEngine.SUPPORTED_OPS)
 
         val cppJni = resolveSourceFile("src/main/cpp/pocketpy_jni.cpp").readText()
         val bindMatches = Regex("""py_bind\(\s*dpy\s*,\s*"([^"]+)"""").findAll(cppJni).toList()
-        assertEquals("C++ pocketpy_jni.cpp must bind exactly 281 ops", 281, bindMatches.size)
+        assertEquals("C++ pocketpy_jni.cpp must bind exactly 282 ops", 282, bindMatches.size)
         val boundOps = bindMatches.map { it.groupValues[1].substringBefore('(').trim() }.toSet()
         assertEquals("C++ py_bind ops must match DpyApiRegistry 1:1", DpyApiRegistry.allOps, boundOps)
         for (m in bindMatches) {

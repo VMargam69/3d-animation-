@@ -736,7 +736,10 @@ object DpyApiRegistry {
         DpyCommandSpec("add_impact_frames", "dpy.add_impact_frames(frame=24, dim_frames=1, flash_frames=2, hit_x=0.5, hit_y=0.5, radial_lines=True, safe_mode=False, shake_amp=0.18)", CAT_TRANSFORMS, "Schedules Green-Screen-safe anime impact frames (pre-hit dim + B/W flash + radial speed lines) with optional camera shake at a timeline frame"),
 
         // Phase 14A SculptField Pro Hybrid Surface Nets + Selective QEF SDF Engine (1 new; 280 -> 281)
-        DpyCommandSpec("sdf_sculpt", "dpy.sdf_sculpt(name='Sculpt', ops_csv='', resolution=48, smooth_k=0.05, noise_amp=0.0, noise_freq=4.0, roi_csv='', color='#EAB89B', roughness=0.45, metallic=0.0, pos=(0,0,0), bake_crevice_ao=True)", CAT_PRIMITIVES, "Extracts a watertight organic/hard-surface mesh via C++17 Hybrid Surface Nets + Selective QEF Dual Contouring + 2-tier Adaptive ROI SDF with optional multi-bounce crevice AO")
+        DpyCommandSpec("sdf_sculpt", "dpy.sdf_sculpt(name='Sculpt', ops_csv='', resolution=48, smooth_k=0.05, noise_amp=0.0, noise_freq=4.0, roi_csv='', color='#EAB89B', roughness=0.45, metallic=0.0, pos=(0,0,0), bake_crevice_ao=True)", CAT_PRIMITIVES, "Extracts a watertight organic/hard-surface mesh via C++17 Hybrid Surface Nets + Selective QEF Dual Contouring + 2-tier Adaptive ROI SDF with optional multi-bounce crevice AO"),
+
+        // Phase 14B 2K Smart PBR Atlas Baker Pro (1 new; 281 -> 282)
+        DpyCommandSpec("bake_pbr_atlas", "dpy.bake_pbr_atlas(name='', preset='skin_pro', resolution=1024, color='', secondary_color='', wear=0.35, ao_strength=0.5, detail_scale=4.0, stitch=0.4, high_poly_name='')", CAT_STUDIO_PRO, "Bakes 5 UV-space Smart PBR PNG maps (albedo, OpenGL +Y normal, roughness, metallic, height) up to 2K with curvature/cavity AO/thickness masks, 9 triplanar presets, optional high-to-low BVH normal transfer, and 8px UV gutter dilation")
     )
 
     val allOps: Set<String> by lazy { allCommands.map { it.op }.toSet() }

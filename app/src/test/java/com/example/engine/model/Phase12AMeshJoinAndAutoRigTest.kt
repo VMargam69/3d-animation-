@@ -315,14 +315,14 @@ class Phase12AMeshJoinAndAutoRigTest {
 
     @Test
     fun testStaticGuardrailsPhase12A() {
-        assertEquals("dpy API registry must stay at 281", 281, DpyApiRegistry.allCommands.size)
+        assertEquals("dpy API registry must stay at 282", 282, DpyApiRegistry.allCommands.size)
         val root = projectRoot()
         val cppJni = File(root, "app/src/main/cpp/pocketpy_jni.cpp").readText()
         val coreText = File(root, "app/src/main/java/com/example/engine/scripting/DraftRigAiKnowledgeCore.kt").readText()
         val skillsText = File(root, "app/src/main/java/com/example/engine/io/ModularSubSkillsBuilder.kt").readText()
         val joinEngineText = File(root, "app/src/main/java/com/example/engine/model/UniversalMeshJoinEngine.kt").readText()
 
-        assertEquals("Must preserve exactly 281 py_bind calls", 281, Regex("""\bpy_bind\(""").findAll(cppJni).count())
+        assertEquals("Must preserve exactly 282 py_bind calls", 282, Regex("""\bpy_bind\(""").findAll(cppJni).count())
         for (fn in listOf("def shot_list(", "def squash_stretch(", "def animate_arc(", "def living_idle(", "def join_parts(", "def auto_rig_assembly(")) {
             assertTrue("pocketpy_jni.cpp missing $fn", cppJni.contains(fn))
         }

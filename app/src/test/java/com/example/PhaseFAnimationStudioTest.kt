@@ -298,9 +298,9 @@ class PhaseFAnimationStudioTest {
 
     @Test
     fun test6_dpy226FourWaySyncAndExecution() {
-        assertEquals(281, DpyApiRegistry.allCommands.size)
-        assertEquals(281, DpyApiRegistry.allOps.size)
-        assertEquals(281, DraftRigScriptEngine.SUPPORTED_OPS.size)
+        assertEquals(282, DpyApiRegistry.allCommands.size)
+        assertEquals(282, DpyApiRegistry.allOps.size)
+        assertEquals(282, DraftRigScriptEngine.SUPPORTED_OPS.size)
         assertEquals(DpyApiRegistry.allOps, DraftRigScriptEngine.SUPPORTED_OPS)
 
         val phaseFOps = setOf(
@@ -314,7 +314,7 @@ class PhaseFAnimationStudioTest {
         val cppText = resolveProjectFile("app/src/main/cpp/pocketpy_jni.cpp").readText()
         val bindRegex = Regex("""py_bind\(\s*dpy\s*,\s*"([^"]+)"\s*,""")
         val matches = bindRegex.findAll(cppText).toList()
-        assertEquals(281, matches.size)
+        assertEquals(282, matches.size)
         val maxSigLen = matches.maxOf { it.groupValues[1].length }
         assertTrue("Max PocketPy sig <= 244 (got $maxSigLen)", maxSigLen <= 244)
 

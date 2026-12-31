@@ -223,6 +223,7 @@ add_library(
     fbx_importer.cpp
     subdiv_crease_engine.cpp
     sculpt_field_sdf.cpp
+    smart_pbr_atlas_baker.cpp
 )
 
 set_source_files_properties(
@@ -253,6 +254,7 @@ set_source_files_properties(
     fbx_importer.cpp
     subdiv_crease_engine.cpp
     sculpt_field_sdf.cpp
+    smart_pbr_atlas_baker.cpp
     PROPERTIES
     COMPILE_OPTIONS "$<$<NOT:$<CONFIG:Debug>>:-O3>;-Wall;-Wextra;-Werror;-fno-fast-math;-ffunction-sections;-fdata-sections"
 )

@@ -241,7 +241,7 @@ class Phase13ABatch1CreviceAndCavityAoTest {
 
     @Test
     fun testStaticGuardrailsBatch13A1() {
-        assertEquals(281, DpyApiRegistry.allCommands.size)
+        assertEquals(282, DpyApiRegistry.allCommands.size)
         val root = projectRoot()
         val manifest = File(root, "app/src/main/AndroidManifest.xml").readText()
         val bannedPerms = listOf(

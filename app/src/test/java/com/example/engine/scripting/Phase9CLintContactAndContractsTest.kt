@@ -227,14 +227,14 @@ class Phase9CLintContactAndContractsTest {
 
     @Test
     fun guardrailsDpy280SyncHelpersKnowledgeCoreSubSkillsAndTelemetryZeroTokenClean() {
-        // 1. 281/281 dpy registry unchanged with DUP=0
-        assertEquals(281, DpyApiRegistry.allCommands.size)
-        assertEquals(281, DpyApiRegistry.allOps.size)
+        // 1. 282/282 dpy registry unchanged with DUP=0
+        assertEquals(282, DpyApiRegistry.allCommands.size)
+        assertEquals(282, DpyApiRegistry.allOps.size)
 
-        // 2. PocketPy py_bind stays 281 and helpers have zero mutable defaults
+        // 2. PocketPy py_bind stays 282 and helpers have zero mutable defaults
         val cppText = File(projectRoot(), "app/src/main/cpp/pocketpy_jni.cpp").readText()
         val pyBindCount = Regex("""py_bind\(""").findAll(cppText).count()
-        assertEquals("py_bind count must stay 281", 281, pyBindCount)
+        assertEquals("py_bind count must stay 282", 282, pyBindCount)
         assertTrue(cppText.contains("directive=''"))
 
         val start = cppText.indexOf("static const char* kDpyPythonHelpers = R\"PY(")

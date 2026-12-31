@@ -53,16 +53,16 @@ class Phase5TokenEfficiencyAndSkillsTest {
 
     @Test
     fun test1_fourWaySync270AndPocketPyLimits() {
-        assertEquals(281, DpyApiRegistry.allCommands.size)
-        assertEquals(281, DpyApiRegistry.allOps.size)
-        assertEquals(281, DraftRigScriptEngine.SUPPORTED_OPS.size)
+        assertEquals(282, DpyApiRegistry.allCommands.size)
+        assertEquals(282, DpyApiRegistry.allOps.size)
+        assertEquals(282, DraftRigScriptEngine.SUPPORTED_OPS.size)
         assertEquals(DpyApiRegistry.allOps, DraftRigScriptEngine.SUPPORTED_OPS)
         assertTrue(DpyApiRegistry.allOps.containsAll(phase5NewOps))
 
         val cppText = resolveProjectFile("app/src/main/cpp/pocketpy_jni.cpp").readText()
         val bindRegex = Regex("""py_bind\(\s*dpy\s*,\s*"([^"]+)"\s*,""")
         val matches = bindRegex.findAll(cppText).toList()
-        assertEquals("C++ pocketpy_jni.cpp must bind exactly 281 ops", 281, matches.size)
+        assertEquals("C++ pocketpy_jni.cpp must bind exactly 282 ops", 282, matches.size)
 
         val boundOps = mutableSetOf<String>()
         var maxSigLen = 0
@@ -221,6 +221,6 @@ class Phase5TokenEfficiencyAndSkillsTest {
         assertTrue(pNew.contains("<RECIPE_FIRST_CHEATSHEET>"))
         assertTrue(pNew.contains("<GOLD_STANDARD_BLUEPRINTS>"))
         assertTrue(pNew.contains("spawn_preset_scene") && pNew.contains("add_dialogue_cameras"))
-        assertTrue(pNew.contains("count=\"281\""))
+        assertTrue(pNew.contains("count=\"282\""))
     }
 }

@@ -5408,6 +5408,37 @@ static bool dpy_sdf_sculpt(int /*argc*/, py_StackRef argv) {
     return true;
 }
 
+static bool dpy_bake_pbr_atlas(int /*argc*/, py_StackRef argv) {
+    std::string name, preset = "skin_pro", color, secondaryColor, highPolyName;
+    int64_t resolution = 1024;
+    double wear = 0.35, aoStrength = 0.5, detailScale = 4.0, stitch = 0.4;
+    if (!readStringArg(py_arg(0), &name)) return false;
+    if (!readStringArg(py_arg(1), &preset)) return false;
+    if (!readIntArg(py_arg(2), &resolution)) return false;
+    if (!readStringArg(py_arg(3), &color)) return false;
+    if (!readStringArg(py_arg(4), &secondaryColor)) return false;
+    if (!readFloatArg(py_arg(5), &wear)) return false;
+    if (!readFloatArg(py_arg(6), &aoStrength)) return false;
+    if (!readFloatArg(py_arg(7), &detailScale)) return false;
+    if (!readFloatArg(py_arg(8), &stitch)) return false;
+    if (!readStringArg(py_arg(9), &highPolyName)) return false;
+
+    std::ostringstream oss;
+    oss << "{\"op\":\"bake_pbr_atlas\",\"name\":" << jsonQuoted(name)
+        << ",\"preset\":" << jsonQuoted(preset)
+        << ",\"resolution\":" << resolution
+        << ",\"color\":" << jsonQuoted(color)
+        << ",\"secondary_color\":" << jsonQuoted(secondaryColor)
+        << ",\"wear\":" << jsonNum(wear)
+        << ",\"ao_strength\":" << jsonNum(aoStrength)
+        << ",\"detail_scale\":" << jsonNum(detailScale)
+        << ",\"stitch\":" << jsonNum(stitch)
+        << ",\"high_poly_name\":" << jsonQuoted(highPolyName) << "}";
+    if (!checkGuardsAndPush(activeCtx(), oss.str())) return false;
+    py_newstr(py_retval(), name.c_str());
+    return true;
+}
+
 // Phase 4A+4B Ultimate 1-Line Recipes & Universal Builders (15 new; 246 -> 261)
 static bool dpy_add_room_shell(int /*argc*/, py_StackRef argv) {
     std::string prefix = "Room", doorWall = "front", windowWall = "right", wallColor = "#E2E8F0", floorColor = "#8B5A2B";
@@ -8272,6 +8303,9 @@ void hardenSandboxAndRegisterDpy() {
     // Phase 14A SculptField Pro Hybrid Surface Nets + Selective QEF SDF Engine (1 new; 280 -> 281)
     py_bind(dpy, "sdf_sculpt(name='Sculpt', ops_csv='', resolution=48, smooth_k=0.05, noise_amp=0.0, noise_freq=4.0, roi_csv='', color='#EAB89B', roughness=0.45, metallic=0.0, pos=(0,0,0), bake_crevice_ao=True)", dpy_sdf_sculpt);
 
+    // Phase 14B 2K Smart PBR Atlas Baker Pro (1 new; 281 -> 282)
+    py_bind(dpy, "bake_pbr_atlas(name='', preset='skin_pro', resolution=1024, color='', secondary_color='', wear=0.35, ao_strength=0.5, detail_scale=4.0, stitch=0.4, high_poly_name='')", dpy_bake_pbr_atlas);
+
     // Attach Pythonic _DpyHandle, dpy.get(name), and dpy.active() helpers inside `dpy`
     if (!py_exec(kDpyPythonHelpers, "<dpy_helpers>", EXEC_MODE, dpy)) {
         py_clearexc(nullptr);
@@ -8832,7 +8866,7 @@ std::string executeDraftRigPythonUtf8(
                             "place_relative", "frame_camera", "add_radial_ring", "add_lighting_rig",
                             "add_arch_or_frame", "add_scatter_zone", "add_building_block",
                             "add_street_segment", "add_storyboard_shots",
-                            "sculpt_stroke", "sculpt_path", "sdf_sculpt",
+                            "sculpt_stroke", "sculpt_path", "sdf_sculpt", "bake_pbr_atlas",
                             "add_room_shell", "add_furniture_prop", "add_vehicle",
                             "choreograph_character", "apply_palette_theme", "add_nature_cluster",
                             "add_loft_profile", "connect_points_beam", "add_grid_surface",

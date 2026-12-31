@@ -255,14 +255,14 @@ class Phase11AProceduralArraysAndScatterTest {
 
     @Test
     fun phase11AGuardrailsPreserveApiSyncSkillsAndNoBrandNames() {
-        assertEquals("dpy API registry must stay at 281", 281, DpyApiRegistry.allCommands.size)
+        assertEquals("dpy API registry must stay at 282", 282, DpyApiRegistry.allCommands.size)
         val root = projectRoot()
         val cppJni = File(root, "app/src/main/cpp/pocketpy_jni.cpp").readText()
         val coreText = File(root, "app/src/main/java/com/example/engine/scripting/DraftRigAiKnowledgeCore.kt").readText()
         val skillsText = File(root, "app/src/main/java/com/example/engine/io/ModularSubSkillsBuilder.kt").readText()
         val modText = File(root, "app/src/main/java/com/example/engine/model/UniversalProceduralModifiers.kt").readText()
 
-        assertEquals("Must preserve exactly 281 py_bind calls", 281, Regex("""\bpy_bind\(""").findAll(cppJni).count())
+        assertEquals("Must preserve exactly 282 py_bind calls", 282, Regex("""\bpy_bind\(""").findAll(cppJni).count())
         for (fn in listOf("def array_linear(", "def array_radial(", "def array_grid(", "def scatter_surface(", "def bend(", "def taper(", "def twist(")) {
             assertTrue("pocketpy_jni.cpp missing $fn", cppJni.contains(fn))
         }

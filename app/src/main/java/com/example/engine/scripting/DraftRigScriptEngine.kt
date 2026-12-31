@@ -496,7 +496,9 @@ object DraftRigScriptEngine {
         // Phase 7A Compositional AAA Stylized VFX & 2-Effect Fusion Engine (4 new; 276 -> 280)
         "add_aaa_vfx", "fuse_aaa_vfx", "set_vfx_erosion", "add_impact_frames",
         // Phase 14A SculptField Pro Hybrid Surface Nets + Selective QEF SDF Engine (1 new; 280 -> 281)
-        "sdf_sculpt"
+        "sdf_sculpt",
+        // Phase 14B 2K Smart PBR Atlas Baker Pro (1 new; 281 -> 282)
+        "bake_pbr_atlas"
     )
 
     private val DPY_ALIAS_MAP: Map<String, String> = mapOf(
@@ -7182,6 +7184,132 @@ object DraftRigScriptEngine {
                 onNodeCreated()
                 commandLogs.add(
                     "SDF_SCULPT[$nodeName]: ops=${ops.size} res=$resolution verts=$vc tris=${extracted.triangleCount} ao=$useAo roi=${roi != null}"
+                )
+            }
+
+            "bake_pbr_atlas" -> {
+                val targetName = j.optString("name", "").trim()
+                val idx = findNodeIndex(targetName)
+                if (idx < 0) throw IllegalArgumentException("bake_pbr_atlas: node '$targetName' not found.")
+                val node = nodes[idx]
+                val mesh = node.mesh ?: throw IllegalArgumentException("bake_pbr_atlas: node '${node.name}' has no mesh.")
+                val vc = mesh.vertices.size / 3
+                if (vc <= 0 || mesh.indices.size < 3) {
+                    throw IllegalArgumentException("bake_pbr_atlas: node '${node.name}' has empty geometry.")
+                }
+
+                // Synthesize safe box/planar UVs in [0.04, 0.96] when missing or degenerate
+                val hasValidUvs = mesh.uvs.size >= vc * 2 && run {
+                    var minU = Float.POSITIVE_INFINITY; var maxU = Float.NEGATIVE_INFINITY
+                    var minV = Float.POSITIVE_INFINITY; var maxV = Float.NEGATIVE_INFINITY
+                    for (i in 0 until vc) {
+                        val u = mesh.uvs[i * 2]; val v = mesh.uvs[i * 2 + 1]
+                        if (u < minU) minU = u; if (u > maxU) maxU = u
+                        if (v < minV) minV = v; if (v > maxV) maxV = v
+                    }
+                    (maxU - minU) > 1e-4f || (maxV - minV) > 1e-4f
+                }
+                val activeUvs = if (hasValidUvs) {
+                    mesh.uvs
+                } else {
+                    var bminX = Float.POSITIVE_INFINITY; var bminY = Float.POSITIVE_INFINITY; var bminZ = Float.POSITIVE_INFINITY
+                    var bmaxX = Float.NEGATIVE_INFINITY; var bmaxY = Float.NEGATIVE_INFINITY; var bmaxZ = Float.NEGATIVE_INFINITY
+                    for (i in 0 until vc) {
+                        val vx = mesh.vertices[i * 3]; val vy = mesh.vertices[i * 3 + 1]; val vz = mesh.vertices[i * 3 + 2]
+                        if (vx < bminX) bminX = vx; if (vy < bminY) bminY = vy; if (vz < bminZ) bminZ = vz
+                        if (vx > bmaxX) bmaxX = vx; if (vy > bmaxY) bmaxY = vy; if (vz > bmaxZ) bmaxZ = vz
+                    }
+                    val sx = (bmaxX - bminX).coerceAtLeast(1e-4f)
+                    val sy = (bmaxY - bminY).coerceAtLeast(1e-4f)
+                    val sz = (bmaxZ - bminZ).coerceAtLeast(1e-4f)
+                    FloatArray(vc * 2).also { out ->
+                        for (i in 0 until vc) {
+                            val nx = kotlin.math.abs(mesh.normals.getOrElse(i * 3) { 0f })
+                            val ny = kotlin.math.abs(mesh.normals.getOrElse(i * 3 + 1) { 1f })
+                            val nz = kotlin.math.abs(mesh.normals.getOrElse(i * 3 + 2) { 0f })
+                            val px = (mesh.vertices[i * 3] - bminX) / sx
+                            val py = (mesh.vertices[i * 3 + 1] - bminY) / sy
+                            val pz = (mesh.vertices[i * 3 + 2] - bminZ) / sz
+                            val (ru, rv) = when {
+                                nx >= ny && nx >= nz -> pz to py
+                                ny >= nx && ny >= nz -> px to pz
+                                else -> px to py
+                            }
+                            out[i * 2] = 0.04f + ru.coerceIn(0f, 1f) * 0.92f
+                            out[i * 2 + 1] = 0.04f + rv.coerceIn(0f, 1f) * 0.92f
+                        }
+                    }
+                }
+
+                val preset = com.example.engine.gl.NativeSmartPbrAtlasBridge.SmartPbrPreset.fromString(
+                    j.optString("preset", "skin_pro")
+                )
+                val resolution = j.optInt("resolution", 1024).coerceIn(
+                    com.example.engine.gl.NativeSmartPbrAtlasBridge.MIN_RESOLUTION,
+                    com.example.engine.gl.NativeSmartPbrAtlasBridge.MAX_RESOLUTION
+                )
+                val colorStr = j.optString("color", "").trim()
+                val secColorStr = j.optString("secondary_color", "").trim()
+                val baseRgb = if (colorStr.isNotEmpty()) (parseColorHex(colorStr) and 0xFFFFFFL).toInt() else preset.defaultBaseColorRgb
+                val secRgb = if (secColorStr.isNotEmpty()) (parseColorHex(secColorStr) and 0xFFFFFFL).toInt() else preset.defaultSecondaryColorRgb
+                val wear = j.optDouble("wear", 0.35).toFloat().coerceIn(0f, 1f)
+                val aoStrength = j.optDouble("ao_strength", 0.5).toFloat().coerceIn(0f, 1f)
+                val detailScale = j.optDouble("detail_scale", 4.0).toFloat().coerceIn(0.2f, 20f)
+                val stitch = j.optDouble("stitch", 0.4).toFloat().coerceIn(0f, 1f)
+
+                val hpName = j.optString("high_poly_name", "").trim()
+                val hpMesh = if (hpName.isNotEmpty()) {
+                    val hpIdx = findNodeIndex(hpName)
+                    if (hpIdx >= 0) nodes[hpIdx].mesh else null
+                } else null
+
+                val bake = com.example.engine.gl.NativeSmartPbrAtlasBridge.bakeSmartPbrAtlas(
+                    vertices = mesh.vertices,
+                    normals = mesh.normals,
+                    uvs = activeUvs,
+                    indices = mesh.indices,
+                    resolution = resolution,
+                    preset = preset,
+                    baseColorRgb = baseRgb,
+                    secondaryColorRgb = secRgb,
+                    wearStrength = wear,
+                    aoStrength = aoStrength,
+                    detailScale = detailScale,
+                    stitchStrength = stitch,
+                    gutterPx = 8,
+                    hpVertices = hpMesh?.vertices,
+                    hpNormals = hpMesh?.normals,
+                    hpIndices = hpMesh?.indices
+                )
+
+                val safeSlug = node.name.replace(Regex("[^A-Za-z0-9_-]"), "_").ifBlank { "asset" }
+                val outDir = java.io.File(System.getProperty("java.io.tmpdir") ?: ".", "draftrig_pbr_atlas")
+                outDir.mkdirs()
+                val albedoFile = java.io.File(outDir, "${safeSlug}_${preset.slug}_albedo.png")
+                val normalFile = java.io.File(outDir, "${safeSlug}_${preset.slug}_normal.png")
+                val roughFile = java.io.File(outDir, "${safeSlug}_${preset.slug}_roughness.png")
+                val metalFile = java.io.File(outDir, "${safeSlug}_${preset.slug}_metallic.png")
+                val heightFile = java.io.File(outDir, "${safeSlug}_${preset.slug}_height.png")
+
+                com.example.engine.gl.NativeSmartPbrAtlasBridge.writeArgbPng(albedoFile, resolution, resolution, bake.albedoArgb)
+                com.example.engine.gl.NativeSmartPbrAtlasBridge.writeArgbPng(normalFile, resolution, resolution, bake.normalArgb)
+                com.example.engine.gl.NativeSmartPbrAtlasBridge.writeArgbPng(roughFile, resolution, resolution, bake.roughnessArgb)
+                com.example.engine.gl.NativeSmartPbrAtlasBridge.writeArgbPng(metalFile, resolution, resolution, bake.metallicArgb)
+                com.example.engine.gl.NativeSmartPbrAtlasBridge.writeArgbPng(heightFile, resolution, resolution, bake.heightArgb)
+
+                val updatedMesh = if (hasValidUvs) mesh else mesh.copy(uvs = activeUvs)
+                val updatedMat = node.material.copy(
+                    texturePath = albedoFile.absolutePath,
+                    normalMapPath = normalFile.absolutePath,
+                    roughnessMapPath = roughFile.absolutePath,
+                    metallicMapPath = metalFile.absolutePath,
+                    heightMapPath = heightFile.absolutePath,
+                    normalStrength = 1.0f,
+                    aoStrength = aoStrength
+                )
+                nodes[idx] = node.copy(mesh = updatedMesh, material = updatedMat)
+                commandLogs.add(
+                    "BAKE_PBR_ATLAS[${node.name}]: preset=${preset.slug} res=$resolution filled=${bake.filledTexels} dilated=${bake.dilatedTexels} hp=${hpMesh != null} native=${bake.usedNative}"
                 )
             }
 

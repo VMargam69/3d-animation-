@@ -5596,6 +5596,20 @@ object NativePythonBridge {
                     .put("bake_crevice_ao", boolArg(11, "bake_crevice_ao", true))
                 retVal = targetName
             }
+            "bake_pbr_atlas" -> {
+                val targetName = strArg(0, "name", "")
+                cmd.put("name", targetName)
+                    .put("preset", strArg(1, "preset", "skin_pro"))
+                    .put("resolution", intArg(2, "resolution", 1024L))
+                    .put("color", strArg(3, "color", ""))
+                    .put("secondary_color", strArg(4, "secondary_color", ""))
+                    .put("wear", numArg(5, "wear", 0.35))
+                    .put("ao_strength", numArg(6, "ao_strength", 0.5))
+                    .put("detail_scale", numArg(7, "detail_scale", 4.0))
+                    .put("stitch", numArg(8, "stitch", 0.4))
+                    .put("high_poly_name", strArg(9, "high_poly_name", ""))
+                retVal = targetName
+            }
             "add_room_shell" -> {
                 val prefix = strArg(0, "prefix", "Room")
                 val (px, py, pz) = vec3Arg(5, "pos", 0.0, 0.0, 0.0)

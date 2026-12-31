@@ -215,7 +215,7 @@ class Phase9EProceduralGeometryAndRegionsTest {
         val skillsFile = File(root, "app/src/main/java/com/example/engine/io/ModularSubSkillsBuilder.kt")
 
         val pyBindCount = Regex("""\bpy_bind\(""").findAll(cppJni).count()
-        assertEquals("Must preserve exactly 281 py_bind calls", 281, pyBindCount)
+        assertEquals("Must preserve exactly 282 py_bind calls", 282, pyBindCount)
         for (fn in listOf("rect2d", "circle2d", "slot2d", "poly2d", "extrude2d", "revolve", "sweep", "gear", "thread", "bevel_region", "inset_region")) {
             assertTrue("pocketpy_jni.cpp missing def $fn(", cppJni.contains("def $fn("))
         }
