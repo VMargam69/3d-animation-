@@ -38,8 +38,9 @@ import java.util.concurrent.atomic.AtomicReference
  * (never TextureView), [UiHelper], and [Choreographer.FrameCallback].
  *
  * Preserves 100% of [com.example.engine.gl.ViewportSurface]'s callback & multi-touch contract
- * by sharing [attachTouchController] and [SceneViewportPicker] until Phase 15B replaces CPU
- * picking with Filament `View.pick()` and native 3D overlays.
+ * while running 100% native Filament 1.82.0 editor overlays ([FilamentOverlayRenderer]),
+ * hardware GPU `View.pick()` ([FilamentGpuPicker]), and single-SurfaceView Multi-View Camera
+ * PiP ([FilamentCameraPipController]).
  */
 @SuppressLint("ClickableViewAccessibility")
 @Composable
@@ -95,6 +96,9 @@ fun FilamentViewportSurface(
     val envManager = remember { FilamentEnvironmentManager() }
     val matLibrary = remember { FilamentMaterialLibrary(context.applicationContext) }
     val sceneSync = remember { FilamentSceneSync() }
+    val overlayRenderer = remember { FilamentOverlayRenderer() }
+    val gpuPicker = remember { FilamentGpuPicker() }
+    val pipController = remember { FilamentCameraPipController() }
     val picker = remember { SceneViewportPicker() }
     val uiHelper = remember { UiHelper(UiHelper.ContextErrorPolicy.DONT_CHECK) }
 
@@ -104,6 +108,7 @@ fun FilamentViewportSurface(
     val isCameraGestureActive = remember { AtomicBoolean(false) }
     val liveCameraOverride = remember { AtomicReference<ViewportCameraState?>(null) }
     val lastAppliedConfigCamera = remember { AtomicReference<ViewportCameraState?>(null) }
+    val activeDragAxisRef = remember { AtomicReference(GizmoAxisHit.NONE) }
     val viewportSize = remember { intArrayOf(1, 1) }
 
     val fpsState = remember { longArrayOf(0L, 0L) } // [frames, windowStartNs]
@@ -177,8 +182,30 @@ fun FilamentViewportSurface(
                     }
                 }
 
-                // Render Filament frame & sample FPS every 500ms
-                if (controller.renderFrame(frameTimeNanos)) {
+                // Native Filament 1.82.0 editor overlays (Infinite Grid, Gizmos, X-Ray Bones, Outline, Onion-Skin, Wireframe)
+                overlayRenderer.syncAndRender(
+                    engine = eng,
+                    scene = scn,
+                    materialLibrary = matLibrary,
+                    sceneSync = sceneSync,
+                    config = cfg,
+                    frame = frameVal,
+                    cameraPos = picker.lastCameraPos,
+                    activeDragAxis = activeDragAxisRef.get()
+                )
+
+                // Single-SurfaceView Multi-View Camera PiP (shares same Engine/Scene/SwapChain; hides LAYER_OVERLAY)
+                val pipView = pipController.preparePipView(
+                    engine = eng,
+                    scene = scn,
+                    config = cfg,
+                    frame = frameVal,
+                    viewportW = viewportSize[0],
+                    viewportH = viewportSize[1]
+                )
+
+                // Render main + optional Camera PiP Filament views in one beginFrame/endFrame pair
+                if (controller.renderFrame(frameTimeNanos, pipView)) {
                     fpsState[0]++
                     if (fpsState[1] == 0L) {
                         fpsState[1] = frameTimeNanos
@@ -234,7 +261,9 @@ fun FilamentViewportSurface(
             val eng = controller.engine
             val scn = controller.scene
             if (eng != null && scn != null) {
+                overlayRenderer.destroy(eng, scn)
                 sceneSync.destroy(eng, scn)
+                pipController.destroy(eng)
                 matLibrary.destroy(eng)
                 envManager.destroy(eng)
             }
@@ -300,7 +329,10 @@ fun FilamentViewportSurface(
                     computeRotateAngle = { basis, axis, px, py, cx, cy ->
                         picker.computeRotateAxisAngleDeltaDeg(basis, axis, px, py, cx, cy)
                     },
-                    onActiveAxisChanged = { axis -> latestActiveAxis(axis) },
+                    onActiveAxisChanged = { axis ->
+                        activeDragAxisRef.set(axis)
+                        latestActiveAxis(axis)
+                    },
                     onOrbit = { dy, dp -> latestOrbit(dy, dp) },
                     onPan = { nx, ny -> latestPan(nx, ny) },
                     onZoom = { z -> latestZoom(z) },
@@ -325,11 +357,52 @@ fun FilamentViewportSurface(
                     onPaintTexture = { hit, tri, u, v, isStart -> latestPaintTexture(hit, tri, u, v, isStart) },
                     onBeginSculpt = { latestBeginSculpt() },
                     onSculptDrag = { hit, delta -> latestSculptDrag(hit, delta) },
-                    onEndSculpt = { latestEndSculpt() },
-                    onSculptRing = { sx, sy, vis -> latestSculptRing(sx, sy, vis) },
+                    onEndSculpt = {
+                        overlayRenderer.updateSculptRingWorld(null)
+                        latestEndSculpt()
+                    },
+                    onSculptRing = { sx, sy, vis ->
+                        if (vis) {
+                            val cfg = latestConfig
+                            val nodeId = cfg.selectedNodeId
+                            val hit = if (nodeId != null) picker.raycastMeshSurfaceHit(cfg, sx, sy, nodeId) else null
+                            val wm = nodeId?.let { sceneSync.getNodeWorldMatrix(it) }
+                            if (hit != null && wm != null) {
+                                val wp = com.example.engine.model.Math3D.transformPoint(wm, hit.localPos)
+                                overlayRenderer.updateSculptRingWorld(
+                                    hitWorld = wp,
+                                    normalWorld = Vec3(0f, 1f, 0f),
+                                    radius = 0.25f,
+                                    subtract = false
+                                )
+                            }
+                        } else {
+                            overlayRenderer.updateSculptRingWorld(null)
+                        }
+                        latestSculptRing(sx, sy, vis)
+                    },
                     onDoubleTap = { latestDoubleTap() },
                     onHint = { latestGestureHint(it) },
-                    requestRender = { /* Choreographer loop drives continuous Filament frames */ }
+                    requestRender = { /* Choreographer loop drives continuous Filament frames */ },
+                    onTapPickOverride = { sx, sy ->
+                        val cfg = latestConfig
+                        val (_, boneHit) = picker.pickAtScreenPoint(cfg, sx, sy)
+                        if (boneHit != null) {
+                            latestSelect(cfg.selectedNodeId, boneHit)
+                        } else {
+                            gpuPicker.pickNodeAtScreenPoint(
+                                view = controller.view,
+                                screenX = sx,
+                                screenY = sy,
+                                viewportW = viewportSize[0],
+                                viewportH = viewportSize[1],
+                                entityToNodeId = sceneSync.entityToNodeId,
+                                config = cfg,
+                                fallbackPicker = picker,
+                                onResult = { nId, bId -> latestSelect(nId, bId) }
+                            )
+                        }
+                    }
                 )
             }
         },

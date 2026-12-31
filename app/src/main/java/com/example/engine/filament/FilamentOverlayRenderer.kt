@@ -1,0 +1,1052 @@
+package com.example.engine.filament
+
+import android.util.Log
+import com.example.engine.animation.AnimationEvaluator
+import com.example.engine.animation.EvaluatedScene
+import com.example.engine.animation.GuidedRigAndWeightPaintEngine
+import com.example.engine.animation.IkSolver
+import com.example.engine.gl.GizmoAxisHit
+import com.example.engine.gl.GizmoBasis
+import com.example.engine.gl.RenderConfig
+import com.example.engine.gl.SceneViewportPicker
+import com.example.engine.model.EditorMode
+import com.example.engine.model.IkLimb
+import com.example.engine.model.LightType
+import com.example.engine.model.Math3D
+import com.example.engine.model.MeshData
+import com.example.engine.model.NodeType
+import com.example.engine.model.SceneDocument
+import com.example.engine.model.SceneNode
+import com.example.engine.model.SkeletonData
+import com.example.engine.model.TransformTool
+import com.example.engine.model.Vec3
+import com.google.android.filament.Box
+import com.google.android.filament.Engine
+import com.google.android.filament.EntityManager
+import com.google.android.filament.IndexBuffer
+import com.google.android.filament.MaterialInstance
+import com.google.android.filament.RenderableManager
+import com.google.android.filament.Scene
+import com.google.android.filament.VertexBuffer
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import kotlin.math.PI
+import kotlin.math.abs
+import kotlin.math.cos
+import kotlin.math.floor
+import kotlin.math.sin
+import kotlin.math.sqrt
+
+/**
+ * Reusable zero-allocation vertex batch buffer for native Filament line & triangle overlays.
+ * Updated strictly in-place via `reset()` and uploaded to pre-allocated GPU VertexBuffers.
+ */
+class OverlayVertexBatch(
+    initialMaxVertices: Int = 8192
+) {
+    var maxVertices: Int = initialMaxVertices.coerceAtLeast(64)
+        private set
+    var positions: FloatArray = FloatArray(maxVertices * 3)
+        private set
+    var colorsRgba: ByteArray = ByteArray(maxVertices * 4)
+        private set
+    var vertexCount: Int = 0
+        private set
+
+    fun reset() {
+        vertexCount = 0
+    }
+
+    private fun ensureCapacity(additionalVertices: Int) {
+        val needed = vertexCount + additionalVertices
+        if (needed <= maxVertices) return
+        var nextCap = maxVertices
+        while (nextCap < needed) nextCap *= 2
+        positions = positions.copyOf(nextCap * 3)
+        colorsRgba = colorsRgba.copyOf(nextCap * 4)
+        maxVertices = nextCap
+    }
+
+    fun addVertex(x: Float, y: Float, z: Float, r: Float, g: Float, b: Float, a: Float = 1f) {
+        if (!x.isFinite() || !y.isFinite() || !z.isFinite()) return
+        ensureCapacity(1)
+        val vi = vertexCount
+        val pi = vi * 3
+        positions[pi] = x
+        positions[pi + 1] = y
+        positions[pi + 2] = z
+        val ci = vi * 4
+        colorsRgba[ci] = (r.coerceIn(0f, 1f) * 255f).toInt().toByte()
+        colorsRgba[ci + 1] = (g.coerceIn(0f, 1f) * 255f).toInt().toByte()
+        colorsRgba[ci + 2] = (b.coerceIn(0f, 1f) * 255f).toInt().toByte()
+        colorsRgba[ci + 3] = (a.coerceIn(0f, 1f) * 255f).toInt().toByte()
+        vertexCount++
+    }
+
+    fun addSegment(a: Vec3, b: Vec3, r: Float, g: Float, bl: Float, al: Float = 1f) {
+        ensureCapacity(2)
+        addVertex(a.x, a.y, a.z, r, g, bl, al)
+        addVertex(b.x, b.y, b.z, r, g, bl, al)
+    }
+
+    fun addTriangle(a: Vec3, b: Vec3, c: Vec3, r: Float, g: Float, bl: Float, al: Float = 1f) {
+        ensureCapacity(3)
+        addVertex(a.x, a.y, a.z, r, g, bl, al)
+        addVertex(b.x, b.y, b.z, r, g, bl, al)
+        addVertex(c.x, c.y, c.z, r, g, bl, al)
+    }
+}
+
+/**
+ * 100% Native Google Filament 1.82.0 Editor Overlay Renderer.
+ *
+ * Renders all editor visuals on `LAYER_OVERLAY` (hidden automatically inside Camera PiP):
+ * - Anti-aliased Infinite Floor Grid (`fwidth()` derivative shader snapped to camera XZ)
+ * - 3D Transform Gizmos (Translate arrows/cones, Rotate camera-facing arcs, Scale cubes)
+ * - X-Ray Skeleton Bone Octahedra, IK Handles, Light/Camera Helpers, Motion Trajectory Paths
+ * - Body Colliders & Proportional Falloff Circle
+ * - Edit Mode Wireframe & Depth-tested edges
+ * - Inverted-hull Selection Outline (`CullingMode.FRONT` normal-extruded vertex shader)
+ * - Animation Onion-Skin Ghost Frames (cool cyan prev / warm amber next)
+ * - 3D Sculpt Brush Ring oriented to hit normal
+ */
+class FilamentOverlayRenderer {
+
+    companion object {
+        private const val TAG = "FilamentOverlay"
+        private const val GRID_HALF_EXTENT = 72f
+        private const val GRID_SNAP_STEP = 5f
+        private const val INITIAL_LINE_POOL_VERTS = 16_384
+        private const val INITIAL_TRI_POOL_VERTS = 4_096
+
+        /**
+         * Pure, unit-testable grid snapping so the infinite floor quad glides under the camera
+         * without floating-point precision jitter or texture crawl.
+         */
+        fun computeGridCenterXZ(cameraTarget: Vec3, snapStep: Float = GRID_SNAP_STEP): Vec3 {
+            val step = snapStep.coerceAtLeast(1f)
+            val sx = floor(cameraTarget.x / step) * step
+            val sz = floor(cameraTarget.z / step) * step
+            return Vec3(sx, 0f, sz)
+        }
+
+        /**
+         * Pure, unit-testable onion-skin frame offset calculator returning `(frame, isPrev)` pairs.
+         */
+        fun computeOnionSkinFrameOffsets(
+            currentFrame: Float,
+            totalFrames: Int,
+            prevFrames: Int,
+            nextFrames: Int,
+            frameStep: Int
+        ): List<Pair<Float, Boolean>> {
+            val step = frameStep.coerceAtLeast(1).toFloat()
+            val maxFrame = totalFrames.coerceAtLeast(1).toFloat()
+            val out = ArrayList<Pair<Float, Boolean>>(prevFrames + nextFrames)
+            for (i in prevFrames.coerceIn(0, 6) downTo 1) {
+                val f = currentFrame - i * step
+                if (f >= 0f) out.add(f to true)
+            }
+            for (i in 1..nextFrames.coerceIn(0, 6)) {
+                val f = currentFrame + i * step
+                if (f <= maxFrame) out.add(f to false)
+            }
+            return out
+        }
+
+        /**
+         * Pure, unit-testable 3D Transform Gizmo geometry generator (Translate / Rotate / Scale)
+         * matching `GlGizmoOverlayRenderer` colors, shapes, and active-axis highlighting.
+         */
+        fun appendTransformGizmo(
+            triBatch: OverlayVertexBatch,
+            lineBatch: OverlayVertexBatch,
+            basis: GizmoBasis,
+            tool: TransformTool,
+            gizmoScale: Float,
+            camPos: Vec3,
+            activeDragAxis: GizmoAxisHit = GizmoAxisHit.NONE
+        ) {
+            if (tool == TransformTool.SELECT) return
+            val origin = basis.origin
+            val len = (SceneViewportPicker.GIZMO_AXIS_LENGTH * gizmoScale).coerceAtLeast(0.12f)
+            val xActive = activeDragAxis == GizmoAxisHit.X
+            val yActive = activeDragAxis == GizmoAxisHit.Y
+            val zActive = activeDragAxis == GizmoAxisHit.Z
+
+            fun axisColor(baseR: Float, baseG: Float, baseB: Float, active: Boolean): Triple<Float, Float, Float> =
+                if (active) Triple(1.0f, 0.94f, 0.28f) else Triple(baseR, baseG, baseB)
+
+            val (xr, xg, xb) = axisColor(0.95f, 0.24f, 0.28f, xActive)
+            val (yr, yg, yb) = axisColor(0.22f, 0.88f, 0.36f, yActive)
+            val (zr, zg, zb) = axisColor(0.24f, 0.56f, 0.98f, zActive)
+
+            when (tool) {
+                TransformTool.ROTATE -> {
+                    val rad = len * SceneViewportPicker.ROTATE_ARC_RADIUS_RATIO
+                    val (sx, sy, sz) = SceneViewportPicker.computeCameraOctantSigns(origin, camPos, basis)
+                    val startRad = Math.toRadians(SceneViewportPicker.ROTATE_ARC_START_DEG.toDouble())
+                    val endRad = Math.toRadians(SceneViewportPicker.ROTATE_ARC_END_DEG.toDouble())
+                    val segs = 24
+                    fun addArc(u: Vec3, v: Vec3, r: Float, g: Float, b: Float, active: Boolean) {
+                        val a = if (active) 1.0f else 0.92f
+                        var prev = origin + u * (cos(startRad).toFloat() * rad) + v * (sin(startRad).toFloat() * rad)
+                        for (i in 1..segs) {
+                            val t = startRad + (endRad - startRad) * (i.toFloat() / segs)
+                            val cur = origin + u * (cos(t).toFloat() * rad) + v * (sin(t).toFloat() * rad)
+                            lineBatch.addSegment(prev, cur, r, g, b, a)
+                            prev = cur
+                        }
+                        // Directional arrowheads at both arc ends
+                        val arrowSize = len * 0.11f
+                        val pStart = origin + u * (cos(startRad).toFloat() * rad) + v * (sin(startRad).toFloat() * rad)
+                        val tStart = (u * (-sin(startRad).toFloat()) + v * cos(startRad).toFloat()).normalized()
+                        val nStart = (u * cos(startRad).toFloat() + v * sin(startRad).toFloat()).normalized()
+                        triBatch.addTriangle(
+                            pStart - tStart * arrowSize,
+                            pStart + nStart * (arrowSize * 0.45f),
+                            pStart - nStart * (arrowSize * 0.45f),
+                            r, g, b, a
+                        )
+                        val pEnd = origin + u * (cos(endRad).toFloat() * rad) + v * (sin(endRad).toFloat() * rad)
+                        val tEnd = (u * (-sin(endRad).toFloat()) + v * cos(endRad).toFloat()).normalized()
+                        val nEnd = (u * cos(endRad).toFloat() + v * sin(endRad).toFloat()).normalized()
+                        triBatch.addTriangle(
+                            pEnd + tEnd * arrowSize,
+                            pEnd + nEnd * (arrowSize * 0.45f),
+                            pEnd - nEnd * (arrowSize * 0.45f),
+                            r, g, b, a
+                        )
+                    }
+                    addArc(basis.yAxis * sy, basis.zAxis * sz, xr, xg, xb, xActive)
+                    addArc(basis.zAxis * sz, basis.xAxis * sx, yr, yg, yb, yActive)
+                    addArc(basis.xAxis * sx, basis.yAxis * sy, zr, zg, zb, zActive)
+                }
+                TransformTool.MOVE -> {
+                    val shaftThick = len * 0.022f
+                    val coneRad = len * 0.078f
+                    val coneLen = len * 0.22f
+                    val shaftEnd = len - coneLen
+                    fun addArrow(dir: Vec3, sA: Vec3, sB: Vec3, r: Float, g: Float, b: Float, active: Boolean) {
+                        val a = if (active) 1.0f else 0.95f
+                        addPrismShaft(triBatch, origin, dir, sA, sB, shaftEnd, if (active) shaftThick * 1.4f else shaftThick, r, g, b, a)
+                        addConeHead(triBatch, origin + dir * shaftEnd, dir, sA, sB, coneLen, if (active) coneRad * 1.25f else coneRad, r, g, b, a)
+                        lineBatch.addSegment(origin, origin + dir * len, r, g, b, a)
+                    }
+                    addArrow(basis.xAxis, basis.yAxis, basis.zAxis, xr, xg, xb, xActive)
+                    addArrow(basis.yAxis, basis.zAxis, basis.xAxis, yr, yg, yb, yActive)
+                    addArrow(basis.zAxis, basis.xAxis, basis.yAxis, zr, zg, zb, zActive)
+                    addCube(triBatch, origin, basis.xAxis, basis.yAxis, basis.zAxis, len * 0.055f, 0.96f, 0.97f, 1.0f, 0.9f)
+                }
+                TransformTool.SCALE -> {
+                    val shaftThick = len * 0.020f
+                    val cubeHalf = len * 0.068f
+                    val shaftEnd = len - cubeHalf * 1.4f
+                    fun addScaleHandle(dir: Vec3, sA: Vec3, sB: Vec3, r: Float, g: Float, b: Float, active: Boolean) {
+                        val a = if (active) 1.0f else 0.95f
+                        addPrismShaft(triBatch, origin, dir, sA, sB, shaftEnd, if (active) shaftThick * 1.4f else shaftThick, r, g, b, a)
+                        addCube(triBatch, origin + dir * len, dir, sA, sB, if (active) cubeHalf * 1.25f else cubeHalf, r, g, b, a)
+                        lineBatch.addSegment(origin, origin + dir * len, r, g, b, a)
+                    }
+                    addScaleHandle(basis.xAxis, basis.yAxis, basis.zAxis, xr, xg, xb, xActive)
+                    addScaleHandle(basis.yAxis, basis.zAxis, basis.xAxis, yr, yg, yb, yActive)
+                    addScaleHandle(basis.zAxis, basis.xAxis, basis.yAxis, zr, zg, zb, zActive)
+                    addCube(triBatch, origin, basis.xAxis, basis.yAxis, basis.zAxis, len * 0.052f, 0.96f, 0.97f, 1.0f, 0.9f)
+                }
+            }
+        }
+
+        private fun addPrismShaft(
+            triBatch: OverlayVertexBatch,
+            origin: Vec3,
+            dir: Vec3,
+            sA: Vec3,
+            sB: Vec3,
+            length: Float,
+            halfThick: Float,
+            r: Float, g: Float, b: Float, a: Float
+        ) {
+            val end = origin + dir * length
+            val off = arrayOf(
+                (sA + sB) * halfThick,
+                (sA - sB) * halfThick,
+                (sA + sB) * (-halfThick),
+                (sB - sA) * halfThick
+            )
+            for (i in 0 until 4) {
+                val n = (i + 1) % 4
+                val p0 = origin + off[i]
+                val p1 = origin + off[n]
+                val p2 = end + off[n]
+                val p3 = end + off[i]
+                val shade = if (i % 2 == 0) 1.0f else 0.78f
+                triBatch.addTriangle(p0, p1, p2, r * shade, g * shade, b * shade, a)
+                triBatch.addTriangle(p0, p2, p3, r * shade, g * shade, b * shade, a)
+            }
+        }
+
+        private fun addConeHead(
+            triBatch: OverlayVertexBatch,
+            base: Vec3,
+            dir: Vec3,
+            sA: Vec3,
+            sB: Vec3,
+            height: Float,
+            radius: Float,
+            r: Float, g: Float, b: Float, a: Float
+        ) {
+            val tip = base + dir * height
+            val segs = 8
+            for (i in 0 until segs) {
+                val a0 = (2.0 * PI * i / segs).toFloat()
+                val a1 = (2.0 * PI * (i + 1) / segs).toFloat()
+                val p0 = base + sA * (cos(a0) * radius) + sB * (sin(a0) * radius)
+                val p1 = base + sA * (cos(a1) * radius) + sB * (sin(a1) * radius)
+                val shade = 0.72f + 0.28f * maxOf(0f, cos(a0))
+                triBatch.addTriangle(p0, p1, tip, r * shade, g * shade, b * shade, a)
+                triBatch.addTriangle(base, p1, p0, r * 0.6f, g * 0.6f, b * 0.6f, a)
+            }
+        }
+
+        private fun addCube(
+            triBatch: OverlayVertexBatch,
+            center: Vec3,
+            dir: Vec3,
+            sA: Vec3,
+            sB: Vec3,
+            half: Float,
+            r: Float, g: Float, b: Float, a: Float
+        ) {
+            val dx = dir * half; val dy = sA * half; val dz = sB * half
+            val c000 = center - dx - dy - dz
+            val c001 = center - dx - dy + dz
+            val c010 = center - dx + dy - dz
+            val c011 = center - dx + dy + dz
+            val c100 = center + dx - dy - dz
+            val c101 = center + dx - dy + dz
+            val c110 = center + dx + dy - dz
+            val c111 = center + dx + dy + dz
+            fun quad(p0: Vec3, p1: Vec3, p2: Vec3, p3: Vec3, shade: Float) {
+                triBatch.addTriangle(p0, p1, p2, r * shade, g * shade, b * shade, a)
+                triBatch.addTriangle(p0, p2, p3, r * shade, g * shade, b * shade, a)
+            }
+            quad(c100, c110, c111, c101, 1.0f)
+            quad(c000, c001, c011, c010, 0.68f)
+            quad(c010, c011, c111, c110, 0.92f)
+            quad(c000, c100, c101, c001, 0.60f)
+            quad(c001, c101, c111, c011, 0.85f)
+            quad(c000, c010, c110, c100, 0.74f)
+        }
+
+        /**
+         * Pure, unit-testable octahedral bone overlay builder (`LAYER_OVERLAY`, X-Ray).
+         */
+        fun appendSkeletonOctahedra(
+            lineBatch: OverlayVertexBatch,
+            skeleton: SkeletonData,
+            worldMatrix: FloatArray,
+            bonePose: Map<String, Vec3>,
+            selectedBoneId: String?,
+            isNodeSelected: Boolean,
+            colorCodedPins: Boolean = false
+        ) {
+            if (skeleton.bones.isEmpty()) return
+            val joints = skeleton.computeWorldJointPositions(bonePose)
+            for (bone in skeleton.bones) {
+                val (lh, lt) = joints[bone.id] ?: continue
+                val h = Math3D.transformPoint(worldMatrix, lh)
+                val t = Math3D.transformPoint(worldMatrix, lt)
+                val isSel = bone.id == selectedBoneId
+                val (r, g, b) = if (colorCodedPins) {
+                    if (isSel) Triple(1.0f, 1.0f, 1.0f)
+                    else when (GuidedRigAndWeightPaintEngine.classifyJointSide(bone.id, bone.name)) {
+                        GuidedRigAndWeightPaintEngine.JointSide.CENTER -> Triple(0.98f, 0.76f, 0.14f)
+                        GuidedRigAndWeightPaintEngine.JointSide.RIGHT -> Triple(0.20f, 0.88f, 0.45f)
+                        GuidedRigAndWeightPaintEngine.JointSide.LEFT -> Triple(0.13f, 0.83f, 0.96f)
+                    }
+                } else {
+                    if (isSel) Triple(0.13f, 0.83f, 0.93f)
+                    else if (isNodeSelected) Triple(0.96f, 0.62f, 0.04f)
+                    else Triple(0.60f, 0.65f, 0.80f)
+                }
+
+                val delta = t - h
+                val len = delta.length().coerceAtLeast(0.03f)
+                val dir = delta * (1f / len)
+                val upRef = if (abs(dir.y) < 0.9f) Vec3(0f, 1f, 0f) else Vec3(1f, 0f, 0f)
+                val sideX = dir.cross(upRef).normalized() * (0.042f * (len / 0.4f).coerceIn(0.45f, 1.4f))
+                val sideZ = dir.cross(sideX).normalized() * (0.042f * (len / 0.4f).coerceIn(0.45f, 1.4f))
+                val mid = Vec3.lerp(h, t, 0.25f)
+                val p0 = mid + sideX
+                val p1 = mid + sideZ
+                val p2 = mid - sideX
+                val p3 = mid - sideZ
+
+                lineBatch.addSegment(h, p0, r, g, b, 1f); lineBatch.addSegment(p0, t, r, g, b, 1f)
+                lineBatch.addSegment(h, p1, r, g, b, 1f); lineBatch.addSegment(p1, t, r, g, b, 1f)
+                lineBatch.addSegment(h, p2, r, g, b, 1f); lineBatch.addSegment(p2, t, r, g, b, 1f)
+                lineBatch.addSegment(h, p3, r, g, b, 1f); lineBatch.addSegment(p3, t, r, g, b, 1f)
+                lineBatch.addSegment(p0, p1, r, g, b, 1f); lineBatch.addSegment(p1, p2, r, g, b, 1f)
+                lineBatch.addSegment(p2, p3, r, g, b, 1f); lineBatch.addSegment(p3, p0, r, g, b, 1f)
+            }
+        }
+
+        fun appendIkHandles(
+            lineBatch: OverlayVertexBatch,
+            skeleton: SkeletonData,
+            worldMatrix: FloatArray,
+            bonePose: Map<String, Vec3>,
+            selectedLimb: IkLimb?
+        ) {
+            val handles = IkSolver.computeIkHandleWorldPositions(skeleton, worldMatrix, bonePose)
+            for ((limb, center) in handles) {
+                val isSel = limb == selectedLimb
+                val hex = limb.handleColorHex
+                val r = ((hex shr 16) and 0xFF) / 255f
+                val g = ((hex shr 8) and 0xFF) / 255f
+                val b = (hex and 0xFF) / 255f
+                addOctahedronWire(lineBatch, center, if (isSel) 0.13f else 0.095f, r, g, b, 1.0f)
+                if (isSel) {
+                    addOctahedronWire(lineBatch, center, 0.18f, 1.0f, 1.0f, 1.0f, 0.92f)
+                }
+            }
+        }
+
+        private fun addOctahedronWire(
+            lineBatch: OverlayVertexBatch,
+            c: Vec3,
+            s: Float,
+            r: Float, g: Float, b: Float, a: Float
+        ) {
+            val top = c + Vec3(0f, s, 0f); val bot = c + Vec3(0f, -s, 0f)
+            val px = c + Vec3(s, 0f, 0f); val nx = c + Vec3(-s, 0f, 0f)
+            val pz = c + Vec3(0f, 0f, s); val nz = c + Vec3(0f, 0f, -s)
+            lineBatch.addSegment(top, px, r, g, b, a); lineBatch.addSegment(top, nx, r, g, b, a)
+            lineBatch.addSegment(top, pz, r, g, b, a); lineBatch.addSegment(top, nz, r, g, b, a)
+            lineBatch.addSegment(bot, px, r, g, b, a); lineBatch.addSegment(bot, nx, r, g, b, a)
+            lineBatch.addSegment(bot, pz, r, g, b, a); lineBatch.addSegment(bot, nz, r, g, b, a)
+            lineBatch.addSegment(px, pz, r, g, b, a); lineBatch.addSegment(pz, nx, r, g, b, a)
+            lineBatch.addSegment(nx, nz, r, g, b, a); lineBatch.addSegment(nz, px, r, g, b, a)
+        }
+
+        fun appendLightAndCameraHelpers(
+            lineBatch: OverlayVertexBatch,
+            scene: SceneDocument,
+            evaluated: EvaluatedScene,
+            selectedNodeId: String?
+        ) {
+            for (node in scene.nodes) {
+                val st = evaluated.nodeStates[node.id] ?: continue
+                if (!st.visible) continue
+                val wm = st.worldMatrix
+                val p = Vec3(wm[12], wm[13], wm[14])
+                val sel = node.id == selectedNodeId
+                when (node.nodeType) {
+                    NodeType.LIGHT -> {
+                        val r = if (sel) 0.13f else 0.96f
+                        val g = if (sel) 0.83f else 0.72f
+                        val b = if (sel) 0.93f else 0.22f
+                        val s = 0.20f
+                        lineBatch.addSegment(p + Vec3(-s, 0f, 0f), p + Vec3(s, 0f, 0f), r, g, b, 0.9f)
+                        lineBatch.addSegment(p + Vec3(0f, -s, 0f), p + Vec3(0f, s, 0f), r, g, b, 0.9f)
+                        lineBatch.addSegment(p + Vec3(0f, 0f, -s), p + Vec3(0f, 0f, s), r, g, b, 0.9f)
+                        if (sel) {
+                            lineBatch.addSegment(p, Vec3(p.x, 0f, p.z), r * 0.55f, g * 0.55f, b * 0.55f, 0.7f)
+                            if (node.light?.lightType == LightType.DIRECTIONAL || node.light?.lightType == LightType.SPOT) {
+                                val fwd = Vec3(-wm[8], -wm[9], -wm[10]).normalized()
+                                lineBatch.addSegment(p, p + fwd * 1.4f, r, g, b, 1f)
+                            }
+                        }
+                    }
+                    NodeType.CAMERA -> {
+                        val r = if (sel) 0.13f else 0.65f
+                        val g = if (sel) 0.83f else 0.72f
+                        val b = if (sel) 0.93f else 0.90f
+                        val c1 = Math3D.transformPoint(wm, Vec3(-0.22f, 0.14f, -0.45f))
+                        val c2 = Math3D.transformPoint(wm, Vec3(0.22f, 0.14f, -0.45f))
+                        val c3 = Math3D.transformPoint(wm, Vec3(0.22f, -0.14f, -0.45f))
+                        val c4 = Math3D.transformPoint(wm, Vec3(-0.22f, -0.14f, -0.45f))
+                        lineBatch.addSegment(p, c1, r, g, b, 1f); lineBatch.addSegment(p, c2, r, g, b, 1f)
+                        lineBatch.addSegment(p, c3, r, g, b, 1f); lineBatch.addSegment(p, c4, r, g, b, 1f)
+                        lineBatch.addSegment(c1, c2, r, g, b, 1f); lineBatch.addSegment(c2, c3, r, g, b, 1f)
+                        lineBatch.addSegment(c3, c4, r, g, b, 1f); lineBatch.addSegment(c4, c1, r, g, b, 1f)
+                    }
+                    else -> Unit
+                }
+            }
+        }
+
+        fun appendMotionTrajectory(
+            lineBatch: OverlayVertexBatch,
+            scene: SceneDocument,
+            selectedNodeId: String?
+        ) {
+            val targetId = selectedNodeId ?: return
+            val hasKeys = scene.timeline.keyframes.any { it.targetNodeId == targetId }
+            if (!hasKeys) return
+            val total = scene.timeline.totalFrames.coerceIn(2, 240)
+            val samples = minOf(total, 48)
+            var prev: Vec3? = null
+            for (i in 0..samples) {
+                val frame = (total * i.toFloat()) / samples
+                val pos = AnimationEvaluator.evaluate(scene, frame).nodeStates[targetId]?.let {
+                    Vec3(it.worldMatrix[12], it.worldMatrix[13], it.worldMatrix[14])
+                } ?: continue
+                if (prev != null) {
+                    lineBatch.addSegment(prev, pos, 0.18f, 0.85f, 1.0f, 0.72f)
+                }
+                prev = pos
+            }
+        }
+
+        fun appendBodyColliders(
+            lineBatch: OverlayVertexBatch,
+            node: SceneNode,
+            worldMatrix: FloatArray,
+            bonePose: Map<String, Vec3>
+        ) {
+            val skel = node.skeleton ?: return
+            if (node.bodyColliders.isEmpty()) return
+            val boneMatrices = skel.computeBoneWorldMatrices(bonePose)
+            for (cap in node.bodyColliders) {
+                val bm = boneMatrices[cap.boneId] ?: continue
+                val full = Math3D.multiply(worldMatrix, bm)
+                val p0 = Math3D.transformPoint(full, cap.localStart)
+                val p1 = Math3D.transformPoint(full, cap.localEnd)
+                val r = (cap.radius + cap.padding).coerceAtLeast(0.02f)
+                val axis = (p1 - p0).let { if (it.length() > 1e-4f) it.normalized() else Vec3(0f, 1f, 0f) }
+                val ref = if (abs(axis.y) < 0.9f) Vec3(0f, 1f, 0f) else Vec3(1f, 0f, 0f)
+                val u = axis.cross(ref).normalized() * r
+                val v = axis.cross(u).normalized() * r
+                addCircle(lineBatch, p0, u, v, 12, 0.95f, 0.45f, 0.25f, 0.75f)
+                addCircle(lineBatch, p1, u, v, 12, 0.95f, 0.45f, 0.25f, 0.75f)
+                lineBatch.addSegment(p0 + u, p1 + u, 0.95f, 0.45f, 0.25f, 0.75f)
+                lineBatch.addSegment(p0 - u, p1 - u, 0.95f, 0.45f, 0.25f, 0.75f)
+                lineBatch.addSegment(p0 + v, p1 + v, 0.95f, 0.45f, 0.25f, 0.75f)
+                lineBatch.addSegment(p0 - v, p1 - v, 0.95f, 0.45f, 0.25f, 0.75f)
+            }
+        }
+
+        fun appendProportionalFalloffCircle(
+            lineBatch: OverlayVertexBatch,
+            centerWorld: Vec3,
+            radius: Float
+        ) {
+            val r = radius.coerceIn(0.05f, 8f)
+            addCircle(lineBatch, centerWorld, Vec3(r, 0f, 0f), Vec3(0f, 0f, r), 24, 0.22f, 0.88f, 0.98f, 0.65f)
+        }
+
+        fun appendSculptRing(
+            lineBatch: OverlayVertexBatch,
+            centerWorld: Vec3,
+            normalWorld: Vec3,
+            radius: Float,
+            subtractMode: Boolean
+        ) {
+            val n = normalWorld.let { if (it.length() > 1e-4f) it.normalized() else Vec3(0f, 1f, 0f) }
+            val ref = if (abs(n.y) < 0.9f) Vec3(0f, 1f, 0f) else Vec3(1f, 0f, 0f)
+            val u = n.cross(ref).normalized() * radius.coerceIn(0.03f, 2f)
+            val v = n.cross(u).normalized() * radius.coerceIn(0.03f, 2f)
+            val col = if (subtractMode) Triple(0.98f, 0.44f, 0.52f) else Triple(0.13f, 0.83f, 0.96f)
+            addCircle(lineBatch, centerWorld + n * 0.008f, u, v, 24, col.first, col.second, col.third, 0.95f)
+        }
+
+        /**
+         * Pure, unit-testable bounds-safe wireframe edge batch generator for Edit Mode & Onion Skin.
+         * Guards against negative or out-of-range triangle indices and caps edge count for 60 FPS.
+         */
+        fun appendMeshWireframe(
+            lineBatch: OverlayVertexBatch,
+            mesh: MeshData,
+            worldMatrix: FloatArray,
+            r: Float, g: Float, b: Float, a: Float,
+            maxTriangles: Int = 1800
+        ) {
+            val vCount = mesh.vertexCount
+            if (vCount <= 2 || mesh.indices.size < 3) return
+            val triCount = minOf(mesh.indices.size / 3, maxTriangles)
+            for (t in 0 until triCount) {
+                val base = t * 3
+                val ia = mesh.indices[base]
+                val ib = mesh.indices[base + 1]
+                val ic = mesh.indices[base + 2]
+                if (ia < 0 || ib < 0 || ic < 0 || ia >= vCount || ib >= vCount || ic >= vCount) continue
+                if (ia == ib || ib == ic || ia == ic) continue
+                val pa = Math3D.transformPoint(worldMatrix, Vec3(mesh.vertices[ia * 3], mesh.vertices[ia * 3 + 1], mesh.vertices[ia * 3 + 2]))
+                val pb = Math3D.transformPoint(worldMatrix, Vec3(mesh.vertices[ib * 3], mesh.vertices[ib * 3 + 1], mesh.vertices[ib * 3 + 2]))
+                val pc = Math3D.transformPoint(worldMatrix, Vec3(mesh.vertices[ic * 3], mesh.vertices[ic * 3 + 1], mesh.vertices[ic * 3 + 2]))
+                lineBatch.addSegment(pa, pb, r, g, b, a)
+                lineBatch.addSegment(pb, pc, r, g, b, a)
+                lineBatch.addSegment(pc, pa, r, g, b, a)
+            }
+        }
+
+        private fun addCircle(
+            lineBatch: OverlayVertexBatch,
+            center: Vec3,
+            u: Vec3,
+            v: Vec3,
+            segments: Int,
+            r: Float, g: Float, b: Float, a: Float
+        ) {
+            var prev = center + u
+            for (i in 1..segments) {
+                val ang = (2.0 * PI * i / segments).toFloat()
+                val cur = center + u * cos(ang) + v * sin(ang)
+                lineBatch.addSegment(prev, cur, r, g, b, a)
+                prev = cur
+            }
+        }
+    }
+
+    private class DynamicBatchEntity(
+        val primitiveType: RenderableManager.PrimitiveType,
+        val entity: Int,
+        var vertexBuffer: VertexBuffer,
+        var indexBuffer: IndexBuffer,
+        var capacityVerts: Int,
+        var positionDirectBuf: ByteBuffer,
+        var colorDirectBuf: ByteBuffer,
+        var materialInstance: MaterialInstance,
+        var isVisibleInScene: Boolean
+    )
+
+    private val xrayLineBatch = OverlayVertexBatch(INITIAL_LINE_POOL_VERTS)
+    private val xrayTriBatch = OverlayVertexBatch(INITIAL_TRI_POOL_VERTS)
+    private val depthLineBatch = OverlayVertexBatch(INITIAL_LINE_POOL_VERTS)
+
+    private var gridEntity: Int = 0
+    private var gridVb: VertexBuffer? = null
+    private var gridIb: IndexBuffer? = null
+    private var gridMatInst: MaterialInstance? = null
+
+    private var xrayLines: DynamicBatchEntity? = null
+    private var xrayTris: DynamicBatchEntity? = null
+    private var depthLines: DynamicBatchEntity? = null
+
+    private var outlineEntity: Int = 0
+    private var outlineMatInst: MaterialInstance? = null
+    private var outlineBoundNodeId: String? = null
+    private var outlineBoundIndexCount: Int = 0
+
+    private var lastSculptHitWorld: Vec3? = null
+    private var lastSculptNormalWorld: Vec3 = Vec3(0f, 1f, 0f)
+    private var lastSculptRadius: Float = 0.25f
+    private var lastSculptSubtract: Boolean = false
+
+    fun updateSculptRingWorld(hitWorld: Vec3?, normalWorld: Vec3 = Vec3(0f, 1f, 0f), radius: Float = 0.25f, subtract: Boolean = false) {
+        lastSculptHitWorld = hitWorld
+        lastSculptNormalWorld = normalWorld
+        lastSculptRadius = radius
+        lastSculptSubtract = subtract
+    }
+
+    fun syncAndRender(
+        engine: Engine,
+        scene: Scene,
+        materialLibrary: FilamentMaterialLibrary,
+        sceneSync: FilamentSceneSync,
+        config: RenderConfig,
+        frame: Float,
+        cameraPos: Vec3,
+        activeDragAxis: GizmoAxisHit
+    ) {
+        // 1. Anti-Aliased Infinite Floor Grid
+        syncGrid(engine, scene, materialLibrary, config)
+
+        // 2. Build zero-allocation CPU overlay batches
+        xrayLineBatch.reset()
+        xrayTriBatch.reset()
+        depthLineBatch.reset()
+
+        val doc = config.scene
+        val evaluated = AnimationEvaluator.evaluate(doc, frame)
+        val selNode = doc.nodes.firstOrNull { it.id == config.selectedNodeId }
+        val selState = selNode?.let { evaluated.nodeStates[it.id] }
+
+        // Skeleton & IK Handles (X-Ray)
+        if (config.showSkeleton) {
+            for (node in doc.nodes) {
+                if (!node.visible || node.layerName in doc.hiddenLayers) continue
+                val skel = node.skeleton ?: continue
+                val st = evaluated.nodeStates[node.id] ?: continue
+                val isSel = node.id == config.selectedNodeId
+                appendSkeletonOctahedra(
+                    lineBatch = xrayLineBatch,
+                    skeleton = skel,
+                    worldMatrix = st.worldMatrix,
+                    bonePose = st.boneRotations,
+                    selectedBoneId = if (isSel) config.selectedBoneId else null,
+                    isNodeSelected = isSel,
+                    colorCodedPins = config.colorCodedPins
+                )
+                if (config.ikEnabled && config.editorMode == EditorMode.POSE) {
+                    appendIkHandles(
+                        lineBatch = xrayLineBatch,
+                        skeleton = skel,
+                        worldMatrix = st.worldMatrix,
+                        bonePose = st.boneRotations,
+                        selectedLimb = if (isSel) config.selectedIkLimb else null
+                    )
+                }
+            }
+        }
+
+        // Light & Camera Helpers (X-Ray)
+        appendLightAndCameraHelpers(xrayLineBatch, doc, evaluated, config.selectedNodeId)
+
+        // Motion Trajectory Path for selected animated node
+        appendMotionTrajectory(xrayLineBatch, doc, config.selectedNodeId)
+
+        // Body Colliders
+        if (config.showBodyColliders) {
+            for (node in doc.nodes) {
+                if (!node.visible || node.bodyColliders.isEmpty()) continue
+                val st = evaluated.nodeStates[node.id] ?: continue
+                appendBodyColliders(depthLineBatch, node, st.worldMatrix, st.boneRotations)
+            }
+        }
+
+        // 3D Transform Gizmo (Translate / Rotate / Scale)
+        if (config.showGizmo && selNode != null && selState != null && config.transformTool != TransformTool.SELECT) {
+            val basis = SceneViewportPicker.computeGizmoBasis(selNode, selState, config.transformTool)
+            val gizmoScale = SceneViewportPicker.computeGizmoScale(
+                gizmoOrigin = basis.origin,
+                cameraPos = cameraPos,
+                orthographic = doc.viewportCamera.orthographic,
+                orthoDistance = doc.viewportCamera.distance
+            )
+            appendTransformGizmo(
+                triBatch = xrayTriBatch,
+                lineBatch = xrayLineBatch,
+                basis = basis,
+                tool = config.transformTool,
+                gizmoScale = gizmoScale,
+                camPos = cameraPos,
+                activeDragAxis = activeDragAxis
+            )
+            if (config.proportionalEdit.enabled) {
+                appendProportionalFalloffCircle(depthLineBatch, basis.origin, config.proportionalEdit.radius)
+            }
+        }
+
+        // Edit Mode Wireframe (depth-tested)
+        if (config.editorMode == EditorMode.EDIT && selNode != null && selState != null) {
+            val mesh = selNode.mesh
+            if (mesh != null) {
+                appendMeshWireframe(depthLineBatch, mesh, selState.worldMatrix, 0.14f, 0.85f, 0.98f, 0.72f)
+            }
+        }
+
+        // Animation Onion-Skin Ghost Frames (cool cyan prev / warm amber next)
+        if (config.showOnionSkin && doc.onionSkin.enabled && selNode != null && selNode.mesh != null) {
+            val cfg = doc.onionSkin.clamped()
+            val offsets = computeOnionSkinFrameOffsets(frame, doc.timeline.totalFrames, cfg.prevFrames, cfg.nextFrames, cfg.frameStep)
+            for ((ghostFrame, isPrev) in offsets) {
+                val ghostEval = AnimationEvaluator.evaluate(doc, ghostFrame)
+                val ghostState = ghostEval.nodeStates[selNode.id] ?: continue
+                if (isPrev) {
+                    appendMeshWireframe(depthLineBatch, selNode.mesh, ghostState.worldMatrix, 0.18f, 0.86f, 0.98f, cfg.opacity)
+                } else {
+                    appendMeshWireframe(depthLineBatch, selNode.mesh, ghostState.worldMatrix, 0.98f, 0.72f, 0.16f, cfg.opacity)
+                }
+            }
+        }
+
+        // 3D Sculpt Brush Ring
+        val sculptHit = lastSculptHitWorld
+        if (config.sculptModeEnabled && sculptHit != null) {
+            appendSculptRing(xrayLineBatch, sculptHit, lastSculptNormalWorld, lastSculptRadius, lastSculptSubtract)
+        }
+
+        // 3. Upload dynamic pools in-place
+        xrayLines = syncDynamicPool(
+            engine, scene, materialLibrary, xrayLines,
+            FilamentShaderKind.OVERLAY_UNLIT_XRAY,
+            RenderableManager.PrimitiveType.LINES,
+            xrayLineBatch, channel = 7, priority = 7
+        )
+        xrayTris = syncDynamicPool(
+            engine, scene, materialLibrary, xrayTris,
+            FilamentShaderKind.OVERLAY_UNLIT_XRAY,
+            RenderableManager.PrimitiveType.TRIANGLES,
+            xrayTriBatch, channel = 7, priority = 7
+        )
+        depthLines = syncDynamicPool(
+            engine, scene, materialLibrary, depthLines,
+            FilamentShaderKind.OVERLAY_UNLIT_DEPTH,
+            RenderableManager.PrimitiveType.LINES,
+            depthLineBatch, channel = 7, priority = 6
+        )
+
+        // 4. Inverted-Hull Selection Outline (Object Mode only)
+        syncSelectionOutline(engine, scene, materialLibrary, sceneSync, config, selNode)
+    }
+
+    private fun syncGrid(
+        engine: Engine,
+        scene: Scene,
+        materialLibrary: FilamentMaterialLibrary,
+        config: RenderConfig
+    ) {
+        val mat = materialLibrary.getCustomMaterial(FilamentShaderKind.INFINITE_GRID)
+        if (!config.showGrid || mat == null) {
+            if (gridEntity != 0) {
+                try { scene.remove(gridEntity) } catch (_: Throwable) {}
+            }
+            return
+        }
+        if (gridEntity == 0) {
+            val half = GRID_HALF_EXTENT
+            val verts = floatArrayOf(
+                -half, 0f, -half,
+                 half, 0f, -half,
+                 half, 0f,  half,
+                -half, 0f,  half
+            )
+            val indices = intArrayOf(0, 2, 1, 0, 3, 2)
+            val vBuf = ByteBuffer.allocateDirect(verts.size * 4).order(ByteOrder.nativeOrder()).apply {
+                asFloatBuffer().put(verts); position(0)
+            }
+            val iBuf = ByteBuffer.allocateDirect(indices.size * 4).order(ByteOrder.nativeOrder()).apply {
+                asIntBuffer().put(indices); position(0)
+            }
+            val vb = VertexBuffer.Builder()
+                .vertexCount(4)
+                .bufferCount(1)
+                .attribute(VertexBuffer.VertexAttribute.POSITION, 0, VertexBuffer.AttributeType.FLOAT3)
+                .build(engine)
+            vb.setBufferAt(engine, 0, vBuf)
+            val ib = IndexBuffer.Builder()
+                .indexCount(6)
+                .bufferType(IndexBuffer.Builder.IndexType.UINT)
+                .build(engine)
+            ib.setBuffer(engine, iBuf)
+            val inst = materialLibrary.createOverlayMaterialInstance(FilamentShaderKind.INFINITE_GRID) ?: return
+            val ent = EntityManager.get().create()
+            RenderableManager.Builder(1)
+                .boundingBox(Box(0f, 0f, 0f, half, 0.05f, half))
+                .geometry(0, RenderableManager.PrimitiveType.TRIANGLES, vb, ib, 0, 6)
+                .material(0, inst)
+                .castShadows(false)
+                .receiveShadows(false)
+                .culling(false)
+                .layerMask(0xFF, FilamentEngineController.LAYER_OVERLAY)
+                .channel(6)
+                .priority(6)
+                .build(engine, ent)
+            engine.transformManager.create(ent)
+            gridVb = vb; gridIb = ib; gridMatInst = inst; gridEntity = ent
+        }
+
+        val center = computeGridCenterXZ(config.scene.viewportCamera.target)
+        val tmInst = engine.transformManager.getInstance(gridEntity)
+        if (tmInst != 0) {
+            val mat4 = floatArrayOf(
+                1f, 0f, 0f, 0f,
+                0f, 1f, 0f, 0f,
+                0f, 0f, 1f, 0f,
+                center.x, 0f, center.z, 1f
+            )
+            engine.transformManager.setTransform(tmInst, mat4)
+        }
+        gridMatInst?.setParameter("gridCenter", config.scene.viewportCamera.target.x, 0f, config.scene.viewportCamera.target.z)
+        gridMatInst?.setParameter("fadeDistance", 32f)
+        if (!scene.hasEntity(gridEntity)) {
+            scene.addEntity(gridEntity)
+        }
+    }
+
+    private fun syncDynamicPool(
+        engine: Engine,
+        scene: Scene,
+        materialLibrary: FilamentMaterialLibrary,
+        existing: DynamicBatchEntity?,
+        shaderKind: FilamentShaderKind,
+        primitiveType: RenderableManager.PrimitiveType,
+        batch: OverlayVertexBatch,
+        channel: Int,
+        priority: Int
+    ): DynamicBatchEntity? {
+        val drawVerts = when (primitiveType) {
+            RenderableManager.PrimitiveType.LINES -> (batch.vertexCount / 2) * 2
+            RenderableManager.PrimitiveType.TRIANGLES -> (batch.vertexCount / 3) * 3
+            else -> batch.vertexCount
+        }
+        if (drawVerts == 0) {
+            if (existing != null && existing.isVisibleInScene) {
+                try { scene.remove(existing.entity) } catch (_: Throwable) {}
+                existing.isVisibleInScene = false
+            }
+            return existing
+        }
+
+        var pool = existing
+        if (pool == null || drawVerts > pool.capacityVerts) {
+            val matInst = pool?.materialInstance
+                ?: materialLibrary.createOverlayMaterialInstance(shaderKind)
+                ?: return null
+            if (pool != null) {
+                try { scene.remove(pool.entity) } catch (_: Throwable) {}
+                try { engine.destroyEntity(pool.entity) } catch (_: Throwable) {}
+                try { EntityManager.get().destroy(pool.entity) } catch (_: Throwable) {}
+                try { engine.destroyVertexBuffer(pool.vertexBuffer) } catch (_: Throwable) {}
+                try { engine.destroyIndexBuffer(pool.indexBuffer) } catch (_: Throwable) {}
+            }
+            var newCap = maxOf(drawVerts, pool?.capacityVerts ?: 2048)
+            if (pool != null) newCap = maxOf(newCap, pool.capacityVerts * 2)
+            val vb = VertexBuffer.Builder()
+                .vertexCount(newCap)
+                .bufferCount(2)
+                .attribute(VertexBuffer.VertexAttribute.POSITION, 0, VertexBuffer.AttributeType.FLOAT3)
+                .attribute(VertexBuffer.VertexAttribute.COLOR, 1, VertexBuffer.AttributeType.UBYTE4)
+                .normalized(VertexBuffer.VertexAttribute.COLOR)
+                .build(engine)
+            val ib = IndexBuffer.Builder()
+                .indexCount(newCap)
+                .bufferType(IndexBuffer.Builder.IndexType.UINT)
+                .build(engine)
+            val seqIdx = ByteBuffer.allocateDirect(newCap * 4).order(ByteOrder.nativeOrder())
+            val iView = seqIdx.asIntBuffer()
+            for (i in 0 until newCap) iView.put(i)
+            seqIdx.position(0)
+            ib.setBuffer(engine, seqIdx)
+
+            val ent = EntityManager.get().create()
+            RenderableManager.Builder(1)
+                .boundingBox(Box(0f, 0f, 0f, 1000f, 1000f, 1000f))
+                .geometry(0, primitiveType, vb, ib, 0, drawVerts)
+                .material(0, matInst)
+                .castShadows(false)
+                .receiveShadows(false)
+                .culling(false)
+                .layerMask(0xFF, FilamentEngineController.LAYER_OVERLAY)
+                .channel(channel)
+                .priority(priority)
+                .build(engine, ent)
+            val posBuf = ByteBuffer.allocateDirect(newCap * 3 * 4).order(ByteOrder.nativeOrder())
+            val colBuf = ByteBuffer.allocateDirect(newCap * 4).order(ByteOrder.nativeOrder())
+            pool = DynamicBatchEntity(primitiveType, ent, vb, ib, newCap, posBuf, colBuf, matInst, false)
+        }
+
+        val pBuf = pool.positionDirectBuf
+        pBuf.clear()
+        pBuf.asFloatBuffer().put(batch.positions, 0, drawVerts * 3)
+        pBuf.position(0)
+        pBuf.limit(drawVerts * 3 * 4)
+        val cBuf = pool.colorDirectBuf
+        cBuf.clear()
+        cBuf.put(batch.colorsRgba, 0, drawVerts * 4)
+        cBuf.flip()
+
+        pool.vertexBuffer.setBufferAt(engine, 0, pBuf, 0, drawVerts * 3 * 4)
+        pool.vertexBuffer.setBufferAt(engine, 1, cBuf, 0, drawVerts * 4)
+        val rmInst = engine.renderableManager.getInstance(pool.entity)
+        if (rmInst != 0) {
+            engine.renderableManager.setGeometryAt(rmInst, 0, pool.primitiveType, pool.vertexBuffer, pool.indexBuffer, 0, drawVerts)
+        }
+        if (!pool.isVisibleInScene) {
+            scene.addEntity(pool.entity)
+            pool.isVisibleInScene = true
+        }
+        return pool
+    }
+
+    private fun syncSelectionOutline(
+        engine: Engine,
+        scene: Scene,
+        materialLibrary: FilamentMaterialLibrary,
+        sceneSync: FilamentSceneSync,
+        config: RenderConfig,
+        selNode: SceneNode?
+    ) {
+        val selected = if (
+            config.editorMode == EditorMode.OBJECT &&
+            selNode != null &&
+            selNode.nodeType != NodeType.LIGHT &&
+            selNode.nodeType != NodeType.CAMERA
+        ) selNode else null
+        val bufs = selected?.let { sceneSync.getNodeBuffers(it.id) }
+        val safeIdxCount = selected?.let { sceneSync.getSafeIndexCount(it.id) } ?: 0
+        val outlineMat = materialLibrary.getCustomMaterial(FilamentShaderKind.SELECTION_OUTLINE)
+
+        if (selected == null || bufs == null || safeIdxCount < 3 || outlineMat == null) {
+            destroyOutlineEntity(engine, scene)
+            return
+        }
+
+        if (outlineEntity == 0 || outlineBoundNodeId != selected.id || outlineBoundIndexCount != safeIdxCount) {
+            destroyOutlineEntity(engine, scene)
+            val matInst = materialLibrary.createOverlayMaterialInstance(
+                FilamentShaderKind.SELECTION_OUTLINE,
+                tintR = 0.08f, tintG = 0.80f, tintB = 0.96f, tintA = 1.0f
+            ) ?: return
+            matInst.setParameter("outlineWidth", 0.016f)
+            val ent = EntityManager.get().create()
+            val rmBuilder = RenderableManager.Builder(1)
+                .boundingBox(Box(
+                    bufs.localBoundsCenter.x, bufs.localBoundsCenter.y, bufs.localBoundsCenter.z,
+                    bufs.localBoundsHalf.x + 0.05f, bufs.localBoundsHalf.y + 0.05f, bufs.localBoundsHalf.z + 0.05f
+                ))
+                .geometry(0, RenderableManager.PrimitiveType.TRIANGLES, bufs.vertexBuffer, bufs.indexBuffer, 0, safeIdxCount)
+                .material(0, matInst)
+                .castShadows(false)
+                .receiveShadows(false)
+                .culling(false)
+                .layerMask(0xFF, FilamentEngineController.LAYER_OVERLAY)
+            if (bufs.skinningBuffer != null && bufs.boneCount > 0) {
+                rmBuilder.enableSkinningBuffers(true)
+                rmBuilder.skinning(bufs.skinningBuffer, bufs.boneCount, 0)
+            }
+            rmBuilder.build(engine, ent)
+            engine.transformManager.create(ent)
+            scene.addEntity(ent)
+            outlineEntity = ent
+            outlineMatInst = matInst
+            outlineBoundNodeId = selected.id
+            outlineBoundIndexCount = safeIdxCount
+        }
+
+        val tmInst = engine.transformManager.getInstance(outlineEntity)
+        if (tmInst != 0) {
+            engine.transformManager.setTransform(tmInst, bufs.worldMatrix)
+        }
+    }
+
+    private fun destroyOutlineEntity(engine: Engine, scene: Scene) {
+        if (outlineEntity != 0) {
+            try { scene.remove(outlineEntity) } catch (_: Throwable) {}
+            try { engine.destroyEntity(outlineEntity) } catch (_: Throwable) {}
+            try { EntityManager.get().destroy(outlineEntity) } catch (_: Throwable) {}
+            outlineEntity = 0
+        }
+        outlineMatInst = null
+        outlineBoundNodeId = null
+        outlineBoundIndexCount = 0
+    }
+
+    fun destroy(engine: Engine, scene: Scene) {
+        destroyOutlineEntity(engine, scene)
+        listOf(xrayLines, xrayTris, depthLines).forEach { pool ->
+            if (pool != null) {
+                try { scene.remove(pool.entity) } catch (_: Throwable) {}
+                try { engine.destroyEntity(pool.entity) } catch (_: Throwable) {}
+                try { EntityManager.get().destroy(pool.entity) } catch (_: Throwable) {}
+                try { engine.destroyVertexBuffer(pool.vertexBuffer) } catch (_: Throwable) {}
+                try { engine.destroyIndexBuffer(pool.indexBuffer) } catch (_: Throwable) {}
+            }
+        }
+        xrayLines = null
+        xrayTris = null
+        depthLines = null
+        if (gridEntity != 0) {
+            try { scene.remove(gridEntity) } catch (_: Throwable) {}
+            try { engine.destroyEntity(gridEntity) } catch (_: Throwable) {}
+            try { EntityManager.get().destroy(gridEntity) } catch (_: Throwable) {}
+            gridEntity = 0
+        }
+        gridVb?.let { try { engine.destroyVertexBuffer(it) } catch (_: Throwable) {}; gridVb = null }
+        gridIb?.let { try { engine.destroyIndexBuffer(it) } catch (_: Throwable) {}; gridIb = null }
+        gridMatInst = null
+    }
+}

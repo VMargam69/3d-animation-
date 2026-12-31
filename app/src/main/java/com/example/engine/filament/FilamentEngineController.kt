@@ -109,6 +109,8 @@ class FilamentEngineController {
 
     companion object {
         private const val TAG = "FilamentEngineCtrl"
+        const val LAYER_SCENE = 0x1
+        const val LAYER_OVERLAY = 0x2
         private val nativeInitAttempted = AtomicBoolean(false)
         @Volatile
         private var nativeLoaded: Boolean = false
@@ -313,6 +315,7 @@ class FilamentEngineController {
             v.isShadowingEnabled = true
             v.isPostProcessingEnabled = true
             v.blendMode = View.BlendMode.OPAQUE
+            v.setVisibleLayers(0xFF, LAYER_SCENE or LAYER_OVERLAY)
 
             renderer = r
             scene = s
@@ -486,7 +489,6 @@ class FilamentEngineController {
         // Temporal Anti-Aliasing (Cinema) / FXAA + Temporal Dithering
         v.temporalAntiAliasingOptions = View.TemporalAntiAliasingOptions().apply {
             enabled = cfg.taaEnabled
-            filterWidth = 1.0f
             feedback = 0.12f
             sharpness = 0.15f
         }
@@ -527,7 +529,7 @@ class FilamentEngineController {
         }
     }
 
-    fun renderFrame(frameTimeNanos: Long): Boolean {
+    fun renderFrame(frameTimeNanos: Long, pipView: View? = null): Boolean {
         val r = renderer ?: return false
         val sc = swapChain ?: return false
         val v = view ?: return false
@@ -535,6 +537,9 @@ class FilamentEngineController {
         return try {
             if (r.beginFrame(sc, frameTimeNanos)) {
                 r.render(v)
+                if (pipView != null) {
+                    r.render(pipView)
+                }
                 r.endFrame()
                 true
             } else {

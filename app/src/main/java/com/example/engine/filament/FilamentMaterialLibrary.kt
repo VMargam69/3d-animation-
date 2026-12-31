@@ -31,7 +31,11 @@ enum class FilamentShaderKind(val id: String) {
     SUBSURFACE_SKIN("subsurface_skin"),
     CLOTH_SHEEN("cloth_sheen"),
     GLASS_REFRACTIVE("glass_refractive"),
-    TOON_CEL("toon_cel")
+    TOON_CEL("toon_cel"),
+    INFINITE_GRID("infinite_grid"),
+    OVERLAY_UNLIT_XRAY("overlay_unlit_xray"),
+    OVERLAY_UNLIT_DEPTH("overlay_unlit_depth"),
+    SELECTION_OUTLINE("selection_outline")
 }
 
 /**
@@ -135,6 +139,44 @@ class FilamentMaterialLibrary(
 
     fun isCustomShaderReady(kind: FilamentShaderKind): Boolean = customMaterials.containsKey(kind)
 
+    fun getCustomMaterial(kind: FilamentShaderKind): Material? = customMaterials[kind]
+
+    /**
+     * Pure, unit-testable list of editor overlay shader kinds compiled and disk-cached in Phase 15B.
+     */
+    fun createOverlayMaterialInstance(
+        kind: FilamentShaderKind,
+        tintR: Float = 1f,
+        tintG: Float = 1f,
+        tintB: Float = 1f,
+        tintA: Float = 1f
+    ): MaterialInstance? {
+        val mat = customMaterials[kind] ?: return null
+        return try {
+            val inst = mat.createInstance()
+            customMaterialInstances.getOrPut(kind) { mutableListOf() }.add(inst)
+            when (kind) {
+                FilamentShaderKind.OVERLAY_UNLIT_XRAY,
+                FilamentShaderKind.OVERLAY_UNLIT_DEPTH -> {
+                    inst.setParameter("tint", tintR, tintG, tintB, tintA)
+                }
+                FilamentShaderKind.SELECTION_OUTLINE -> {
+                    inst.setParameter("outlineColor", tintR, tintG, tintB, tintA)
+                    inst.setParameter("outlineWidth", 0.018f)
+                }
+                FilamentShaderKind.INFINITE_GRID -> {
+                    inst.setParameter("gridCenter", 0f, 0f, 0f)
+                    inst.setParameter("fadeDistance", 32f)
+                }
+                else -> Unit
+            }
+            inst
+        } catch (t: Throwable) {
+            Log.w(TAG, "Overlay material instance creation failed (${kind.id}): ${t.message}")
+            null
+        }
+    }
+
     fun warmUpAsync(engine: Engine, backendChoice: FilamentBackendChoice) {
         if (ubershaderProvider == null) {
             try {
@@ -232,12 +274,13 @@ class FilamentMaterialLibrary(
                 .platform(MaterialBuilder.Platform.MOBILE)
                 .targetApi(targetApi)
                 .optimization(MaterialBuilder.Optimization.PERFORMANCE)
-                .require(MaterialBuilder.VertexAttribute.UV0)
-                .require(MaterialBuilder.VertexAttribute.COLOR)
-                .doubleSided(true)
 
             when (kind) {
                 FilamentShaderKind.PBR_LIT_PRO -> {
+                    builder
+                        .require(MaterialBuilder.VertexAttribute.UV0)
+                        .require(MaterialBuilder.VertexAttribute.COLOR)
+                        .doubleSided(true)
                     builder
                         .shading(MaterialBuilder.Shading.LIT)
                         .blending(MaterialBuilder.BlendingMode.OPAQUE)
@@ -262,6 +305,9 @@ class FilamentMaterialLibrary(
                 }
                 FilamentShaderKind.SUBSURFACE_SKIN -> {
                     builder
+                        .require(MaterialBuilder.VertexAttribute.UV0)
+                        .require(MaterialBuilder.VertexAttribute.COLOR)
+                        .doubleSided(true)
                         .shading(MaterialBuilder.Shading.SUBSURFACE)
                         .blending(MaterialBuilder.BlendingMode.OPAQUE)
                         .parameter("baseColor", MaterialBuilder.UniformType.FLOAT4)
@@ -277,6 +323,9 @@ class FilamentMaterialLibrary(
                 }
                 FilamentShaderKind.CLOTH_SHEEN -> {
                     builder
+                        .require(MaterialBuilder.VertexAttribute.UV0)
+                        .require(MaterialBuilder.VertexAttribute.COLOR)
+                        .doubleSided(true)
                         .shading(MaterialBuilder.Shading.CLOTH)
                         .blending(MaterialBuilder.BlendingMode.OPAQUE)
                         .parameter("baseColor", MaterialBuilder.UniformType.FLOAT4)
@@ -291,6 +340,9 @@ class FilamentMaterialLibrary(
                 }
                 FilamentShaderKind.GLASS_REFRACTIVE -> {
                     builder
+                        .require(MaterialBuilder.VertexAttribute.UV0)
+                        .require(MaterialBuilder.VertexAttribute.COLOR)
+                        .doubleSided(true)
                         .shading(MaterialBuilder.Shading.LIT)
                         .blending(MaterialBuilder.BlendingMode.OPAQUE)
                         .refractionMode(MaterialBuilder.RefractionMode.SCREEN_SPACE)
@@ -303,6 +355,9 @@ class FilamentMaterialLibrary(
                 }
                 FilamentShaderKind.TOON_CEL -> {
                     builder
+                        .require(MaterialBuilder.VertexAttribute.UV0)
+                        .require(MaterialBuilder.VertexAttribute.COLOR)
+                        .doubleSided(true)
                         .shading(MaterialBuilder.Shading.UNLIT)
                         .blending(MaterialBuilder.BlendingMode.OPAQUE)
                         .parameter("baseColor", MaterialBuilder.UniformType.FLOAT4)
@@ -311,6 +366,52 @@ class FilamentMaterialLibrary(
                         .parameter("useVertexColors", MaterialBuilder.UniformType.BOOL)
                         .parameter("baseColorMap", MaterialBuilder.SamplerType.SAMPLER_2D, MaterialBuilder.SamplerFormat.FLOAT)
                         .material(TOON_UNLIT_GLSL)
+                }
+                FilamentShaderKind.INFINITE_GRID -> {
+                    builder
+                        .shading(MaterialBuilder.Shading.UNLIT)
+                        .blending(MaterialBuilder.BlendingMode.TRANSPARENT)
+                        .depthWrite(false)
+                        .depthCulling(true)
+                        .doubleSided(true)
+                        .parameter("gridCenter", MaterialBuilder.UniformType.FLOAT3)
+                        .parameter("fadeDistance", MaterialBuilder.UniformType.FLOAT)
+                        .material(INFINITE_GRID_GLSL)
+                }
+                FilamentShaderKind.OVERLAY_UNLIT_XRAY -> {
+                    builder
+                        .shading(MaterialBuilder.Shading.UNLIT)
+                        .blending(MaterialBuilder.BlendingMode.TRANSPARENT)
+                        .depthCulling(false)
+                        .depthWrite(false)
+                        .doubleSided(true)
+                        .require(MaterialBuilder.VertexAttribute.COLOR)
+                        .parameter("tint", MaterialBuilder.UniformType.FLOAT4)
+                        .material(OVERLAY_UNLIT_VERTEX_COLOR_GLSL)
+                }
+                FilamentShaderKind.OVERLAY_UNLIT_DEPTH -> {
+                    builder
+                        .shading(MaterialBuilder.Shading.UNLIT)
+                        .blending(MaterialBuilder.BlendingMode.TRANSPARENT)
+                        .depthCulling(true)
+                        .depthWrite(false)
+                        .doubleSided(true)
+                        .require(MaterialBuilder.VertexAttribute.COLOR)
+                        .parameter("tint", MaterialBuilder.UniformType.FLOAT4)
+                        .material(OVERLAY_UNLIT_VERTEX_COLOR_GLSL)
+                }
+                FilamentShaderKind.SELECTION_OUTLINE -> {
+                    builder
+                        .shading(MaterialBuilder.Shading.LIT)
+                        .blending(MaterialBuilder.BlendingMode.OPAQUE)
+                        .culling(MaterialBuilder.CullingMode.FRONT)
+                        .depthWrite(true)
+                        .depthCulling(true)
+                        .require(MaterialBuilder.VertexAttribute.TANGENTS)
+                        .parameter("outlineColor", MaterialBuilder.UniformType.FLOAT4)
+                        .parameter("outlineWidth", MaterialBuilder.UniformType.FLOAT)
+                        .materialVertex(SELECTION_OUTLINE_VERTEX_GLSL)
+                        .material(SELECTION_OUTLINE_FRAGMENT_GLSL)
                 }
             }
 
@@ -428,6 +529,12 @@ class FilamentMaterialLibrary(
                         inst.setParameter("hasBaseColorMap", texAlbedo != null)
                         inst.setParameter("baseColorMap", texAlbedo ?: white, sampler)
                     }
+                    FilamentShaderKind.INFINITE_GRID,
+                    FilamentShaderKind.OVERLAY_UNLIT_XRAY,
+                    FilamentShaderKind.OVERLAY_UNLIT_DEPTH,
+                    FilamentShaderKind.SELECTION_OUTLINE -> {
+                        // Overlay shaders are acquired via createOverlayMaterialInstance(...)
+                    }
                 }
             } catch (t: Throwable) {
                 Log.w(TAG, "Custom material param warning (${kind.id}): ${t.message}")
@@ -513,11 +620,7 @@ class FilamentMaterialLibrary(
                 .sampler(Texture.Sampler.SAMPLER_2D)
                 .format(if (isSrgb) Texture.InternalFormat.SRGB8_A8 else Texture.InternalFormat.RGBA8)
                 .build(engine)
-            tex.setImage(
-                engine,
-                0,
-                Texture.PixelBufferDescriptor(pixels, Texture.Format.RGBA, Texture.Type.UBYTE)
-            )
+            uploadRgba8PixelBuffer(tex, engine, pixels)
             tex.generateMipmaps(engine)
 
             if (textureCache.size >= MAX_TEXTURE_CACHE_ENTRIES) {
@@ -537,6 +640,17 @@ class FilamentMaterialLibrary(
         }
     }
 
+    // Filament 1.82 Texture.setImage requires Texture.PixelBufferDescriptor even though the
+    // nested class carries a @Deprecated marker during Filament's package migration.
+    @Suppress("DEPRECATION")
+    private fun uploadRgba8PixelBuffer(texture: Texture, engine: Engine, buffer: ByteBuffer) {
+        texture.setImage(
+            engine,
+            0,
+            Texture.PixelBufferDescriptor(buffer, Texture.Format.RGBA, Texture.Type.UBYTE)
+        )
+    }
+
     private fun ensureFallbackTextures(engine: Engine) {
         if (defaultSampler == null) {
             defaultSampler = TextureSampler(
@@ -553,9 +667,7 @@ class FilamentMaterialLibrary(
                 .format(Texture.InternalFormat.RGBA8)
                 .sampler(Texture.Sampler.SAMPLER_2D)
                 .build(engine)
-                .also {
-                    it.setImage(engine, 0, Texture.PixelBufferDescriptor(whiteBuf, Texture.Format.RGBA, Texture.Type.UBYTE))
-                }
+                .also { uploadRgba8PixelBuffer(it, engine, whiteBuf) }
         }
         if (defaultNormalTexture == null) {
             val normBuf = ByteBuffer.allocateDirect(4).order(ByteOrder.nativeOrder())
@@ -565,9 +677,7 @@ class FilamentMaterialLibrary(
                 .format(Texture.InternalFormat.RGBA8)
                 .sampler(Texture.Sampler.SAMPLER_2D)
                 .build(engine)
-                .also {
-                    it.setImage(engine, 0, Texture.PixelBufferDescriptor(normBuf, Texture.Format.RGBA, Texture.Type.UBYTE))
-                }
+                .also { uploadRgba8PixelBuffer(it, engine, normBuf) }
         }
     }
 
@@ -703,5 +813,74 @@ void material(inout MaterialInputs material) {
         col.rgb *= getColor().rgb;
     }
     material.baseColor = col;
+}
+"""
+
+private const val INFINITE_GRID_GLSL = """
+void material(inout MaterialInputs material) {
+    prepareMaterial(material);
+    vec3 wp = getUserWorldPosition();
+    vec2 coord = wp.xz;
+    vec2 fw = max(fwidth(coord), vec2(0.0005));
+
+    // Minor 1m grid lines (screen-space derivative anti-aliased — zero moire shimmer)
+    vec2 minorG = abs(fract(coord - 0.5) - 0.5) / fw;
+    float minorLine = 1.0 - min(min(minorG.x, minorG.y), 1.0);
+
+    // Major 5m grid lines
+    vec2 majorCoord = coord * 0.2;
+    vec2 majorFw = max(fwidth(majorCoord), vec2(0.0005));
+    vec2 majorG = abs(fract(majorCoord - 0.5) - 0.5) / majorFw;
+    float majorLine = 1.0 - min(min(majorG.x, majorG.y), 1.0);
+
+    // Highlighted X (red) and Z (blue) world axes
+    float axisX = 1.0 - clamp(abs(coord.y) / (fw.y * 1.65), 0.0, 1.0);
+    float axisZ = 1.0 - clamp(abs(coord.x) / (fw.x * 1.65), 0.0, 1.0);
+
+    float dist = length(coord - materialParams.gridCenter.xz);
+    float fade = 1.0 - smoothstep(materialParams.fadeDistance * 0.35, materialParams.fadeDistance, dist);
+
+    vec3 col = vec3(0.26, 0.30, 0.38);
+    float alpha = minorLine * 0.28;
+    if (majorLine > 0.001) {
+        col = mix(col, vec3(0.42, 0.48, 0.58), majorLine);
+        alpha = max(alpha, majorLine * 0.52);
+    }
+    if (axisX > 0.001) {
+        col = mix(col, vec3(0.95, 0.26, 0.28), axisX);
+        alpha = max(alpha, axisX * 0.85);
+    }
+    if (axisZ > 0.001) {
+        col = mix(col, vec3(0.24, 0.54, 0.98), axisZ);
+        alpha = max(alpha, axisZ * 0.85);
+    }
+    alpha *= fade;
+    material.baseColor = vec4(col * alpha, alpha);
+}
+"""
+
+private const val OVERLAY_UNLIT_VERTEX_COLOR_GLSL = """
+void material(inout MaterialInputs material) {
+    prepareMaterial(material);
+    vec4 vc = getColor();
+    vec4 outCol = vc * materialParams.tint;
+    material.baseColor = vec4(outCol.rgb * outCol.a, outCol.a);
+}
+"""
+
+private const val SELECTION_OUTLINE_VERTEX_GLSL = """
+void materialVertex(inout MaterialVertexInputs material) {
+    material.worldPosition.xyz += normalize(material.worldNormal) * materialParams.outlineWidth;
+}
+"""
+
+private const val SELECTION_OUTLINE_FRAGMENT_GLSL = """
+void material(inout MaterialInputs material) {
+    prepareMaterial(material);
+    material.baseColor = vec4(0.0, 0.0, 0.0, 1.0);
+    material.roughness = 1.0;
+    material.metallic = 0.0;
+    material.reflectance = 0.0;
+    material.emissive = vec4(materialParams.outlineColor.rgb, 0.0);
 }
 """

@@ -313,7 +313,8 @@ internal fun attachTouchController(
     onSculptRing: (Float, Float, Boolean) -> Unit,
     onDoubleTap: () -> Unit,
     onHint: (String?) -> Unit,
-    requestRender: () -> Unit
+    requestRender: () -> Unit,
+    onTapPickOverride: ((Float, Float) -> Unit)? = null
 ) {
     val density = view.resources.displayMetrics.density.coerceAtLeast(1f)
     val touchSlop = ViewConfiguration.get(view.context).scaledTouchSlop.toFloat().coerceIn(8f * density, 24f * density)
@@ -849,8 +850,12 @@ internal fun attachTouchController(
                             onDoubleTap()
                             lastTapTime = 0L
                         } else {
-                            val (pickedNode, pickedBone) = pickObject(ev.x, ev.y)
-                            onSelect(pickedNode, pickedBone)
+                            if (onTapPickOverride != null) {
+                                onTapPickOverride(ev.x, ev.y)
+                            } else {
+                                val (pickedNode, pickedBone) = pickObject(ev.x, ev.y)
+                                onSelect(pickedNode, pickedBone)
+                            }
                             lastTapTime = now
                             lastTapX = ev.x
                             lastTapY = ev.y

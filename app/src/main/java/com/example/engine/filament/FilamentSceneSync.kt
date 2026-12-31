@@ -221,14 +221,53 @@ class FilamentSceneSync {
         var materialHash: Int,
         var boneCount: Int,
         var skinPaletteHash: Int,
-        var castShadow: Boolean
+        var castShadow: Boolean,
+        var safeIndexCount: Int,
+        val boundsCenter: Vec3,
+        val boundsHalf: Vec3
     )
 
     private val nodeRecords = HashMap<String, NodeSyncRecord>()
+    private val entityToNodeIdMap = HashMap<Int, String>()
     private val lightEntities = HashMap<String, Int>()
     private var defaultKeyLightEntity: Int = 0
     private var lastKeyLightPreset: FilamentHdriPreset? = null
     private var lastLightHash: Int = 0
+
+    val entityToNodeId: Map<Int, String>
+        get() = entityToNodeIdMap
+
+    data class NodeRenderableBuffers(
+        val vertexBuffer: VertexBuffer,
+        val indexBuffer: IndexBuffer,
+        val indexCount: Int,
+        val worldMatrix: FloatArray,
+        val skinningBuffer: SkinningBuffer?,
+        val boneCount: Int,
+        val localBoundsCenter: Vec3,
+        val localBoundsHalf: Vec3
+    )
+
+    private val nodeWorldMatrices = HashMap<String, FloatArray>()
+
+    fun getNodeWorldMatrix(nodeId: String): FloatArray? = nodeWorldMatrices[nodeId]
+
+    fun getNodeBuffers(nodeId: String): NodeRenderableBuffers? {
+        val r = nodeRecords[nodeId] ?: return null
+        val wm = nodeWorldMatrices[nodeId] ?: return null
+        return NodeRenderableBuffers(
+            vertexBuffer = r.vertexBuffer,
+            indexBuffer = r.indexBuffer,
+            indexCount = r.indexCount,
+            worldMatrix = wm,
+            skinningBuffer = r.skinningBuffer,
+            boneCount = r.boneCount,
+            localBoundsCenter = r.boundsCenter,
+            localBoundsHalf = r.boundsHalf
+        )
+    }
+
+    fun getSafeIndexCount(nodeId: String): Int = nodeRecords[nodeId]?.safeIndexCount ?: 0
 
     fun sync(
         engine: Engine,
@@ -280,7 +319,8 @@ class FilamentSceneSync {
                 jointWeightsSize = mesh.jointWeights.size,
                 vertexCount = mesh.vertexCount
             )
-            val targetBoneCount = if (canGpuSkin) boneList!!.size else 0
+            val targetBoneCount = if (canGpuSkin) boneList.size else 0
+            nodeWorldMatrices[node.id] = worldMatrix
 
             val existing = nodeRecords[node.id]
             val bufferAction = if (existing == null || existing.boneCount != targetBoneCount) {
@@ -297,7 +337,10 @@ class FilamentSceneSync {
             }
 
             if (existing == null || bufferAction == FilamentBufferAction.REBUILD_BUFFERS) {
-                existing?.let { destroyNodeRecord(engine, scene, it) }
+                existing?.let {
+                    entityToNodeIdMap.remove(it.entity)
+                    destroyNodeRecord(engine, scene, it)
+                }
                 val created = createNodeRecord(
                     engine = engine,
                     scene = scene,
@@ -312,6 +355,7 @@ class FilamentSceneSync {
                 )
                 if (created != null) {
                     nodeRecords[node.id] = created
+                    entityToNodeIdMap[created.entity] = node.id
                     if (canGpuSkin && created.skinningBuffer != null) {
                         updateSkinning(node, evalState?.boneRotations ?: emptyMap(), created)
                     }
@@ -362,7 +406,11 @@ class FilamentSceneSync {
         // 4. Prune removed / hidden entities
         val toRemove = nodeRecords.keys.filter { it !in activeNodeIds }
         for (id in toRemove) {
-            nodeRecords.remove(id)?.let { destroyNodeRecord(engine, scene, it) }
+            nodeWorldMatrices.remove(id)
+            nodeRecords.remove(id)?.let {
+                entityToNodeIdMap.remove(it.entity)
+                destroyNodeRecord(engine, scene, it)
+            }
         }
     }
 
@@ -639,6 +687,7 @@ class FilamentSceneSync {
             .castShadows(node.castShadow)
             .receiveShadows(true)
             .culling(false)
+            .layerMask(0xFF, FilamentEngineController.LAYER_SCENE)
 
         if (matInst != null) {
             rmBuilder.material(0, matInst)
@@ -669,7 +718,10 @@ class FilamentSceneSync {
             materialHash = materialHash,
             boneCount = boneCount,
             skinPaletteHash = 0,
-            castShadow = node.castShadow
+            castShadow = node.castShadow,
+            safeIndexCount = safeIndices.size,
+            boundsCenter = center,
+            boundsHalf = half
         )
     }
 
@@ -677,6 +729,7 @@ class FilamentSceneSync {
         val vCount = mesh.vertexCount
         val safeIndices = sanitizeTriangles(vCount, mesh.indices)
         if (safeIndices.size < 3) return
+        record.safeIndexCount = safeIndices.size
         record.vertexBuffer.setBufferAt(engine, 0, toDirectFloatBuffer(mesh.vertices, vCount * 3))
         record.vertexBuffer.setBufferAt(engine, 1, buildTangentQuaternionBuffer(mesh, safeIndices, vCount))
         record.vertexBuffer.setBufferAt(engine, 2, toDirectFloatBuffer(mesh.uvs, vCount * 2))
@@ -822,6 +875,8 @@ class FilamentSceneSync {
     fun destroy(engine: Engine, scene: Scene) {
         val records = nodeRecords.values.toList()
         nodeRecords.clear()
+        entityToNodeIdMap.clear()
+        nodeWorldMatrices.clear()
         for (r in records) {
             destroyNodeRecord(engine, scene, r)
         }

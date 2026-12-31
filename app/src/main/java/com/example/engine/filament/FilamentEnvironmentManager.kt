@@ -375,15 +375,7 @@ class FilamentEnvironmentManager {
                     .format(Texture.InternalFormat.RGBA16F)
                     .sampler(Texture.Sampler.SAMPLER_2D)
                     .build(engine)
-                equirectTex.setImage(
-                    engine,
-                    0,
-                    Texture.PixelBufferDescriptor(
-                        rgba16f,
-                        Texture.Format.RGBA,
-                        Texture.Type.HALF
-                    )
-                )
+                uploadRgba16fPixelBuffer(equirectTex, engine, rgba16f)
             } catch (t: Throwable) {
                 Log.w(TAG, "Procedural equirect texture upload failed: ${t.message}")
             }
@@ -462,5 +454,16 @@ class FilamentEnvironmentManager {
         }
         activePreset = null
         lastCustomHdrPath = null
+    }
+
+    // Filament 1.82 Texture.setImage requires Texture.PixelBufferDescriptor even though the
+    // nested class carries a @Deprecated marker during Filament's package migration.
+    @Suppress("DEPRECATION")
+    private fun uploadRgba16fPixelBuffer(texture: Texture, engine: Engine, buffer: java.nio.ByteBuffer) {
+        texture.setImage(
+            engine,
+            0,
+            Texture.PixelBufferDescriptor(buffer, Texture.Format.RGBA, Texture.Type.HALF)
+        )
     }
 }
