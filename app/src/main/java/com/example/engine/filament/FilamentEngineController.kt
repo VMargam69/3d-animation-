@@ -332,6 +332,7 @@ class FilamentEngineController {
             val v = createdEngine.createView()
             val camEnt = EntityManager.get().create()
             val cam = createdEngine.createCamera(camEnt)
+            try { cam.setExposure(16.0f, 1.0f / 125.0f, 100.0f) } catch (_: Throwable) {}
 
             v.scene = s
             v.camera = cam

@@ -2,7 +2,6 @@ package com.example.engine.filament
 
 import android.content.Context
 import android.graphics.Bitmap
-import android.os.Build
 import android.util.Log
 import com.example.engine.gl.RenderConfig
 import com.example.engine.gl.SceneViewportPicker
@@ -61,7 +60,7 @@ class FilamentOffscreenSession(
     private val context: Context?,
     requestedWidth: Int,
     requestedHeight: Int,
-    private val qualityPreset: FilamentQualityPreset = FilamentQualityPreset.BALANCED,
+    private val qualityPreset: FilamentQualityPreset = FilamentQualityPreset.PERFORMANCE,
     private val hdriPreset: FilamentHdriPreset = FilamentHdriPreset.STUDIO_SOFTBOX,
     private val transparentBackground: Boolean = false
 ) : Closeable {
@@ -113,13 +112,7 @@ class FilamentOffscreenSession(
         if (isInitialized) return true
         if (isClosed || !FilamentEngineController.hasFilamentNative) return false
 
-        val socModel = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) Build.SOC_MODEL else null
-        val preferred = FilamentEngineController.selectBackend(
-            rendererString = null,
-            hardware = Build.HARDWARE,
-            socModel = socModel,
-            sdkInt = Build.VERSION.SDK_INT
-        )
+        val preferred = FilamentEngineController.selectSafeStartupBackend()
 
         val createdEngine = createEngineWithFallback(preferred) ?: return false
         engine = createdEngine
@@ -130,6 +123,7 @@ class FilamentOffscreenSession(
             val v = createdEngine.createView()
             val camEnt = EntityManager.get().create()
             val cam = createdEngine.createCamera(camEnt)
+            try { cam.setExposure(16.0f, 1.0f / 125.0f, 100.0f) } catch (_: Throwable) {}
 
             var scFlags = SwapChainFlags.CONFIG_READABLE
             if (transparentBackground) {
@@ -328,7 +322,8 @@ class FilamentOffscreenSession(
                 viewportW = width,
                 viewportH = height,
                 liveCameraOverride = cameraOverride,
-                picker = picker
+                picker = picker,
+                qualityPreset = qualityPreset
             )
 
             val frameTimeNs = frameCounter++ * 16_666_667L
@@ -388,7 +383,7 @@ class FilamentOffscreenSession(
         val scn = scene
         if (eng != null) {
             if (scn != null) {
-                runCatching { sceneSync?.destroy(eng, scn) }
+                runCatching { sceneSync?.destroy(eng, scn, materialLibrary) }
             }
             runCatching { materialLibrary?.destroy(eng) }
             runCatching { envManager?.destroy(eng) }

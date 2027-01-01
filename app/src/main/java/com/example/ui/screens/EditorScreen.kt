@@ -418,6 +418,8 @@ fun EditorScreen(
         state.weightPaintConfig.enabled,
         state.texturePaintConfig.enabled,
         state.isSculptMode,
+        state.sculptRadius,
+        state.sculptSubtract,
         state.cameraPipEnabled,
         state.cameraPipCorner,
         state.scene.proportionalEdit
@@ -447,6 +449,8 @@ fun EditorScreen(
             weightPaintEnabled = state.weightPaintConfig.enabled,
             texturePaintEnabled = state.texturePaintConfig.enabled,
             sculptModeEnabled = state.isSculptMode,
+            sculptBrushRadius = state.sculptRadius,
+            sculptSubtract = state.sculptSubtract,
             cameraPipEnabled = state.cameraPipEnabled,
             cameraPipCorner = state.cameraPipCorner,
             proportionalEdit = state.scene.proportionalEdit,

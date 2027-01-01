@@ -708,6 +708,7 @@ class FilamentOverlayRenderer {
         var indexBuffer: IndexBuffer,
         var capacityVerts: Int,
         var materialInstance: MaterialInstance,
+        var usingFallbackMaterial: Boolean,
         var isVisibleInScene: Boolean
     )
 
@@ -719,6 +720,7 @@ class FilamentOverlayRenderer {
     private var gridVb: VertexBuffer? = null
     private var gridIb: IndexBuffer? = null
     private var gridMatInst: MaterialInstance? = null
+    private var gridUsingFallback: Boolean = false
 
     private var xrayLines: DynamicBatchEntity? = null
     private var xrayTris: DynamicBatchEntity? = null
@@ -750,7 +752,8 @@ class FilamentOverlayRenderer {
         frame: Float,
         cameraPos: Vec3,
         activeDragAxis: GizmoAxisHit,
-        viewportAspect: Float = 1.0f
+        viewportAspect: Float = 1.0f,
+        preEvaluated: EvaluatedScene? = null
     ) {
         // 1. Anti-Aliased Infinite Floor Grid
         syncGrid(engine, scene, materialLibrary, config)
@@ -761,7 +764,7 @@ class FilamentOverlayRenderer {
         depthLineBatch.reset()
 
         val doc = config.scene
-        val evaluated = AnimationEvaluator.evaluate(doc, frame)
+        val evaluated = preEvaluated ?: AnimationEvaluator.evaluate(doc, frame)
         val selNode = doc.nodes.firstOrNull { it.id == config.selectedNodeId }
         val selState = selNode?.let { evaluated.nodeStates[it.id] }
 
@@ -891,12 +894,25 @@ class FilamentOverlayRenderer {
         materialLibrary: FilamentMaterialLibrary,
         config: RenderConfig
     ) {
-        val mat = materialLibrary.getCustomMaterial(FilamentShaderKind.INFINITE_GRID)
-        if (!config.showGrid || mat == null) {
+        val customReady = materialLibrary.isCustomShaderReady(FilamentShaderKind.INFINITE_GRID)
+        if (!config.showGrid) {
             if (gridEntity != 0) {
                 try { scene.remove(gridEntity) } catch (_: Throwable) {}
             }
             return
+        }
+        // Upgrade from Ubershader fallback once custom derivative Infinite Grid compiles
+        if (gridEntity != 0 && gridUsingFallback && customReady) {
+            val newInst = materialLibrary.createOverlayMaterialInstance(FilamentShaderKind.INFINITE_GRID)
+            if (newInst != null && !materialLibrary.isUbershaderInstance(newInst)) {
+                val rmInst = engine.renderableManager.getInstance(gridEntity)
+                if (rmInst != 0) {
+                    engine.renderableManager.setMaterialInstanceAt(rmInst, 0, newInst)
+                }
+                materialLibrary.releaseMaterialInstance(engine, gridMatInst)
+                gridMatInst = newInst
+                gridUsingFallback = false
+            }
         }
         if (gridEntity == 0) {
             val half = GRID_HALF_EXTENT
@@ -913,6 +929,11 @@ class FilamentOverlayRenderer {
             val iBuf = ByteBuffer.allocateDirect(indices.size * 4).order(ByteOrder.nativeOrder()).apply {
                 asIntBuffer().put(indices); position(0)
             }
+            val inst = materialLibrary.createOverlayMaterialInstance(
+                FilamentShaderKind.INFINITE_GRID,
+                tintR = 0.20f, tintG = 0.24f, tintB = 0.30f, tintA = if (customReady) 1.0f else 0.16f
+            ) ?: return
+            val isFallback = materialLibrary.isUbershaderInstance(inst)
             val vb = VertexBuffer.Builder()
                 .vertexCount(4)
                 .bufferCount(1)
@@ -924,7 +945,6 @@ class FilamentOverlayRenderer {
                 .bufferType(IndexBuffer.Builder.IndexType.UINT)
                 .build(engine)
             ib.setBuffer(engine, iBuf)
-            val inst = materialLibrary.createOverlayMaterialInstance(FilamentShaderKind.INFINITE_GRID) ?: return
             val ent = EntityManager.get().create()
             RenderableManager.Builder(1)
                 .boundingBox(Box(0f, 0f, 0f, half, 0.05f, half))
@@ -938,7 +958,7 @@ class FilamentOverlayRenderer {
                 .priority(6)
                 .build(engine, ent)
             engine.transformManager.create(ent)
-            gridVb = vb; gridIb = ib; gridMatInst = inst; gridEntity = ent
+            gridVb = vb; gridIb = ib; gridMatInst = inst; gridUsingFallback = isFallback; gridEntity = ent
         }
 
         val center = computeGridCenterXZ(config.scene.viewportCamera.target)
@@ -952,8 +972,10 @@ class FilamentOverlayRenderer {
             )
             engine.transformManager.setTransform(tmInst, mat4)
         }
-        gridMatInst?.setParameter("gridCenter", config.scene.viewportCamera.target.x, 0f, config.scene.viewportCamera.target.z)
-        gridMatInst?.setParameter("fadeDistance", 32f)
+        if (!gridUsingFallback) {
+            gridMatInst?.setParameter("gridCenter", config.scene.viewportCamera.target.x, 0f, config.scene.viewportCamera.target.z)
+            gridMatInst?.setParameter("fadeDistance", 32f)
+        }
         if (!scene.hasEntity(gridEntity)) {
             scene.addEntity(gridEntity)
         }
@@ -984,10 +1006,24 @@ class FilamentOverlayRenderer {
         }
 
         var pool = existing
+        // Auto-upgrade from Ubershader fallback once custom overlay shader finishes compiling
+        if (pool != null && pool.usingFallbackMaterial && materialLibrary.isCustomShaderReady(shaderKind)) {
+            val customInst = materialLibrary.createOverlayMaterialInstance(shaderKind)
+            if (customInst != null && !materialLibrary.isUbershaderInstance(customInst)) {
+                val rmInst = engine.renderableManager.getInstance(pool.entity)
+                if (rmInst != 0) {
+                    engine.renderableManager.setMaterialInstanceAt(rmInst, 0, customInst)
+                }
+                materialLibrary.releaseMaterialInstance(engine, pool.materialInstance)
+                pool.materialInstance = customInst
+                pool.usingFallbackMaterial = false
+            }
+        }
         if (pool == null || drawVerts > pool.capacityVerts) {
             val matInst = pool?.materialInstance
                 ?: materialLibrary.createOverlayMaterialInstance(shaderKind)
                 ?: return null
+            val isFallback = materialLibrary.isUbershaderInstance(matInst)
             if (pool != null) {
                 try { scene.remove(pool.entity) } catch (_: Throwable) {}
                 try { engine.destroyEntity(pool.entity) } catch (_: Throwable) {}
@@ -1026,7 +1062,7 @@ class FilamentOverlayRenderer {
                 .channel(channel)
                 .priority(priority)
                 .build(engine, ent)
-            pool = DynamicBatchEntity(primitiveType, ent, vb, ib, newCap, matInst, false)
+            pool = DynamicBatchEntity(primitiveType, ent, vb, ib, newCap, matInst, isFallback, false)
         }
 
         try {
@@ -1115,20 +1151,29 @@ class FilamentOverlayRenderer {
         }
     }
 
-    private fun destroyOutlineEntity(engine: Engine, scene: Scene) {
+    private fun destroyOutlineEntity(
+        engine: Engine,
+        scene: Scene,
+        materialLibrary: FilamentMaterialLibrary? = null
+    ) {
         if (outlineEntity != 0) {
             try { scene.remove(outlineEntity) } catch (_: Throwable) {}
             try { engine.destroyEntity(outlineEntity) } catch (_: Throwable) {}
             try { EntityManager.get().destroy(outlineEntity) } catch (_: Throwable) {}
             outlineEntity = 0
         }
+        materialLibrary?.releaseMaterialInstance(engine, outlineMatInst)
         outlineMatInst = null
         outlineBoundNodeId = null
         outlineBoundIndexCount = 0
     }
 
-    fun destroy(engine: Engine, scene: Scene) {
-        destroyOutlineEntity(engine, scene)
+    fun destroy(
+        engine: Engine,
+        scene: Scene,
+        materialLibrary: FilamentMaterialLibrary? = null
+    ) {
+        destroyOutlineEntity(engine, scene, materialLibrary)
         listOf(xrayLines, xrayTris, depthLines).forEach { pool ->
             if (pool != null) {
                 try { scene.remove(pool.entity) } catch (_: Throwable) {}
@@ -1136,6 +1181,7 @@ class FilamentOverlayRenderer {
                 try { EntityManager.get().destroy(pool.entity) } catch (_: Throwable) {}
                 try { engine.destroyVertexBuffer(pool.vertexBuffer) } catch (_: Throwable) {}
                 try { engine.destroyIndexBuffer(pool.indexBuffer) } catch (_: Throwable) {}
+                materialLibrary?.releaseMaterialInstance(engine, pool.materialInstance)
             }
         }
         xrayLines = null
@@ -1149,6 +1195,8 @@ class FilamentOverlayRenderer {
         }
         gridVb?.let { try { engine.destroyVertexBuffer(it) } catch (_: Throwable) {}; gridVb = null }
         gridIb?.let { try { engine.destroyIndexBuffer(it) } catch (_: Throwable) {}; gridIb = null }
+        materialLibrary?.releaseMaterialInstance(engine, gridMatInst)
         gridMatInst = null
+        gridUsingFallback = false
     }
 }

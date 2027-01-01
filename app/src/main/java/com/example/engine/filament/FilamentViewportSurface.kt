@@ -117,6 +117,37 @@ internal fun <T : Any> attachPendingSurfaceIfReady(
     return true
 }
 
+/**
+ * Computes a world-space unit normal from the hit triangle of [mesh] transformed by [worldMatrix].
+ * Falls back cleanly to `(0, 1, 0)` on invalid indices or degenerate triangles.
+ */
+internal fun computeWorldHitNormal(
+    mesh: com.example.engine.model.MeshData?,
+    triIndex: Int,
+    worldMatrix: FloatArray
+): Vec3 {
+    val fallback = Vec3(0f, 1f, 0f)
+    if (mesh == null || triIndex < 0 || worldMatrix.size < 16) return fallback
+    val base = triIndex * 3
+    if (base + 2 >= mesh.indices.size) return fallback
+    val i0 = mesh.indices[base]; val i1 = mesh.indices[base + 1]; val i2 = mesh.indices[base + 2]
+    val vCount = mesh.vertexCount
+    if (i0 < 0 || i1 < 0 || i2 < 0 || i0 >= vCount || i1 >= vCount || i2 >= vCount) return fallback
+    val v = mesh.vertices
+    val p0 = Vec3(v[i0 * 3], v[i0 * 3 + 1], v[i0 * 3 + 2])
+    val p1 = Vec3(v[i1 * 3], v[i1 * 3 + 1], v[i1 * 3 + 2])
+    val p2 = Vec3(v[i2 * 3], v[i2 * 3 + 1], v[i2 * 3 + 2])
+    val localN = (p1 - p0).cross(p2 - p0)
+    val lenSq = localN.x * localN.x + localN.y * localN.y + localN.z * localN.z
+    if (!lenSq.isFinite() || lenSq < 1e-10f) return fallback
+    val wx = worldMatrix[0] * localN.x + worldMatrix[4] * localN.y + worldMatrix[8] * localN.z
+    val wy = worldMatrix[1] * localN.x + worldMatrix[5] * localN.y + worldMatrix[9] * localN.z
+    val wz = worldMatrix[2] * localN.x + worldMatrix[6] * localN.y + worldMatrix[10] * localN.z
+    val wLen = kotlin.math.sqrt(wx * wx + wy * wy + wz * wz)
+    if (!wLen.isFinite() || wLen < 1e-6f) return fallback
+    return Vec3(wx / wLen, wy / wLen, wz / wLen)
+}
+
 @SuppressLint("ClickableViewAccessibility")
 @Composable
 fun FilamentViewportSurface(
@@ -252,8 +283,9 @@ fun FilamentViewportSurface(
                     matLibrary.flushCompiledMaterials(eng)
                     if (logFrame1) FilamentCrashDiagnostics.markStep(appContext, "FRAME1_MATLIB_OK")
 
-                    // Incremental dirty-hash scene, lights, skinning & camera sync
+                    // Incremental dirty-hash scene, lights, skinning & camera sync (single-pass AnimationEvaluator!)
                     val frameVal = cfg.liveFrameProvider?.invoke() ?: cfg.scene.timeline.currentFrame
+                    val evaluated = AnimationEvaluator.evaluate(cfg.scene, frameVal)
                     sceneSync.bindEngineForSkinning(eng)
                     sceneSync.sync(
                         engine = eng,
@@ -266,7 +298,9 @@ fun FilamentViewportSurface(
                         viewportW = viewportSize[0],
                         viewportH = viewportSize[1],
                         liveCameraOverride = liveCameraOverride.get(),
-                        picker = picker
+                        picker = picker,
+                        preEvaluated = evaluated,
+                        qualityPreset = qualityPreset
                     )
                     if (logFrame1) FilamentCrashDiagnostics.markStep(appContext, "FRAME1_SCENESYNC_OK")
 
@@ -275,8 +309,7 @@ fun FilamentViewportSurface(
                     val selNode = cfg.scene.nodes.firstOrNull { it.id == cfg.selectedNodeId }
                     if (cfg.onGizmoLabelsUpdated != null) {
                         if (selNode != null && cfg.showGizmo && cfg.transformTool != TransformTool.SELECT) {
-                            val eval = AnimationEvaluator.evaluate(cfg.scene, frameVal)
-                            val nodeState = eval.nodeStates[selNode.id]
+                            val nodeState = evaluated.nodeStates[selNode.id]
                             if (nodeState != null) {
                                 val basis = SceneViewportPicker.computeGizmoBasis(selNode, nodeState, cfg.transformTool)
                                 val gizmoScale = SceneViewportPicker.computeGizmoScale(
@@ -317,7 +350,8 @@ fun FilamentViewportSurface(
                         frame = frameVal,
                         cameraPos = picker.lastCameraPos,
                         activeDragAxis = activeDragAxisRef.get(),
-                        viewportAspect = aspect
+                        viewportAspect = aspect,
+                        preEvaluated = evaluated
                     )
                     if (logFrame1) FilamentCrashDiagnostics.markStep(appContext, "FRAME1_OVERLAY_OK")
 
@@ -328,7 +362,8 @@ fun FilamentViewportSurface(
                         config = cfg,
                         frame = frameVal,
                         viewportW = viewportSize[0],
-                        viewportH = viewportSize[1]
+                        viewportH = viewportSize[1],
+                        preEvaluated = evaluated
                     )
 
                     // Render main + optional Camera PiP Filament views in one beginFrame/endFrame pair
@@ -427,8 +462,8 @@ fun FilamentViewportSurface(
             val eng = controller.engine
             val scn = controller.scene
             if (eng != null && scn != null) {
-                overlayRenderer.destroy(eng, scn)
-                sceneSync.destroy(eng, scn)
+                overlayRenderer.destroy(eng, scn, matLibrary)
+                sceneSync.destroy(eng, scn, matLibrary)
                 pipController.destroy(eng)
                 matLibrary.destroy(eng)
                 envManager.destroy(eng)
@@ -554,11 +589,13 @@ fun FilamentViewportSurface(
                             val wm = nodeId?.let { sceneSync.getNodeWorldMatrix(it) }
                             if (hit != null && wm != null) {
                                 val wp = com.example.engine.model.Math3D.transformPoint(wm, hit.localPos)
+                                val mesh = cfg.scene.nodes.firstOrNull { it.id == nodeId }?.mesh
+                                val worldNorm = computeWorldHitNormal(mesh, hit.triIndex, wm)
                                 overlayRenderer.updateSculptRingWorld(
                                     hitWorld = wp,
-                                    normalWorld = Vec3(0f, 1f, 0f),
-                                    radius = 0.25f,
-                                    subtract = false
+                                    normalWorld = worldNorm,
+                                    radius = cfg.sculptBrushRadius,
+                                    subtract = cfg.sculptSubtract
                                 )
                             }
                         } else {

@@ -21,6 +21,7 @@ import com.google.android.filament.Engine
 import com.google.android.filament.EntityManager
 import com.google.android.filament.IndexBuffer
 import com.google.android.filament.LightManager
+import com.google.android.filament.MaterialInstance
 import com.google.android.filament.RenderableManager
 import com.google.android.filament.Scene
 import com.google.android.filament.SkinningBuffer
@@ -117,6 +118,49 @@ class FilamentSceneSync {
         fun isGpuMorphEligible(targetCount: Int, vertexCount: Int): Boolean {
             return targetCount in 1..MAX_GPU_MORPH_TARGETS && vertexCount > 0
         }
+
+        /**
+         * Pure, unit-testable orthographic half-extents `(halfW, halfH)` matching
+         * [SceneViewportPicker] 1:1 so raycasting, gizmos, and Filament rendering align identically.
+         */
+        fun computeOrthoHalfExtents(distance: Float, aspect: Float): Pair<Double, Double> {
+            val dist = distance.coerceIn(
+                SceneViewportPicker.MIN_CAMERA_DISTANCE,
+                SceneViewportPicker.MAX_CAMERA_DISTANCE
+            )
+            val safeAspect = aspect.coerceIn(0.25f, 4.0f)
+            val halfH = (dist * SceneViewportPicker.ORTHO_HALF_HEIGHT_FACTOR).coerceAtLeast(0.06f)
+            val halfW = halfH * safeAspect
+            return halfW.toDouble() to halfH.toDouble()
+        }
+
+        /**
+         * Quality-tier shadow configuration for user-authored `LightType.DIRECTIONAL` lights.
+         */
+        data class DirectionalShadowConfig(
+            val mapSize: Int,
+            val shadowCascades: Int,
+            val screenSpaceContactShadows: Boolean
+        )
+
+        fun computeDirectionalShadowConfig(preset: FilamentQualityPreset): DirectionalShadowConfig =
+            when (preset) {
+                FilamentQualityPreset.PERFORMANCE -> DirectionalShadowConfig(
+                    mapSize = 1024,
+                    shadowCascades = 1,
+                    screenSpaceContactShadows = false
+                )
+                FilamentQualityPreset.BALANCED -> DirectionalShadowConfig(
+                    mapSize = 1024,
+                    shadowCascades = 2,
+                    screenSpaceContactShadows = false
+                )
+                FilamentQualityPreset.CINEMA -> DirectionalShadowConfig(
+                    mapSize = 2048,
+                    shadowCascades = 2,
+                    screenSpaceContactShadows = true
+                )
+            }
 
         fun computeTransformHash(matrix: FloatArray): Int {
             var h = 17
@@ -258,6 +302,10 @@ class FilamentSceneSync {
         var meshVersion: Long,
         var transformHash: Int,
         var materialHash: Int,
+        var materialInstance: MaterialInstance?,
+        var materialShaderKind: FilamentShaderKind?,
+        var materialShaderGen: Int,
+        var materialIsCustom: Boolean,
         var boneCount: Int,
         var skinPaletteHash: Int,
         var castShadow: Boolean,
@@ -319,17 +367,19 @@ class FilamentSceneSync {
         viewportW: Int,
         viewportH: Int,
         liveCameraOverride: ViewportCameraState?,
-        picker: SceneViewportPicker
+        picker: SceneViewportPicker,
+        preEvaluated: EvaluatedScene? = null,
+        qualityPreset: FilamentQualityPreset = FilamentQualityPreset.PERFORMANCE
     ) {
         val doc = config.scene
-        val evaluated = AnimationEvaluator.evaluate(doc, frame)
+        val evaluated = preEvaluated ?: AnimationEvaluator.evaluate(doc, frame)
         val camScene = if (liveCameraOverride != null) doc.copy(viewportCamera = liveCameraOverride) else doc
 
         // 1. Sync Camera identically to SceneViewportPicker
         syncCamera(camera, camScene, evaluated, viewportW, viewportH, picker)
 
         // 2. Sync Scene Lights + Fallback HDRI Key Sun Light
-        syncLights(engine, scene, doc, evaluated, hdriPreset)
+        syncLights(engine, scene, doc, evaluated, hdriPreset, qualityPreset)
 
         // 3. Sync visible Mesh / Character / Text3D / MediaPlane nodes incrementally
         val matGen = materialLibrary.customShaderGeneration
@@ -378,7 +428,7 @@ class FilamentSceneSync {
             if (existing == null || bufferAction == FilamentBufferAction.REBUILD_BUFFERS) {
                 existing?.let {
                     entityToNodeIdMap.remove(it.entity)
-                    destroyNodeRecord(engine, scene, it)
+                    destroyNodeRecord(engine, scene, it, materialLibrary)
                 }
                 val created = createNodeRecord(
                     engine = engine,
@@ -390,6 +440,7 @@ class FilamentSceneSync {
                     worldMatrix = worldMatrix,
                     transformHash = transformHash,
                     materialHash = materialHash,
+                    matGen = matGen,
                     boneCount = targetBoneCount
                 )
                 if (created != null) {
@@ -411,20 +462,47 @@ class FilamentSceneSync {
                     updateBuffersInPlace(engine, existing, mesh)
                     existing.meshVersion = mesh.version
                 }
-                // Material hot-swap / parameter update
+                // Material in-place parameter update (zero MaterialInstance leak!) or hot-swap
                 if (existing.materialHash != materialHash) {
-                    val rmInst = rm.getInstance(existing.entity)
-                    if (rmInst != 0) {
-                        val matInst = materialLibrary.acquireMaterialInstance(
+                    val targetKind = FilamentMaterialLibrary.resolveShaderKind(node.material, config.shadingMode)
+                    val targetIsCustom = materialLibrary.isCustomShaderReady(targetKind)
+                    val existingInst = existing.materialInstance
+                    if (existingInst != null &&
+                        existing.materialShaderKind == targetKind &&
+                        existing.materialShaderGen == matGen &&
+                        existing.materialIsCustom == targetIsCustom
+                    ) {
+                        materialLibrary.updateMaterialInstanceParams(
                             engine = engine,
+                            inst = existingInst,
+                            kind = targetKind,
                             material = node.material,
                             shadingMode = config.shadingMode,
                             useVertexColors = mesh.useVertexColors,
                             albedoPathOverride = node.bakedAlbedoMapPath ?: node.paintedTexturePath,
                             normalPathOverride = node.bakedNormalMapPath
                         )
-                        if (matInst != null) {
-                            rm.setMaterialInstanceAt(rmInst, 0, matInst)
+                    } else {
+                        val rmInst = rm.getInstance(existing.entity)
+                        if (rmInst != 0) {
+                            val newInst = materialLibrary.acquireMaterialInstance(
+                                engine = engine,
+                                material = node.material,
+                                shadingMode = config.shadingMode,
+                                useVertexColors = mesh.useVertexColors,
+                                albedoPathOverride = node.bakedAlbedoMapPath ?: node.paintedTexturePath,
+                                normalPathOverride = node.bakedNormalMapPath
+                            )
+                            if (newInst != null) {
+                                rm.setMaterialInstanceAt(rmInst, 0, newInst)
+                                if (existingInst !== newInst) {
+                                    materialLibrary.releaseMaterialInstance(engine, existingInst)
+                                }
+                                existing.materialInstance = newInst
+                                existing.materialShaderKind = targetKind
+                                existing.materialShaderGen = matGen
+                                existing.materialIsCustom = targetIsCustom
+                            }
                         }
                     }
                     existing.materialHash = materialHash
@@ -448,7 +526,7 @@ class FilamentSceneSync {
             nodeWorldMatrices.remove(id)
             nodeRecords.remove(id)?.let {
                 entityToNodeIdMap.remove(it.entity)
-                destroyNodeRecord(engine, scene, it)
+                destroyNodeRecord(engine, scene, it, materialLibrary)
             }
         }
     }
@@ -483,14 +561,32 @@ class FilamentSceneSync {
         val camModel = Math3D.invert(viewMat)
         camera.setModelMatrix(camModel)
         val activeCam = scene.nodes.firstOrNull { it.nodeType == NodeType.CAMERA && (it.camera?.isActive == true) }
-        val fov = if (scene.viewportCamera.preset == CameraPreset.CAMERA_VIEW && activeCam != null) {
-            (evaluated.nodeStates[activeCam.id]?.cameraFov ?: activeCam.camera?.fov ?: SceneViewportPicker.CAMERA_FOV_DEG).coerceIn(18f, 105f)
+        val dist = scene.viewportCamera.distance.coerceIn(
+            SceneViewportPicker.MIN_CAMERA_DISTANCE,
+            SceneViewportPicker.MAX_CAMERA_DISTANCE
+        )
+        val near = if (scene.viewportCamera.preset == CameraPreset.CAMERA_VIEW && activeCam != null) {
+            (activeCam.camera?.nearClip ?: SceneViewportPicker.CAMERA_NEAR).coerceIn(0.02f, 5f).toDouble()
         } else {
-            SceneViewportPicker.CAMERA_FOV_DEG
+            (dist * 0.008f).coerceIn(0.015f, 0.5f).toDouble()
         }
-        val near = SceneViewportPicker.CAMERA_NEAR.toDouble()
-        val far = SceneViewportPicker.CAMERA_FAR.toDouble().coerceAtLeast(150.0)
-        camera.setProjection(fov.toDouble(), aspect.toDouble(), near, far, Camera.Fov.VERTICAL)
+        val far = if (scene.viewportCamera.preset == CameraPreset.CAMERA_VIEW && activeCam != null) {
+            (activeCam.camera?.farClip ?: SceneViewportPicker.CAMERA_FAR).coerceIn(20f, 500f).toDouble()
+        } else {
+            maxOf(SceneViewportPicker.CAMERA_FAR, dist * 8f).coerceIn(360f, 2400f).toDouble()
+        }
+
+        if (scene.viewportCamera.orthographic && scene.viewportCamera.preset != CameraPreset.CAMERA_VIEW) {
+            val (halfW, halfH) = computeOrthoHalfExtents(scene.viewportCamera.distance, aspect)
+            camera.setProjection(Camera.Projection.ORTHO, -halfW, halfW, -halfH, halfH, near, far)
+        } else {
+            val fov = if (scene.viewportCamera.preset == CameraPreset.CAMERA_VIEW && activeCam != null) {
+                (evaluated.nodeStates[activeCam.id]?.cameraFov ?: activeCam.camera?.fov ?: SceneViewportPicker.CAMERA_FOV_DEG).coerceIn(18f, 105f)
+            } else {
+                SceneViewportPicker.CAMERA_FOV_DEG
+            }
+            camera.setProjection(fov.toDouble(), aspect.toDouble(), near, far, Camera.Fov.VERTICAL)
+        }
     }
 
     private fun syncLights(
@@ -498,7 +594,8 @@ class FilamentSceneSync {
         scene: Scene,
         doc: SceneDocument,
         evaluated: EvaluatedScene,
-        hdriPreset: FilamentHdriPreset
+        hdriPreset: FilamentHdriPreset,
+        qualityPreset: FilamentQualityPreset
     ) {
         val sceneLights = doc.nodes.filter {
             it.nodeType == NodeType.LIGHT && it.visible && it.light != null && it.layerName !in doc.hiddenLayers
@@ -543,7 +640,7 @@ class FilamentSceneSync {
             lastKeyLightPreset = hdriPreset
         }
 
-        var lightHash = sceneLights.size
+        var lightHash = sceneLights.size * 31 + qualityPreset.ordinal
         for (ln in sceneLights) {
             val l = ln.light!!
             lightHash = 31 * lightHash + ln.id.hashCode()
@@ -599,11 +696,12 @@ class FilamentSceneSync {
                 LightType.DIRECTIONAL -> {
                     builder.intensity((l.intensity * 45_000f).coerceIn(500f, 180_000f))
                     if (l.castShadows) {
+                        val shadowCfg = computeDirectionalShadowConfig(qualityPreset)
                         builder.shadowOptions(
                             LightManager.ShadowOptions().apply {
-                                mapSize = 2048
-                                shadowCascades = 2
-                                screenSpaceContactShadows = true
+                                mapSize = shadowCfg.mapSize
+                                shadowCascades = shadowCfg.shadowCascades
+                                screenSpaceContactShadows = shadowCfg.screenSpaceContactShadows
                             }
                         )
                     }
@@ -636,6 +734,7 @@ class FilamentSceneSync {
         worldMatrix: FloatArray,
         transformHash: Int,
         materialHash: Int,
+        matGen: Int,
         boneCount: Int
     ): NodeSyncRecord? {
         val vCount = mesh.vertexCount
@@ -724,6 +823,8 @@ class FilamentSceneSync {
         val center = (bounds.min + bounds.max) * 0.5f
 
         val entity = EntityManager.get().create()
+        val targetKind = FilamentMaterialLibrary.resolveShaderKind(node.material, shadingMode)
+        val targetIsCustom = materialLibrary.isCustomShaderReady(targetKind)
         val matInst = materialLibrary.acquireMaterialInstance(
             engine = engine,
             material = node.material,
@@ -752,6 +853,7 @@ class FilamentSceneSync {
             rmBuilder.build(engine, entity)
         } catch (t: Throwable) {
             Log.w(TAG, "Renderable build failed for ${node.name}: ${t.message}")
+            materialLibrary.releaseMaterialInstance(engine, matInst)
             try { engine.destroyEntity(entity) } catch (_: Throwable) {}
             try { EntityManager.get().destroy(entity) } catch (_: Throwable) {}
             try { engine.destroyVertexBuffer(vb) } catch (_: Throwable) {}
@@ -778,6 +880,10 @@ class FilamentSceneSync {
             meshVersion = mesh.version,
             transformHash = transformHash,
             materialHash = materialHash,
+            materialInstance = matInst,
+            materialShaderKind = targetKind,
+            materialShaderGen = matGen,
+            materialIsCustom = targetIsCustom,
             boneCount = boneCount,
             skinPaletteHash = 0,
             castShadow = node.castShadow,
@@ -931,7 +1037,12 @@ class FilamentSceneSync {
         return buf
     }
 
-    private fun destroyNodeRecord(engine: Engine, scene: Scene, record: NodeSyncRecord) {
+    private fun destroyNodeRecord(
+        engine: Engine,
+        scene: Scene,
+        record: NodeSyncRecord,
+        materialLibrary: FilamentMaterialLibrary? = null
+    ) {
         try { scene.remove(record.entity) } catch (_: Throwable) {}
         try { engine.destroyEntity(record.entity) } catch (_: Throwable) {}
         try { EntityManager.get().destroy(record.entity) } catch (_: Throwable) {}
@@ -940,15 +1051,21 @@ class FilamentSceneSync {
         record.skinningBuffer?.let {
             try { engine.destroySkinningBuffer(it) } catch (_: Throwable) {}
         }
+        materialLibrary?.releaseMaterialInstance(engine, record.materialInstance)
+        record.materialInstance = null
     }
 
-    fun destroy(engine: Engine, scene: Scene) {
+    fun destroy(
+        engine: Engine,
+        scene: Scene,
+        materialLibrary: FilamentMaterialLibrary? = null
+    ) {
         val records = nodeRecords.values.toList()
         nodeRecords.clear()
         entityToNodeIdMap.clear()
         nodeWorldMatrices.clear()
         for (r in records) {
-            destroyNodeRecord(engine, scene, r)
+            destroyNodeRecord(engine, scene, r, materialLibrary)
         }
         for (ent in lightEntities.values) {
             try { scene.remove(ent) } catch (_: Throwable) {}

@@ -101,6 +101,22 @@ class FilamentMaterialLibrary(
             return FilamentShaderKind.PBR_LIT_PRO
         }
 
+        /**
+         * Pure, unit-testable background compilation order: lightweight editor overlays compile
+         * first so Infinite Grid and 3D Transform Gizmos appear immediately before heavy PBR shaders.
+         */
+        fun buildWarmUpShaderOrder(): List<FilamentShaderKind> = listOf(
+            FilamentShaderKind.OVERLAY_UNLIT_XRAY,
+            FilamentShaderKind.OVERLAY_UNLIT_DEPTH,
+            FilamentShaderKind.INFINITE_GRID,
+            FilamentShaderKind.SELECTION_OUTLINE,
+            FilamentShaderKind.PBR_LIT_PRO,
+            FilamentShaderKind.SUBSURFACE_SKIN,
+            FilamentShaderKind.CLOTH_SHEEN,
+            FilamentShaderKind.GLASS_REFRACTIVE,
+            FilamentShaderKind.TOON_CEL
+        )
+
         fun srgbChannelToLinear(c: Float): Float {
             val v = c.coerceIn(0f, 1f)
             return if (v <= 0.04045f) v / 12.92f else ((v + 0.055f) / 1.055f).pow(2.4f)
@@ -120,9 +136,10 @@ class FilamentMaterialLibrary(
     )
 
     private var ubershaderProvider: UbershaderProvider? = null
-    private val ubershaderPool = LinkedHashMap<Int, MaterialInstance>(MAX_UBERSHADER_VARIANTS, 0.75f, true)
+    private val ubershaderInstances = HashMap<MaterialInstance, Boolean>()
     private val customMaterials = HashMap<FilamentShaderKind, Material>()
     private val customMaterialInstances = HashMap<FilamentShaderKind, MutableList<MaterialInstance>>()
+    private val customInstanceKinds = HashMap<MaterialInstance, FilamentShaderKind>()
     private val pendingPayloads = ConcurrentLinkedQueue<PendingMaterialPayload>()
     private val textureCache = LinkedHashMap<String, Texture>(MAX_TEXTURE_CACHE_ENTRIES, 0.75f, true)
     private val failedTexturePaths = HashSet<String>()
@@ -140,8 +157,27 @@ class FilamentMaterialLibrary(
 
     fun getCustomMaterial(kind: FilamentShaderKind): Material? = customMaterials[kind]
 
+    fun isUbershaderInstance(inst: MaterialInstance?): Boolean = inst != null && ubershaderInstances.containsKey(inst)
+
     /**
-     * Pure, unit-testable list of editor overlay shader kinds compiled and disk-cached in Phase 15B.
+     * Releases a single [MaterialInstance] (custom or dedicated Ubershader) cleanly from tracking
+     * and destroys its native Filament GPU handle. Safe to call multiple times or with null.
+     */
+    fun releaseMaterialInstance(engine: Engine, inst: MaterialInstance?) {
+        if (inst == null) return
+        val removedFromUber = ubershaderInstances.remove(inst) != null
+        val kind = customInstanceKinds.remove(inst)
+        if (kind != null) {
+            customMaterialInstances[kind]?.remove(inst)
+        }
+        if (removedFromUber || kind != null) {
+            try { engine.destroyMaterialInstance(inst) } catch (_: Throwable) {}
+        }
+    }
+
+    /**
+     * Creates a dedicated overlay [MaterialInstance] (custom shader when compiled, or an
+     * unlit vertex-colored blended `UbershaderProvider` fallback so Grid/Gizmos are never invisible).
      */
     fun createOverlayMaterialInstance(
         kind: FilamentShaderKind,
@@ -150,28 +186,54 @@ class FilamentMaterialLibrary(
         tintB: Float = 1f,
         tintA: Float = 1f
     ): MaterialInstance? {
-        val mat = customMaterials[kind] ?: return null
+        val mat = customMaterials[kind]
+        if (mat != null) {
+            return try {
+                val inst = mat.createInstance()
+                customMaterialInstances.getOrPut(kind) { mutableListOf() }.add(inst)
+                customInstanceKinds[inst] = kind
+                when (kind) {
+                    FilamentShaderKind.OVERLAY_UNLIT_XRAY,
+                    FilamentShaderKind.OVERLAY_UNLIT_DEPTH -> {
+                        inst.setParameter("tint", tintR, tintG, tintB, tintA)
+                    }
+                    FilamentShaderKind.SELECTION_OUTLINE -> {
+                        inst.setParameter("outlineColor", tintR, tintG, tintB, tintA)
+                        inst.setParameter("outlineWidth", 0.018f)
+                    }
+                    FilamentShaderKind.INFINITE_GRID -> {
+                        inst.setParameter("gridCenter", 0f, 0f, 0f)
+                        inst.setParameter("fadeDistance", 32f)
+                    }
+                    else -> Unit
+                }
+                inst
+            } catch (t: Throwable) {
+                Log.w(TAG, "Overlay material instance creation failed (${kind.id}): ${t.message}")
+                null
+            }
+        }
+
+        // Instant Ubershader fallback for overlays (Frame 1 / Safe Mode)
+        val provider = ubershaderProvider ?: return null
         return try {
-            val inst = mat.createInstance()
-            customMaterialInstances.getOrPut(kind) { mutableListOf() }.add(inst)
-            when (kind) {
-                FilamentShaderKind.OVERLAY_UNLIT_XRAY,
-                FilamentShaderKind.OVERLAY_UNLIT_DEPTH -> {
-                    inst.setParameter("tint", tintR, tintG, tintB, tintA)
-                }
-                FilamentShaderKind.SELECTION_OUTLINE -> {
-                    inst.setParameter("outlineColor", tintR, tintG, tintB, tintA)
-                    inst.setParameter("outlineWidth", 0.018f)
-                }
-                FilamentShaderKind.INFINITE_GRID -> {
-                    inst.setParameter("gridCenter", 0f, 0f, 0f)
-                    inst.setParameter("fadeDistance", 32f)
-                }
-                else -> Unit
+            val key = MaterialProvider.MaterialKey().apply {
+                doubleSided = true
+                unlit = true
+                hasVertexColors = kind != FilamentShaderKind.INFINITE_GRID
+                alphaMode = 2 // BLEND
+            }
+            val uvmap = IntArray(8)
+            val inst = provider.createMaterialInstance(key, uvmap, "draftrig_overlay_fb_${kind.id}", null)
+            inst?.let {
+                try {
+                    it.setParameter("baseColorFactor", tintR, tintG, tintB, tintA)
+                } catch (_: Throwable) {}
+                ubershaderInstances[it] = true
             }
             inst
         } catch (t: Throwable) {
-            Log.w(TAG, "Overlay material instance creation failed (${kind.id}): ${t.message}")
+            Log.w(TAG, "Overlay Ubershader fallback failed (${kind.id}): ${t.message}")
             null
         }
     }
@@ -245,7 +307,7 @@ class FilamentMaterialLibrary(
         scope.launch {
             try {
                 cacheDir?.mkdirs()
-                for (kind in FilamentShaderKind.entries) {
+                for (kind in buildWarmUpShaderOrder()) {
                     val file = cacheDir?.let { File(it, buildCacheFileName(kind, backendChoice)) }
                     val cachedBytes = if (file != null && file.exists() && file.length() > 64L) {
                         try {
@@ -488,8 +550,9 @@ class FilamentMaterialLibrary(
     }
 
     /**
-     * Creates or configures a Filament `MaterialInstance` for a scene node.
-     * Uses the custom disk-cached shader when ready, or a capped shared `UbershaderProvider` instance.
+     * Creates a dedicated Filament [MaterialInstance] for a scene node using the custom disk-cached
+     * shader when ready, or a dedicated per-node `UbershaderProvider` instance (never shared across
+     * differently colored objects).
      */
     fun acquireMaterialInstance(
         engine: Engine,
@@ -502,113 +565,31 @@ class FilamentMaterialLibrary(
         ensureFallbackTextures(engine)
         val kind = resolveShaderKind(material, shadingMode)
         val customMat = customMaterials[kind]
-        val sampler = defaultSampler ?: return null
-        val white = defaultWhiteTexture ?: return null
-        val flatNorm = defaultNormalTexture ?: return null
-
-        val baseLin = argbToLinearRgb(material.baseColor)
-        val solidTint = if (shadingMode == ShadingMode.SOLID) {
-            floatArrayOf(0.55f, 0.58f, 0.64f, 1.0f)
-        } else {
-            floatArrayOf(baseLin[0], baseLin[1], baseLin[2], material.opacity.coerceIn(0f, 1f))
-        }
-
-        val effAlbedoPath = (albedoPathOverride ?: material.texturePath)?.takeIf { it.isNotBlank() }
-        val effNormalPath = (normalPathOverride ?: material.normalMapPath)?.takeIf { it.isNotBlank() }
-        val effRoughPath = material.roughnessMapPath?.takeIf { it.isNotBlank() }
-        val effMetalPath = material.metallicMapPath?.takeIf { it.isNotBlank() }
 
         if (customMat != null) {
-            val inst = customMat.createInstance()
-            customMaterialInstances.getOrPut(kind) { mutableListOf() }.add(inst)
-            try {
-                inst.setParameter("baseColor", solidTint[0], solidTint[1], solidTint[2], solidTint[3])
-                when (kind) {
-                    FilamentShaderKind.PBR_LIT_PRO -> {
-                        val emLin = argbToLinearRgb(material.emissionColor)
-                        val emStr = material.emissionStrength.coerceAtLeast(0f)
-                        val texAlbedo = if (shadingMode != ShadingMode.SOLID) getOrLoadTexture(engine, effAlbedoPath, isSrgb = true) else null
-                        val texNormal = if (shadingMode != ShadingMode.SOLID) getOrLoadTexture(engine, effNormalPath, isSrgb = false) else null
-                        val texRough = if (shadingMode != ShadingMode.SOLID) getOrLoadTexture(engine, effRoughPath, isSrgb = false) else null
-                        val texMetal = if (shadingMode != ShadingMode.SOLID) getOrLoadTexture(engine, effMetalPath, isSrgb = false) else null
-
-                        inst.setParameter("metallic", if (shadingMode == ShadingMode.SOLID) 0.05f else material.metallic.coerceIn(0f, 1f))
-                        inst.setParameter("roughness", if (shadingMode == ShadingMode.SOLID) 0.65f else material.roughness.coerceIn(0.04f, 1f))
-                        inst.setParameter("emissive", emLin[0], emLin[1], emLin[2], emStr)
-                        inst.setParameter("clearcoat", material.clearcoat.coerceIn(0f, 1f))
-                        inst.setParameter("clearcoatRoughness", material.clearcoatRoughness.coerceIn(0.04f, 1f))
-                        inst.setParameter("uvScale", material.uvScale.coerceIn(0.01f, 64f))
-                        inst.setParameter("normalStrength", material.normalStrength.coerceIn(0f, 3f))
-                        inst.setParameter("useVertexColors", useVertexColors && texAlbedo == null && shadingMode != ShadingMode.SOLID)
-                        inst.setParameter("hasBaseColorMap", texAlbedo != null)
-                        inst.setParameter("hasNormalMap", texNormal != null)
-                        inst.setParameter("hasRoughnessMap", texRough != null)
-                        inst.setParameter("hasMetallicMap", texMetal != null)
-                        inst.setParameter("baseColorMap", texAlbedo ?: white, sampler)
-                        inst.setParameter("normalMap", texNormal ?: flatNorm, sampler)
-                        inst.setParameter("roughnessMap", texRough ?: white, sampler)
-                        inst.setParameter("metallicMap", texMetal ?: white, sampler)
-                    }
-                    FilamentShaderKind.SUBSURFACE_SKIN -> {
-                        val sssLin = argbToLinearRgb(material.sssColor)
-                        val texAlbedo = getOrLoadTexture(engine, effAlbedoPath, isSrgb = true)
-                        inst.setParameter("roughness", material.roughness.coerceIn(0.18f, 0.9f))
-                        inst.setParameter("subsurfacePower", 6.5f)
-                        inst.setParameter("subsurfaceColor", sssLin[0], sssLin[1], sssLin[2])
-                        inst.setParameter("thickness", material.subsurface.coerceIn(0.15f, 0.95f))
-                        inst.setParameter("uvScale", material.uvScale.coerceIn(0.01f, 64f))
-                        inst.setParameter("useVertexColors", useVertexColors && texAlbedo == null)
-                        inst.setParameter("hasBaseColorMap", texAlbedo != null)
-                        inst.setParameter("baseColorMap", texAlbedo ?: white, sampler)
-                    }
-                    FilamentShaderKind.CLOTH_SHEEN -> {
-                        val sssLin = argbToLinearRgb(material.sssColor)
-                        val texAlbedo = getOrLoadTexture(engine, effAlbedoPath, isSrgb = true)
-                        inst.setParameter("roughness", material.roughness.coerceIn(0.35f, 1.0f))
-                        inst.setParameter("sheenColor", 0.92f, 0.92f, 0.96f)
-                        inst.setParameter("subsurfaceColor", sssLin[0] * 0.35f, sssLin[1] * 0.35f, sssLin[2] * 0.35f)
-                        inst.setParameter("uvScale", material.uvScale.coerceIn(0.01f, 64f))
-                        inst.setParameter("useVertexColors", useVertexColors && texAlbedo == null)
-                        inst.setParameter("hasBaseColorMap", texAlbedo != null)
-                        inst.setParameter("baseColorMap", texAlbedo ?: white, sampler)
-                    }
-                    FilamentShaderKind.GLASS_REFRACTIVE -> {
-                        val tintLin = argbToLinearRgb(material.refractionTintColor)
-                        inst.setParameter("baseColor", tintLin[0], tintLin[1], tintLin[2], 1.0f)
-                        inst.setParameter("roughness", material.roughness.coerceIn(0.04f, 0.55f))
-                        inst.setParameter("transmission", (1.0f - material.opacity).coerceIn(0.25f, 0.96f))
-                        inst.setParameter("ior", material.ior.coerceIn(1.05f, 2.2f))
-                    }
-                    FilamentShaderKind.TOON_CEL -> {
-                        val texAlbedo = getOrLoadTexture(engine, effAlbedoPath, isSrgb = true)
-                        inst.setParameter("uvScale", material.uvScale.coerceIn(0.01f, 64f))
-                        inst.setParameter("useVertexColors", useVertexColors && texAlbedo == null)
-                        inst.setParameter("hasBaseColorMap", texAlbedo != null)
-                        inst.setParameter("baseColorMap", texAlbedo ?: white, sampler)
-                    }
-                    FilamentShaderKind.INFINITE_GRID,
-                    FilamentShaderKind.OVERLAY_UNLIT_XRAY,
-                    FilamentShaderKind.OVERLAY_UNLIT_DEPTH,
-                    FilamentShaderKind.SELECTION_OUTLINE -> {
-                        // Overlay shaders are acquired via createOverlayMaterialInstance(...)
-                    }
-                }
+            val inst = try {
+                customMat.createInstance()
             } catch (t: Throwable) {
-                Log.w(TAG, "Custom material param warning (${kind.id}): ${t.message}")
-            }
+                Log.w(TAG, "Custom material createInstance failed (${kind.id}): ${t.message}")
+                null
+            } ?: return null
+            customMaterialInstances.getOrPut(kind) { mutableListOf() }.add(inst)
+            customInstanceKinds[inst] = kind
+            updateMaterialInstanceParams(
+                engine = engine,
+                inst = inst,
+                kind = kind,
+                material = material,
+                shadingMode = shadingMode,
+                useVertexColors = useVertexColors,
+                albedoPathOverride = albedoPathOverride,
+                normalPathOverride = normalPathOverride
+            )
             return inst
         }
 
-        // Instant fallback: shared UbershaderProvider capped at 12 pooled variants
+        // Instant fallback: dedicated per-node UbershaderProvider instance (distinct color/PBR per object)
         val provider = ubershaderProvider ?: return null
-        val keyHash = buildUbershaderPoolKey(shadingMode, useVertexColors, material.opacity < 0.99f)
-        val existing = ubershaderPool[keyHash]
-        if (existing != null) {
-            return existing
-        }
-        if (ubershaderPool.size >= MAX_UBERSHADER_VARIANTS) {
-            return ubershaderPool.values.firstOrNull()
-        }
         return try {
             val key = MaterialProvider.MaterialKey().apply {
                 doubleSided = true
@@ -617,16 +598,25 @@ class FilamentMaterialLibrary(
                 alphaMode = if (material.opacity < 0.99f) 2 else 0
             }
             val uvmap = IntArray(8)
-            val inst = provider.createMaterialInstance(key, uvmap, "draftrig_uber_$keyHash", null)
+            val inst = provider.createMaterialInstance(key, uvmap, "draftrig_uber_${kind.id}", null)
             inst?.let {
-                try {
-                    it.setParameter("baseColorFactor", solidTint[0], solidTint[1], solidTint[2], solidTint[3])
-                    if (!key.unlit) {
-                        it.setParameter("metallicFactor", material.metallic.coerceIn(0f, 1f))
-                        it.setParameter("roughnessFactor", material.roughness.coerceIn(0.04f, 1f))
-                    }
-                } catch (_: Throwable) {}
-                ubershaderPool[keyHash] = it
+                ubershaderInstances[it] = key.unlit
+                updateMaterialInstanceParams(
+                    engine = engine,
+                    inst = it,
+                    kind = kind,
+                    material = material,
+                    shadingMode = shadingMode,
+                    useVertexColors = useVertexColors,
+                    albedoPathOverride = albedoPathOverride,
+                    normalPathOverride = normalPathOverride
+                )
+                if (!key.unlit) {
+                    try {
+                        it.setParameter("metallicFactor", if (shadingMode == ShadingMode.SOLID) 0.05f else material.metallic.coerceIn(0f, 1f))
+                        it.setParameter("roughnessFactor", if (shadingMode == ShadingMode.SOLID) 0.65f else material.roughness.coerceIn(0.04f, 1f))
+                    } catch (_: Throwable) {}
+                }
             }
             inst
         } catch (t: Throwable) {
@@ -635,15 +625,121 @@ class FilamentMaterialLibrary(
         }
     }
 
-    private fun buildUbershaderPoolKey(
+    /**
+     * Updates parameters in-place on an existing custom or dedicated Ubershader [MaterialInstance]
+     * with ZERO new GPU handle allocation (eliminates slider-drag memory leaks).
+     */
+    fun updateMaterialInstanceParams(
+        engine: Engine,
+        inst: MaterialInstance,
+        kind: FilamentShaderKind,
+        material: MaterialData,
         shadingMode: ShadingMode,
         useVertexColors: Boolean,
-        transparent: Boolean
-    ): Int {
-        var h = shadingMode.ordinal
-        h = h * 2 + if (useVertexColors) 1 else 0
-        h = h * 2 + if (transparent) 1 else 0
-        return h
+        albedoPathOverride: String? = null,
+        normalPathOverride: String? = null
+    ) {
+        ensureFallbackTextures(engine)
+        val baseLin = argbToLinearRgb(material.baseColor)
+        val solidTint = if (shadingMode == ShadingMode.SOLID) {
+            floatArrayOf(0.55f, 0.58f, 0.64f, 1.0f)
+        } else {
+            floatArrayOf(baseLin[0], baseLin[1], baseLin[2], material.opacity.coerceIn(0f, 1f))
+        }
+
+        if (ubershaderInstances.containsKey(inst)) {
+            val isUnlit = ubershaderInstances[inst] ?: (shadingMode == ShadingMode.TOON || material.unlit)
+            try {
+                inst.setParameter("baseColorFactor", solidTint[0], solidTint[1], solidTint[2], solidTint[3])
+                if (!isUnlit) {
+                    inst.setParameter("metallicFactor", if (shadingMode == ShadingMode.SOLID) 0.05f else material.metallic.coerceIn(0f, 1f))
+                    inst.setParameter("roughnessFactor", if (shadingMode == ShadingMode.SOLID) 0.65f else material.roughness.coerceIn(0.04f, 1f))
+                }
+            } catch (_: Throwable) {}
+            return
+        }
+
+        val sampler = defaultSampler ?: return
+        val white = defaultWhiteTexture ?: return
+        val flatNorm = defaultNormalTexture ?: return
+        val effAlbedoPath = (albedoPathOverride ?: material.texturePath)?.takeIf { it.isNotBlank() }
+        val effNormalPath = (normalPathOverride ?: material.normalMapPath)?.takeIf { it.isNotBlank() }
+        val effRoughPath = material.roughnessMapPath?.takeIf { it.isNotBlank() }
+        val effMetalPath = material.metallicMapPath?.takeIf { it.isNotBlank() }
+
+        try {
+            inst.setParameter("baseColor", solidTint[0], solidTint[1], solidTint[2], solidTint[3])
+            when (kind) {
+                FilamentShaderKind.PBR_LIT_PRO -> {
+                    val emLin = argbToLinearRgb(material.emissionColor)
+                    val emStr = material.emissionStrength.coerceAtLeast(0f)
+                    val texAlbedo = if (shadingMode != ShadingMode.SOLID) getOrLoadTexture(engine, effAlbedoPath, isSrgb = true) else null
+                    val texNormal = if (shadingMode != ShadingMode.SOLID) getOrLoadTexture(engine, effNormalPath, isSrgb = false) else null
+                    val texRough = if (shadingMode != ShadingMode.SOLID) getOrLoadTexture(engine, effRoughPath, isSrgb = false) else null
+                    val texMetal = if (shadingMode != ShadingMode.SOLID) getOrLoadTexture(engine, effMetalPath, isSrgb = false) else null
+
+                    inst.setParameter("metallic", if (shadingMode == ShadingMode.SOLID) 0.05f else material.metallic.coerceIn(0f, 1f))
+                    inst.setParameter("roughness", if (shadingMode == ShadingMode.SOLID) 0.65f else material.roughness.coerceIn(0.04f, 1f))
+                    inst.setParameter("emissive", emLin[0], emLin[1], emLin[2], emStr)
+                    inst.setParameter("clearcoat", material.clearcoat.coerceIn(0f, 1f))
+                    inst.setParameter("clearcoatRoughness", material.clearcoatRoughness.coerceIn(0.04f, 1f))
+                    inst.setParameter("uvScale", material.uvScale.coerceIn(0.01f, 64f))
+                    inst.setParameter("normalStrength", material.normalStrength.coerceIn(0f, 3f))
+                    inst.setParameter("useVertexColors", useVertexColors && texAlbedo == null && shadingMode != ShadingMode.SOLID)
+                    inst.setParameter("hasBaseColorMap", texAlbedo != null)
+                    inst.setParameter("hasNormalMap", texNormal != null)
+                    inst.setParameter("hasRoughnessMap", texRough != null)
+                    inst.setParameter("hasMetallicMap", texMetal != null)
+                    inst.setParameter("baseColorMap", texAlbedo ?: white, sampler)
+                    inst.setParameter("normalMap", texNormal ?: flatNorm, sampler)
+                    inst.setParameter("roughnessMap", texRough ?: white, sampler)
+                    inst.setParameter("metallicMap", texMetal ?: white, sampler)
+                }
+                FilamentShaderKind.SUBSURFACE_SKIN -> {
+                    val sssLin = argbToLinearRgb(material.sssColor)
+                    val texAlbedo = getOrLoadTexture(engine, effAlbedoPath, isSrgb = true)
+                    inst.setParameter("roughness", material.roughness.coerceIn(0.18f, 0.9f))
+                    inst.setParameter("subsurfacePower", 6.5f)
+                    inst.setParameter("subsurfaceColor", sssLin[0], sssLin[1], sssLin[2])
+                    inst.setParameter("thickness", material.subsurface.coerceIn(0.15f, 0.95f))
+                    inst.setParameter("uvScale", material.uvScale.coerceIn(0.01f, 64f))
+                    inst.setParameter("useVertexColors", useVertexColors && texAlbedo == null)
+                    inst.setParameter("hasBaseColorMap", texAlbedo != null)
+                    inst.setParameter("baseColorMap", texAlbedo ?: white, sampler)
+                }
+                FilamentShaderKind.CLOTH_SHEEN -> {
+                    val sssLin = argbToLinearRgb(material.sssColor)
+                    val texAlbedo = getOrLoadTexture(engine, effAlbedoPath, isSrgb = true)
+                    inst.setParameter("roughness", material.roughness.coerceIn(0.35f, 1.0f))
+                    inst.setParameter("sheenColor", 0.92f, 0.92f, 0.96f)
+                    inst.setParameter("subsurfaceColor", sssLin[0] * 0.35f, sssLin[1] * 0.35f, sssLin[2] * 0.35f)
+                    inst.setParameter("uvScale", material.uvScale.coerceIn(0.01f, 64f))
+                    inst.setParameter("useVertexColors", useVertexColors && texAlbedo == null)
+                    inst.setParameter("hasBaseColorMap", texAlbedo != null)
+                    inst.setParameter("baseColorMap", texAlbedo ?: white, sampler)
+                }
+                FilamentShaderKind.GLASS_REFRACTIVE -> {
+                    val tintLin = argbToLinearRgb(material.refractionTintColor)
+                    inst.setParameter("baseColor", tintLin[0], tintLin[1], tintLin[2], 1.0f)
+                    inst.setParameter("roughness", material.roughness.coerceIn(0.04f, 0.55f))
+                    inst.setParameter("transmission", (1.0f - material.opacity).coerceIn(0.25f, 0.96f))
+                    inst.setParameter("ior", material.ior.coerceIn(1.05f, 2.2f))
+                }
+                FilamentShaderKind.TOON_CEL -> {
+                    val texAlbedo = getOrLoadTexture(engine, effAlbedoPath, isSrgb = true)
+                    inst.setParameter("uvScale", material.uvScale.coerceIn(0.01f, 64f))
+                    inst.setParameter("useVertexColors", useVertexColors && texAlbedo == null)
+                    inst.setParameter("hasBaseColorMap", texAlbedo != null)
+                    inst.setParameter("baseColorMap", texAlbedo ?: white, sampler)
+                }
+                FilamentShaderKind.INFINITE_GRID,
+                FilamentShaderKind.OVERLAY_UNLIT_XRAY,
+                FilamentShaderKind.OVERLAY_UNLIT_DEPTH,
+                FilamentShaderKind.SELECTION_OUTLINE -> Unit
+            }
+        } catch (t: Throwable) {
+            Log.w(TAG, "Custom material param warning (${kind.id}): ${t.message}")
+        }
     }
 
     private fun getOrLoadTexture(engine: Engine, path: String?, isSrgb: Boolean): Texture? {
@@ -755,6 +851,7 @@ class FilamentMaterialLibrary(
             list.clear()
         }
         customMaterialInstances.clear()
+        customInstanceKinds.clear()
     }
 
     fun destroy(engine: Engine) {
@@ -762,10 +859,10 @@ class FilamentMaterialLibrary(
         compileScope = null
         pendingPayloads.clear()
         releaseCustomInstances(engine)
-        ubershaderPool.values.forEach {
+        ubershaderInstances.keys.forEach {
             try { engine.destroyMaterialInstance(it) } catch (_: Throwable) {}
         }
-        ubershaderPool.clear()
+        ubershaderInstances.clear()
         customMaterials.values.forEach {
             try { engine.destroyMaterial(it) } catch (_: Throwable) {}
         }

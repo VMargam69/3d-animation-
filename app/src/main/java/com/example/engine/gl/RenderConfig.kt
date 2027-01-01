@@ -35,6 +35,8 @@ data class RenderConfig(
     val weightPaintEnabled: Boolean = false,
     val texturePaintEnabled: Boolean = false,
     val sculptModeEnabled: Boolean = false,
+    val sculptBrushRadius: Float = 0.25f,
+    val sculptSubtract: Boolean = false,
     val cameraPipEnabled: Boolean = false,
     val cameraPipCorner: CameraPipCorner = CameraPipCorner.TOP_RIGHT,
     val proportionalEdit: ProportionalEditConfig = ProportionalEditConfig(),

@@ -1,6 +1,7 @@
 package com.example.engine.filament
 
 import com.example.engine.animation.AnimationEvaluator
+import com.example.engine.animation.EvaluatedScene
 import com.example.engine.gl.RenderConfig
 import com.example.engine.gl.SceneViewportPicker
 import com.example.engine.model.AspectRatioPreset
@@ -132,7 +133,8 @@ class FilamentCameraPipController {
         frame: Float,
         viewportW: Int,
         viewportH: Int,
-        isExporting: Boolean = false
+        isExporting: Boolean = false,
+        preEvaluated: EvaluatedScene? = null
     ): View? {
         if (!shouldShowPip(config.cameraPipEnabled, isExporting, viewportW, viewportH)) {
             return null
@@ -152,7 +154,7 @@ class FilamentCameraPipController {
         )
         v.viewport = Viewport(rect.x, rect.y, rect.width, rect.height)
 
-        val evaluated = AnimationEvaluator.evaluate(config.scene, frame)
+        val evaluated = preEvaluated ?: AnimationEvaluator.evaluate(config.scene, frame)
         val camState = evaluated.nodeStates[activeCam.id]
         val worldMat = camState?.worldMatrix ?: activeCam.transform.toMatrix()
         val pos = Vec3(worldMat[12], worldMat[13], worldMat[14])

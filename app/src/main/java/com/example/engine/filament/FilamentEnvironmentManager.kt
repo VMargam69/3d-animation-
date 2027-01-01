@@ -306,6 +306,83 @@ class FilamentEnvironmentManager {
             return buf
         }
 
+        /**
+         * Pure, unit-testable CPU studio reflection cubemap synthesizer (`6 * faceSize * faceSize * 4`
+         * half-floats packed in a single direct [ByteBuffer] with per-face byte offsets).
+         * Avoids GPU `IBLPrefilterContext` compute shaders on Frame 1 while giving PBR metals real
+         * studio softbox/horizon reflections.
+         */
+        fun generateCpuCubemapRgba16fData(
+            equirectData: FloatArray,
+            width: Int,
+            height: Int,
+            faceSize: Int = 32
+        ): Pair<ByteBuffer, IntArray> {
+            val safeFace = faceSize.coerceIn(4, 128)
+            val safeW = width.coerceAtLeast(1)
+            val safeH = height.coerceAtLeast(1)
+            val facePixelCount = safeFace * safeFace
+            val faceByteSize = facePixelCount * 4 * 2 // RGBA16F = 8 bytes per texel
+            val totalBytes = faceByteSize * 6
+            val buf = ByteBuffer.allocateDirect(totalBytes).order(ByteOrder.nativeOrder())
+            val faceOffsets = IntArray(6) { it * faceByteSize }
+            val twoPi = (2.0 * PI).toFloat()
+            val invPi = (1.0 / PI).toFloat()
+
+            for (face in 0 until 6) {
+                for (py in 0 until safeFace) {
+                    val v = ((py + 0.5f) / safeFace) * 2f - 1f
+                    for (px in 0 until safeFace) {
+                        val u = ((px + 0.5f) / safeFace) * 2f - 1f
+                        var dx: Float
+                        var dy: Float
+                        var dz: Float
+                        when (face) {
+                            0 -> { dx = 1f; dy = -v; dz = -u }  // +X
+                            1 -> { dx = -1f; dy = -v; dz = u }  // -X
+                            2 -> { dx = u; dy = 1f; dz = v }    // +Y
+                            3 -> { dx = u; dy = -1f; dz = -v }  // -Y
+                            4 -> { dx = u; dy = -v; dz = 1f }   // +Z
+                            else -> { dx = -u; dy = -v; dz = -1f } // -Z
+                        }
+                        val invLen = 1f / sqrt(dx * dx + dy * dy + dz * dz).coerceAtLeast(1e-6f)
+                        dx *= invLen; dy *= invLen; dz *= invLen
+
+                        // Soft 4-tap neighborhood equirect sample for smooth studio reflections
+                        var accR = 0f; var accG = 0f; var accB = 0f
+                        val thetaBase = kotlin.math.acos(dy.coerceIn(-1f, 1f))
+                        val phiBase = kotlin.math.atan2(dz, dx).let { if (it < 0f) it + twoPi else it }
+                        val eqXCenter = (phiBase / twoPi) * safeW
+                        val eqYCenter = (thetaBase * invPi) * safeH
+                        val offsets = floatArrayOf(-0.5f, 0.5f)
+                        for (oy in offsets) {
+                            val sy = (eqYCenter + oy).toInt().coerceIn(0, safeH - 1)
+                            for (ox in offsets) {
+                                var sx = (eqXCenter + ox).toInt() % safeW
+                                if (sx < 0) sx += safeW
+                                val idx = (sy * safeW + sx) * 4
+                                if (idx + 2 < equirectData.size) {
+                                    accR += equirectData[idx]
+                                    accG += equirectData[idx + 1]
+                                    accB += equirectData[idx + 2]
+                                }
+                            }
+                        }
+                        val r = (accR * 0.25f).coerceIn(0f, 32f)
+                        val g = (accG * 0.25f).coerceIn(0f, 32f)
+                        val b = (accB * 0.25f).coerceIn(0f, 32f)
+                        buf.putShort(floatToHalf(r))
+                        buf.putShort(floatToHalf(g))
+                        buf.putShort(floatToHalf(b))
+                        buf.putShort(floatToHalf(1.0f))
+                    }
+                }
+            }
+            buf.position(0)
+            buf.limit(totalBytes)
+            return buf to faceOffsets
+        }
+
         private fun floatToHalf(value: Float): Short {
             val bits = java.lang.Float.floatToRawIntBits(value)
             val sign = (bits ushr 16) and 0x8000
@@ -421,7 +498,29 @@ class FilamentEnvironmentManager {
             }
         }
 
-        // Guaranteed SH-only IndirectLight + clean color Skybox fallback
+        // Crash-free CPU studio reflection cubemap + 3-band SH IndirectLight (zero Frame-1 GPU prefilter)
+        if (indirectLight == null) {
+            val cpuCubemap = buildCpuStudioReflectionCubemap(
+                engine = engine,
+                equirectData = equirectData,
+                width = DEFAULT_HDR_WIDTH,
+                height = DEFAULT_HDR_HEIGHT,
+                faceSize = 32
+            )
+            if (cpuCubemap != null) {
+                try {
+                    indirectLight = IndirectLight.Builder()
+                        .reflections(cpuCubemap)
+                        .irradiance(3, shIrradiance)
+                        .intensity(preset.iblIntensity)
+                        .build(engine)
+                    reflectionsTex = cpuCubemap
+                } catch (t: Throwable) {
+                    Log.w(TAG, "CPU reflection cubemap IndirectLight failed, falling back to SH-only: ${t.message}")
+                    try { engine.destroyTexture(cpuCubemap) } catch (_: Throwable) {}
+                }
+            }
+        }
         if (indirectLight == null) {
             try {
                 indirectLight = IndirectLight.Builder()
@@ -469,6 +568,47 @@ class FilamentEnvironmentManager {
         }
         activePreset = null
         lastCustomHdrPath = null
+    }
+
+    @Suppress("DEPRECATION")
+    fun buildCpuStudioReflectionCubemap(
+        engine: Engine,
+        equirectData: FloatArray,
+        width: Int,
+        height: Int,
+        faceSize: Int = 32
+    ): Texture? {
+        var cubemap: Texture? = null
+        return try {
+            val safeFace = faceSize.coerceIn(4, 128)
+            val faceByteSize = safeFace * safeFace * 4 * 2
+            val (buf, faceOffsets) = generateCpuCubemapRgba16fData(equirectData, width, height, safeFace)
+            cubemap = Texture.Builder()
+                .width(safeFace)
+                .height(safeFace)
+                .levels(1)
+                .sampler(Texture.Sampler.SAMPLER_CUBEMAP)
+                .format(Texture.InternalFormat.RGBA16F)
+                .usage(Texture.Usage.DEFAULT or Texture.Usage.SAMPLEABLE)
+                .build(engine)
+            for (face in 0 until 6) {
+                val start = faceOffsets[face]
+                val faceBuf = ByteBuffer.allocateDirect(faceByteSize).order(ByteOrder.nativeOrder())
+                val src = buf.duplicate().order(ByteOrder.nativeOrder())
+                src.position(start)
+                src.limit(start + faceByteSize)
+                faceBuf.put(src)
+                faceBuf.position(0)
+                faceBuf.limit(faceByteSize)
+                val descriptor = Texture.PixelBufferDescriptor(faceBuf, Texture.Format.RGBA, Texture.Type.HALF)
+                cubemap.setImage(engine, 0, 0, 0, face, safeFace, safeFace, 1, descriptor)
+            }
+            cubemap
+        } catch (t: Throwable) {
+            Log.w(TAG, "CPU studio cubemap upload skipped: ${t.message}")
+            cubemap?.let { try { engine.destroyTexture(it) } catch (_: Throwable) {} }
+            null
+        }
     }
 
     // Filament 1.82 Texture.setImage requires Texture.PixelBufferDescriptor even though the
