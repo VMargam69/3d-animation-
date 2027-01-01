@@ -850,7 +850,7 @@ class FilamentSceneSync {
         vCount: Int
     ): ByteBuffer {
         // Phase 15D.2: Use deterministic Kotlin normal-derived tangent quaternions directly so
-        // native SurfaceOrientation.Builder() JNI precondition aborts can never crash Frame 1.
+        // native tangent-basis JNI precondition aborts can never crash Frame 1.
         return prepareDirectTangentQuatBuffer(
             vCount = vCount,
             fallbackNormals = mesh.normals,

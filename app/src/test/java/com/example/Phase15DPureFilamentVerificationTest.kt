@@ -420,10 +420,16 @@ class Phase15DPureFilamentVerificationTest {
             "Ubershader unlit fallback must guard metallicFactor/roughnessFactor behind !key.unlit",
             matSrc.contains("if (!key.unlit)")
         )
-        val syncSrc = resolveProjectFile("app/src/main/java/com/example/engine/filament/FilamentSceneSync.kt").readText()
+        val syncCodeOnly = resolveProjectFile("app/src/main/java/com/example/engine/filament/FilamentSceneSync.kt")
+            .readLines()
+            .filterNot { line ->
+                val t = line.trim()
+                t.startsWith("//") || t.startsWith("*") || t.startsWith("/*")
+            }
+            .joinToString("\n")
         assertFalse(
             "FilamentSceneSync must not call native SurfaceOrientation.Builder() on Frame 1",
-            syncSrc.contains("SurfaceOrientation.Builder()")
+            syncCodeOnly.contains("SurfaceOrientation.Builder()")
         )
     }
 }
