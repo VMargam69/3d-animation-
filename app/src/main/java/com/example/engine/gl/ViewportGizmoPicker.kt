@@ -278,7 +278,7 @@ class SceneViewportPicker {
         if (cfg.transformTool != TransformTool.SELECT) {
             val axisLen = GIZMO_AXIS_LENGTH * gizmoScale
             val minDim = minOf(viewportW, viewportH).coerceAtLeast(320).toFloat()
-            val touchRadiusPx = (minDim * 0.044f).coerceIn(28f, 68f)
+            val touchRadiusPx = (minDim * 0.0506f).coerceIn(32f, 78f)
 
             data class AxisCandidate(val axis: GizmoAxisHit, val screenDistPx: Float, val depth: Float)
 

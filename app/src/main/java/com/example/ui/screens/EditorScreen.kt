@@ -984,7 +984,8 @@ fun EditorScreen(
                         .then(topInsetModifier)
                         .padding(
                             top = if (compactRightStack) 46.dp else 52.dp,
-                            start = 8.dp
+                            start = 8.dp,
+                            end = 8.dp
                         )
                         .testTag("editor_multi_angle_camera_chips")
                 ) {
@@ -1150,7 +1151,7 @@ fun EditorScreen(
                         .align(Alignment.TopEnd)
                         .then(topInsetModifier)
                         .padding(
-                            top = if (compactRightStack) 46.dp else 52.dp,
+                            top = if (compactRightStack) 84.dp else 94.dp,
                             end = 8.dp,
                             bottom = 8.dp
                         )
@@ -1483,12 +1484,17 @@ fun EditorScreen(
                 )
             }
 
-            // Floating Undo / Redo tucked cleanly at viewport bottom-left (right of docked rail, above timeline)
+            val showCoordPill = selectedNode != null && !hasBottomDrawer && state.transformTool != TransformTool.SELECT
+
+            // Floating Undo / Redo tucked cleanly at viewport bottom-left (elevated above compact coord pill on portrait phones)
             if (!hasBottomDrawer) {
                 Row(
                     modifier = Modifier
                         .align(Alignment.BottomStart)
-                        .padding(start = 10.dp, bottom = 8.dp),
+                        .padding(
+                            start = 10.dp,
+                            bottom = if (!isWideBottomHud && showCoordPill) 52.dp else 8.dp
+                        ),
                     horizontalArrangement = Arrangement.spacedBy(5.dp)
                 ) {
                     StudioGlassSurface(
@@ -1525,7 +1531,6 @@ fun EditorScreen(
             }
 
             // Non-overlapping Bottom-Right / Bottom-Center Selected Node Name Pill + X / Y / Z Coordinate Pill
-            val showCoordPill = selectedNode != null && !hasBottomDrawer && state.transformTool != TransformTool.SELECT
             if (selectedNode != null && !hasBottomDrawer) {
                 var renameDialogOpen by remember(selectedNode.id) { mutableStateOf(false) }
                 var draftName by remember(selectedNode.id, selectedNode.name) { mutableStateOf(selectedNode.name) }
@@ -1608,7 +1613,7 @@ fun EditorScreen(
                                 onUpdateTransform = viewModel::updateSelectedTransform,
                                 activeDragAxis = activeDragAxis,
                                 panelStyle = panelStyle,
-                                compact = isNarrow,
+                                compact = !isWideBottomHud,
                                 onBeginTransformUndo = viewModel::beginGestureUndoSnapshot
                             )
                         }

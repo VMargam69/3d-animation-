@@ -207,16 +207,25 @@ class FilamentOverlayRenderer {
             if (tool == TransformTool.SELECT) return
             val origin = basis.origin
             val len = (SceneViewportPicker.GIZMO_AXIS_LENGTH * gizmoScale).coerceAtLeast(0.12f)
+            val isDraggingAny = activeDragAxis == GizmoAxisHit.X ||
+                activeDragAxis == GizmoAxisHit.Y ||
+                activeDragAxis == GizmoAxisHit.Z
             val xActive = activeDragAxis == GizmoAxisHit.X
             val yActive = activeDragAxis == GizmoAxisHit.Y
             val zActive = activeDragAxis == GizmoAxisHit.Z
 
             fun axisColor(baseR: Float, baseG: Float, baseB: Float, active: Boolean): Triple<Float, Float, Float> =
-                if (active) Triple(1.0f, 0.94f, 0.28f) else Triple(baseR, baseG, baseB)
+                if (active) Triple(1.00f, 0.86f, 0.18f) else Triple(baseR, baseG, baseB)
 
-            val (xr, xg, xb) = axisColor(0.95f, 0.24f, 0.28f, xActive)
-            val (yr, yg, yb) = axisColor(0.22f, 0.88f, 0.36f, yActive)
-            val (zr, zg, zb) = axisColor(0.24f, 0.56f, 0.98f, zActive)
+            fun axisAlpha(active: Boolean): Float = when {
+                active -> 1.0f
+                isDraggingAny -> 0.42f
+                else -> 0.96f
+            }
+
+            val (xr, xg, xb) = axisColor(0.98f, 0.22f, 0.28f, xActive)
+            val (yr, yg, yb) = axisColor(0.18f, 0.90f, 0.42f, yActive)
+            val (zr, zg, zb) = axisColor(0.20f, 0.54f, 1.00f, zActive)
 
             when (tool) {
                 TransformTool.ROTATE -> {
@@ -224,101 +233,157 @@ class FilamentOverlayRenderer {
                     val (sx, sy, sz) = SceneViewportPicker.computeCameraOctantSigns(origin, camPos, basis)
                     val startRad = Math.toRadians(SceneViewportPicker.ROTATE_ARC_START_DEG.toDouble())
                     val endRad = Math.toRadians(SceneViewportPicker.ROTATE_ARC_END_DEG.toDouble())
-                    val segs = 24
+                    val segs = 28
                     fun addArc(u: Vec3, v: Vec3, r: Float, g: Float, b: Float, active: Boolean) {
-                        val a = if (active) 1.0f else 0.92f
-                        var prev = origin + u * (cos(startRad).toFloat() * rad) + v * (sin(startRad).toFloat() * rad)
-                        for (i in 1..segs) {
-                            val t = startRad + (endRad - startRad) * (i.toFloat() / segs)
-                            val cur = origin + u * (cos(t).toFloat() * rad) + v * (sin(t).toFloat() * rad)
-                            lineBatch.addSegment(prev, cur, r, g, b, a)
-                            prev = cur
-                        }
-                        // Directional arrowheads at both arc ends
-                        val arrowSize = len * 0.11f
+                        val a = axisAlpha(active)
+                        val ribbonWidth = if (active) len * 0.028f else len * 0.018f
+                        val arrowLen = len * 0.12f
+                        val arrowRad = if (active) len * 0.042f * 1.18f else len * 0.042f
+                        val normal = u.cross(v).normalized()
+                        addTubeArc(
+                            triBatch = triBatch,
+                            lineBatch = lineBatch,
+                            origin = origin,
+                            u = u,
+                            v = v,
+                            arcNormal = normal,
+                            radius = rad,
+                            startRad = startRad,
+                            endRad = endRad,
+                            segments = segs,
+                            width = ribbonWidth,
+                            r = r, g = g, b = b, a = a
+                        )
+                        // Tangent 3D conical arrowheads at both arc ends
                         val pStart = origin + u * (cos(startRad).toFloat() * rad) + v * (sin(startRad).toFloat() * rad)
                         val tStart = (u * (-sin(startRad).toFloat()) + v * cos(startRad).toFloat()).normalized()
                         val nStart = (u * cos(startRad).toFloat() + v * sin(startRad).toFloat()).normalized()
-                        triBatch.addTriangle(
-                            pStart - tStart * arrowSize,
-                            pStart + nStart * (arrowSize * 0.45f),
-                            pStart - nStart * (arrowSize * 0.45f),
-                            r, g, b, a
-                        )
+                        addConeHead(triBatch, pStart, tStart * -1f, nStart, normal, arrowLen, arrowRad, r, g, b, a, segs = 10)
+
                         val pEnd = origin + u * (cos(endRad).toFloat() * rad) + v * (sin(endRad).toFloat() * rad)
                         val tEnd = (u * (-sin(endRad).toFloat()) + v * cos(endRad).toFloat()).normalized()
                         val nEnd = (u * cos(endRad).toFloat() + v * sin(endRad).toFloat()).normalized()
-                        triBatch.addTriangle(
-                            pEnd + tEnd * arrowSize,
-                            pEnd + nEnd * (arrowSize * 0.45f),
-                            pEnd - nEnd * (arrowSize * 0.45f),
-                            r, g, b, a
-                        )
+                        addConeHead(triBatch, pEnd, tEnd, nEnd, normal, arrowLen, arrowRad, r, g, b, a, segs = 10)
                     }
                     addArc(basis.yAxis * sy, basis.zAxis * sz, xr, xg, xb, xActive)
                     addArc(basis.zAxis * sz, basis.xAxis * sx, yr, yg, yb, yActive)
                     addArc(basis.xAxis * sx, basis.yAxis * sy, zr, zg, zb, zActive)
+                    // Subtle silver-white center pivot dot
+                    addCube(triBatch, origin, basis.xAxis, basis.yAxis, basis.zAxis, len * 0.028f, 0.94f, 0.96f, 1.0f, 0.85f)
                 }
                 TransformTool.MOVE -> {
-                    val shaftThick = len * 0.022f
-                    val coneRad = len * 0.078f
-                    val coneLen = len * 0.22f
+                    val shaftOffset = len * 0.06f
+                    val coneLen = len * 0.24f
+                    val coneRad = len * 0.056f
                     val shaftEnd = len - coneLen
+                    val shaftLen = (shaftEnd - shaftOffset).coerceAtLeast(len * 0.1f)
                     fun addArrow(dir: Vec3, sA: Vec3, sB: Vec3, r: Float, g: Float, b: Float, active: Boolean) {
-                        val a = if (active) 1.0f else 0.95f
-                        addPrismShaft(triBatch, origin, dir, sA, sB, shaftEnd, if (active) shaftThick * 1.4f else shaftThick, r, g, b, a)
-                        addConeHead(triBatch, origin + dir * shaftEnd, dir, sA, sB, coneLen, if (active) coneRad * 1.25f else coneRad, r, g, b, a)
-                        lineBatch.addSegment(origin, origin + dir * len, r, g, b, a)
+                        val a = axisAlpha(active)
+                        val shaftRad = if (active) len * 0.022f else len * 0.015f
+                        val tipRad = if (active) coneRad * 1.22f else coneRad
+                        addCylinderShaft(triBatch, origin + dir * shaftOffset, dir, sA, sB, shaftLen, shaftRad, r, g, b, a, segs = 10)
+                        addConeHead(triBatch, origin + dir * shaftEnd, dir, sA, sB, coneLen, tipRad, r, g, b, a, segs = 14)
+                        lineBatch.addSegment(origin + dir * shaftOffset, origin + dir * len, r, g, b, a)
                     }
                     addArrow(basis.xAxis, basis.yAxis, basis.zAxis, xr, xg, xb, xActive)
                     addArrow(basis.yAxis, basis.zAxis, basis.xAxis, yr, yg, yb, yActive)
                     addArrow(basis.zAxis, basis.xAxis, basis.yAxis, zr, zg, zb, zActive)
-                    addCube(triBatch, origin, basis.xAxis, basis.yAxis, basis.zAxis, len * 0.055f, 0.96f, 0.97f, 1.0f, 0.9f)
+                    addCube(triBatch, origin, basis.xAxis, basis.yAxis, basis.zAxis, len * 0.044f, 0.94f, 0.96f, 1.0f, 0.92f)
                 }
                 TransformTool.SCALE -> {
-                    val shaftThick = len * 0.020f
-                    val cubeHalf = len * 0.068f
-                    val shaftEnd = len - cubeHalf * 1.4f
+                    val shaftOffset = len * 0.06f
+                    val cubeHalf = len * 0.054f
                     fun addScaleHandle(dir: Vec3, sA: Vec3, sB: Vec3, r: Float, g: Float, b: Float, active: Boolean) {
-                        val a = if (active) 1.0f else 0.95f
-                        addPrismShaft(triBatch, origin, dir, sA, sB, shaftEnd, if (active) shaftThick * 1.4f else shaftThick, r, g, b, a)
-                        addCube(triBatch, origin + dir * len, dir, sA, sB, if (active) cubeHalf * 1.25f else cubeHalf, r, g, b, a)
-                        lineBatch.addSegment(origin, origin + dir * len, r, g, b, a)
+                        val a = axisAlpha(active)
+                        val shaftRad = if (active) len * 0.022f else len * 0.015f
+                        val tipHalf = if (active) cubeHalf * 1.22f else cubeHalf
+                        val shaftEnd = len - tipHalf * 0.85f
+                        val shaftLen = (shaftEnd - shaftOffset).coerceAtLeast(len * 0.1f)
+                        addCylinderShaft(triBatch, origin + dir * shaftOffset, dir, sA, sB, shaftLen, shaftRad, r, g, b, a, segs = 10)
+                        addCube(triBatch, origin + dir * len, dir, sA, sB, tipHalf, r, g, b, a)
+                        lineBatch.addSegment(origin + dir * shaftOffset, origin + dir * len, r, g, b, a)
                     }
                     addScaleHandle(basis.xAxis, basis.yAxis, basis.zAxis, xr, xg, xb, xActive)
                     addScaleHandle(basis.yAxis, basis.zAxis, basis.xAxis, yr, yg, yb, yActive)
                     addScaleHandle(basis.zAxis, basis.xAxis, basis.yAxis, zr, zg, zb, zActive)
-                    addCube(triBatch, origin, basis.xAxis, basis.yAxis, basis.zAxis, len * 0.052f, 0.96f, 0.97f, 1.0f, 0.9f)
+                    addCube(triBatch, origin, basis.xAxis, basis.yAxis, basis.zAxis, len * 0.044f, 0.94f, 0.96f, 1.0f, 0.92f)
                 }
             }
         }
 
-        private fun addPrismShaft(
+        private fun addCylinderShaft(
             triBatch: OverlayVertexBatch,
-            origin: Vec3,
+            start: Vec3,
             dir: Vec3,
             sA: Vec3,
             sB: Vec3,
             length: Float,
-            halfThick: Float,
-            r: Float, g: Float, b: Float, a: Float
+            radius: Float,
+            r: Float, g: Float, b: Float, a: Float,
+            segs: Int = 10
         ) {
-            val end = origin + dir * length
-            val off = arrayOf(
-                (sA + sB) * halfThick,
-                (sA - sB) * halfThick,
-                (sA + sB) * (-halfThick),
-                (sB - sA) * halfThick
-            )
-            for (i in 0 until 4) {
-                val n = (i + 1) % 4
-                val p0 = origin + off[i]
-                val p1 = origin + off[n]
-                val p2 = end + off[n]
-                val p3 = end + off[i]
-                val shade = if (i % 2 == 0) 1.0f else 0.78f
+            val end = start + dir * length
+            for (i in 0 until segs) {
+                val a0 = (2.0 * PI * i / segs).toFloat()
+                val a1 = (2.0 * PI * (i + 1) / segs).toFloat()
+                val c0 = cos(a0); val sn0 = sin(a0)
+                val c1 = cos(a1); val sn1 = sin(a1)
+                val r0 = sA * (c0 * radius) + sB * (sn0 * radius)
+                val r1 = sA * (c1 * radius) + sB * (sn1 * radius)
+                val p0 = start + r0
+                val p1 = start + r1
+                val p2 = end + r1
+                val p3 = end + r0
+                val shade = 0.72f + 0.28f * maxOf(0f, c0 * 0.7f + sn0 * 0.7f)
                 triBatch.addTriangle(p0, p1, p2, r * shade, g * shade, b * shade, a)
                 triBatch.addTriangle(p0, p2, p3, r * shade, g * shade, b * shade, a)
+            }
+        }
+
+        private fun addTubeArc(
+            triBatch: OverlayVertexBatch,
+            lineBatch: OverlayVertexBatch,
+            origin: Vec3,
+            u: Vec3,
+            v: Vec3,
+            arcNormal: Vec3,
+            radius: Float,
+            startRad: Double,
+            endRad: Double,
+            segments: Int,
+            width: Float,
+            r: Float, g: Float, b: Float, a: Float
+        ) {
+            val hw = width * 0.5f
+            val nOff = arcNormal * hw
+            var prevCenter = origin + u * (cos(startRad).toFloat() * radius) + v * (sin(startRad).toFloat() * radius)
+            var prevRadial = (u * cos(startRad).toFloat() + v * sin(startRad).toFloat()).normalized() * hw
+            for (i in 1..segments) {
+                val t = startRad + (endRad - startRad) * (i.toDouble() / segments.toDouble())
+                val ct = cos(t).toFloat()
+                val st = sin(t).toFloat()
+                val curCenter = origin + u * (ct * radius) + v * (st * radius)
+                val curRadial = (u * ct + v * st).normalized() * hw
+
+                // Radial ribbon fin (visible head-on from arc axis)
+                val r0 = prevCenter - prevRadial
+                val r1 = prevCenter + prevRadial
+                val r2 = curCenter + curRadial
+                val r3 = curCenter - curRadial
+                triBatch.addTriangle(r0, r1, r2, r, g, b, a)
+                triBatch.addTriangle(r0, r2, r3, r, g, b, a)
+
+                // Normal ribbon fin (visible edge-on when orbiting plane)
+                val n0 = prevCenter - nOff
+                val n1 = prevCenter + nOff
+                val n2 = curCenter + nOff
+                val n3 = curCenter - nOff
+                triBatch.addTriangle(n0, n1, n2, r * 0.88f, g * 0.88f, b * 0.88f, a)
+                triBatch.addTriangle(n0, n2, n3, r * 0.88f, g * 0.88f, b * 0.88f, a)
+
+                lineBatch.addSegment(prevCenter, curCenter, r, g, b, a)
+                prevCenter = curCenter
+                prevRadial = curRadial
             }
         }
 
@@ -330,18 +395,18 @@ class FilamentOverlayRenderer {
             sB: Vec3,
             height: Float,
             radius: Float,
-            r: Float, g: Float, b: Float, a: Float
+            r: Float, g: Float, b: Float, a: Float,
+            segs: Int = 14
         ) {
             val tip = base + dir * height
-            val segs = 8
             for (i in 0 until segs) {
                 val a0 = (2.0 * PI * i / segs).toFloat()
                 val a1 = (2.0 * PI * (i + 1) / segs).toFloat()
                 val p0 = base + sA * (cos(a0) * radius) + sB * (sin(a0) * radius)
                 val p1 = base + sA * (cos(a1) * radius) + sB * (sin(a1) * radius)
-                val shade = 0.72f + 0.28f * maxOf(0f, cos(a0))
+                val shade = 0.68f + 0.32f * maxOf(0f, cos(a0) * 0.72f + sin(a0) * 0.69f)
                 triBatch.addTriangle(p0, p1, tip, r * shade, g * shade, b * shade, a)
-                triBatch.addTriangle(base, p1, p0, r * 0.6f, g * 0.6f, b * 0.6f, a)
+                triBatch.addTriangle(base, p1, p0, r * 0.56f, g * 0.56f, b * 0.56f, a)
             }
         }
 
@@ -684,7 +749,8 @@ class FilamentOverlayRenderer {
         config: RenderConfig,
         frame: Float,
         cameraPos: Vec3,
-        activeDragAxis: GizmoAxisHit
+        activeDragAxis: GizmoAxisHit,
+        viewportAspect: Float = 1.0f
     ) {
         // 1. Anti-Aliased Infinite Floor Grid
         syncGrid(engine, scene, materialLibrary, config)
@@ -749,7 +815,8 @@ class FilamentOverlayRenderer {
                 gizmoOrigin = basis.origin,
                 cameraPos = cameraPos,
                 orthographic = doc.viewportCamera.orthographic,
-                orthoDistance = doc.viewportCamera.distance
+                orthoDistance = doc.viewportCamera.distance,
+                viewportAspect = viewportAspect
             )
             appendTransformGizmo(
                 triBatch = xrayTriBatch,

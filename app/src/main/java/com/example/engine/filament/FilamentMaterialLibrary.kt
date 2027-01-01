@@ -55,7 +55,7 @@ class FilamentMaterialLibrary(
 
     companion object {
         private const val TAG = "FilamentMatLib"
-        const val CACHE_VERSION = "v182"
+        const val CACHE_VERSION = "v182b"
         const val CACHE_DIR_NAME = "filament_mat_cache_$CACHE_VERSION"
         const val MAX_UBERSHADER_VARIANTS = 12
         const val MAX_TEXTURE_CACHE_ENTRIES = 32
@@ -929,7 +929,8 @@ private const val OVERLAY_UNLIT_VERTEX_COLOR_GLSL = """
 void material(inout MaterialInputs material) {
     prepareMaterial(material);
     vec4 vc = getColor();
-    vec4 outCol = vc * materialParams.tint;
+    vec3 lin = pow(max(vc.rgb, vec3(0.0)), vec3(2.2));
+    vec4 outCol = vec4(lin, vc.a) * materialParams.tint;
     material.baseColor = vec4(outCol.rgb * outCol.a, outCol.a);
 }
 """

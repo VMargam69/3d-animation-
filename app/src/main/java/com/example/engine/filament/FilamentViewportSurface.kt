@@ -196,6 +196,7 @@ fun FilamentViewportSurface(
     val lastAppliedConfigCamera = remember { AtomicReference<ViewportCameraState?>(null) }
     val activeDragAxisRef = remember { AtomicReference(GizmoAxisHit.NONE) }
     val pendingSurfaceRef = remember { AtomicReference<Surface?>(null) }
+    val lastGizmoLabelsEmpty = remember { AtomicBoolean(true) }
     val viewportSize = remember { intArrayOf(1, 1) }
 
     val fpsState = remember { longArrayOf(0L, 0L) } // [frames, windowStartNs]
@@ -270,22 +271,39 @@ fun FilamentViewportSurface(
                     if (logFrame1) FilamentCrashDiagnostics.markStep(appContext, "FRAME1_SCENESYNC_OK")
 
                     // Update floating X/Y/Z axis label coordinates for Compose HUD overlay
+                    val aspect = viewportSize[0].toFloat() / viewportSize[1].coerceAtLeast(1).toFloat()
                     val selNode = cfg.scene.nodes.firstOrNull { it.id == cfg.selectedNodeId }
-                    if (selNode != null && cfg.onGizmoLabelsUpdated != null) {
-                        val eval = AnimationEvaluator.evaluate(cfg.scene, frameVal)
-                        val nodeState = eval.nodeStates[selNode.id]
-                        if (nodeState != null) {
-                            val basis = SceneViewportPicker.computeGizmoBasis(selNode, nodeState, cfg.transformTool)
-                            val aspect = viewportSize[0].toFloat() / viewportSize[1].coerceAtLeast(1).toFloat()
-                            val gizmoScale = SceneViewportPicker.computeGizmoScale(
-                                gizmoOrigin = basis.origin,
-                                cameraPos = picker.lastCameraPos,
-                                orthographic = cfg.scene.viewportCamera.orthographic,
-                                orthoDistance = cfg.scene.viewportCamera.distance,
-                                viewportAspect = aspect
+                    if (cfg.onGizmoLabelsUpdated != null) {
+                        if (selNode != null && cfg.showGizmo && cfg.transformTool != TransformTool.SELECT) {
+                            val eval = AnimationEvaluator.evaluate(cfg.scene, frameVal)
+                            val nodeState = eval.nodeStates[selNode.id]
+                            if (nodeState != null) {
+                                val basis = SceneViewportPicker.computeGizmoBasis(selNode, nodeState, cfg.transformTool)
+                                val gizmoScale = SceneViewportPicker.computeGizmoScale(
+                                    gizmoOrigin = basis.origin,
+                                    cameraPos = picker.lastCameraPos,
+                                    orthographic = cfg.scene.viewportCamera.orthographic,
+                                    orthoDistance = cfg.scene.viewportCamera.distance,
+                                    viewportAspect = aspect
+                                )
+                                val labels = picker.computeGizmoScreenLabels(basis, cfg.transformTool, gizmoScale)
+                                cfg.onGizmoLabelsUpdated.invoke(labels)
+                                lastGizmoLabelsEmpty.set(false)
+                            } else if (lastGizmoLabelsEmpty.compareAndSet(false, true)) {
+                                cfg.onGizmoLabelsUpdated.invoke(
+                                    com.example.engine.gl.GizmoScreenLabels(
+                                        viewportW = viewportSize[0].coerceAtLeast(1),
+                                        viewportH = viewportSize[1].coerceAtLeast(1)
+                                    )
+                                )
+                            }
+                        } else if (lastGizmoLabelsEmpty.compareAndSet(false, true)) {
+                            cfg.onGizmoLabelsUpdated.invoke(
+                                com.example.engine.gl.GizmoScreenLabels(
+                                    viewportW = viewportSize[0].coerceAtLeast(1),
+                                    viewportH = viewportSize[1].coerceAtLeast(1)
+                                )
                             )
-                            val labels = picker.computeGizmoScreenLabels(basis, cfg.transformTool, gizmoScale)
-                            cfg.onGizmoLabelsUpdated.invoke(labels)
                         }
                     }
 
@@ -298,7 +316,8 @@ fun FilamentViewportSurface(
                         config = cfg,
                         frame = frameVal,
                         cameraPos = picker.lastCameraPos,
-                        activeDragAxis = activeDragAxisRef.get()
+                        activeDragAxis = activeDragAxisRef.get(),
+                        viewportAspect = aspect
                     )
                     if (logFrame1) FilamentCrashDiagnostics.markStep(appContext, "FRAME1_OVERLAY_OK")
 
