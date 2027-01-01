@@ -24,7 +24,6 @@ import com.google.android.filament.LightManager
 import com.google.android.filament.RenderableManager
 import com.google.android.filament.Scene
 import com.google.android.filament.SkinningBuffer
-import com.google.android.filament.SurfaceOrientation
 import com.google.android.filament.VertexBuffer
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
@@ -531,11 +530,11 @@ class FilamentSceneSync {
                 .castShadows(true)
                 .shadowOptions(
                     LightManager.ShadowOptions().apply {
-                        mapSize = 2048
-                        shadowCascades = 2
+                        mapSize = 1024
+                        shadowCascades = 1
                         constantBias = 0.002f
                         normalBias = 0.8f
-                        screenSpaceContactShadows = true
+                        screenSpaceContactShadows = false
                     }
                 )
                 .build(engine, ent)
@@ -847,35 +846,15 @@ class FilamentSceneSync {
 
     private fun buildTangentQuaternionBuffer(
         mesh: MeshData,
-        safeIndices: IntArray,
+        @Suppress("UNUSED_PARAMETER") safeIndices: IntArray,
         vCount: Int
     ): ByteBuffer {
-        val triCount = safeIndices.size / 3
-        if (vCount <= 0 || triCount <= 0) {
-            return prepareDirectTangentQuatBuffer(vCount, mesh.normals, null)
-        }
+        // Phase 15D.2: Use deterministic Kotlin normal-derived tangent quaternions directly so
+        // native SurfaceOrientation.Builder() JNI precondition aborts can never crash Frame 1.
         return prepareDirectTangentQuatBuffer(
             vCount = vCount,
             fallbackNormals = mesh.normals,
-            fillNative = { qBuf ->
-                val nBuf = toDirectFloatBuffer(mesh.normals, vCount * 3)
-                val pBuf = toDirectFloatBuffer(mesh.vertices, vCount * 3)
-                val uBuf = toDirectFloatBuffer(mesh.uvs, vCount * 2)
-                val iBuf = toDirectIntBuffer(safeIndices)
-                val so = SurfaceOrientation.Builder()
-                    .vertexCount(vCount)
-                    .normals(nBuf)
-                    .positions(pBuf)
-                    .uvs(uBuf)
-                    .triangleCount(triCount)
-                    .triangles_uint32(iBuf)
-                    .build()
-                try {
-                    so.getQuatsAsFloat(qBuf)
-                } finally {
-                    try { so.destroy() } catch (_: Throwable) {}
-                }
-            }
+            fillNative = null
         )
     }
 

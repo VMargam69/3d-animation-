@@ -65,7 +65,7 @@ data class FilamentQualityConfig(
  * Decoupled from StudioViewModel so quality & HDRI toggles switch instantaneously.
  */
 object FilamentViewportPreferences {
-    private val _qualityPreset = MutableStateFlow(FilamentQualityPreset.BALANCED)
+    private val _qualityPreset = MutableStateFlow(FilamentQualityPreset.PERFORMANCE)
     val qualityPreset: StateFlow<FilamentQualityPreset> = _qualityPreset.asStateFlow()
 
     private val _hdriPreset = MutableStateFlow(FilamentHdriPreset.STUDIO_SOFTBOX)
@@ -112,6 +112,9 @@ class FilamentEngineController {
         const val LAYER_SCENE = 0x1
         const val LAYER_OVERLAY = 0x2
         private val nativeInitAttempted = AtomicBoolean(false)
+        private val materialBuilderInitAttempted = AtomicBoolean(false)
+        @Volatile
+        private var materialBuilderLoaded: Boolean = false
         @Volatile
         private var nativeLoaded: Boolean = false
 
@@ -124,11 +127,7 @@ class FilamentEngineController {
                                 Filament.init()
                                 Gltfio.init()
                                 Utils.init()
-                                try {
-                                    MaterialBuilder.init()
-                                } catch (_: Throwable) {
-                                    // Non-fatal: UbershaderProvider fallback handles shading if filamat init fails
-                                }
+                                ensureMaterialBuilderInitialized()
                                 true
                             } catch (t: Throwable) {
                                 Log.w(TAG, "Filament native libraries unavailable (JVM/fallback mode): ${t.message}")
@@ -139,6 +138,34 @@ class FilamentEngineController {
                 }
                 return nativeLoaded
             }
+
+        /**
+         * Centralized, synchronized one-time native initializer for `filamat` [MaterialBuilder].
+         * Eliminates duplicate JNI initialization races between main and background threads.
+         */
+        fun ensureMaterialBuilderInitialized(): Boolean {
+            if (!materialBuilderInitAttempted.get()) {
+                synchronized(this) {
+                    if (!materialBuilderInitAttempted.getAndSet(true)) {
+                        materialBuilderLoaded = try {
+                            MaterialBuilder.init()
+                            true
+                        } catch (t: Throwable) {
+                            Log.w(TAG, "MaterialBuilder.init() unavailable (Ubershader fallback active): ${t.message}")
+                            false
+                        }
+                    }
+                }
+            }
+            return materialBuilderLoaded
+        }
+
+        /**
+         * Safe startup backend order used by [initialize] to avoid vendor Vulkan swapchain/driver
+         * native SIGABRTs on mobile phones. Starts on OpenGL ES 3.0 and falls back to Vulkan only
+         * if OpenGL context creation fails.
+         */
+        fun selectSafeStartupBackend(): FilamentBackendChoice = FilamentBackendChoice.OPENGL
 
         /**
          * Pure, unit-testable GPU-aware backend selector.
@@ -286,14 +313,7 @@ class FilamentEngineController {
         if (isInitialized) return true
         if (!hasFilamentNative) return false
 
-        val socModel = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) Build.SOC_MODEL else null
-        val preferred = selectBackend(
-            rendererString = null,
-            hardware = Build.HARDWARE,
-            socModel = socModel,
-            sdkInt = Build.VERSION.SDK_INT
-        )
-
+        val preferred = selectSafeStartupBackend()
         val createdEngine = createEngineWithFallback(preferred) ?: return false
         engine = createdEngine
 
@@ -346,7 +366,7 @@ class FilamentEngineController {
         val candidates = if (preferred == FilamentBackendChoice.VULKAN) {
             listOf(FilamentBackendChoice.VULKAN, FilamentBackendChoice.OPENGL)
         } else {
-            listOf(FilamentBackendChoice.OPENGL)
+            listOf(FilamentBackendChoice.OPENGL, FilamentBackendChoice.VULKAN)
         }
         for (candidate in candidates) {
             val backendEnum = when (candidate) {
@@ -429,75 +449,89 @@ class FilamentEngineController {
             Log.w(TAG, "ColorGrading AgX setup warning: ${t.message}")
         }
 
-        // FSR 1.0 Edge-Adaptive Dynamic Resolution
-        v.dynamicResolutionOptions = View.DynamicResolutionOptions().apply {
-            enabled = cfg.dynamicResEnabled
-            minScale = cfg.dynamicResMinScale
-            maxScale = cfg.dynamicResMaxScale
-            sharpness = cfg.dynamicResSharpness
-            homogeneousScaling = false
-            quality = cfg.dynamicResQuality
-        }
+        // FSR 1.0 Edge-Adaptive Dynamic Resolution (Cinema tier only to avoid mobile compute aborts)
+        try {
+            v.dynamicResolutionOptions = View.DynamicResolutionOptions().apply {
+                enabled = cfg.dynamicResEnabled && preset == FilamentQualityPreset.CINEMA
+                minScale = cfg.dynamicResMinScale
+                maxScale = cfg.dynamicResMaxScale
+                sharpness = cfg.dynamicResSharpness
+                homogeneousScaling = false
+                quality = cfg.dynamicResQuality
+            }
+        } catch (_: Throwable) {}
 
         // Soft Shadows (PCF / PCSS)
-        v.shadowType = cfg.shadowType
-        v.softShadowOptions = View.SoftShadowOptions().apply {
-            penumbraScale = cfg.softShadowPenumbraScale
-            penumbraRatioScale = 1.0f
-            maxPenumbraRatio = 4.0f
-            maxSearchRadius = 0.03f
-        }
+        try {
+            v.shadowType = cfg.shadowType
+            v.softShadowOptions = View.SoftShadowOptions().apply {
+                penumbraScale = cfg.softShadowPenumbraScale
+                penumbraRatioScale = 1.0f
+                maxPenumbraRatio = 4.0f
+                maxSearchRadius = 0.03f
+            }
+        } catch (_: Throwable) {}
 
-        // SSAO + Screen-Space Contact Shadows (SSCT)
-        v.ambientOcclusionOptions = View.AmbientOcclusionOptions().apply {
-            enabled = cfg.ssaoEnabled
-            quality = cfg.ssaoQuality
-            intensity = cfg.ssaoIntensity
-            radius = cfg.ssaoRadius
-            bentNormals = preset == FilamentQualityPreset.CINEMA
-            ssctEnabled = cfg.contactShadowsEnabled
-            ssctIntensity = 1.0f
-            ssctShadowDistance = 0.3f
-            ssctContactDistanceMax = 1.0f
-            ssctSampleCount = 4
-            ssctRayCount = 1
-        }
+        // SSAO + Screen-Space Contact Shadows (SSCT) — disabled on PERFORMANCE (#5935)
+        try {
+            v.ambientOcclusionOptions = View.AmbientOcclusionOptions().apply {
+                enabled = cfg.ssaoEnabled
+                quality = cfg.ssaoQuality
+                intensity = cfg.ssaoIntensity
+                radius = cfg.ssaoRadius
+                bentNormals = preset == FilamentQualityPreset.CINEMA
+                ssctEnabled = cfg.contactShadowsEnabled
+                ssctIntensity = 1.0f
+                ssctShadowDistance = 0.3f
+                ssctContactDistanceMax = 1.0f
+                ssctSampleCount = 4
+                ssctRayCount = 1
+            }
+        } catch (_: Throwable) {}
 
         // Subtle HDR Bloom
-        v.bloomOptions = View.BloomOptions().apply {
-            enabled = cfg.bloomEnabled
-            strength = cfg.bloomStrength
-            threshold = true
-            highlight = 1.6f
-            quality = if (preset == FilamentQualityPreset.CINEMA) View.QualityLevel.HIGH else View.QualityLevel.MEDIUM
-        }
+        try {
+            v.bloomOptions = View.BloomOptions().apply {
+                enabled = cfg.bloomEnabled
+                strength = cfg.bloomStrength
+                threshold = true
+                highlight = 1.6f
+                quality = if (preset == FilamentQualityPreset.CINEMA) View.QualityLevel.HIGH else View.QualityLevel.MEDIUM
+            }
+        } catch (_: Throwable) {}
 
         // Screen-Space Reflections (SSR) — Cinema tier
-        v.screenSpaceReflectionsOptions = View.ScreenSpaceReflectionsOptions().apply {
-            enabled = cfg.ssrEnabled
-            thickness = 0.12f
-            bias = 0.01f
-            maxDistance = 4.5f
-            stride = 2.0f
-        }
+        try {
+            v.screenSpaceReflectionsOptions = View.ScreenSpaceReflectionsOptions().apply {
+                enabled = cfg.ssrEnabled
+                thickness = 0.12f
+                bias = 0.01f
+                maxDistance = 4.5f
+                stride = 2.0f
+            }
+        } catch (_: Throwable) {}
 
         // Bokeh Depth of Field (optional toggle)
-        v.depthOfFieldOptions = View.DepthOfFieldOptions().apply {
-            enabled = cfg.dofEnabled
-            cocScale = 1.0f
-            maxApertureDiameter = 0.012f
-            filter = View.DepthOfFieldOptions.Filter.MEDIAN
-            nativeResolution = preset == FilamentQualityPreset.CINEMA
-        }
+        try {
+            v.depthOfFieldOptions = View.DepthOfFieldOptions().apply {
+                enabled = cfg.dofEnabled
+                cocScale = 1.0f
+                maxApertureDiameter = 0.012f
+                filter = View.DepthOfFieldOptions.Filter.MEDIAN
+                nativeResolution = preset == FilamentQualityPreset.CINEMA
+            }
+        } catch (_: Throwable) {}
 
         // Temporal Anti-Aliasing (Cinema) / FXAA + Temporal Dithering
-        v.temporalAntiAliasingOptions = View.TemporalAntiAliasingOptions().apply {
-            enabled = cfg.taaEnabled
-            feedback = 0.12f
-            sharpness = 0.15f
-        }
-        v.antiAliasing = cfg.antiAliasing
-        v.dithering = cfg.dithering
+        try {
+            v.temporalAntiAliasingOptions = View.TemporalAntiAliasingOptions().apply {
+                enabled = cfg.taaEnabled
+                feedback = 0.12f
+                sharpness = 0.15f
+            }
+            v.antiAliasing = cfg.antiAliasing
+            v.dithering = cfg.dithering
+        } catch (_: Throwable) {}
 
         // Clear fog hash so next frame applies matching fog state
         lastFogSignature = 0

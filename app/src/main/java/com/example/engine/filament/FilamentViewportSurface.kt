@@ -199,6 +199,10 @@ fun FilamentViewportSurface(
     val viewportSize = remember { intArrayOf(1, 1) }
 
     val fpsState = remember { longArrayOf(0L, 0L) } // [frames, windowStartNs]
+    val frame1Logged = remember { AtomicBoolean(false) }
+    val deferredWarmUpTriggered = remember { AtomicBoolean(false) }
+    val renderedFrameCount = remember { intArrayOf(0) }
+    val appContext = remember { context.applicationContext }
 
     LaunchedEffect(renderConfig, isPlaying) {
         framePacer.markActive(System.nanoTime())
@@ -228,9 +232,11 @@ fun FilamentViewportSurface(
                     val bokehEnabled = FilamentViewportPreferences.bokehDofEnabled.value
                     controller.applyQualityPreset(qualityPreset, bokehEnabled)
 
-                    // Live HDRI Environment sync
+                    // Live HDRI Environment sync (defaults to SH-only; zero Frame-1 IBLPrefilterContext crash)
                     val hdriPreset = FilamentViewportPreferences.hdriPreset.value
                     envManager.ensureEnvironment(eng, scn, hdriPreset)
+                    val logFrame1 = !frame1Logged.get()
+                    if (logFrame1) FilamentCrashDiagnostics.markStep(appContext, "FRAME1_ENV_OK")
 
                     // Atmospheric fog synced from scene sky config
                     val cfg = latestConfig
@@ -243,6 +249,7 @@ fun FilamentViewportSurface(
 
                     // Promote any newly compiled offline .filamat shaders on render thread
                     matLibrary.flushCompiledMaterials(eng)
+                    if (logFrame1) FilamentCrashDiagnostics.markStep(appContext, "FRAME1_MATLIB_OK")
 
                     // Incremental dirty-hash scene, lights, skinning & camera sync
                     val frameVal = cfg.liveFrameProvider?.invoke() ?: cfg.scene.timeline.currentFrame
@@ -260,6 +267,7 @@ fun FilamentViewportSurface(
                         liveCameraOverride = liveCameraOverride.get(),
                         picker = picker
                     )
+                    if (logFrame1) FilamentCrashDiagnostics.markStep(appContext, "FRAME1_SCENESYNC_OK")
 
                     // Update floating X/Y/Z axis label coordinates for Compose HUD overlay
                     val selNode = cfg.scene.nodes.firstOrNull { it.id == cfg.selectedNodeId }
@@ -292,6 +300,7 @@ fun FilamentViewportSurface(
                         cameraPos = picker.lastCameraPos,
                         activeDragAxis = activeDragAxisRef.get()
                     )
+                    if (logFrame1) FilamentCrashDiagnostics.markStep(appContext, "FRAME1_OVERLAY_OK")
 
                     // Single-SurfaceView Multi-View Camera PiP (shares same Engine/Scene/SwapChain; hides LAYER_OVERLAY)
                     val pipView = pipController.preparePipView(
@@ -305,6 +314,14 @@ fun FilamentViewportSurface(
 
                     // Render main + optional Camera PiP Filament views in one beginFrame/endFrame pair
                     if (controller.renderFrame(frameTimeNanos, pipView)) {
+                        renderedFrameCount[0]++
+                        if (frame1Logged.compareAndSet(false, true)) {
+                            FilamentCrashDiagnostics.markStep(appContext, "FRAME1_RENDER_OK")
+                        }
+                        // Defer background filamat shader compilation until >= 3 frames have visibly rendered
+                        if (renderedFrameCount[0] >= 3 && deferredWarmUpTriggered.compareAndSet(false, true)) {
+                            matLibrary.warmUpAsync(eng, controller.activeBackend)
+                        }
                         framePacer.recordFrameRendered(frameTimeNanos)
                         fpsState[0]++
                         if (fpsState[1] == 0L) {
@@ -327,22 +344,30 @@ fun FilamentViewportSurface(
     }
 
     DisposableEffect(lifecycleOwner) {
+        FilamentCrashDiagnostics.installUncaughtExceptionHandler(appContext)
+        FilamentCrashDiagnostics.beginViewportSession(appContext)
+        FilamentCrashDiagnostics.markStep(appContext, "ENGINE_INIT_START")
         if (controller.initialize()) {
+            FilamentCrashDiagnostics.markStep(appContext, "ENGINE_INIT_OK(backend=${controller.activeBackend.label})")
             // Read active display refresh rate safely via DisplayManager (zero DisplayHelper NPE #9352)
             val dm = context.getSystemService(DisplayManager::class.java)
             val displayHz = dm?.getDisplay(Display.DEFAULT_DISPLAY)?.refreshRate ?: 60f
             controller.applyDisplayRefreshRate(displayHz)
             // Attach any Surface that arrived before controller.initialize() finished (SwapChain race fix)
-            attachPendingSurfaceIfReady(
+            val attachedEarly = attachPendingSurfaceIfReady(
                 pendingSurface = pendingSurfaceRef.get(),
                 isInitialized = true,
                 isValidSurface = { it.isValid },
                 attach = { controller.attachSwapChain(it) }
             )
+            if (attachedEarly) {
+                FilamentCrashDiagnostics.markStep(appContext, "SWAPCHAIN_ATTACHED")
+            }
             controller.setViewportSize(viewportSize[0], viewportSize[1])
             framePacer.markActive(System.nanoTime())
+            // Instant cached shader load + Ubershader pool only on Frame 0 (background filamat deferred to frame >= 3)
             controller.engine?.let { eng ->
-                matLibrary.warmUpAsync(eng, controller.activeBackend)
+                matLibrary.warmUpCachedOnlySync(eng, controller.activeBackend)
             }
         }
 
@@ -390,6 +415,7 @@ fun FilamentViewportSurface(
                 envManager.destroy(eng)
             }
             controller.destroy()
+            FilamentCrashDiagnostics.markCleanDispose(appContext)
         }
     }
 
@@ -410,12 +436,15 @@ fun FilamentViewportSurface(
                     override fun onNativeWindowChanged(surface: Surface) {
                         if (isDestroyed.get()) return
                         pendingSurfaceRef.set(surface)
-                        attachPendingSurfaceIfReady(
+                        val attached = attachPendingSurfaceIfReady(
                             pendingSurface = surface,
                             isInitialized = controller.isInitialized,
                             isValidSurface = { it.isValid },
                             attach = { controller.attachSwapChain(it) }
                         )
+                        if (attached) {
+                            FilamentCrashDiagnostics.markStep(appContext, "SWAPCHAIN_ATTACHED")
+                        }
                         framePacer.markActive(System.nanoTime())
                     }
 

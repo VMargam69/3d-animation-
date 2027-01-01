@@ -24,7 +24,9 @@ import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Archive
@@ -63,13 +65,18 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
 import com.example.data.ProjectEntity
 import com.example.data.StarterTemplateInfo
 import com.example.data.StudioRepository
+import com.example.engine.filament.FilamentCrashDiagnostics
 import com.example.ui.theme.CharcoalCanvas
 import com.example.ui.theme.DangerRed
 import com.example.ui.theme.ElectricIndigo
@@ -104,9 +111,18 @@ fun ProjectsHubScreen(
     onExportDraftRigProject: (String) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
+    val context = LocalContext.current
     var showNewDialog by remember { mutableStateOf(false) }
     var renameTarget by remember { mutableStateOf<ProjectEntity?>(null) }
     var renameText by remember { mutableStateOf("") }
+    var crashReport by remember {
+        mutableStateOf(
+            run {
+                FilamentCrashDiagnostics.recordShaderCompileCrashIfNeeded(context)
+                FilamentCrashDiagnostics.readLastCrashReport(context)
+            }
+        )
+    }
 
     BoxWithConstraints(
         modifier = modifier
@@ -423,6 +439,61 @@ fun ProjectsHubScreen(
             },
             dismissButton = {
                 TextButton(onClick = { renameTarget = null }) { Text("Cancel", color = TextSecondary) }
+            }
+        )
+    }
+
+    crashReport?.let { reportText ->
+        AlertDialog(
+            onDismissRequest = {
+                FilamentCrashDiagnostics.clearCrashReport(context)
+                crashReport = null
+            },
+            containerColor = SurfaceCard,
+            title = {
+                Text(
+                    text = "Viewport Diagnostic Report",
+                    style = MaterialTheme.typography.titleMedium,
+                    color = TextPrimary
+                )
+            },
+            text = {
+                Surface(
+                    color = PanelNearBlack,
+                    shape = RoundedCornerShape(10.dp),
+                    border = BorderStroke(1.dp, HairlineBorder),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        text = reportText,
+                        style = MaterialTheme.typography.bodySmall.copy(fontFamily = MonoFontFamily),
+                        color = TextSecondary,
+                        modifier = Modifier
+                            .padding(10.dp)
+                            .height(200.dp)
+                            .verticalScroll(rememberScrollState())
+                            .testTag("crash_diagnostic_text")
+                    )
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                        cm?.setPrimaryClip(ClipData.newPlainText("DraftRig Viewport Diagnostics", reportText))
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = ElectricIndigo),
+                    modifier = Modifier.testTag("crash_diagnostic_copy_button")
+                ) { Text("Copy") }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = {
+                        FilamentCrashDiagnostics.clearCrashReport(context)
+                        crashReport = null
+                    },
+                    modifier = Modifier.testTag("crash_diagnostic_dismiss_button")
+                ) { Text("Dismiss", color = TextSecondary) }
             }
         )
     }

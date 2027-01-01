@@ -1,6 +1,8 @@
 package com.example
 
+import com.example.engine.filament.FilamentBackendChoice
 import com.example.engine.filament.FilamentCameraPipController
+import com.example.engine.filament.FilamentCrashDiagnostics
 import com.example.engine.filament.FilamentEngineController
 import com.example.engine.filament.FilamentFramePacer
 import com.example.engine.filament.FilamentHdriPreset
@@ -9,6 +11,7 @@ import com.example.engine.filament.FilamentOverlayRenderer
 import com.example.engine.filament.FilamentQualityPreset
 import com.example.engine.filament.FilamentSceneSync
 import com.example.engine.filament.FilamentShaderKind
+import com.example.engine.filament.FilamentViewportPreferences
 import com.example.engine.filament.attachPendingSurfaceIfReady
 import com.example.engine.gl.RenderConfig
 import com.example.engine.io.VideoExporter
@@ -24,6 +27,7 @@ import org.junit.Assert.fail
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
 import java.io.File
 import kotlin.math.abs
@@ -347,5 +351,79 @@ class Phase15DPureFilamentVerificationTest {
         assertEquals(999f, posBuf2.getFloat(0), 1e-6f)
         assertEquals(0.toByte(), colBuf1.get(0))
         assertEquals(0x7F.toByte(), colBuf2.get(0))
+    }
+
+    @Test
+    fun phase15d2_safeStartupDefaultsToOpenGlAndPerformance() {
+        assertEquals(FilamentBackendChoice.OPENGL, FilamentEngineController.selectSafeStartupBackend())
+        assertEquals(FilamentQualityPreset.PERFORMANCE, FilamentViewportPreferences.qualityPreset.value)
+        // Verify GPU-aware backend selector remains intact for existing tests
+        assertEquals(
+            FilamentBackendChoice.VULKAN,
+            FilamentEngineController.selectBackend(rendererString = "Adreno (TM) 740", sdkInt = 34)
+        )
+    }
+
+    @Test
+    fun phase15d2_crashDiagnosticsBreadcrumbLifecycleAndShaderCircuitBreaker() {
+        val ctx = RuntimeEnvironment.getApplication()
+        FilamentCrashDiagnostics.clearCrashReport(ctx)
+        FilamentCrashDiagnostics.safeShaderFlagFile(ctx).delete()
+        assertEquals(null, FilamentCrashDiagnostics.readLastCrashReport(ctx))
+        assertFalse(FilamentCrashDiagnostics.shouldUseSafeUbershaderOnly(ctx))
+
+        // 1. Aborted session before FRAME1_RENDER_OK -> returns formatted diagnostic report
+        FilamentCrashDiagnostics.beginViewportSession(ctx, "abi=arm64-v8a sdk=34 hw=test model=Pixel")
+        FilamentCrashDiagnostics.markStep(ctx, "ENGINE_INIT_START")
+        val crashReport = FilamentCrashDiagnostics.readLastCrashReport(ctx)
+        assertTrue("Expected non-null crash report before FRAME1_RENDER_OK", crashReport != null)
+        assertTrue(crashReport!!.contains("ENGINE_INIT_START"))
+        assertFalse(FilamentCrashDiagnostics.recordShaderCompileCrashIfNeeded(ctx))
+
+        // 2. Reaching FRAME1_RENDER_OK cleanly clears the crash condition
+        FilamentCrashDiagnostics.markStep(ctx, "FRAME1_RENDER_OK")
+        FilamentCrashDiagnostics.markCleanDispose(ctx)
+        assertEquals(null, FilamentCrashDiagnostics.readLastCrashReport(ctx))
+
+        // 3. Aborting inside SHADER_COMPILE_START(...) triggers safe Ubershader circuit breaker
+        FilamentCrashDiagnostics.beginViewportSession(ctx, "abi=arm64-v8a sdk=34 hw=test model=Pixel")
+        FilamentCrashDiagnostics.markStep(ctx, "FRAME1_RENDER_OK")
+        FilamentCrashDiagnostics.markStep(ctx, "SHADER_COMPILE_START(pbr_lit_pro)")
+        assertTrue(FilamentCrashDiagnostics.recordShaderCompileCrashIfNeeded(ctx))
+        assertTrue(FilamentCrashDiagnostics.shouldUseSafeUbershaderOnly(ctx))
+        val shaderReport = FilamentCrashDiagnostics.readLastCrashReport(ctx)
+        assertTrue("Expected non-null report on interrupted shader compile", shaderReport != null)
+        assertTrue(shaderReport!!.contains("Ubershader circuit breaker"))
+
+        // Clean up temp test files
+        FilamentCrashDiagnostics.clearCrashReport(ctx)
+        FilamentCrashDiagnostics.safeShaderFlagFile(ctx).delete()
+    }
+
+    @Test
+    fun phase15d2_environmentDefaultsToShOnlyWithoutGpuCubemapPrefilter() {
+        val envSrc = resolveProjectFile("app/src/main/java/com/example/engine/filament/FilamentEnvironmentManager.kt").readText()
+        assertTrue(
+            "ensureEnvironment must default enableGpuCubemapPrefilter = false",
+            envSrc.contains("enableGpuCubemapPrefilter: Boolean = false")
+        )
+        assertTrue(
+            "IBLPrefilterContext cleanup must flushAndWait before destroying GPU resources",
+            envSrc.contains("engine.flushAndWait()")
+        )
+        val matSrc = resolveProjectFile("app/src/main/java/com/example/engine/filament/FilamentMaterialLibrary.kt").readText()
+        assertTrue(
+            "MaterialBuilder must disable spirv-opt Optimization.NONE on mobile",
+            matSrc.contains("MaterialBuilder.Optimization.NONE")
+        )
+        assertTrue(
+            "Ubershader unlit fallback must guard metallicFactor/roughnessFactor behind !key.unlit",
+            matSrc.contains("if (!key.unlit)")
+        )
+        val syncSrc = resolveProjectFile("app/src/main/java/com/example/engine/filament/FilamentSceneSync.kt").readText()
+        assertFalse(
+            "FilamentSceneSync must not call native SurfaceOrientation.Builder() on Frame 1",
+            syncSrc.contains("SurfaceOrientation.Builder()")
+        )
     }
 }

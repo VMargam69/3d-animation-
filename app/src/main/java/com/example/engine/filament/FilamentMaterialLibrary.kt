@@ -59,7 +59,6 @@ class FilamentMaterialLibrary(
         const val CACHE_DIR_NAME = "filament_mat_cache_$CACHE_VERSION"
         const val MAX_UBERSHADER_VARIANTS = 12
         const val MAX_TEXTURE_CACHE_ENTRIES = 32
-        private val matBuilderInitialized = AtomicBoolean(false)
 
         /**
          * Pure, unit-testable disk cache filename generator versioned by Filament release and backend.
@@ -233,6 +232,10 @@ class FilamentMaterialLibrary(
             }
         }
         ensureFallbackTextures(engine)
+        if (FilamentCrashDiagnostics.shouldUseSafeUbershaderOnly(context)) {
+            Log.i(TAG, "Safe Ubershader circuit breaker active; skipping background MaterialBuilder compile")
+            return
+        }
         if (compileStarted.getAndSet(true)) return
 
         val cacheDir = context?.let { File(it.cacheDir, CACHE_DIR_NAME) }
@@ -252,15 +255,22 @@ class FilamentMaterialLibrary(
                         }
                     } else null
 
-                    val payloadBytes = cachedBytes ?: compileShaderOffline(kind, backendChoice)?.also { fresh ->
-                        if (file != null) {
-                            try {
-                                val tmp = File(file.parentFile, "${file.name}.tmp")
-                                tmp.writeBytes(fresh)
-                                tmp.renameTo(file)
-                            } catch (t: Throwable) {
-                                Log.w(TAG, "Shader cache write skipped for ${kind.id}: ${t.message}")
+                    val payloadBytes = cachedBytes ?: run {
+                        FilamentCrashDiagnostics.markStep(context, "SHADER_COMPILE_START(${kind.id})")
+                        compileShaderOffline(kind, backendChoice)?.also { fresh ->
+                            FilamentCrashDiagnostics.markStep(context, "SHADER_COMPILE_OK(${kind.id})")
+                            if (file != null) {
+                                try {
+                                    val tmp = File(file.parentFile, "${file.name}.tmp")
+                                    tmp.writeBytes(fresh)
+                                    tmp.renameTo(file)
+                                } catch (t: Throwable) {
+                                    Log.w(TAG, "Shader cache write skipped for ${kind.id}: ${t.message}")
+                                }
                             }
+                        } ?: run {
+                            FilamentCrashDiagnostics.markStep(context, "SHADER_COMPILE_OK(${kind.id})")
+                            null
                         }
                     }
 
@@ -309,8 +319,8 @@ class FilamentMaterialLibrary(
         backendChoice: FilamentBackendChoice
     ): ByteArray? {
         return try {
-            if (!matBuilderInitialized.getAndSet(true)) {
-                MaterialBuilder.init()
+            if (!FilamentEngineController.ensureMaterialBuilderInitialized()) {
+                return null
             }
             val targetApi = when (backendChoice) {
                 FilamentBackendChoice.VULKAN -> MaterialBuilder.TargetApi.VULKAN
@@ -320,7 +330,7 @@ class FilamentMaterialLibrary(
                 .name("draftrig_${kind.id}")
                 .platform(MaterialBuilder.Platform.MOBILE)
                 .targetApi(targetApi)
-                .optimization(MaterialBuilder.Optimization.PERFORMANCE)
+                .optimization(MaterialBuilder.Optimization.NONE)
 
             when (kind) {
                 FilamentShaderKind.PBR_LIT_PRO -> {
@@ -611,8 +621,10 @@ class FilamentMaterialLibrary(
             inst?.let {
                 try {
                     it.setParameter("baseColorFactor", solidTint[0], solidTint[1], solidTint[2], solidTint[3])
-                    it.setParameter("metallicFactor", material.metallic.coerceIn(0f, 1f))
-                    it.setParameter("roughnessFactor", material.roughness.coerceIn(0.04f, 1f))
+                    if (!key.unlit) {
+                        it.setParameter("metallicFactor", material.metallic.coerceIn(0f, 1f))
+                        it.setParameter("roughnessFactor", material.roughness.coerceIn(0.04f, 1f))
+                    }
                 } catch (_: Throwable) {}
                 ubershaderPool[keyHash] = it
             }

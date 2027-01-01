@@ -334,7 +334,8 @@ class FilamentEnvironmentManager {
         engine: Engine,
         scene: Scene,
         preset: FilamentHdriPreset,
-        customHdrPath: String? = null
+        customHdrPath: String? = null,
+        enableGpuCubemapPrefilter: Boolean = false
     ) {
         val cleanCustom = customHdrPath?.takeIf { it.isNotBlank() && File(it).exists() }
         if (activePreset == preset && lastCustomHdrPath == cleanCustom && indirectLight != null) {
@@ -347,73 +348,76 @@ class FilamentEnvironmentManager {
         val equirectData = generateProceduralEquirectHdr(preset, DEFAULT_HDR_WIDTH, DEFAULT_HDR_HEIGHT)
         val shIrradiance = computeShIrradiance3Band(equirectData, DEFAULT_HDR_WIDTH, DEFAULT_HDR_HEIGHT)
 
-        var equirectTex: Texture? = null
-        var prefilterCtx: IBLPrefilterContext? = null
-        var equirectToCube: IBLPrefilterContext.EquirectangularToCubemap? = null
-        var specFilter: IBLPrefilterContext.SpecularFilter? = null
+        if (enableGpuCubemapPrefilter || cleanCustom != null) {
+            var equirectTex: Texture? = null
+            var prefilterCtx: IBLPrefilterContext? = null
+            var equirectToCube: IBLPrefilterContext.EquirectangularToCubemap? = null
+            var specFilter: IBLPrefilterContext.SpecularFilter? = null
 
-        try {
-            // Try custom user .hdr file first via Filament HDRLoader
-            if (cleanCustom != null) {
-                val bytes = File(cleanCustom).readBytes()
-                if (bytes.isNotEmpty()) {
-                    val hdrBuf = ByteBuffer.allocateDirect(bytes.size).order(ByteOrder.nativeOrder())
-                    hdrBuf.put(bytes).flip()
-                    equirectTex = HDRLoader.createTexture(engine, hdrBuf, HDRLoader.Options())
+            try {
+                // Try custom user .hdr file first via Filament HDRLoader
+                if (cleanCustom != null) {
+                    val bytes = File(cleanCustom).readBytes()
+                    if (bytes.isNotEmpty()) {
+                        val hdrBuf = ByteBuffer.allocateDirect(bytes.size).order(ByteOrder.nativeOrder())
+                        hdrBuf.put(bytes).flip()
+                        equirectTex = HDRLoader.createTexture(engine, hdrBuf, HDRLoader.Options())
+                    }
+                }
+            } catch (t: Throwable) {
+                Log.w(TAG, "Custom HDR load failed, falling back to procedural preset: ${t.message}")
+                equirectTex = null
+            }
+
+            if (equirectTex == null) {
+                try {
+                    val rgba16f = packRgba16fBuffer(equirectData)
+                    equirectTex = Texture.Builder()
+                        .width(DEFAULT_HDR_WIDTH)
+                        .height(DEFAULT_HDR_HEIGHT)
+                        .levels(1)
+                        .format(Texture.InternalFormat.RGBA16F)
+                        .sampler(Texture.Sampler.SAMPLER_2D)
+                        .usage(Texture.Usage.DEFAULT or Texture.Usage.SAMPLEABLE)
+                        .build(engine)
+                    uploadRgba16fPixelBuffer(equirectTex, engine, rgba16f)
+                } catch (t: Throwable) {
+                    Log.w(TAG, "Procedural equirect texture upload failed: ${t.message}")
                 }
             }
-        } catch (t: Throwable) {
-            Log.w(TAG, "Custom HDR load failed, falling back to procedural preset: ${t.message}")
-            equirectTex = null
-        }
 
-        if (equirectTex == null) {
             try {
-                val rgba16f = packRgba16fBuffer(equirectData)
-                equirectTex = Texture.Builder()
-                    .width(DEFAULT_HDR_WIDTH)
-                    .height(DEFAULT_HDR_HEIGHT)
-                    .levels(1)
-                    .format(Texture.InternalFormat.RGBA16F)
-                    .sampler(Texture.Sampler.SAMPLER_2D)
-                    .usage(Texture.Usage.DEFAULT or Texture.Usage.SAMPLEABLE)
-                    .build(engine)
-                uploadRgba16fPixelBuffer(equirectTex, engine, rgba16f)
+                if (equirectTex != null) {
+                    prefilterCtx = IBLPrefilterContext(engine)
+                    equirectToCube = IBLPrefilterContext.EquirectangularToCubemap(prefilterCtx)
+                    specFilter = IBLPrefilterContext.SpecularFilter(prefilterCtx)
+
+                    val envCubemap = equirectToCube.run(equirectTex)
+                    val prefilteredSpec = specFilter.run(envCubemap)
+                    skyboxTex = envCubemap
+                    reflectionsTex = prefilteredSpec
+
+                    indirectLight = IndirectLight.Builder()
+                        .reflections(prefilteredSpec)
+                        .irradiance(3, shIrradiance)
+                        .intensity(preset.iblIntensity)
+                        .build(engine)
+
+                    skybox = Skybox.Builder()
+                        .environment(envCubemap)
+                        .showSun(true)
+                        .build(engine)
+                }
             } catch (t: Throwable) {
-                Log.w(TAG, "Procedural equirect texture upload failed: ${t.message}")
-            }
-        }
-
-        try {
-            if (equirectTex != null) {
-                prefilterCtx = IBLPrefilterContext(engine)
-                equirectToCube = IBLPrefilterContext.EquirectangularToCubemap(prefilterCtx)
-                specFilter = IBLPrefilterContext.SpecularFilter(prefilterCtx)
-
-                val envCubemap = equirectToCube.run(equirectTex)
-                val prefilteredSpec = specFilter.run(envCubemap)
-                skyboxTex = envCubemap
-                reflectionsTex = prefilteredSpec
-
-                indirectLight = IndirectLight.Builder()
-                    .reflections(prefilteredSpec)
-                    .irradiance(3, shIrradiance)
-                    .intensity(preset.iblIntensity)
-                    .build(engine)
-
-                skybox = Skybox.Builder()
-                    .environment(envCubemap)
-                    .showSun(true)
-                    .build(engine)
-            }
-        } catch (t: Throwable) {
-            Log.w(TAG, "GPU IBL prefilter failed; using 3-band SH IndirectLight fallback: ${t.message}")
-        } finally {
-            try { specFilter?.destroy() } catch (_: Throwable) {}
-            try { equirectToCube?.destroy() } catch (_: Throwable) {}
-            try { prefilterCtx?.destroy() } catch (_: Throwable) {}
-            if (equirectTex != null) {
-                try { engine.destroyTexture(equirectTex) } catch (_: Throwable) {}
+                Log.w(TAG, "GPU IBL prefilter failed; using 3-band SH IndirectLight fallback: ${t.message}")
+            } finally {
+                try { engine.flushAndWait() } catch (_: Throwable) {}
+                try { specFilter?.destroy() } catch (_: Throwable) {}
+                try { equirectToCube?.destroy() } catch (_: Throwable) {}
+                try { prefilterCtx?.destroy() } catch (_: Throwable) {}
+                if (equirectTex != null) {
+                    try { engine.destroyTexture(equirectTex) } catch (_: Throwable) {}
+                }
             }
         }
 
