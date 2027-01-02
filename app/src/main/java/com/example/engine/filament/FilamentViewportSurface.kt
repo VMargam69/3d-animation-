@@ -213,6 +213,8 @@ fun FilamentViewportSurface(
     val matLibrary = remember { FilamentMaterialLibrary(context.applicationContext) }
     val sceneSync = remember { FilamentSceneSync() }
     val particleRenderer = remember { FilamentParticleRenderer() }
+    val facialRenderer = remember { FilamentFacialOverlayRenderer() }
+    val videoFrameProvider = remember { FilamentVideoFrameProvider(context.applicationContext) }
     val overlayRenderer = remember { FilamentOverlayRenderer() }
     val gpuPicker = remember { FilamentGpuPicker() }
     val pipController = remember { FilamentCameraPipController() }
@@ -297,7 +299,8 @@ fun FilamentViewportSurface(
                         picker = picker,
                         preEvaluated = evaluated,
                         qualityPreset = qualityPreset,
-                        forExport = false
+                        forExport = false,
+                        videoFrameProvider = videoFrameProvider
                     )
                     particleRenderer.syncAndRender(
                         engine = eng,
@@ -306,6 +309,13 @@ fun FilamentViewportSurface(
                         doc = cfg.scene,
                         frame = frameVal,
                         cameraPos = picker.lastCameraPos
+                    )
+                    facialRenderer.syncAndRender(
+                        engine = eng,
+                        scene = scn,
+                        materialLibrary = matLibrary,
+                        doc = cfg.scene,
+                        evaluated = evaluated
                     )
                     if (logFrame1) FilamentCrashDiagnostics.markStep(appContext, "FRAME1_SCENESYNC_OK")
 
@@ -467,7 +477,9 @@ fun FilamentViewportSurface(
             val eng = controller.engine
             val scn = controller.scene
             if (eng != null && scn != null) {
+                facialRenderer.destroy(eng, scn, matLibrary)
                 particleRenderer.destroy(eng, scn, matLibrary)
+                videoFrameProvider.destroy(eng)
                 overlayRenderer.destroy(eng, scn, matLibrary)
                 sceneSync.destroy(eng, scn, matLibrary)
                 pipController.destroy(eng)

@@ -82,6 +82,9 @@ class FilamentMaterialLibrary(
             shadingMode: ShadingMode,
             useVertexColors: Boolean = false
         ): FilamentShaderKind {
+            if (shadingMode == ShadingMode.WIREFRAME) {
+                return FilamentShaderKind.PBR_LIT_PRO
+            }
             if (shadingMode == ShadingMode.TOON || material.shaderStyle.equals("TOON", ignoreCase = true)) {
                 return FilamentShaderKind.TOON_CEL
             }
@@ -123,6 +126,33 @@ class FilamentMaterialLibrary(
         fun srgbChannelToLinear(c: Float): Float {
             val v = c.coerceIn(0f, 1f)
             return if (v <= 0.04045f) v / 12.92f else ((v + 0.055f) / 1.055f).pow(2.4f)
+        }
+
+        fun isWireframeFillMode(shadingMode: ShadingMode): Boolean =
+            shadingMode == ShadingMode.WIREFRAME
+
+        /**
+         * Pure-Kotlin chroma-key alpha processor shared by static `MEDIA_PLANE` PNGs,
+         * timeline-synced video frames, and JVM unit tests.
+         * Leaves pixels completely untouched when [mode] is [com.example.engine.model.ChromaKeyMode.NONE].
+         */
+        fun applyChromaKeyToArgbPixels(
+            argb: IntArray,
+            mode: com.example.engine.model.ChromaKeyMode,
+            threshold: Float
+        ): IntArray {
+            if (mode == com.example.engine.model.ChromaKeyMode.NONE) return argb
+            for (i in argb.indices) {
+                val p = argb[i]
+                val aOrig = ((p ushr 24) and 0xFF) / 255f
+                val r = ((p ushr 16) and 0xFF) / 255f
+                val g = ((p ushr 8) and 0xFF) / 255f
+                val b = (p and 0xFF) / 255f
+                val keyAlpha = com.example.engine.io.MediaPlaneManager.computeChromaKeyAlpha(r, g, b, mode, threshold)
+                val outA = ((aOrig * keyAlpha).coerceIn(0f, 1f) * 255f).toInt()
+                argb[i] = (outA shl 24) or (p and 0x00FFFFFF)
+            }
+            return argb
         }
 
         fun argbToLinearRgb(argb: Long): FloatArray {
@@ -643,16 +673,17 @@ class FilamentMaterialLibrary(
         normalPathOverride: String? = null
     ) {
         ensureFallbackTextures(engine)
+        val isWireframeFill = isWireframeFillMode(shadingMode)
         val baseLin = argbToLinearRgb(material.baseColor)
-        val solidTint = if (shadingMode == ShadingMode.SOLID) {
-            floatArrayOf(0.55f, 0.58f, 0.64f, 1.0f)
-        } else {
-            floatArrayOf(baseLin[0], baseLin[1], baseLin[2], material.opacity.coerceIn(0f, 1f))
+        val solidTint = when {
+            isWireframeFill -> floatArrayOf(0.10f, 0.12f, 0.16f, 1.0f)
+            shadingMode == ShadingMode.SOLID -> floatArrayOf(0.55f, 0.58f, 0.64f, 1.0f)
+            else -> floatArrayOf(baseLin[0], baseLin[1], baseLin[2], material.opacity.coerceIn(0f, 1f))
         }
 
         if (ubershaderInstances.containsKey(inst)) {
             val isUnlit = ubershaderInstances[inst] ?: (shadingMode == ShadingMode.TOON || material.unlit)
-            val uberBase = if (useVertexColors && shadingMode != ShadingMode.SOLID) {
+            val uberBase = if (!isWireframeFill && useVertexColors && shadingMode != ShadingMode.SOLID) {
                 floatArrayOf(1.0f, 1.0f, 1.0f, material.opacity.coerceIn(0f, 1f))
             } else {
                 solidTint
@@ -660,8 +691,8 @@ class FilamentMaterialLibrary(
             try {
                 inst.setParameter("baseColorFactor", uberBase[0], uberBase[1], uberBase[2], uberBase[3])
                 if (!isUnlit) {
-                    inst.setParameter("metallicFactor", if (shadingMode == ShadingMode.SOLID) 0.05f else material.metallic.coerceIn(0f, 1f))
-                    inst.setParameter("roughnessFactor", if (shadingMode == ShadingMode.SOLID) 0.65f else material.roughness.coerceIn(0.04f, 1f))
+                    inst.setParameter("metallicFactor", if (isWireframeFill) 0.0f else if (shadingMode == ShadingMode.SOLID) 0.05f else material.metallic.coerceIn(0f, 1f))
+                    inst.setParameter("roughnessFactor", if (isWireframeFill) 0.95f else if (shadingMode == ShadingMode.SOLID) 0.65f else material.roughness.coerceIn(0.04f, 1f))
                 }
             } catch (_: Throwable) {}
             return
@@ -680,20 +711,20 @@ class FilamentMaterialLibrary(
             when (kind) {
                 FilamentShaderKind.PBR_LIT_PRO -> {
                     val emLin = argbToLinearRgb(material.emissionColor)
-                    val emStr = material.emissionStrength.coerceAtLeast(0f)
-                    val texAlbedo = if (shadingMode != ShadingMode.SOLID) getOrLoadTexture(engine, effAlbedoPath, isSrgb = true) else null
-                    val texNormal = if (shadingMode != ShadingMode.SOLID) getOrLoadTexture(engine, effNormalPath, isSrgb = false) else null
-                    val texRough = if (shadingMode != ShadingMode.SOLID) getOrLoadTexture(engine, effRoughPath, isSrgb = false) else null
-                    val texMetal = if (shadingMode != ShadingMode.SOLID) getOrLoadTexture(engine, effMetalPath, isSrgb = false) else null
+                    val emStr = if (isWireframeFill) 0f else material.emissionStrength.coerceAtLeast(0f)
+                    val texAlbedo = if (!isWireframeFill && shadingMode != ShadingMode.SOLID) getOrLoadTexture(engine, effAlbedoPath, isSrgb = true) else null
+                    val texNormal = if (!isWireframeFill && shadingMode != ShadingMode.SOLID) getOrLoadTexture(engine, effNormalPath, isSrgb = false) else null
+                    val texRough = if (!isWireframeFill && shadingMode != ShadingMode.SOLID) getOrLoadTexture(engine, effRoughPath, isSrgb = false) else null
+                    val texMetal = if (!isWireframeFill && shadingMode != ShadingMode.SOLID) getOrLoadTexture(engine, effMetalPath, isSrgb = false) else null
 
-                    inst.setParameter("metallic", if (shadingMode == ShadingMode.SOLID) 0.05f else material.metallic.coerceIn(0f, 1f))
-                    inst.setParameter("roughness", if (shadingMode == ShadingMode.SOLID) 0.65f else material.roughness.coerceIn(0.04f, 1f))
+                    inst.setParameter("metallic", if (isWireframeFill) 0.0f else if (shadingMode == ShadingMode.SOLID) 0.05f else material.metallic.coerceIn(0f, 1f))
+                    inst.setParameter("roughness", if (isWireframeFill) 0.95f else if (shadingMode == ShadingMode.SOLID) 0.65f else material.roughness.coerceIn(0.04f, 1f))
                     inst.setParameter("emissive", emLin[0], emLin[1], emLin[2], emStr)
-                    inst.setParameter("clearcoat", material.clearcoat.coerceIn(0f, 1f))
+                    inst.setParameter("clearcoat", if (isWireframeFill) 0f else material.clearcoat.coerceIn(0f, 1f))
                     inst.setParameter("clearcoatRoughness", material.clearcoatRoughness.coerceIn(0.04f, 1f))
                     inst.setParameter("uvScale", material.uvScale.coerceIn(0.01f, 64f))
                     inst.setParameter("normalStrength", material.normalStrength.coerceIn(0f, 3f))
-                    inst.setParameter("useVertexColors", useVertexColors && texAlbedo == null && shadingMode != ShadingMode.SOLID)
+                    inst.setParameter("useVertexColors", !isWireframeFill && useVertexColors && texAlbedo == null && shadingMode != ShadingMode.SOLID)
                     inst.setParameter("hasBaseColorMap", texAlbedo != null)
                     inst.setParameter("hasNormalMap", texNormal != null)
                     inst.setParameter("hasRoughnessMap", texRough != null)
@@ -808,6 +839,151 @@ class FilamentMaterialLibrary(
             Log.w(TAG, "Texture load failed ($path): ${t.message}")
             null
         }
+    }
+
+    /**
+     * Loads and caches a chroma-keyed sRGB texture for a `MEDIA_PLANE` node keyed by
+     * `"ck:${mode.name}:${(threshold * 100f).toInt()}:$path"`.
+     */
+    fun getOrLoadChromaKeyTexture(
+        engine: Engine,
+        path: String?,
+        mode: com.example.engine.model.ChromaKeyMode,
+        threshold: Float
+    ): Texture? {
+        if (path.isNullOrBlank()) return null
+        if (mode == com.example.engine.model.ChromaKeyMode.NONE) {
+            return getOrLoadTexture(engine, path, isSrgb = true)
+        }
+        val threshInt = (threshold * 100f).toInt()
+        val cacheKey = "ck:${mode.name}:$threshInt:$path"
+        textureCache[cacheKey]?.let { return it }
+        if (failedTexturePaths.contains(cacheKey)) return null
+
+        val file = File(path)
+        if (!file.exists() || !file.isFile) {
+            failedTexturePaths.add(cacheKey)
+            return null
+        }
+        return try {
+            val bmp = BitmapFactory.decodeFile(file.absolutePath) ?: run {
+                failedTexturePaths.add(cacheKey)
+                return null
+            }
+            val rgbaBmp = if (bmp.config == Bitmap.Config.ARGB_8888) bmp else bmp.copy(Bitmap.Config.ARGB_8888, false)
+            if (rgbaBmp !== bmp) bmp.recycle()
+            val w = rgbaBmp.width
+            val h = rgbaBmp.height
+            val pxCount = w * h
+            if (pxCount <= 0) {
+                rgbaBmp.recycle()
+                failedTexturePaths.add(cacheKey)
+                return null
+            }
+            val argb = IntArray(pxCount)
+            rgbaBmp.getPixels(argb, 0, w, 0, 0, w, h)
+            rgbaBmp.recycle()
+
+            applyChromaKeyToArgbPixels(argb, mode, threshold)
+            val pixels = ByteBuffer.allocateDirect(pxCount * 4).order(ByteOrder.nativeOrder())
+            for (i in 0 until pxCount) {
+                val p = argb[i]
+                pixels.put(((p ushr 16) and 0xFF).toByte())
+                pixels.put(((p ushr 8) and 0xFF).toByte())
+                pixels.put((p and 0xFF).toByte())
+                pixels.put(((p ushr 24) and 0xFF).toByte())
+            }
+            pixels.position(0)
+            pixels.limit(pxCount * 4)
+
+            val tex = Texture.Builder()
+                .width(w)
+                .height(h)
+                .levels(1)
+                .sampler(Texture.Sampler.SAMPLER_2D)
+                .format(Texture.InternalFormat.SRGB8_A8)
+                .build(engine)
+            uploadRgba8PixelBuffer(tex, engine, pixels)
+
+            if (textureCache.size >= MAX_TEXTURE_CACHE_ENTRIES) {
+                val eldestKey = textureCache.keys.firstOrNull()
+                if (eldestKey != null) {
+                    textureCache.remove(eldestKey)?.let { oldTex ->
+                        try { engine.destroyTexture(oldTex) } catch (_: Throwable) {}
+                    }
+                }
+            }
+            textureCache[cacheKey] = tex
+            tex
+        } catch (t: Throwable) {
+            failedTexturePaths.add(cacheKey)
+            Log.w(TAG, "Chroma-key texture load failed ($path): ${t.message}")
+            null
+        }
+    }
+
+    /**
+     * Acquires a dedicated unlit transparent `UbershaderProvider` instance for `MEDIA_PLANE`
+     * VFX quads so Black-Key / Green-Screen alpha blending and `emissiveBoost` render crisply.
+     */
+    fun acquireMediaPlaneMaterialInstance(
+        engine: Engine,
+        mediaPlane: com.example.engine.model.MediaPlaneData,
+        opacity: Float,
+        textureOverride: Texture? = null,
+        staticPathFallback: String? = null
+    ): MaterialInstance? {
+        ensureFallbackTextures(engine)
+        val provider = ubershaderProvider ?: return null
+        val sampler = defaultSampler ?: return null
+        val tex = textureOverride ?: getOrLoadChromaKeyTexture(
+            engine = engine,
+            path = staticPathFallback ?: mediaPlane.localCachePath,
+            mode = mediaPlane.chromaKeyMode,
+            threshold = mediaPlane.chromaThreshold
+        ) ?: defaultWhiteTexture ?: return null
+
+        return try {
+            val isTransparent = mediaPlane.chromaKeyMode != com.example.engine.model.ChromaKeyMode.NONE || opacity < 0.99f
+            val key = MaterialProvider.MaterialKey().apply {
+                doubleSided = true
+                unlit = true
+                hasVertexColors = false
+                hasBaseColorTexture = true
+                baseColorUV = 0
+                alphaMode = if (isTransparent) 2 else 0
+            }
+            val uvmap = IntArray(8)
+            val inst = provider.createMaterialInstance(key, uvmap, "draftrig_media_plane", null)
+            inst?.let {
+                ubershaderInstances[it] = true
+                val boost = mediaPlane.emissiveBoost.coerceIn(0.25f, 3.0f)
+                it.setParameter("baseColorFactor", boost, boost, boost, opacity.coerceIn(0f, 1f))
+                it.setParameter("baseColorMap", tex, sampler)
+            }
+            inst
+        } catch (t: Throwable) {
+            Log.w(TAG, "MediaPlane Ubershader instance warning: ${t.message}")
+            null
+        }
+    }
+
+    /**
+     * Rebinds an updated video or chroma-key [Texture] onto an existing `MEDIA_PLANE` instance
+     * in-place with zero native `MaterialInstance` reallocation.
+     */
+    fun bindMediaPlaneTexture(
+        inst: MaterialInstance,
+        texture: Texture,
+        emissiveBoost: Float = 1.0f,
+        opacity: Float = 1.0f
+    ) {
+        val sampler = defaultSampler ?: return
+        try {
+            val boost = emissiveBoost.coerceIn(0.25f, 3.0f)
+            inst.setParameter("baseColorFactor", boost, boost, boost, opacity.coerceIn(0f, 1f))
+            inst.setParameter("baseColorMap", texture, sampler)
+        } catch (_: Throwable) {}
     }
 
     // Filament 1.82 Texture.setImage requires Texture.PixelBufferDescriptor even though the

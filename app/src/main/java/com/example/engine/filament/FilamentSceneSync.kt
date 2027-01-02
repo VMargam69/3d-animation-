@@ -203,6 +203,76 @@ class FilamentSceneSync {
             return h
         }
 
+        /**
+         * Computes a camera-facing column-major 4x4 billboard matrix for a `MEDIA_PLANE` node
+         * preserving exact world position `(px, py, pz)` and column scales `(sx, sy, sz)`.
+         * Guards overhead collinearity (`|dot(worldUp, forward)| > 0.995`) with zero `NaN`.
+         */
+        fun computeBillboardWorldMatrix(
+            baseWorldMatrix: FloatArray,
+            cameraPos: Vec3
+        ): FloatArray {
+            val px = if (baseWorldMatrix[12].isFinite()) baseWorldMatrix[12] else 0f
+            val py = if (baseWorldMatrix[13].isFinite()) baseWorldMatrix[13] else 0f
+            val pz = if (baseWorldMatrix[14].isFinite()) baseWorldMatrix[14] else 0f
+
+            val sx = kotlin.math.sqrt(
+                baseWorldMatrix[0] * baseWorldMatrix[0] +
+                    baseWorldMatrix[1] * baseWorldMatrix[1] +
+                    baseWorldMatrix[2] * baseWorldMatrix[2]
+            ).let { if (it.isFinite() && it > 1e-4f) it else 1f }
+            val sy = kotlin.math.sqrt(
+                baseWorldMatrix[4] * baseWorldMatrix[4] +
+                    baseWorldMatrix[5] * baseWorldMatrix[5] +
+                    baseWorldMatrix[6] * baseWorldMatrix[6]
+            ).let { if (it.isFinite() && it > 1e-4f) it else 1f }
+            val sz = kotlin.math.sqrt(
+                baseWorldMatrix[8] * baseWorldMatrix[8] +
+                    baseWorldMatrix[9] * baseWorldMatrix[9] +
+                    baseWorldMatrix[10] * baseWorldMatrix[10]
+            ).let { if (it.isFinite() && it > 1e-4f) it else 1f }
+
+            val dfx = cameraPos.x - px
+            val dfy = cameraPos.y - py
+            val dfz = cameraPos.z - pz
+            val fLen = kotlin.math.sqrt(dfx * dfx + dfy * dfy + dfz * dfz)
+            val fx: Float; val fy: Float; val fz: Float
+            if (fLen.isFinite() && fLen > 1e-4f) {
+                fx = dfx / fLen; fy = dfy / fLen; fz = dfz / fLen
+            } else {
+                fx = 0f; fy = 0f; fz = 1f
+            }
+
+            // World up fallback when camera looks straight down/up
+            val wux: Float; val wuy: Float; val wuz: Float
+            if (kotlin.math.abs(fy) > 0.995f) {
+                wux = 0f; wuy = 0f; wuz = -1f
+            } else {
+                wux = 0f; wuy = 1f; wuz = 0f
+            }
+            // right = normalize(cross(worldUp, forward))
+            var rx = wuy * fz - wuz * fy
+            var ry = wuz * fx - wux * fz
+            var rz = wux * fy - wuy * fx
+            val rLen = kotlin.math.sqrt(rx * rx + ry * ry + rz * rz)
+            if (rLen.isFinite() && rLen > 1e-4f) {
+                rx /= rLen; ry /= rLen; rz /= rLen
+            } else {
+                rx = 1f; ry = 0f; rz = 0f
+            }
+            // up = cross(forward, right)
+            val ux = fy * rz - fz * ry
+            val uy = fz * rx - fx * rz
+            val uz = fx * ry - fy * rx
+
+            return floatArrayOf(
+                rx * sx, ry * sx, rz * sx, 0f,
+                ux * sy, uy * sy, uz * sy, 0f,
+                fx * sz, fy * sz, fz * sz, 0f,
+                px, py, pz, 1f
+            )
+        }
+
         fun computeMaterialHash(node: SceneNode, shadingMode: ShadingMode, matGen: Int): Int {
             val m = node.material
             var h = shadingMode.ordinal
@@ -221,6 +291,14 @@ class FilamentSceneSync {
             h = 31 * h + (m.roughnessMapPath).hashCode()
             h = 31 * h + (m.metallicMapPath).hashCode()
             h = 31 * h + m.uvScale.toBits()
+            node.mediaPlane?.let { mp ->
+                h = 31 * h + mp.chromaKeyMode.ordinal
+                h = 31 * h + (mp.chromaThreshold * 100f).toInt()
+                h = 31 * h + mp.emissiveBoost.toBits()
+                h = 31 * h + (if (mp.isVideo) 1 else 0)
+                h = 31 * h + (mp.localCachePath ?: "").hashCode()
+                h = 31 * h + (mp.mediaUri ?: "").hashCode()
+            }
             return h
         }
 
@@ -404,7 +482,8 @@ class FilamentSceneSync {
         picker: SceneViewportPicker,
         preEvaluated: EvaluatedScene? = null,
         qualityPreset: FilamentQualityPreset = FilamentQualityPreset.PERFORMANCE,
-        forExport: Boolean = false
+        forExport: Boolean = false,
+        videoFrameProvider: FilamentVideoFrameProvider? = null
     ) {
         val doc = config.scene
         val evaluated = preEvaluated ?: AnimationEvaluator.evaluate(doc, frame)
@@ -432,7 +511,13 @@ class FilamentSceneSync {
             activeNodeIds.add(node.id)
 
             val evalState = evaluated.nodeStates[node.id]
-            val worldMatrix = evalState?.worldMatrix ?: node.transform.toMatrix()
+            val rawWorldMatrix = evalState?.worldMatrix ?: node.transform.toMatrix()
+            val mediaPlane = node.mediaPlane
+            val worldMatrix = if (node.nodeType == NodeType.MEDIA_PLANE && mediaPlane?.billboard == true) {
+                computeBillboardWorldMatrix(rawWorldMatrix, picker.lastCameraPos)
+            } else {
+                rawWorldMatrix
+            }
             val transformHash = computeTransformHash(worldMatrix)
             val materialHash = computeMaterialHash(node, config.shadingMode, matGen)
 
@@ -445,6 +530,12 @@ class FilamentSceneSync {
             )
             val targetBoneCount = if (canGpuSkin) boneList.size else 0
             nodeWorldMatrices[node.id] = worldMatrix
+
+            val videoTex = if (node.nodeType == NodeType.MEDIA_PLANE && mediaPlane?.isVideo == true && config.shadingMode != ShadingMode.WIREFRAME) {
+                videoFrameProvider?.getVideoTexture(engine, node.id, mediaPlane, frame, doc.timeline.fps)
+            } else {
+                null
+            }
 
             val existing = nodeRecords[node.id]
             val bufferAction = if (existing == null || existing.boneCount != targetBoneCount) {
@@ -476,7 +567,8 @@ class FilamentSceneSync {
                     transformHash = transformHash,
                     materialHash = materialHash,
                     matGen = matGen,
-                    boneCount = targetBoneCount
+                    boneCount = targetBoneCount,
+                    mediaTextureOverride = videoTex
                 )
                 if (created != null) {
                     nodeRecords[node.id] = created
@@ -498,15 +590,17 @@ class FilamentSceneSync {
                     existing.meshVersion = mesh.version
                 }
                 // Material in-place parameter update (zero MaterialInstance leak!) or hot-swap
+                val isMediaPlane = node.nodeType == NodeType.MEDIA_PLANE && mediaPlane != null && config.shadingMode != ShadingMode.WIREFRAME
                 if (existing.materialHash != materialHash) {
                     val targetKind = FilamentMaterialLibrary.resolveShaderKind(
                         node.material,
                         config.shadingMode,
                         useVertexColors = mesh.useVertexColors
                     )
-                    val targetIsCustom = materialLibrary.isCustomShaderReady(targetKind)
+                    val targetIsCustom = !isMediaPlane && materialLibrary.isCustomShaderReady(targetKind)
                     val existingInst = existing.materialInstance
-                    if (existingInst != null &&
+                    if (!isMediaPlane &&
+                        existingInst != null &&
                         existing.materialShaderKind == targetKind &&
                         existing.materialShaderGen == matGen &&
                         existing.materialIsCustom == targetIsCustom
@@ -524,14 +618,24 @@ class FilamentSceneSync {
                     } else {
                         val rmInst = rm.getInstance(existing.entity)
                         if (rmInst != 0) {
-                            val newInst = materialLibrary.acquireMaterialInstance(
-                                engine = engine,
-                                material = node.material,
-                                shadingMode = config.shadingMode,
-                                useVertexColors = mesh.useVertexColors,
-                                albedoPathOverride = node.bakedAlbedoMapPath ?: node.paintedTexturePath,
-                                normalPathOverride = node.bakedNormalMapPath
-                            )
+                            val newInst = if (isMediaPlane) {
+                                materialLibrary.acquireMediaPlaneMaterialInstance(
+                                    engine = engine,
+                                    mediaPlane = mediaPlane,
+                                    opacity = node.material.opacity,
+                                    textureOverride = videoTex,
+                                    staticPathFallback = node.bakedAlbedoMapPath ?: node.material.texturePath
+                                )
+                            } else {
+                                materialLibrary.acquireMaterialInstance(
+                                    engine = engine,
+                                    material = node.material,
+                                    shadingMode = config.shadingMode,
+                                    useVertexColors = mesh.useVertexColors,
+                                    albedoPathOverride = node.bakedAlbedoMapPath ?: node.paintedTexturePath,
+                                    normalPathOverride = node.bakedNormalMapPath
+                                )
+                            }
                             if (newInst != null) {
                                 rm.setMaterialInstanceAt(rmInst, 0, newInst)
                                 if (existingInst !== newInst) {
@@ -545,6 +649,15 @@ class FilamentSceneSync {
                         }
                     }
                     existing.materialHash = materialHash
+                } else if (isMediaPlane && videoTex != null) {
+                    existing.materialInstance?.let { mi ->
+                        materialLibrary.bindMediaPlaneTexture(
+                            inst = mi,
+                            texture = videoTex,
+                            emissiveBoost = mediaPlane.emissiveBoost,
+                            opacity = node.material.opacity
+                        )
+                    }
                 }
                 // Shadow cast flag sync
                 if (existing.castShadow != node.castShadow) {
@@ -559,7 +672,7 @@ class FilamentSceneSync {
             }
         }
 
-        // 4. Prune removed / hidden entities
+        // 4. Prune removed / hidden entities & inactive video decoders
         val toRemove = nodeRecords.keys.filter { it !in activeNodeIds }
         for (id in toRemove) {
             nodeWorldMatrices.remove(id)
@@ -568,6 +681,7 @@ class FilamentSceneSync {
                 destroyNodeRecord(engine, scene, it, materialLibrary)
             }
         }
+        videoFrameProvider?.pruneInactive(engine, activeNodeIds)
     }
 
     private fun syncCamera(
@@ -810,7 +924,8 @@ class FilamentSceneSync {
         transformHash: Int,
         materialHash: Int,
         matGen: Int,
-        boneCount: Int
+        boneCount: Int,
+        mediaTextureOverride: com.google.android.filament.Texture? = null
     ): NodeSyncRecord? {
         val vCount = mesh.vertexCount
         val safeIndices = sanitizeTriangles(vCount, mesh.indices)
@@ -903,15 +1018,26 @@ class FilamentSceneSync {
             shadingMode,
             useVertexColors = mesh.useVertexColors
         )
-        val targetIsCustom = materialLibrary.isCustomShaderReady(targetKind)
-        val matInst = materialLibrary.acquireMaterialInstance(
-            engine = engine,
-            material = node.material,
-            shadingMode = shadingMode,
-            useVertexColors = mesh.useVertexColors,
-            albedoPathOverride = node.bakedAlbedoMapPath ?: node.paintedTexturePath,
-            normalPathOverride = node.bakedNormalMapPath
-        )
+        val useMediaPlaneMat = node.nodeType == NodeType.MEDIA_PLANE && node.mediaPlane != null && shadingMode != ShadingMode.WIREFRAME
+        val targetIsCustom = !useMediaPlaneMat && materialLibrary.isCustomShaderReady(targetKind)
+        val matInst = if (useMediaPlaneMat) {
+            materialLibrary.acquireMediaPlaneMaterialInstance(
+                engine = engine,
+                mediaPlane = node.mediaPlane,
+                opacity = node.material.opacity,
+                textureOverride = mediaTextureOverride,
+                staticPathFallback = node.bakedAlbedoMapPath ?: node.material.texturePath
+            )
+        } else {
+            materialLibrary.acquireMaterialInstance(
+                engine = engine,
+                material = node.material,
+                shadingMode = shadingMode,
+                useVertexColors = mesh.useVertexColors,
+                albedoPathOverride = node.bakedAlbedoMapPath ?: node.paintedTexturePath,
+                normalPathOverride = node.bakedNormalMapPath
+            )
+        }
 
         val rmBuilder = RenderableManager.Builder(1)
             .boundingBox(Box(center.x, center.y, center.z, half.x, half.y, half.z))

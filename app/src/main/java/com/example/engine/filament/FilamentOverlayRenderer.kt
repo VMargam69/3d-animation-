@@ -118,6 +118,24 @@ class FilamentOverlayRenderer {
         private const val GRID_SNAP_STEP = 5f
         private const val INITIAL_LINE_POOL_VERTS = 16_384
         private const val INITIAL_TRI_POOL_VERTS = 4_096
+        const val MAX_GLOBAL_WIREFRAME_VERTS = 120_000
+
+        fun shouldRenderGlobalWireframe(shadingMode: com.example.engine.model.ShadingMode): Boolean =
+            shadingMode == com.example.engine.model.ShadingMode.WIREFRAME
+
+        fun resolveWireframeColor(isSelected: Boolean, isCharacter: Boolean = false): FloatArray =
+            when {
+                isSelected -> floatArrayOf(0.16f, 0.88f, 0.98f, 0.95f)
+                isCharacter -> floatArrayOf(0.82f, 0.89f, 0.96f, 0.82f)
+                else -> floatArrayOf(0.76f, 0.84f, 0.92f, 0.72f)
+            }
+
+        /**
+         * Returns `true` when trajectory segment at normalized progress [segmentT] (`0..1`)
+         * lies at or before [currentFrameNorm] (`0..1`) (cool cyan past vs warm amber future).
+         */
+        fun classifyMotionPathSegment(segmentT: Float, currentFrameNorm: Float): Boolean =
+            segmentT <= currentFrameNorm.coerceIn(0f, 1f)
 
         /**
          * Pure, unit-testable grid snapping so the infinite floor quad glides under the camera
@@ -577,23 +595,67 @@ class FilamentOverlayRenderer {
         fun appendMotionTrajectory(
             lineBatch: OverlayVertexBatch,
             scene: SceneDocument,
-            selectedNodeId: String?
+            selectedNodeId: String?,
+            currentFrame: Float = scene.timeline.currentFrame
         ) {
             val targetId = selectedNodeId ?: return
-            val hasKeys = scene.timeline.keyframes.any { it.targetNodeId == targetId }
-            if (!hasKeys) return
-            val total = scene.timeline.totalFrames.coerceIn(2, 240)
-            val samples = minOf(total, 48)
-            var prev: Vec3? = null
-            for (i in 0..samples) {
-                val frame = (total * i.toFloat()) / samples
-                val pos = AnimationEvaluator.evaluate(scene, frame).nodeStates[targetId]?.let {
-                    Vec3(it.worldMatrix[12], it.worldMatrix[13], it.worldMatrix[14])
-                } ?: continue
-                if (prev != null) {
-                    lineBatch.addSegment(prev, pos, 0.18f, 0.85f, 1.0f, 0.72f)
+            val posKfs = scene.timeline.keyframes
+                .filter { it.targetNodeId == targetId && it.property == com.example.engine.model.KeyframeProperty.POSITION && it.targetBoneId == null }
+                .sortedBy { it.frame }
+            if (posKfs.size < 2) return
+
+            val (curvePoints, keyPoints) = AnimationEvaluator.samplePositionMotionPath(scene, targetId, samplesPerSegment = 12)
+            if (curvePoints.size < 2) return
+
+            val startFrame = posKfs.first().frame.toFloat()
+            val endFrame = posKfs.last().frame.toFloat()
+            val span = (endFrame - startFrame).coerceAtLeast(1e-3f)
+            val currentNorm = ((currentFrame - startFrame) / span).coerceIn(0f, 1f)
+
+            val lastIdx = (curvePoints.size - 1).coerceAtLeast(1)
+            for (i in 0 until lastIdx) {
+                val segT = (i + 0.5f) / lastIdx.toFloat()
+                val isPast = classifyMotionPathSegment(segT, currentNorm)
+                if (isPast) {
+                    lineBatch.addSegment(curvePoints[i], curvePoints[i + 1], 0.18f, 0.86f, 0.98f, 0.92f)
+                } else {
+                    lineBatch.addSegment(curvePoints[i], curvePoints[i + 1], 0.98f, 0.72f, 0.18f, 0.92f)
                 }
-                prev = pos
+            }
+
+            // Keyframe spacing 3D diamond markers
+            for (kIdx in keyPoints.indices) {
+                val kp = keyPoints[kIdx]
+                val kfNorm = ((posKfs[kIdx].frame.toFloat() - startFrame) / span).coerceIn(0f, 1f)
+                val isPast = classifyMotionPathSegment(kfNorm, currentNorm)
+                val r = if (isPast) 0.18f else 0.98f
+                val g = if (isPast) 0.86f else 0.72f
+                val b = if (isPast) 0.98f else 0.18f
+                val d = 0.065f
+                val xp = Vec3(kp.x + d, kp.y, kp.z)
+                val xn = Vec3(kp.x - d, kp.y, kp.z)
+                val yp = Vec3(kp.x, kp.y + d, kp.z)
+                val yn = Vec3(kp.x, kp.y - d, kp.z)
+                val zp = Vec3(kp.x, kp.y, kp.z + d)
+                val zn = Vec3(kp.x, kp.y, kp.z - d)
+                lineBatch.addSegment(yp, xp, r, g, b, 0.95f)
+                lineBatch.addSegment(yp, xn, r, g, b, 0.95f)
+                lineBatch.addSegment(yp, zp, r, g, b, 0.95f)
+                lineBatch.addSegment(yp, zn, r, g, b, 0.95f)
+                lineBatch.addSegment(yn, xp, r, g, b, 0.95f)
+                lineBatch.addSegment(yn, xn, r, g, b, 0.95f)
+                lineBatch.addSegment(yn, zp, r, g, b, 0.95f)
+                lineBatch.addSegment(yn, zn, r, g, b, 0.95f)
+            }
+
+            // Bright white-gold current-frame evaluated position marker
+            val curState = AnimationEvaluator.evaluate(scene, currentFrame).nodeStates[targetId]
+            if (curState != null) {
+                val cp = Vec3(curState.worldMatrix[12], curState.worldMatrix[13], curState.worldMatrix[14])
+                val m = 0.095f
+                lineBatch.addSegment(Vec3(cp.x - m, cp.y, cp.z), Vec3(cp.x + m, cp.y, cp.z), 1f, 0.96f, 0.78f, 1f)
+                lineBatch.addSegment(Vec3(cp.x, cp.y - m, cp.z), Vec3(cp.x, cp.y + m, cp.z), 1f, 0.96f, 0.78f, 1f)
+                lineBatch.addSegment(Vec3(cp.x, cp.y, cp.z - m), Vec3(cp.x, cp.y, cp.z + m), 1f, 0.96f, 0.78f, 1f)
             }
         }
 
@@ -795,8 +857,8 @@ class FilamentOverlayRenderer {
         // Light & Camera Helpers (X-Ray)
         appendLightAndCameraHelpers(xrayLineBatch, doc, evaluated, config.selectedNodeId)
 
-        // Motion Trajectory Path for selected animated node
-        appendMotionTrajectory(xrayLineBatch, doc, config.selectedNodeId)
+        // Motion Trajectory Path for selected animated node (past cyan / future amber + keyframe diamonds)
+        appendMotionTrajectory(xrayLineBatch, doc, config.selectedNodeId, frame)
 
         // Body Colliders
         if (config.showBodyColliders) {
@@ -832,10 +894,27 @@ class FilamentOverlayRenderer {
         }
 
         // Edit Mode Wireframe (depth-tested)
-        if (config.editorMode == EditorMode.EDIT && selNode != null && selState != null) {
-            val mesh = selNode.mesh
-            if (mesh != null) {
-                appendMeshWireframe(depthLineBatch, mesh, selState.worldMatrix, 0.14f, 0.85f, 0.98f, 0.72f)
+        val editDrewSelectedWire = config.editorMode == EditorMode.EDIT && selNode != null && selState != null && selNode.mesh != null
+        if (editDrewSelectedWire) {
+            val col = resolveWireframeColor(isSelected = true, isCharacter = selNode.nodeType == NodeType.CHARACTER)
+            appendMeshWireframe(depthLineBatch, selNode.mesh, selState.worldMatrix, col[0], col[1], col[2], 0.78f)
+        }
+
+        // Global Wireframe Shading Mode (all visible mesh/character/text nodes, capped for 60 FPS)
+        if (shouldRenderGlobalWireframe(config.shadingMode)) {
+            val startVerts = depthLineBatch.vertexCount
+            for (node in doc.nodes) {
+                if (!node.visible || node.layerName in doc.hiddenLayers) continue
+                if (node.nodeType == NodeType.LIGHT || node.nodeType == NodeType.CAMERA || node.nodeType == NodeType.GROUP) continue
+                val mesh = node.mesh ?: continue
+                if (editDrewSelectedWire && node.id == selNode.id) continue
+                val remainingVerts = MAX_GLOBAL_WIREFRAME_VERTS - (depthLineBatch.vertexCount - startVerts)
+                if (remainingVerts < 6) break
+                val maxTris = (remainingVerts / 6).coerceAtMost(3600)
+                val st = evaluated.nodeStates[node.id] ?: continue
+                val isSel = node.id == config.selectedNodeId
+                val col = resolveWireframeColor(isSelected = isSel, isCharacter = node.nodeType == NodeType.CHARACTER)
+                appendMeshWireframe(depthLineBatch, mesh, st.worldMatrix, col[0], col[1], col[2], col[3], maxTriangles = maxTris)
             }
         }
 

@@ -90,6 +90,8 @@ class FilamentOffscreenSession(
     private var materialLibrary: FilamentMaterialLibrary? = null
     private var sceneSync: FilamentSceneSync? = null
     private var particleRenderer: FilamentParticleRenderer? = null
+    private var facialRenderer: FilamentFacialOverlayRenderer? = null
+    private var videoFrameProvider: FilamentVideoFrameProvider? = null
     private val picker = SceneViewportPicker()
 
     private var pixelBuffer: ByteBuffer? = null
@@ -168,6 +170,8 @@ class FilamentOffscreenSession(
             materialLibrary = matLib
             sceneSync = sync
             particleRenderer = FilamentParticleRenderer()
+            facialRenderer = FilamentFacialOverlayRenderer()
+            videoFrameProvider = FilamentVideoFrameProvider(context?.applicationContext)
             isInitialized = true
             Log.i(TAG, "FilamentOffscreenSession ready ${width}x$height backend=${activeBackend.label} preset=${qualityPreset.name}")
             true
@@ -371,6 +375,7 @@ class FilamentOffscreenSession(
         return try {
             envManager?.ensureEnvironment(eng, scn, hdriPreset, skyConfig = config.scene.skyConfig)
             applyFogAndGrading(config.scene.skyConfig)
+            val evaluated = com.example.engine.animation.AnimationEvaluator.evaluate(config.scene, frame)
             sync.sync(
                 engine = eng,
                 scene = scn,
@@ -383,8 +388,10 @@ class FilamentOffscreenSession(
                 viewportH = height,
                 liveCameraOverride = cameraOverride,
                 picker = picker,
+                preEvaluated = evaluated,
                 qualityPreset = qualityPreset,
-                forExport = true
+                forExport = true,
+                videoFrameProvider = videoFrameProvider
             )
             particleRenderer?.syncAndRender(
                 engine = eng,
@@ -393,6 +400,13 @@ class FilamentOffscreenSession(
                 doc = config.scene,
                 frame = frame,
                 cameraPos = picker.lastCameraPos
+            )
+            facialRenderer?.syncAndRender(
+                engine = eng,
+                scene = scn,
+                materialLibrary = matLib,
+                doc = config.scene,
+                evaluated = evaluated
             )
 
             val frameTimeNs = frameCounter++ * 16_666_667L
@@ -452,7 +466,9 @@ class FilamentOffscreenSession(
         val scn = scene
         if (eng != null) {
             if (scn != null) {
+                runCatching { facialRenderer?.destroy(eng, scn, materialLibrary) }
                 runCatching { particleRenderer?.destroy(eng, scn, materialLibrary) }
+                runCatching { videoFrameProvider?.destroy(eng) }
                 runCatching { sceneSync?.destroy(eng, scn, materialLibrary) }
             }
             runCatching { materialLibrary?.destroy(eng) }
@@ -491,7 +507,9 @@ class FilamentOffscreenSession(
             runCatching { eng.destroy() }
         }
 
+        facialRenderer = null
         particleRenderer = null
+        videoFrameProvider = null
         sceneSync = null
         materialLibrary = null
         envManager = null
