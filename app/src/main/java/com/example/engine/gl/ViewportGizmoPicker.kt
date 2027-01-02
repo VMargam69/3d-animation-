@@ -173,24 +173,22 @@ class SceneViewportPicker {
         forExport: Boolean,
         viewOut: FloatArray = FloatArray(16),
         projOut: FloatArray = FloatArray(16),
-        commitSnapshot: Boolean = true
+        commitSnapshot: Boolean = true,
+        frame: Float = scene.timeline.currentFrame
     ): Vec3 {
         val safeAspect = aspect.coerceIn(0.25f, 4f)
         val cam = scene.viewportCamera
-        val activeSceneCam = scene.nodes.firstOrNull { it.nodeType == NodeType.CAMERA && (it.camera?.isActive == true) }
-        val camPos: Vec3 = if ((cam.preset == CameraPreset.CAMERA_VIEW || forExport) && activeSceneCam != null) {
-            val camState = evaluated.nodeStates[activeSceneCam.id]
-            val worldMat = camState?.worldMatrix ?: activeSceneCam.transform.toMatrix()
-            val pos = Vec3(worldMat[12], worldMat[13], worldMat[14])
-            val forward = Vec3(-worldMat[8], -worldMat[9], -worldMat[10]).normalized()
-            val up = Vec3(worldMat[4], worldMat[5], worldMat[6]).normalized()
-            val lookAtTarget = pos + forward
-            val fov = (camState?.cameraFov ?: activeSceneCam.camera?.fov ?: CAMERA_FOV_DEG).coerceIn(18f, 105f)
-            val near = (activeSceneCam.camera?.nearClip ?: CAMERA_NEAR).coerceIn(0.02f, 5f)
-            val far = (activeSceneCam.camera?.farClip ?: CAMERA_FAR).coerceIn(20f, 500f)
-            setLookAt(viewOut, pos, lookAtTarget, up)
-            setPerspective(projOut, fov, safeAspect, near, far)
-            pos
+        val directorPose = com.example.engine.animation.CinematicCameraEngine.resolveEffectiveCameraPose(
+            scene = scene,
+            evaluated = evaluated,
+            frame = frame,
+            forExport = forExport,
+            fps = scene.timeline.fps
+        )
+        val camPos: Vec3 = if (directorPose != null) {
+            setLookAt(viewOut, directorPose.eye, directorPose.target, directorPose.up)
+            setPerspective(projOut, directorPose.fovDeg, safeAspect, directorPose.nearClip, directorPose.farClip)
+            directorPose.eye
         } else {
             val (yaw, pitch) = resolveOrbitAngles(cam.preset, cam.yawDeg, cam.pitchDeg)
             val dist = cam.distance.coerceIn(MIN_CAMERA_DISTANCE, MAX_CAMERA_DISTANCE)
@@ -1157,7 +1155,50 @@ object ViewportCameraMath {
         return cam.copy(
             yawDeg = wrappedYaw,
             pitchDeg = (basePitch + deltaPitch).coerceIn(-88f, 88f),
-            preset = CameraPreset.FREE
+            preset = CameraPreset.FREE,
+            orthographic = false
+        )
+    }
+
+    /**
+     * Converts an active director [com.example.engine.animation.ResolvedCameraPose] into an
+     * exact equivalent free-orbit [com.example.engine.model.ViewportCameraState] so grabbing
+     * the viewport from `CAMERA_VIEW` produces zero camera snap or jump.
+     */
+    fun unlockCameraFromPose(
+        cam: com.example.engine.model.ViewportCameraState,
+        pose: com.example.engine.animation.ResolvedCameraPose
+    ): com.example.engine.model.ViewportCameraState {
+        val safePose = com.example.engine.animation.CinematicCameraEngine.sanitizeCameraPose(pose)
+        val offset = safePose.eye - safePose.target
+        val rawDist = offset.length()
+        val dist = if (rawDist.isFinite() && rawDist > 1e-4f) {
+            rawDist.coerceIn(
+                SceneViewportPicker.MIN_CAMERA_DISTANCE,
+                SceneViewportPicker.MAX_CAMERA_DISTANCE
+            )
+        } else {
+            cam.distance.coerceIn(
+                SceneViewportPicker.MIN_CAMERA_DISTANCE,
+                SceneViewportPicker.MAX_CAMERA_DISTANCE
+            )
+        }
+        val dir = if (rawDist.isFinite() && rawDist > 1e-4f) offset * (1f / rawDist) else Vec3(0f, 0f, 1f)
+        val pitchDeg = Math.toDegrees(kotlin.math.asin(dir.y.coerceIn(-1f, 1f).toDouble())).toFloat()
+            .coerceIn(-86f, 86f)
+        val yawDeg = Math.toDegrees(kotlin.math.atan2(dir.x.toDouble(), dir.z.toDouble())).toFloat()
+        val safeTarget = Vec3(
+            safePose.target.x.coerceIn(-MAX_PAN_XZ, MAX_PAN_XZ),
+            safePose.target.y.coerceIn(MIN_PAN_Y, MAX_PAN_Y),
+            safePose.target.z.coerceIn(-MAX_PAN_XZ, MAX_PAN_XZ)
+        )
+        return cam.copy(
+            target = safeTarget,
+            yawDeg = if (yawDeg.isFinite()) yawDeg else cam.yawDeg,
+            pitchDeg = if (pitchDeg.isFinite()) pitchDeg else cam.pitchDeg,
+            distance = dist,
+            preset = CameraPreset.FREE,
+            orthographic = false
         )
     }
 

@@ -398,9 +398,78 @@ class FilamentEnvironmentManager {
             valBits = (valBits - 0x38000000) + 0x1000
             return (sign or (valBits ushr 13)).toShort()
         }
+
+        /**
+         * Pure sky backdrop + HDRI mapping for all 5 real `SkyEnvironmentPreset` values
+         * plus guaranteed exact chroma `#00FF00` when `greenScreenEnabled == true`.
+         */
+        data class ResolvedSkyEnvironment(
+            val hdriPreset: FilamentHdriPreset,
+            val skyboxRgbaLinear: FloatArray,
+            val iblIntensity: Float,
+            val isGreenScreen: Boolean
+        )
+
+        fun resolveSkyBackdropAndHdri(
+            skyConfig: com.example.engine.model.SkyEnvironmentConfig
+        ): ResolvedSkyEnvironment {
+            if (skyConfig.greenScreenEnabled) {
+                return ResolvedSkyEnvironment(
+                    hdriPreset = FilamentHdriPreset.STUDIO_SOFTBOX,
+                    skyboxRgbaLinear = floatArrayOf(0f, 1f, 0f, 1f),
+                    iblIntensity = FilamentHdriPreset.STUDIO_SOFTBOX.iblIntensity,
+                    isGreenScreen = true
+                )
+            }
+            val (mappedHdri, bgLinear) = when (skyConfig.preset) {
+                com.example.engine.model.SkyEnvironmentPreset.STUDIO_DARK_GRID ->
+                    FilamentHdriPreset.STUDIO_SOFTBOX to floatArrayOf(0.055f, 0.065f, 0.088f, 1.0f)
+                com.example.engine.model.SkyEnvironmentPreset.VILLAGE_SUNSET ->
+                    FilamentHdriPreset.GOLDEN_SUNSET to floatArrayOf(0.32f, 0.16f, 0.095f, 1.0f)
+                com.example.engine.model.SkyEnvironmentPreset.BRIGHT_DAYLIGHT ->
+                    FilamentHdriPreset.OUTDOOR_DAYLIGHT to floatArrayOf(0.28f, 0.48f, 0.78f, 1.0f)
+                com.example.engine.model.SkyEnvironmentPreset.NIGHT_MOON ->
+                    FilamentHdriPreset.NEON_NIGHT to floatArrayOf(0.014f, 0.020f, 0.050f, 1.0f)
+                com.example.engine.model.SkyEnvironmentPreset.OCEAN_HORIZON ->
+                    FilamentHdriPreset.OUTDOOR_DAYLIGHT to floatArrayOf(0.14f, 0.34f, 0.54f, 1.0f)
+            }
+            val safeIbl = if (skyConfig.iblIntensity.isFinite() && skyConfig.iblIntensity > 0f) {
+                skyConfig.iblIntensity.coerceIn(4_000f, 60_000f)
+            } else {
+                mappedHdri.iblIntensity
+            }
+            return ResolvedSkyEnvironment(
+                hdriPreset = mappedHdri,
+                skyboxRgbaLinear = bgLinear,
+                iblIntensity = safeIbl,
+                isGreenScreen = false
+            )
+        }
+
+        /**
+         * Converts sun azimuth (`-180..180 deg`) and elevation (`4..88 deg`) into a unit
+         * Filament light-travel direction vector (pointing FROM sun TOWARD the scene origin).
+         */
+        fun computeSunDirectionFromAngles(
+            azimuthDeg: Float,
+            elevationDeg: Float
+        ): Triple<Float, Float, Float> {
+            val az = Math.toRadians((if (azimuthDeg.isFinite()) azimuthDeg else 35f).toDouble())
+            val el = Math.toRadians((if (elevationDeg.isFinite()) elevationDeg else 45f).coerceIn(4f, 88f).toDouble())
+            val cosEl = kotlin.math.cos(el)
+            val sunPosX = cosEl * kotlin.math.sin(az)
+            val sunPosY = kotlin.math.sin(el)
+            val sunPosZ = cosEl * kotlin.math.cos(az)
+            val dx = (-sunPosX).toFloat()
+            val dy = (-sunPosY).toFloat()
+            val dz = (-sunPosZ).toFloat()
+            val len = kotlin.math.sqrt(dx * dx + dy * dy + dz * dz).coerceAtLeast(1e-5f)
+            return Triple(dx / len, dy / len, dz / len)
+        }
     }
 
     private var activePreset: FilamentHdriPreset? = null
+    private var activeEnvKey: Int = 0
     private var indirectLight: IndirectLight? = null
     private var skybox: Skybox? = null
     private var reflectionsTex: Texture? = null
@@ -412,17 +481,42 @@ class FilamentEnvironmentManager {
         scene: Scene,
         preset: FilamentHdriPreset,
         customHdrPath: String? = null,
-        enableGpuCubemapPrefilter: Boolean = false
+        enableGpuCubemapPrefilter: Boolean = false,
+        skyConfig: com.example.engine.model.SkyEnvironmentConfig? = null
     ) {
-        val cleanCustom = customHdrPath?.takeIf { it.isNotBlank() && File(it).exists() }
-        if (activePreset == preset && lastCustomHdrPath == cleanCustom && indirectLight != null) {
+        val resolvedSky = skyConfig?.let { resolveSkyBackdropAndHdri(it) }
+        val effectivePreset = resolvedSky?.hdriPreset ?: preset
+        val effectiveIblIntensity = resolvedSky?.iblIntensity ?: effectivePreset.iblIntensity
+        val effectiveBg = resolvedSky?.skyboxRgbaLinear ?: when (effectivePreset) {
+            FilamentHdriPreset.STUDIO_SOFTBOX -> floatArrayOf(0.06f, 0.07f, 0.09f, 1.0f)
+            FilamentHdriPreset.GOLDEN_SUNSET -> floatArrayOf(0.28f, 0.16f, 0.11f, 1.0f)
+            FilamentHdriPreset.OUTDOOR_DAYLIGHT -> floatArrayOf(0.32f, 0.46f, 0.65f, 1.0f)
+            FilamentHdriPreset.NEON_NIGHT -> floatArrayOf(0.02f, 0.025f, 0.055f, 1.0f)
+        }
+        val cleanCustom = if (resolvedSky?.isGreenScreen == true) {
+            null
+        } else {
+            customHdrPath?.takeIf { it.isNotBlank() && File(it).exists() }
+        }
+        val envKey = java.util.Objects.hash(
+            effectivePreset.ordinal,
+            cleanCustom ?: "",
+            resolvedSky?.isGreenScreen ?: false,
+            skyConfig?.preset?.ordinal ?: -1,
+            (effectiveIblIntensity / 250f).toInt(),
+            (effectiveBg[0] * 100f).toInt(),
+            (effectiveBg[1] * 100f).toInt(),
+            (effectiveBg[2] * 100f).toInt()
+        )
+        if (activeEnvKey == envKey && activePreset == effectivePreset && lastCustomHdrPath == cleanCustom && indirectLight != null) {
             return
         }
         destroy(engine)
-        activePreset = preset
+        activePreset = effectivePreset
+        activeEnvKey = envKey
         lastCustomHdrPath = cleanCustom
 
-        val equirectData = generateProceduralEquirectHdr(preset, DEFAULT_HDR_WIDTH, DEFAULT_HDR_HEIGHT)
+        val equirectData = generateProceduralEquirectHdr(effectivePreset, DEFAULT_HDR_WIDTH, DEFAULT_HDR_HEIGHT)
         val shIrradiance = computeShIrradiance3Band(equirectData, DEFAULT_HDR_WIDTH, DEFAULT_HDR_HEIGHT)
 
         if (enableGpuCubemapPrefilter || cleanCustom != null) {
@@ -477,13 +571,17 @@ class FilamentEnvironmentManager {
                     indirectLight = IndirectLight.Builder()
                         .reflections(prefilteredSpec)
                         .irradiance(3, shIrradiance)
-                        .intensity(preset.iblIntensity)
+                        .intensity(effectiveIblIntensity)
                         .build(engine)
 
-                    skybox = Skybox.Builder()
-                        .environment(envCubemap)
-                        .showSun(true)
-                        .build(engine)
+                    skybox = if (resolvedSky?.isGreenScreen == true) {
+                        Skybox.Builder().color(effectiveBg).build(engine)
+                    } else {
+                        Skybox.Builder()
+                            .environment(envCubemap)
+                            .showSun(true)
+                            .build(engine)
+                    }
                 }
             } catch (t: Throwable) {
                 Log.w(TAG, "GPU IBL prefilter failed; using 3-band SH IndirectLight fallback: ${t.message}")
@@ -512,7 +610,7 @@ class FilamentEnvironmentManager {
                     indirectLight = IndirectLight.Builder()
                         .reflections(cpuCubemap)
                         .irradiance(3, shIrradiance)
-                        .intensity(preset.iblIntensity)
+                        .intensity(effectiveIblIntensity)
                         .build(engine)
                     reflectionsTex = cpuCubemap
                 } catch (t: Throwable) {
@@ -525,7 +623,7 @@ class FilamentEnvironmentManager {
             try {
                 indirectLight = IndirectLight.Builder()
                     .irradiance(3, shIrradiance)
-                    .intensity(preset.iblIntensity)
+                    .intensity(effectiveIblIntensity)
                     .build(engine)
             } catch (t: Throwable) {
                 Log.w(TAG, "SH IndirectLight fallback failed: ${t.message}")
@@ -533,13 +631,7 @@ class FilamentEnvironmentManager {
         }
         if (skybox == null) {
             try {
-                val bg = when (preset) {
-                    FilamentHdriPreset.STUDIO_SOFTBOX -> floatArrayOf(0.06f, 0.07f, 0.09f, 1.0f)
-                    FilamentHdriPreset.GOLDEN_SUNSET -> floatArrayOf(0.28f, 0.16f, 0.11f, 1.0f)
-                    FilamentHdriPreset.OUTDOOR_DAYLIGHT -> floatArrayOf(0.32f, 0.46f, 0.65f, 1.0f)
-                    FilamentHdriPreset.NEON_NIGHT -> floatArrayOf(0.02f, 0.025f, 0.055f, 1.0f)
-                }
-                skybox = Skybox.Builder().color(bg).build(engine)
+                skybox = Skybox.Builder().color(effectiveBg).build(engine)
             } catch (t: Throwable) {
                 Log.w(TAG, "Solid Skybox fallback failed: ${t.message}")
             }
@@ -567,6 +659,7 @@ class FilamentEnvironmentManager {
             skyboxTex = null
         }
         activePreset = null
+        activeEnvKey = 0
         lastCustomHdrPath = null
     }
 

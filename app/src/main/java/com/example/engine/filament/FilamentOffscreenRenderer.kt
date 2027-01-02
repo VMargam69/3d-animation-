@@ -89,12 +89,15 @@ class FilamentOffscreenSession(
     private var envManager: FilamentEnvironmentManager? = null
     private var materialLibrary: FilamentMaterialLibrary? = null
     private var sceneSync: FilamentSceneSync? = null
+    private var particleRenderer: FilamentParticleRenderer? = null
     private val picker = SceneViewportPicker()
 
     private var pixelBuffer: ByteBuffer? = null
     private var rgbaBytes: ByteArray? = null
     private var argbPixels: IntArray? = null
     private var lastFogSignature: Int = 0
+    private var lastColorGradingSignature: Int = 0
+    private var lastPostFxSignature: Int = 0
     private var frameCounter: Long = 1L
 
     @Volatile
@@ -164,6 +167,7 @@ class FilamentOffscreenSession(
             envManager = env
             materialLibrary = matLib
             sceneSync = sync
+            particleRenderer = FilamentParticleRenderer()
             isInitialized = true
             Log.i(TAG, "FilamentOffscreenSession ready ${width}x$height backend=${activeBackend.label} preset=${qualityPreset.name}")
             true
@@ -265,31 +269,78 @@ class FilamentOffscreenSession(
         v.antiAliasing = cfg.antiAliasing
         v.dithering = cfg.dithering
         lastFogSignature = 0
+        lastColorGradingSignature = 0
+        lastPostFxSignature = 0
     }
 
-    private fun applyFog(skyConfig: SkyEnvironmentConfig) {
+    private fun applyFogAndGrading(skyConfig: SkyEnvironmentConfig) {
+        val eng = engine ?: return
         val v = view ?: return
-        val enabled = skyConfig.fogEnabled && skyConfig.fogOpacity > 0.01f
-        val colorHex = skyConfig.preset.fogColorHex
-        val sig = (if (enabled) 1 else 0) * 31 +
-            (skyConfig.fogDistance * 10f).toInt() * 17 +
-            (skyConfig.fogOpacity * 100f).toInt() * 13 +
-            colorHex.hashCode()
-        if (sig == lastFogSignature) return
-        lastFogSignature = sig
 
-        val r = (((colorHex shr 16) and 0xFFL).toFloat() / 255f).coerceIn(0f, 1f)
-        val g = (((colorHex shr 8) and 0xFFL).toFloat() / 255f).coerceIn(0f, 1f)
-        val b = ((colorHex and 0xFFL).toFloat() / 255f).coerceIn(0f, 1f)
-        v.fogOptions = View.FogOptions().apply {
-            this.enabled = enabled
-            distance = skyConfig.fogDistance.coerceIn(1f, 250f)
-            maximumOpacity = skyConfig.fogOpacity.coerceIn(0f, 1f)
-            density = 0.08f
-            height = 0f
-            heightFalloff = 0.18f
-            color = floatArrayOf(r * r, g * g, b * b)
-            fogColorFromIbl = true
+        val fog = FilamentEngineController.resolveHeightFogParams(skyConfig, qualityPreset, forExport = true)
+        if (fog.signature != lastFogSignature) {
+            lastFogSignature = fog.signature
+            v.fogOptions = View.FogOptions().apply {
+                enabled = fog.enabled
+                distance = fog.distance
+                cutOffDistance = fog.cutOffDistance
+                maximumOpacity = fog.maximumOpacity
+                density = fog.density
+                height = fog.height
+                heightFalloff = fog.heightFalloff
+                color = fog.colorLinearRgb
+                fogColorFromIbl = fog.fogColorFromIbl
+            }
+        }
+
+        val grading = FilamentEngineController.computeColorGradingParams(skyConfig, qualityPreset)
+        if (grading.gradingSignature != lastColorGradingSignature) {
+            lastColorGradingSignature = grading.gradingSignature
+            try {
+                val oldCg = colorGrading
+                val toneMapper = if (grading.usePunchyLook) {
+                    ToneMapper.Agx(AgxToneMapper.AgxLook.PUNCHY)
+                } else {
+                    ToneMapper.Agx()
+                }
+                val newCg = ColorGrading.Builder()
+                    .toneMapper(toneMapper)
+                    .whiteBalance(grading.temperature, 0f)
+                    .exposure(grading.exposureEv)
+                    .contrast(grading.contrast)
+                    .saturation(grading.saturation)
+                    .vibrance(grading.vibrance)
+                    .luminanceScaling(true)
+                    .build(eng)
+                v.colorGrading = newCg
+                colorGrading = newCg
+                if (oldCg != null) {
+                    eng.destroyColorGrading(oldCg)
+                }
+            } catch (t: Throwable) {
+                Log.w(TAG, "Offscreen dynamic ColorGrading warning: ${t.message}")
+            }
+        }
+        if (grading.postFxSignature != lastPostFxSignature) {
+            lastPostFxSignature = grading.postFxSignature
+            try {
+                v.bloomOptions = View.BloomOptions().apply {
+                    enabled = grading.bloomEnabled
+                    strength = grading.bloomStrength
+                    threshold = true
+                    highlight = 1.6f
+                    quality = if (qualityPreset == FilamentQualityPreset.CINEMA) View.QualityLevel.HIGH else View.QualityLevel.MEDIUM
+                }
+            } catch (_: Throwable) {}
+            try {
+                v.vignetteOptions = View.VignetteOptions().apply {
+                    enabled = grading.vignetteEnabled
+                    midPoint = grading.vignetteMidPoint
+                    roundness = 0.65f
+                    feather = grading.vignetteFeather
+                    color = floatArrayOf(0f, 0f, 0f, 1f)
+                }
+            } catch (_: Throwable) {}
         }
     }
 
@@ -318,8 +369,8 @@ class FilamentOffscreenSession(
         val argb = argbPixels ?: return null
 
         return try {
-            envManager?.ensureEnvironment(eng, scn, hdriPreset)
-            applyFog(config.scene.skyConfig)
+            envManager?.ensureEnvironment(eng, scn, hdriPreset, skyConfig = config.scene.skyConfig)
+            applyFogAndGrading(config.scene.skyConfig)
             sync.sync(
                 engine = eng,
                 scene = scn,
@@ -332,7 +383,16 @@ class FilamentOffscreenSession(
                 viewportH = height,
                 liveCameraOverride = cameraOverride,
                 picker = picker,
-                qualityPreset = qualityPreset
+                qualityPreset = qualityPreset,
+                forExport = true
+            )
+            particleRenderer?.syncAndRender(
+                engine = eng,
+                scene = scn,
+                materialLibrary = matLib,
+                doc = config.scene,
+                frame = frame,
+                cameraPos = picker.lastCameraPos
             )
 
             val frameTimeNs = frameCounter++ * 16_666_667L
@@ -392,6 +452,7 @@ class FilamentOffscreenSession(
         val scn = scene
         if (eng != null) {
             if (scn != null) {
+                runCatching { particleRenderer?.destroy(eng, scn, materialLibrary) }
                 runCatching { sceneSync?.destroy(eng, scn, materialLibrary) }
             }
             runCatching { materialLibrary?.destroy(eng) }
@@ -430,6 +491,7 @@ class FilamentOffscreenSession(
             runCatching { eng.destroy() }
         }
 
+        particleRenderer = null
         sceneSync = null
         materialLibrary = null
         envManager = null

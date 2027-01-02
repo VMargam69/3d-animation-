@@ -284,6 +284,189 @@ class FilamentEngineController {
                 softShadowPenumbraScale = 1.55f
             )
         }
+
+        data class ResolvedFogParams(
+            val enabled: Boolean,
+            val distance: Float,
+            val cutOffDistance: Float,
+            val maximumOpacity: Float,
+            val density: Float,
+            val height: Float,
+            val heightFalloff: Float,
+            val colorLinearRgb: FloatArray,
+            val fogColorFromIbl: Boolean,
+            val signature: Int
+        )
+
+        /**
+         * Pure linear height-fog & distance-fog resolver shared by live viewport and offscreen export.
+         * Strictly disables fog whenever `skyConfig.greenScreenEnabled == true`.
+         */
+        fun resolveHeightFogParams(
+            skyConfig: com.example.engine.model.SkyEnvironmentConfig,
+            qualityPreset: FilamentQualityPreset,
+            forExport: Boolean = false
+        ): ResolvedFogParams {
+            if (skyConfig.greenScreenEnabled) {
+                return ResolvedFogParams(
+                    enabled = false,
+                    distance = 200f,
+                    cutOffDistance = 240f,
+                    maximumOpacity = 0f,
+                    density = 0f,
+                    height = 0f,
+                    heightFalloff = 0.25f,
+                    colorLinearRgb = floatArrayOf(0f, 0f, 0f),
+                    fogColorFromIbl = false,
+                    signature = -1
+                )
+            }
+            val heightFogActive = skyConfig.heightFogDensity.isFinite() && skyConfig.heightFogDensity > 0.01f
+            val distFogActive = skyConfig.fogEnabled && skyConfig.fogOpacity.isFinite() && skyConfig.fogOpacity > 0.01f
+            val allowQuality = forExport || qualityPreset != FilamentQualityPreset.PERFORMANCE || heightFogActive
+            val enabled = allowQuality && (heightFogActive || distFogActive)
+
+            val colorHex = if (heightFogActive) skyConfig.heightFogColor else skyConfig.preset.fogColorHex
+            val sr = (((colorHex shr 16) and 0xFFL).toFloat() / 255f).coerceIn(0f, 1f)
+            val sg = (((colorHex shr 8) and 0xFFL).toFloat() / 255f).coerceIn(0f, 1f)
+            val sb = ((colorHex and 0xFFL).toFloat() / 255f).coerceIn(0f, 1f)
+            val linRgb = floatArrayOf(sr * sr, sg * sg, sb * sb)
+
+            val hDensity = if (heightFogActive) skyConfig.heightFogDensity.coerceIn(0f, 1f) else 0f
+            val distance = if (distFogActive) skyConfig.fogDistance.coerceIn(4f, 220f) else 10f
+            val maxOpacity = if (heightFogActive && !distFogActive) {
+                (hDensity * 0.85f).coerceIn(0f, 0.85f)
+            } else {
+                maxOf(
+                    if (distFogActive) skyConfig.fogOpacity.coerceIn(0f, 0.85f) else 0f,
+                    hDensity * 0.85f
+                ).coerceIn(0f, 0.85f)
+            }
+            val density = if (heightFogActive) (0.04f + hDensity * 0.28f).coerceIn(0.02f, 0.36f) else 0.08f
+            val height = if (heightFogActive) skyConfig.heightFogHeight.coerceIn(0.25f, 25f) else 0f
+            val heightFalloff = if (heightFogActive) (1.6f / height.coerceAtLeast(1f)).coerceIn(0.08f, 0.9f) else 0.25f
+            val sig = java.util.Objects.hash(
+                enabled,
+                (distance * 10f).toInt(),
+                (maxOpacity * 100f).toInt(),
+                (density * 1000f).toInt(),
+                (height * 10f).toInt(),
+                colorHex
+            )
+            return ResolvedFogParams(
+                enabled = enabled,
+                distance = distance,
+                cutOffDistance = maxOf(240f, distance * 3f),
+                maximumOpacity = maxOpacity,
+                density = density,
+                height = height,
+                heightFalloff = heightFalloff,
+                colorLinearRgb = linRgb,
+                fogColorFromIbl = !heightFogActive,
+                signature = sig
+            )
+        }
+
+        data class ResolvedColorGradingParams(
+            val isNeutralGreenScreen: Boolean,
+            val usePunchyLook: Boolean,
+            val exposureEv: Float,
+            val contrast: Float,
+            val saturation: Float,
+            val vibrance: Float,
+            val temperature: Float,
+            val bloomEnabled: Boolean,
+            val bloomStrength: Float,
+            val vignetteEnabled: Boolean,
+            val vignetteMidPoint: Float,
+            val vignetteFeather: Float,
+            val gradingSignature: Int,
+            val postFxSignature: Int
+        )
+
+        /**
+         * Pure color-grading, bloom, and vignette parameter resolver shared by live viewport and
+         * offscreen MP4 export. Strictly neutralizes grading and disables bloom/vignette on `#00FF00`
+         * Green Screen mode.
+         */
+        fun computeColorGradingParams(
+            skyConfig: com.example.engine.model.SkyEnvironmentConfig,
+            qualityPreset: FilamentQualityPreset
+        ): ResolvedColorGradingParams {
+            val baseQuality = buildQualityConfig(qualityPreset)
+            if (skyConfig.greenScreenEnabled) {
+                val cgSig = java.util.Objects.hash(true, 0, 100, 100, 100, 0)
+                val fxSig = java.util.Objects.hash(true, false, 0, false, 0)
+                return ResolvedColorGradingParams(
+                    isNeutralGreenScreen = true,
+                    usePunchyLook = false,
+                    exposureEv = 0f,
+                    contrast = 1.0f,
+                    saturation = 1.0f,
+                    vibrance = 1.0f,
+                    temperature = 0f,
+                    bloomEnabled = false,
+                    bloomStrength = 0f,
+                    vignetteEnabled = false,
+                    vignetteMidPoint = 0.5f,
+                    vignetteFeather = 0.5f,
+                    gradingSignature = cgSig,
+                    postFxSignature = fxSig
+                )
+            }
+            val effectiveCg = skyConfig.effectiveColorGrading()
+            val exposureEv = (baseQuality.exposureEv + effectiveCg.exposure).coerceIn(-2.5f, 2.5f)
+            val contrast = effectiveCg.contrast.coerceIn(0.5f, 1.8f)
+            val saturation = effectiveCg.saturation.coerceIn(0.0f, 2.0f)
+            val vibrance = if (effectiveCg.isNeutral()) 1.04f else (1.0f + (saturation - 1.0f) * 0.25f).coerceIn(0.6f, 1.35f)
+            val temperature = effectiveCg.temperature.coerceIn(-1.0f, 1.0f)
+
+            val explicitBloom = skyConfig.effectiveBloomIntensity()
+            val bloomStrength = maxOf(
+                if (baseQuality.bloomEnabled) baseQuality.bloomStrength else 0f,
+                explicitBloom * 0.32f
+            ).coerceIn(0f, 0.45f)
+            val bloomEnabled = bloomStrength > 0.01f
+
+            val vigStrength = skyConfig.effectiveVignetteStrength()
+            val vignetteEnabled = vigStrength > 0.01f
+            val vigMidPoint = (0.78f - vigStrength * 0.42f).coerceIn(0.32f, 0.85f)
+            val vigFeather = (0.45f + vigStrength * 0.35f).coerceIn(0.35f, 0.90f)
+
+            val cgSig = java.util.Objects.hash(
+                false,
+                baseQuality.agxPunchyLook,
+                (exposureEv * 100f).toInt(),
+                (contrast * 100f).toInt(),
+                (saturation * 100f).toInt(),
+                (vibrance * 100f).toInt(),
+                (temperature * 100f).toInt()
+            )
+            val fxSig = java.util.Objects.hash(
+                false,
+                bloomEnabled,
+                (bloomStrength * 100f).toInt(),
+                vignetteEnabled,
+                (vigMidPoint * 100f).toInt(),
+                (vigFeather * 100f).toInt()
+            )
+            return ResolvedColorGradingParams(
+                isNeutralGreenScreen = false,
+                usePunchyLook = baseQuality.agxPunchyLook,
+                exposureEv = exposureEv,
+                contrast = contrast,
+                saturation = saturation,
+                vibrance = vibrance,
+                temperature = temperature,
+                bloomEnabled = bloomEnabled,
+                bloomStrength = bloomStrength,
+                vignetteEnabled = vignetteEnabled,
+                vignetteMidPoint = vigMidPoint,
+                vignetteFeather = vigFeather,
+                gradingSignature = cgSig,
+                postFxSignature = fxSig
+            )
+        }
     }
 
     var engine: Engine? = null
@@ -308,6 +491,8 @@ class FilamentEngineController {
     private var currentQualityPreset: FilamentQualityPreset? = null
     private var currentBokehOverride: Boolean = false
     private var lastFogSignature: Int = 0
+    private var lastColorGradingSignature: Int = 0
+    private var lastPostFxSignature: Int = 0
 
     fun initialize(): Boolean {
         if (isInitialized) return true
@@ -537,8 +722,92 @@ class FilamentEngineController {
             v.dithering = cfg.dithering
         } catch (_: Throwable) {}
 
-        // Clear fog hash so next frame applies matching fog state
+        // Clear atmosphere/grading signatures so next frame reapplies matching state
         lastFogSignature = 0
+        lastColorGradingSignature = 0
+        lastPostFxSignature = 0
+    }
+
+    /**
+     * Applies per-scene height/distance fog, dirty-keyed AgX ColorGrading (with old native handle
+     * destruction), HDR bloom, and cinematic vignette — all strictly neutralized on Green Screen.
+     */
+    fun applySceneAtmosphereAndGrading(skyConfig: com.example.engine.model.SkyEnvironmentConfig) {
+        val eng = engine ?: return
+        val v = view ?: return
+        val preset = currentQualityPreset ?: FilamentQualityPreset.PERFORMANCE
+
+        // 1. Distance + linear height fog
+        val fog = resolveHeightFogParams(skyConfig, preset, forExport = false)
+        if (fog.signature != lastFogSignature) {
+            lastFogSignature = fog.signature
+            try {
+                v.fogOptions = View.FogOptions().apply {
+                    enabled = fog.enabled
+                    distance = fog.distance
+                    cutOffDistance = fog.cutOffDistance
+                    maximumOpacity = fog.maximumOpacity
+                    density = fog.density
+                    height = fog.height
+                    heightFalloff = fog.heightFalloff
+                    color = fog.colorLinearRgb
+                    fogColorFromIbl = fog.fogColorFromIbl
+                }
+            } catch (t: Throwable) {
+                Log.w(TAG, "applyHeightFog skipped: ${t.message}")
+            }
+        }
+
+        // 2. Per-scene ColorGrading, Bloom & Vignette
+        val grading = computeColorGradingParams(skyConfig, preset)
+        if (grading.gradingSignature != lastColorGradingSignature) {
+            lastColorGradingSignature = grading.gradingSignature
+            try {
+                val oldCg = colorGrading
+                val toneMapper = if (grading.usePunchyLook) {
+                    ToneMapper.Agx(AgxToneMapper.AgxLook.PUNCHY)
+                } else {
+                    ToneMapper.Agx()
+                }
+                val newCg = ColorGrading.Builder()
+                    .toneMapper(toneMapper)
+                    .whiteBalance(grading.temperature, 0f)
+                    .exposure(grading.exposureEv)
+                    .contrast(grading.contrast)
+                    .saturation(grading.saturation)
+                    .vibrance(grading.vibrance)
+                    .luminanceScaling(true)
+                    .build(eng)
+                v.colorGrading = newCg
+                colorGrading = newCg
+                if (oldCg != null) {
+                    eng.destroyColorGrading(oldCg)
+                }
+            } catch (t: Throwable) {
+                Log.w(TAG, "Dynamic ColorGrading update warning: ${t.message}")
+            }
+        }
+        if (grading.postFxSignature != lastPostFxSignature) {
+            lastPostFxSignature = grading.postFxSignature
+            try {
+                v.bloomOptions = View.BloomOptions().apply {
+                    enabled = grading.bloomEnabled
+                    strength = grading.bloomStrength
+                    threshold = true
+                    highlight = 1.6f
+                    quality = if (preset == FilamentQualityPreset.CINEMA) View.QualityLevel.HIGH else View.QualityLevel.MEDIUM
+                }
+            } catch (_: Throwable) {}
+            try {
+                v.vignetteOptions = View.VignetteOptions().apply {
+                    enabled = grading.vignetteEnabled
+                    midPoint = grading.vignetteMidPoint
+                    roundness = 0.65f
+                    feather = grading.vignetteFeather
+                    color = floatArrayOf(0f, 0f, 0f, 1f)
+                }
+            } catch (_: Throwable) {}
+        }
     }
 
     fun applyAtmosphericFog(

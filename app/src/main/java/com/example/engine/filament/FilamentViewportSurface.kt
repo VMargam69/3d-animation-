@@ -212,6 +212,7 @@ fun FilamentViewportSurface(
     val envManager = remember { FilamentEnvironmentManager() }
     val matLibrary = remember { FilamentMaterialLibrary(context.applicationContext) }
     val sceneSync = remember { FilamentSceneSync() }
+    val particleRenderer = remember { FilamentParticleRenderer() }
     val overlayRenderer = remember { FilamentOverlayRenderer() }
     val gpuPicker = remember { FilamentGpuPicker() }
     val pipController = remember { FilamentCameraPipController() }
@@ -264,20 +265,15 @@ fun FilamentViewportSurface(
                     val bokehEnabled = FilamentViewportPreferences.bokehDofEnabled.value
                     controller.applyQualityPreset(qualityPreset, bokehEnabled)
 
-                    // Live HDRI Environment sync (defaults to SH-only; zero Frame-1 IBLPrefilterContext crash)
+                    // Live HDRI & dynamic sky sync (defaults to SH + CPU studio cubemap; zero Frame-1 GPU prefilter)
+                    val cfg = latestConfig
                     val hdriPreset = FilamentViewportPreferences.hdriPreset.value
-                    envManager.ensureEnvironment(eng, scn, hdriPreset)
+                    envManager.ensureEnvironment(eng, scn, hdriPreset, skyConfig = cfg.scene.skyConfig)
                     val logFrame1 = !frame1Logged.get()
                     if (logFrame1) FilamentCrashDiagnostics.markStep(appContext, "FRAME1_ENV_OK")
 
-                    // Atmospheric fog synced from scene sky config
-                    val cfg = latestConfig
-                    controller.applyAtmosphericFog(
-                        enabledByScene = cfg.scene.skyConfig.fogEnabled && cfg.scene.skyConfig.fogOpacity > 0.01f,
-                        distance = cfg.scene.skyConfig.fogDistance,
-                        maximumOpacity = cfg.scene.skyConfig.fogOpacity,
-                        colorHex = cfg.scene.skyConfig.preset.fogColorHex
-                    )
+                    // Linear height fog, dynamic AgX ColorGrading, bloom & vignette (Green Screen neutralized)
+                    controller.applySceneAtmosphereAndGrading(cfg.scene.skyConfig)
 
                     // Promote any newly compiled offline .filamat shaders on render thread
                     matLibrary.flushCompiledMaterials(eng)
@@ -300,7 +296,16 @@ fun FilamentViewportSurface(
                         liveCameraOverride = liveCameraOverride.get(),
                         picker = picker,
                         preEvaluated = evaluated,
-                        qualityPreset = qualityPreset
+                        qualityPreset = qualityPreset,
+                        forExport = false
+                    )
+                    particleRenderer.syncAndRender(
+                        engine = eng,
+                        scene = scn,
+                        materialLibrary = matLibrary,
+                        doc = cfg.scene,
+                        frame = frameVal,
+                        cameraPos = picker.lastCameraPos
                     )
                     if (logFrame1) FilamentCrashDiagnostics.markStep(appContext, "FRAME1_SCENESYNC_OK")
 
@@ -462,6 +467,7 @@ fun FilamentViewportSurface(
             val eng = controller.engine
             val scn = controller.scene
             if (eng != null && scn != null) {
+                particleRenderer.destroy(eng, scn, matLibrary)
                 overlayRenderer.destroy(eng, scn, matLibrary)
                 sceneSync.destroy(eng, scn, matLibrary)
                 pipController.destroy(eng)
@@ -625,7 +631,18 @@ fun FilamentViewportSurface(
                             )
                         }
                     },
-                    onUserInteraction = { framePacer.markActive(System.nanoTime()) }
+                    onUserInteraction = { framePacer.markActive(System.nanoTime()) },
+                    resolveActiveCameraPose = {
+                        val cfg = latestConfig
+                        val f = cfg.liveFrameProvider?.invoke() ?: cfg.scene.timeline.currentFrame
+                        val eval = AnimationEvaluator.evaluate(cfg.scene, f)
+                        com.example.engine.animation.CinematicCameraEngine.resolveDirectorCamera(
+                            scene = cfg.scene,
+                            evaluated = eval,
+                            frame = f,
+                            fps = cfg.scene.timeline.fps
+                        )
+                    }
                 )
             }
         },

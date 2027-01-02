@@ -352,6 +352,7 @@ class FilamentSceneSync {
     private val lightEntities = HashMap<String, Int>()
     private var defaultKeyLightEntity: Int = 0
     private var lastKeyLightPreset: FilamentHdriPreset? = null
+    private var lastKeyLightSig: Int = 0
     private var lastLightHash: Int = 0
 
     val entityToNodeId: Map<Int, String>
@@ -402,16 +403,17 @@ class FilamentSceneSync {
         liveCameraOverride: ViewportCameraState?,
         picker: SceneViewportPicker,
         preEvaluated: EvaluatedScene? = null,
-        qualityPreset: FilamentQualityPreset = FilamentQualityPreset.PERFORMANCE
+        qualityPreset: FilamentQualityPreset = FilamentQualityPreset.PERFORMANCE,
+        forExport: Boolean = false
     ) {
         val doc = config.scene
         val evaluated = preEvaluated ?: AnimationEvaluator.evaluate(doc, frame)
         val camScene = if (liveCameraOverride != null) doc.copy(viewportCamera = liveCameraOverride) else doc
 
-        // 1. Sync Camera identically to SceneViewportPicker
-        syncCamera(camera, camScene, evaluated, viewportW, viewportH, picker)
+        // 1. Sync Camera identically to SceneViewportPicker & CinematicCameraEngine
+        syncCamera(camera, camScene, evaluated, frame, viewportW, viewportH, picker, forExport)
 
-        // 2. Sync Scene Lights + Fallback HDRI Key Sun Light
+        // 2. Sync Scene Lights + Fallback HDRI Key Sun Light driven by skyConfig sun angles
         syncLights(engine, scene, doc, evaluated, hdriPreset, qualityPreset)
 
         // 3. Sync visible Mesh / Character / Text3D / MediaPlane nodes incrementally
@@ -572,9 +574,11 @@ class FilamentSceneSync {
         camera: Camera,
         scene: SceneDocument,
         evaluated: EvaluatedScene,
+        frame: Float,
         viewportW: Int,
         viewportH: Int,
-        picker: SceneViewportPicker
+        picker: SceneViewportPicker,
+        forExport: Boolean
     ) {
         val safeW = viewportW.coerceAtLeast(1)
         val safeH = viewportH.coerceAtLeast(1)
@@ -587,42 +591,52 @@ class FilamentSceneSync {
             scene = scene,
             evaluated = evaluated,
             aspect = aspect,
-            forExport = false,
+            forExport = forExport,
             viewOut = viewMat,
             projOut = projMat,
-            commitSnapshot = true
+            commitSnapshot = true,
+            frame = frame
         )
         picker.updateCameraSnapshot(viewMat, projMat, camPos, safeW, safeH)
 
         // Invert view matrix to set Filament camera model matrix (column-major 4x4)
         val camModel = Math3D.invert(viewMat)
         camera.setModelMatrix(camModel)
-        val activeCam = scene.nodes.firstOrNull { it.nodeType == NodeType.CAMERA && (it.camera?.isActive == true) }
+        val directorPose = com.example.engine.animation.CinematicCameraEngine.resolveEffectiveCameraPose(
+            scene = scene,
+            evaluated = evaluated,
+            frame = frame,
+            forExport = forExport,
+            fps = scene.timeline.fps
+        )
+        if (directorPose != null) {
+            camera.setProjection(
+                directorPose.fovDeg.toDouble(),
+                aspect.toDouble(),
+                directorPose.nearClip.toDouble(),
+                directorPose.farClip.toDouble(),
+                Camera.Fov.VERTICAL
+            )
+            return
+        }
         val dist = scene.viewportCamera.distance.coerceIn(
             SceneViewportPicker.MIN_CAMERA_DISTANCE,
             SceneViewportPicker.MAX_CAMERA_DISTANCE
         )
-        val near = if (scene.viewportCamera.preset == CameraPreset.CAMERA_VIEW && activeCam != null) {
-            (activeCam.camera?.nearClip ?: SceneViewportPicker.CAMERA_NEAR).coerceIn(0.02f, 5f).toDouble()
-        } else {
-            (dist * 0.008f).coerceIn(0.015f, 0.5f).toDouble()
-        }
-        val far = if (scene.viewportCamera.preset == CameraPreset.CAMERA_VIEW && activeCam != null) {
-            (activeCam.camera?.farClip ?: SceneViewportPicker.CAMERA_FAR).coerceIn(20f, 500f).toDouble()
-        } else {
-            maxOf(SceneViewportPicker.CAMERA_FAR, dist * 8f).coerceIn(360f, 2400f).toDouble()
-        }
+        val near = (dist * 0.008f).coerceIn(0.015f, 0.5f).toDouble()
+        val far = maxOf(SceneViewportPicker.CAMERA_FAR, dist * 8f).coerceIn(360f, 2400f).toDouble()
 
-        if (scene.viewportCamera.orthographic && scene.viewportCamera.preset != CameraPreset.CAMERA_VIEW) {
+        if (scene.viewportCamera.orthographic) {
             val (halfW, halfH) = computeOrthoHalfExtents(scene.viewportCamera.distance, aspect)
             camera.setProjection(Camera.Projection.ORTHO, -halfW, halfW, -halfH, halfH, near, far)
         } else {
-            val fov = if (scene.viewportCamera.preset == CameraPreset.CAMERA_VIEW && activeCam != null) {
-                (evaluated.nodeStates[activeCam.id]?.cameraFov ?: activeCam.camera?.fov ?: SceneViewportPicker.CAMERA_FOV_DEG).coerceIn(18f, 105f)
-            } else {
-                SceneViewportPicker.CAMERA_FOV_DEG
-            }
-            camera.setProjection(fov.toDouble(), aspect.toDouble(), near, far, Camera.Fov.VERTICAL)
+            camera.setProjection(
+                SceneViewportPicker.CAMERA_FOV_DEG.toDouble(),
+                aspect.toDouble(),
+                near,
+                far,
+                Camera.Fov.VERTICAL
+            )
         }
     }
 
@@ -638,6 +652,15 @@ class FilamentSceneSync {
             it.nodeType == NodeType.LIGHT && it.visible && it.light != null && it.layerName !in doc.hiddenLayers
         }
 
+        val skyCfg = doc.skyConfig
+        val keyLightSig = java.util.Objects.hash(
+            hdriPreset.ordinal,
+            (skyCfg.sunAzimuthDeg * 10f).toInt(),
+            (skyCfg.sunElevationDeg * 10f).toInt(),
+            (skyCfg.sunIntensity / 250f).toInt(),
+            skyCfg.greenScreenEnabled
+        )
+
         // Remove default HDRI key light if user explicitly added a directional sun light
         val hasUserSun = sceneLights.any { it.light?.lightType == LightType.DIRECTIONAL }
         if (hasUserSun) {
@@ -647,8 +670,9 @@ class FilamentSceneSync {
                 EntityManager.get().destroy(defaultKeyLightEntity)
                 defaultKeyLightEntity = 0
                 lastKeyLightPreset = null
+                lastKeyLightSig = 0
             }
-        } else if (defaultKeyLightEntity == 0 || lastKeyLightPreset != hdriPreset) {
+        } else if (defaultKeyLightEntity == 0 || lastKeyLightPreset != hdriPreset || lastKeyLightSig != keyLightSig) {
             if (defaultKeyLightEntity != 0) {
                 scene.remove(defaultKeyLightEntity)
                 engine.destroyEntity(defaultKeyLightEntity)
@@ -656,16 +680,29 @@ class FilamentSceneSync {
             }
             val ent = EntityManager.get().create()
             val (cr, cg, cb) = hdriPreset.sunColorRgb
-            val (dx, dy, dz) = hdriPreset.sunDirection
+            val (dx, dy, dz) = if (skyCfg.greenScreenEnabled) {
+                hdriPreset.sunDirection
+            } else {
+                FilamentEnvironmentManager.computeSunDirectionFromAngles(
+                    azimuthDeg = skyCfg.sunAzimuthDeg,
+                    elevationDeg = skyCfg.sunElevationDeg
+                )
+            }
+            val sunLux = if (!skyCfg.greenScreenEnabled && skyCfg.sunIntensity.isFinite() && skyCfg.sunIntensity > 0f) {
+                skyCfg.sunIntensity.coerceIn(5_000f, 180_000f)
+            } else {
+                hdriPreset.sunLux
+            }
+            val shadowCfg = computeDirectionalShadowConfig(qualityPreset)
             LightManager.Builder(LightManager.Type.SUN)
                 .color(cr, cg, cb)
-                .intensity(hdriPreset.sunLux)
+                .intensity(sunLux)
                 .direction(dx, dy, dz)
                 .castShadows(true)
                 .shadowOptions(
                     LightManager.ShadowOptions().apply {
-                        mapSize = 1024
-                        shadowCascades = 1
+                        mapSize = shadowCfg.mapSize
+                        shadowCascades = shadowCfg.shadowCascades
                         constantBias = 0.002f
                         normalBias = 0.8f
                         screenSpaceContactShadows = false
@@ -675,6 +712,7 @@ class FilamentSceneSync {
             scene.addEntity(ent)
             defaultKeyLightEntity = ent
             lastKeyLightPreset = hdriPreset
+            lastKeyLightSig = keyLightSig
         }
 
         var lightHash = sceneLights.size * 31 + qualityPreset.ordinal

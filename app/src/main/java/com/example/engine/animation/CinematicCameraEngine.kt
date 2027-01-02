@@ -102,6 +102,54 @@ object CinematicCameraEngine {
         return resolveSingleCamera(fallbackCam, scene, evaluated, frame, fps)
     }
 
+    /**
+     * Guards against non-finite values or degenerate `eye == target` vectors before building view matrices.
+     */
+    fun sanitizeCameraPose(pose: ResolvedCameraPose): ResolvedCameraPose {
+        val eye = if (pose.eye.x.isFinite() && pose.eye.y.isFinite() && pose.eye.z.isFinite()) {
+            pose.eye
+        } else {
+            Vec3(0f, 2f, 6f)
+        }
+        val rawForward = pose.target - eye
+        val forwardOk = rawForward.x.isFinite() && rawForward.y.isFinite() && rawForward.z.isFinite() &&
+            (rawForward.x * rawForward.x + rawForward.y * rawForward.y + rawForward.z * rawForward.z) > 1e-6f
+        val target = if (forwardOk) pose.target else eye + Vec3(0f, 0f, -1f)
+        val forward = safeNormalized(target - eye, Vec3(0f, 0f, -1f))
+        val upFinite = pose.up.x.isFinite() && pose.up.y.isFinite() && pose.up.z.isFinite()
+        val rawUp = if (upFinite) pose.up else Vec3(0f, 1f, 0f)
+        val safeUp = orthogonalizeUp(forward, rawUp)
+        val safeFov = if (pose.fovDeg.isFinite()) pose.fovDeg.coerceIn(18f, 105f) else 45f
+        val safeNear = if (pose.nearClip.isFinite()) pose.nearClip.coerceIn(0.02f, 5f) else 0.05f
+        val safeFar = if (pose.farClip.isFinite()) pose.farClip.coerceIn(maxOf(20f, safeNear + 5f), 500f) else 240f
+        return pose.copy(
+            eye = eye,
+            target = target,
+            up = safeUp,
+            fovDeg = safeFov,
+            nearClip = safeNear,
+            farClip = safeFar
+        )
+    }
+
+    /**
+     * Resolves the effective director camera pose when in `CAMERA_VIEW` or during offscreen export.
+     * Returns null when the viewport should remain in free/orbit/ortho editor camera mode.
+     */
+    fun resolveEffectiveCameraPose(
+        scene: SceneDocument,
+        evaluated: EvaluatedScene,
+        frame: Float,
+        forExport: Boolean,
+        fps: Int = scene.timeline.fps
+    ): ResolvedCameraPose? {
+        if (scene.viewportCamera.preset != com.example.engine.model.CameraPreset.CAMERA_VIEW && !forExport) {
+            return null
+        }
+        val raw = resolveDirectorCamera(scene, evaluated, frame, fps) ?: return null
+        return sanitizeCameraPose(raw)
+    }
+
     fun resolveSingleCamera(
         camNode: SceneNode,
         scene: SceneDocument,

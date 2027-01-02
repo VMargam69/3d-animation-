@@ -61,7 +61,8 @@ internal fun attachTouchController(
     onHint: (String?) -> Unit,
     requestRender: () -> Unit,
     onTapPickOverride: ((Float, Float) -> Unit)? = null,
-    onUserInteraction: (() -> Unit)? = null
+    onUserInteraction: (() -> Unit)? = null,
+    resolveActiveCameraPose: (() -> com.example.engine.animation.ResolvedCameraPose?)? = null
 ) {
     val density = view.resources.displayMetrics.density.coerceAtLeast(1f)
     val touchSlop = ViewConfiguration.get(view.context).scaledTouchSlop.toFloat().coerceIn(8f * density, 24f * density)
@@ -100,7 +101,13 @@ internal fun attachTouchController(
     fun ensureLiveCamera(): ViewportCameraState {
         val existing = liveGestureCam
         if (existing != null) return existing
-        val initial = getLiveCamera()
+        val rawInitial = getLiveCamera()
+        val initial = if (rawInitial.preset == com.example.engine.model.CameraPreset.CAMERA_VIEW) {
+            val pose = resolveActiveCameraPose?.invoke()
+            if (pose != null) ViewportCameraMath.unlockCameraFromPose(rawInitial, pose) else rawInitial
+        } else {
+            rawInitial
+        }
         liveGestureCam = initial
         setCameraGestureActive(true)
         return initial
