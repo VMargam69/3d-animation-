@@ -92,7 +92,7 @@ class Phase15EProGizmoAndHudTest {
 
     @Test
     fun phase15e_shaderCacheVersionAndLinearColorConversion() {
-        assertEquals("v182b", FilamentMaterialLibrary.CACHE_VERSION)
+        assertEquals("v182c", FilamentMaterialLibrary.CACHE_VERSION)
         val matSrc = resolveProjectFile("app/src/main/java/com/example/engine/filament/FilamentMaterialLibrary.kt").readText()
         assertTrue(
             "OVERLAY_UNLIT_VERTEX_COLOR_GLSL must linearize sRGB vertex colors for AgX",

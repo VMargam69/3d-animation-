@@ -120,6 +120,39 @@ class FilamentSceneSync {
         }
 
         /**
+         * Pure, unit-testable helper that converts per-vertex sRGB float triplets into
+         * linear-space normalized `UBYTE4` bytes so Filament PBR shaders and Ubershader
+         * render accurate, un-washed-out colors with zero per-fragment ALU overhead.
+         */
+        fun packLinearUbyte4ColorBuffer(colors: FloatArray, vCount: Int): ByteBuffer {
+            val safeCount = vCount.coerceAtLeast(0)
+            val byteLen = safeCount * 4
+            val buf = ByteBuffer.allocateDirect(byteLen).order(ByteOrder.nativeOrder())
+            for (i in 0 until safeCount) {
+                val base = i * 3
+                val r = if (base < colors.size) {
+                    (FilamentMaterialLibrary.srgbChannelToLinear(colors[base]) * 255f).toInt().coerceIn(0, 255).toByte()
+                } else {
+                    0xFF.toByte()
+                }
+                val g = if (base + 1 < colors.size) {
+                    (FilamentMaterialLibrary.srgbChannelToLinear(colors[base + 1]) * 255f).toInt().coerceIn(0, 255).toByte()
+                } else {
+                    0xFF.toByte()
+                }
+                val b = if (base + 2 < colors.size) {
+                    (FilamentMaterialLibrary.srgbChannelToLinear(colors[base + 2]) * 255f).toInt().coerceIn(0, 255).toByte()
+                } else {
+                    0xFF.toByte()
+                }
+                buf.put(r).put(g).put(b).put(0xFF.toByte())
+            }
+            buf.position(0)
+            buf.limit(byteLen)
+            return buf
+        }
+
+        /**
          * Pure, unit-testable orthographic half-extents `(halfW, halfH)` matching
          * [SceneViewportPicker] 1:1 so raycasting, gizmos, and Filament rendering align identically.
          */
@@ -464,7 +497,11 @@ class FilamentSceneSync {
                 }
                 // Material in-place parameter update (zero MaterialInstance leak!) or hot-swap
                 if (existing.materialHash != materialHash) {
-                    val targetKind = FilamentMaterialLibrary.resolveShaderKind(node.material, config.shadingMode)
+                    val targetKind = FilamentMaterialLibrary.resolveShaderKind(
+                        node.material,
+                        config.shadingMode,
+                        useVertexColors = mesh.useVertexColors
+                    )
                     val targetIsCustom = materialLibrary.isCustomShaderReady(targetKind)
                     val existingInst = existing.materialInstance
                     if (existingInst != null &&
@@ -823,7 +860,11 @@ class FilamentSceneSync {
         val center = (bounds.min + bounds.max) * 0.5f
 
         val entity = EntityManager.get().create()
-        val targetKind = FilamentMaterialLibrary.resolveShaderKind(node.material, shadingMode)
+        val targetKind = FilamentMaterialLibrary.resolveShaderKind(
+            node.material,
+            shadingMode,
+            useVertexColors = mesh.useVertexColors
+        )
         val targetIsCustom = materialLibrary.isCustomShaderReady(targetKind)
         val matInst = materialLibrary.acquireMaterialInstance(
             engine = engine,
@@ -985,20 +1026,8 @@ class FilamentSceneSync {
         return buf
     }
 
-    private fun toDirectUbyte4ColorBuffer(colors: FloatArray, vCount: Int): ByteBuffer {
-        val byteLen = vCount * 4
-        val buf = ByteBuffer.allocateDirect(byteLen).order(ByteOrder.nativeOrder())
-        for (i in 0 until vCount) {
-            val base = i * 3
-            val r = if (base < colors.size) (colors[base].coerceIn(0f, 1f) * 255f).toInt().toByte() else 0xFF.toByte()
-            val g = if (base + 1 < colors.size) (colors[base + 1].coerceIn(0f, 1f) * 255f).toInt().toByte() else 0xFF.toByte()
-            val b = if (base + 2 < colors.size) (colors[base + 2].coerceIn(0f, 1f) * 255f).toInt().toByte() else 0xFF.toByte()
-            buf.put(r).put(g).put(b).put(0xFF.toByte())
-        }
-        buf.position(0)
-        buf.limit(byteLen)
-        return buf
-    }
+    private fun toDirectUbyte4ColorBuffer(colors: FloatArray, vCount: Int): ByteBuffer =
+        packLinearUbyte4ColorBuffer(colors, vCount)
 
     private fun toDirectBoneIndicesBuffer(indices: IntArray, vCount: Int, boneCount: Int): ByteBuffer {
         val maxIdx = (boneCount - 1).coerceAtLeast(0)

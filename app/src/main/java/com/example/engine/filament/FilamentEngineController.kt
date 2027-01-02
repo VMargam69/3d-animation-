@@ -439,6 +439,9 @@ class FilamentEngineController {
             val newCg = ColorGrading.Builder()
                 .toneMapper(toneMapper)
                 .exposure(cfg.exposureEv)
+                .contrast(1.06f)
+                .saturation(1.08f)
+                .vibrance(1.05f)
                 .luminanceScaling(true)
                 .build(eng)
             v.colorGrading = newCg

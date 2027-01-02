@@ -55,7 +55,7 @@ class FilamentMaterialLibrary(
 
     companion object {
         private const val TAG = "FilamentMatLib"
-        const val CACHE_VERSION = "v182b"
+        const val CACHE_VERSION = "v182c"
         const val CACHE_DIR_NAME = "filament_mat_cache_$CACHE_VERSION"
         const val MAX_UBERSHADER_VARIANTS = 12
         const val MAX_TEXTURE_CACHE_ENTRIES = 32
@@ -79,7 +79,8 @@ class FilamentMaterialLibrary(
          */
         fun resolveShaderKind(
             material: MaterialData,
-            shadingMode: ShadingMode
+            shadingMode: ShadingMode,
+            useVertexColors: Boolean = false
         ): FilamentShaderKind {
             if (shadingMode == ShadingMode.TOON || material.shaderStyle.equals("TOON", ignoreCase = true)) {
                 return FilamentShaderKind.TOON_CEL
@@ -95,7 +96,9 @@ class FilamentMaterialLibrary(
             ) {
                 return FilamentShaderKind.CLOTH_SHEEN
             }
-            if (material.subsurface > 0.12f || !material.skinPreset.isNullOrBlank() || style.contains("SKIN")) {
+            if (style.contains("SKIN") ||
+                (!useVertexColors && (material.subsurface > 0.12f || !material.skinPreset.isNullOrBlank()))
+            ) {
                 return FilamentShaderKind.SUBSURFACE_SKIN
             }
             return FilamentShaderKind.PBR_LIT_PRO
@@ -563,7 +566,7 @@ class FilamentMaterialLibrary(
         normalPathOverride: String? = null
     ): MaterialInstance? {
         ensureFallbackTextures(engine)
-        val kind = resolveShaderKind(material, shadingMode)
+        val kind = resolveShaderKind(material, shadingMode, useVertexColors)
         val customMat = customMaterials[kind]
 
         if (customMat != null) {
@@ -649,8 +652,13 @@ class FilamentMaterialLibrary(
 
         if (ubershaderInstances.containsKey(inst)) {
             val isUnlit = ubershaderInstances[inst] ?: (shadingMode == ShadingMode.TOON || material.unlit)
+            val uberBase = if (useVertexColors && shadingMode != ShadingMode.SOLID) {
+                floatArrayOf(1.0f, 1.0f, 1.0f, material.opacity.coerceIn(0f, 1f))
+            } else {
+                solidTint
+            }
             try {
-                inst.setParameter("baseColorFactor", solidTint[0], solidTint[1], solidTint[2], solidTint[3])
+                inst.setParameter("baseColorFactor", uberBase[0], uberBase[1], uberBase[2], uberBase[3])
                 if (!isUnlit) {
                     inst.setParameter("metallicFactor", if (shadingMode == ShadingMode.SOLID) 0.05f else material.metallic.coerceIn(0f, 1f))
                     inst.setParameter("roughnessFactor", if (shadingMode == ShadingMode.SOLID) 0.65f else material.roughness.coerceIn(0.04f, 1f))
@@ -895,7 +903,7 @@ void material(inout MaterialInputs material) {
     if (materialParams.hasBaseColorMap) {
         col *= texture(materialParams_baseColorMap, uv);
     } else if (materialParams.useVertexColors) {
-        col.rgb *= getColor().rgb;
+        col.rgb = getColor().rgb;
     }
     material.baseColor = col;
     float r = materialParams.roughness;
@@ -927,7 +935,7 @@ void material(inout MaterialInputs material) {
     if (materialParams.hasBaseColorMap) {
         col *= texture(materialParams_baseColorMap, uv);
     } else if (materialParams.useVertexColors) {
-        col.rgb *= getColor().rgb;
+        col.rgb = getColor().rgb;
     }
     material.baseColor = col;
     material.roughness = clamp(materialParams.roughness, 0.15, 0.95);
@@ -945,7 +953,7 @@ void material(inout MaterialInputs material) {
     if (materialParams.hasBaseColorMap) {
         col *= texture(materialParams_baseColorMap, uv);
     } else if (materialParams.useVertexColors) {
-        col.rgb *= getColor().rgb;
+        col.rgb = getColor().rgb;
     }
     material.baseColor = col;
     material.roughness = clamp(materialParams.roughness, 0.30, 1.0);
@@ -973,7 +981,7 @@ void material(inout MaterialInputs material) {
     if (materialParams.hasBaseColorMap) {
         col *= texture(materialParams_baseColorMap, uv);
     } else if (materialParams.useVertexColors) {
-        col.rgb *= getColor().rgb;
+        col.rgb = getColor().rgb;
     }
     material.baseColor = col;
 }

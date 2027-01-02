@@ -268,11 +268,9 @@ class FilamentOverlayRenderer {
                     addArc(basis.yAxis * sy, basis.zAxis * sz, xr, xg, xb, xActive)
                     addArc(basis.zAxis * sz, basis.xAxis * sx, yr, yg, yb, yActive)
                     addArc(basis.xAxis * sx, basis.yAxis * sy, zr, zg, zb, zActive)
-                    // Subtle silver-white center pivot dot
-                    addCube(triBatch, origin, basis.xAxis, basis.yAxis, basis.zAxis, len * 0.028f, 0.94f, 0.96f, 1.0f, 0.85f)
                 }
                 TransformTool.MOVE -> {
-                    val shaftOffset = len * 0.06f
+                    val shaftOffset = 0.0f
                     val coneLen = len * 0.24f
                     val coneRad = len * 0.056f
                     val shaftEnd = len - coneLen
@@ -288,10 +286,9 @@ class FilamentOverlayRenderer {
                     addArrow(basis.xAxis, basis.yAxis, basis.zAxis, xr, xg, xb, xActive)
                     addArrow(basis.yAxis, basis.zAxis, basis.xAxis, yr, yg, yb, yActive)
                     addArrow(basis.zAxis, basis.xAxis, basis.yAxis, zr, zg, zb, zActive)
-                    addCube(triBatch, origin, basis.xAxis, basis.yAxis, basis.zAxis, len * 0.044f, 0.94f, 0.96f, 1.0f, 0.92f)
                 }
                 TransformTool.SCALE -> {
-                    val shaftOffset = len * 0.06f
+                    val shaftOffset = 0.0f
                     val cubeHalf = len * 0.054f
                     fun addScaleHandle(dir: Vec3, sA: Vec3, sB: Vec3, r: Float, g: Float, b: Float, active: Boolean) {
                         val a = axisAlpha(active)
@@ -306,7 +303,6 @@ class FilamentOverlayRenderer {
                     addScaleHandle(basis.xAxis, basis.yAxis, basis.zAxis, xr, xg, xb, xActive)
                     addScaleHandle(basis.yAxis, basis.zAxis, basis.xAxis, yr, yg, yb, yActive)
                     addScaleHandle(basis.zAxis, basis.xAxis, basis.yAxis, zr, zg, zb, zActive)
-                    addCube(triBatch, origin, basis.xAxis, basis.yAxis, basis.zAxis, len * 0.044f, 0.94f, 0.96f, 1.0f, 0.92f)
                 }
             }
         }
@@ -864,6 +860,32 @@ class FilamentOverlayRenderer {
             appendSculptRing(xrayLineBatch, sculptHit, lastSculptNormalWorld, lastSculptRadius, lastSculptSubtract)
         }
 
+        // Clean 36-segment Selection Ground Ring for rigged/character nodes (avoids solid-cyan inverted hull on thin submeshes)
+        if (config.editorMode == EditorMode.OBJECT && selNode != null) {
+            val selBufs = sceneSync.getNodeBuffers(selNode.id)
+            if (selBufs != null && (selNode.nodeType == NodeType.CHARACTER || selBufs.boneCount > 0)) {
+                val wm = selBufs.worldMatrix
+                val lx = selBufs.localBoundsCenter.x
+                val ly = selBufs.localBoundsCenter.y - selBufs.localBoundsHalf.y
+                val lz = selBufs.localBoundsCenter.z
+                val wx = wm[0] * lx + wm[4] * ly + wm[8] * lz + wm[12]
+                val wy = wm[1] * lx + wm[5] * ly + wm[9] * lz + wm[13] + 0.02f
+                val wz = wm[2] * lx + wm[6] * ly + wm[10] * lz + wm[14]
+                val scaleX = sqrt(wm[0] * wm[0] + wm[1] * wm[1] + wm[2] * wm[2])
+                val scaleZ = sqrt(wm[8] * wm[8] + wm[9] * wm[9] + wm[10] * wm[10])
+                val radius = (maxOf(selBufs.localBoundsHalf.x * scaleX, selBufs.localBoundsHalf.z * scaleZ) * 1.15f)
+                    .coerceIn(0.35f, 3.0f)
+                addCircle(
+                    depthLineBatch,
+                    Vec3(wx, wy, wz),
+                    Vec3(radius, 0f, 0f),
+                    Vec3(0f, 0f, radius),
+                    segments = 36,
+                    r = 0.28f, g = 0.88f, b = 0.96f, a = 0.92f
+                )
+            }
+        }
+
         // 3. Upload dynamic pools in-place
         xrayLines = syncDynamicPool(
             engine, scene, materialLibrary, xrayLines,
@@ -1105,21 +1127,22 @@ class FilamentOverlayRenderer {
             selNode.nodeType != NodeType.CAMERA
         ) selNode else null
         val bufs = selected?.let { sceneSync.getNodeBuffers(it.id) }
+        val isCharacterOrSkinned = selected != null && (selected.nodeType == NodeType.CHARACTER || (bufs?.boneCount ?: 0) > 0)
         val safeIdxCount = selected?.let { sceneSync.getSafeIndexCount(it.id) } ?: 0
         val outlineMat = materialLibrary.getCustomMaterial(FilamentShaderKind.SELECTION_OUTLINE)
 
-        if (selected == null || bufs == null || safeIdxCount < 3 || outlineMat == null) {
-            destroyOutlineEntity(engine, scene)
+        if (selected == null || isCharacterOrSkinned || bufs == null || safeIdxCount < 3 || outlineMat == null) {
+            destroyOutlineEntity(engine, scene, materialLibrary)
             return
         }
 
         if (outlineEntity == 0 || outlineBoundNodeId != selected.id || outlineBoundIndexCount != safeIdxCount) {
-            destroyOutlineEntity(engine, scene)
+            destroyOutlineEntity(engine, scene, materialLibrary)
             val matInst = materialLibrary.createOverlayMaterialInstance(
                 FilamentShaderKind.SELECTION_OUTLINE,
                 tintR = 0.08f, tintG = 0.80f, tintB = 0.96f, tintA = 1.0f
             ) ?: return
-            matInst.setParameter("outlineWidth", 0.016f)
+            matInst.setParameter("outlineWidth", 0.008f)
             val ent = EntityManager.get().create()
             val rmBuilder = RenderableManager.Builder(1)
                 .boundingBox(Box(
