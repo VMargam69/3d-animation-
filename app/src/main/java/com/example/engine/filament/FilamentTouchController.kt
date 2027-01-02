@@ -476,13 +476,30 @@ internal fun attachTouchController(
                                     onBeginUndo()
                                 }
                                 val cfg = getConfig()
-                                val worldDelta = projectAxisDrag(gAnchor, activeGizmoAxis, dx, dy)
+                                val rawWorldDelta = projectAxisDrag(gAnchor, activeGizmoAxis, dx, dy)
+                                val refDist = getLiveCamera().distance.coerceIn(
+                                    SceneViewportPicker.MIN_CAMERA_DISTANCE,
+                                    SceneViewportPicker.MAX_CAMERA_DISTANCE
+                                )
+                                val maxStep = (refDist * 0.35f).coerceIn(0.5f, 12.0f)
+                                val deltaLen = rawWorldDelta.length()
+                                val worldDelta = if (!deltaLen.isFinite()) {
+                                    Vec3.ZERO
+                                } else if (
+                                    (cfg.transformTool == TransformTool.MOVE || activeGizmoAxis == GizmoAxisHit.ROOT_RING) &&
+                                    deltaLen > maxStep && deltaLen > 1e-6f
+                                ) {
+                                    rawWorldDelta * (maxStep / deltaLen)
+                                } else {
+                                    rawWorldDelta
+                                }
                                 val dpDx = dx / density
                                 val dpDy = dy / density
                                 val liveBasis = activeGizmoBasis ?: GizmoBasis(gAnchor)
-                                val rotAngleDeg = if (cfg.transformTool == TransformTool.ROTATE) {
+                                val rawRotDeg = if (cfg.transformTool == TransformTool.ROTATE) {
                                     computeRotateAngle(liveBasis, activeGizmoAxis, lastX, lastY, ev.x, ev.y)
                                 } else 0f
+                                val rotAngleDeg = if (rawRotDeg.isFinite()) rawRotDeg.coerceIn(-22f, 22f) else 0f
                                 onDragGizmo(activeGizmoAxis, cfg.transformTool, worldDelta, dpDx, dpDy, rotAngleDeg)
                                 if (cfg.transformTool == TransformTool.MOVE || activeGizmoAxis == GizmoAxisHit.ROOT_RING) {
                                     val nextOrigin = gAnchor + worldDelta

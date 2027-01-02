@@ -366,6 +366,11 @@ object VideoExporter {
      * Computes a razor-sharp, macroblock-free target bitrate tuned per resolution (480p/720p/1080p/2K/4K),
      * frame rate (24/30/60 FPS), quality tier, and codec (H.264 High vs H.265 HEVC), clamped to hardware limits.
      */
+    internal fun computeDeterministicPtsUs(frameIndex: Long, fps: Int): Long {
+        val safeFps = fps.coerceIn(1, 120).toLong()
+        return (frameIndex.coerceAtLeast(0L) * 1_000_000L) / safeFps
+    }
+
     internal fun computeTargetExportBitrate(
         width: Int,
         height: Int,
@@ -375,14 +380,20 @@ object VideoExporter {
         isHevc: Boolean = false
     ): Int {
         val baseBps = quality.bitrateMbps.toDouble() * 1_000_000.0
-        val pixelRatio = (width.toDouble() * height.toDouble()) / (1920.0 * 1080.0)
+        val pixels = width.toLong().coerceAtLeast(1L) * height.toLong().coerceAtLeast(1L)
+        val pixelRatio = pixels.toDouble() / (1920.0 * 1080.0)
         // Sub-linear perceptual curve keeps 720p crisp & generous while scaling cleanly up to 4K UHD
         val pixelFactor = pixelRatio.coerceAtLeast(0.1).pow(0.82).coerceIn(0.42, 2.85)
         val fpsFactor = (fps / 30.0).pow(0.75).coerceIn(0.84, 1.68)
         val codecFactor = if (isHevc) 0.80 else 1.0
         val scaled = (baseBps * pixelFactor * fpsFactor * codecFactor).roundToInt()
         val safeMax = maxSupportedBitrate.coerceIn(6_000_000, 100_000_000)
-        return scaled.coerceIn(6_000_000, safeMax)
+        val minClarityBps = when {
+            pixels >= 1920L * 1080L -> 14_000_000
+            pixels >= 1280L * 720L -> 8_000_000
+            else -> 6_000_000
+        }.coerceAtMost(safeMax)
+        return scaled.coerceIn(minClarityBps, safeMax)
     }
 
     /**
@@ -451,6 +462,7 @@ object VideoExporter {
                         var trackIndex = -1
                         var muxerStarted = false
                         val bufferInfo = MediaCodec.BufferInfo()
+                        var muxedFrameIndex = 0L
 
                         fun drainEncoder(endOfStream: Boolean) {
                             if (endOfStream) encoder.signalEndOfInputStream()
@@ -482,6 +494,8 @@ object VideoExporter {
                                         ) {
                                             encodedData.position(bufferInfo.offset)
                                             encodedData.limit(bufferInfo.offset + bufferInfo.size)
+                                            bufferInfo.presentationTimeUs = computeDeterministicPtsUs(muxedFrameIndex, effectiveFps)
+                                            muxedFrameIndex++
                                             activeMuxer.writeSampleData(trackIndex, encodedData, bufferInfo)
                                         }
                                         encoder.releaseOutputBuffer(outIdx, false)

@@ -76,7 +76,7 @@ class ViewportNavigationAndPickingTest {
         assertTrue("Near scale ($nearScale) should exceed macro scale ($macroScale)", nearScale > macroScale)
         assertTrue("Mid scale ($midScale) should exceed near scale ($nearScale)", midScale > nearScale)
         assertTrue("Far scale ($farScale) should exceed mid scale ($midScale)", farScale > midScale)
-        assertTrue("Max distance scale ($maxScale) should stay cleanly scaled <= 45.0f", maxScale in 30.0f..45.0f)
+        assertTrue("Max distance scale ($maxScale) should stay cleanly scaled <= 24.0f", maxScale in 20.0f..24.0f)
 
         val orthoScale = SceneViewportPicker.computeGizmoScale(
             gizmoOrigin = Vec3.ZERO,
@@ -84,7 +84,7 @@ class ViewportNavigationAndPickingTest {
             orthographic = true,
             orthoDistance = 10f
         )
-        assertEquals(1.9f, orthoScale, 0.05f)
+        assertEquals(1.15f, orthoScale, 0.05f)
     }
 
     @Test

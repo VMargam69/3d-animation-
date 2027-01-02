@@ -947,7 +947,7 @@ class SceneViewportPicker {
             } else {
                 1.0f
             }
-            return (refDist * 0.19f * aspectFactor).coerceIn(0.06f, 45.0f)
+            return (refDist * 0.115f * aspectFactor).coerceIn(0.06f, 24.0f)
         }
 
         /**

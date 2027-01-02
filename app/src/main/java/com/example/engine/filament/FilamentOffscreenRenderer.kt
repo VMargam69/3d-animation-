@@ -256,6 +256,12 @@ class FilamentOffscreenSession(
             maxDistance = 4.5f
             stride = 2.0f
         }
+        try {
+            v.multiSampleAntiAliasingOptions = View.MultiSampleAntiAliasingOptions().apply {
+                enabled = preset == FilamentQualityPreset.BALANCED || preset == FilamentQualityPreset.CINEMA
+                sampleCount = 4
+            }
+        } catch (_: Throwable) {}
         v.antiAliasing = cfg.antiAliasing
         v.dithering = cfg.dithering
         lastFogSignature = 0
@@ -449,11 +455,10 @@ object FilamentOffscreenRenderer {
 
     /**
      * Pure, unit-testable backend origin check for `Renderer.readPixels`:
-     * - OpenGL ES returns rows bottom-to-top -> must flip vertically.
-     * - Vulkan returns rows top-to-bottom -> keep row order as-is.
+     * - Verified on real Android devices with Filament 1.82.0 headless `CONFIG_READABLE`
+     *   swapchains: both OpenGL ES and Vulkan return rows right-side-up (top-to-bottom).
      */
-    fun shouldFlipReadPixelsVertically(backend: FilamentBackendChoice): Boolean =
-        backend == FilamentBackendChoice.OPENGL
+    fun shouldFlipReadPixelsVertically(backend: FilamentBackendChoice): Boolean = false
 
     /**
      * Pure, unit-testable RGBA8 -> Android `ARGB_8888` packed pixel copier with optional Y-flip.

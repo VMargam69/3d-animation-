@@ -42,8 +42,10 @@ class Phase15CFilamentOffscreenRenderersTest {
 
     @Test
     fun testShouldFlipReadPixelsVerticallyByBackend() {
-        assertTrue(
-            "OpenGL bottom-left readPixels origin must flip vertically",
+        // Real-device Filament 1.82.0 headless CONFIG_READABLE swapchains already return upright rows
+        // on both OpenGL ES and Vulkan backends; flipping vertically produced upside-down MP4 videos.
+        assertFalse(
+            "OpenGL readPixels output on Filament 1.82.0 is already right-side-up",
             FilamentOffscreenRenderer.shouldFlipReadPixelsVertically(FilamentBackendChoice.OPENGL)
         )
         assertFalse(
